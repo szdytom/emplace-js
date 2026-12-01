@@ -1,5 +1,5 @@
 use crate::heap::{Heap, Id, Kind, Record};
-use crate::{MemoryError, Value, intrinsic};
+use crate::{MemoryError, Value, intrinsic, syntax, text};
 
 const HEAD: usize = 0;
 const TAIL: usize = 1;
@@ -12,6 +12,8 @@ const SPREAD_CURSOR: usize = 0;
 const SPREAD_TARGET: usize = 1;
 const SPREAD_INDEX: usize = 0;
 const SPREAD_LENGTH: usize = 4;
+const SPREAD_TEXT: usize = 8;
+const SPREAD_OFFSET: usize = 9;
 
 pub(crate) fn allocate(
 	heap: &mut Heap<'_>,
@@ -71,7 +73,13 @@ pub(crate) fn start_spread(
 ) -> Result<Id, MemoryError> {
 	heap.require(1 + u32::from(target == Id::NONE))?;
 	let mut spread = Record::new(Kind::ArraySpread);
-	spread.edges[SPREAD_CURSOR] = first_item(source);
+	let from_text = source.kind == Kind::Text;
+	spread.data[SPREAD_TEXT] = u8::from(from_text);
+	spread.edges[SPREAD_CURSOR] = if from_text {
+		source.edges[0]
+	} else {
+		first_item(source)
+	};
 	spread.edges[SPREAD_TARGET] = if target == Id::NONE {
 		allocate(heap, 0)?
 	} else {
@@ -91,10 +99,23 @@ pub(crate) fn spread_step(
 	if index == spread.word(SPREAD_LENGTH) {
 		return Ok(Some(target));
 	}
-	let (next, value) = take_at(heap, spread.edges[SPREAD_CURSOR], index);
+	let cursor = spread.edges[SPREAD_CURSOR];
+	let (next, offset, width, value) = if spread.data[SPREAD_TEXT] != 0 {
+		heap.require(3)?;
+		text::take_code_point(
+			heap,
+			cursor,
+			spread.data[SPREAD_OFFSET],
+			spread.word(SPREAD_LENGTH) - index,
+		)?
+	} else {
+		let (next, value) = take_at(heap, cursor, index);
+		(next, 0, 1, value)
+	};
 	append(heap, target, Some(value))?;
 	spread.edges[SPREAD_CURSOR] = next;
-	spread.set_word(SPREAD_INDEX, index + 1);
+	spread.data[SPREAD_OFFSET] = offset;
+	spread.set_word(SPREAD_INDEX, index + width);
 	heap.write(id, spread);
 	Ok(None)
 }
@@ -335,7 +356,24 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& record.word(0) != u32::MAX
 		}
 		Kind::ArraySpread => {
-			optional(record.edges[SPREAD_CURSOR], Kind::ArrayItem)
+			let cursor = record.edges[SPREAD_CURSOR];
+			let valid_cursor = match record.data[SPREAD_TEXT] {
+				0 => {
+					optional(cursor, Kind::ArrayItem)
+						&& record.data[SPREAD_OFFSET] == 0
+				}
+				1 => {
+					syntax::valid_cursor(
+						heap,
+						cursor,
+						record.data[SPREAD_OFFSET],
+					) && (record.word(SPREAD_INDEX)
+						== record.word(SPREAD_LENGTH))
+						== (cursor == Id::NONE)
+				}
+				_ => false,
+			};
+			valid_cursor
 				&& heap.get(record.edges[SPREAD_TARGET]).is_some_and(|target| {
 					target.kind == Kind::Array
 						&& record

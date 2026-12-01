@@ -1426,7 +1426,7 @@ fn spread_array(
 	let source = heap.read(top);
 	let frame = job.edges[NATIVE];
 	if frame == Id::NONE {
-		if source.data[0] != intrinsic::ARRAY {
+		if !matches!(source.data[0], intrinsic::ARRAY | intrinsic::TEXT) {
 			raise_runtime(heap, job, TYPE);
 			return Ok(());
 		}

@@ -17,6 +17,8 @@ fn spread_copies_arrays_in_evaluation_order_and_materializes_holes() {
 		"function f(a, b, c, d) { if (b === undefined && d === 900) return a + c; } const values = [20,,22]; throw f(...values, values[0] = 900);",
 		"const f = (...values) => values[0] + values[1] + values[2] + values[3]; throw f(...[], 8, ...[10, 12], ...[12]);",
 		"function F(a, b) { this.n = a + b; } throw (new F(...[20, 22])).n;",
+		"const values = [...'a🎮b']; if (values.length === 3 && values[1] === '🎮' && values[1].length === 2) throw 42;",
+		"function f(a, b, c) { if (a === '\\uD800' && b === 'x' && c === '\\uDC00') return 42; } throw f(...'\\uD800x\\uDC00');",
 		"try { const value = [...42]; } catch (err) { if (err instanceof TypeError) throw 42; }",
 		"try { Math.max(...null); } catch (err) { if (err instanceof TypeError) throw 42; }",
 	] {
@@ -36,7 +38,7 @@ fn spread_array_copy_and_argument_gather_survive_restoration() {
 	let mut bytes = [0; 64 * 1024];
 	let mut destination = [0; 64 * 1024];
 	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
-	interpreter.start_module("function total(a, b, c, d, e, f) { return a + b + c + d + e + f; } const parts = [0, ...[10, 10, 10, 10], 2]; throw total(...parts);").unwrap();
+	interpreter.start_module("function total(a, b, c, d, symbol, f) { return a + b + c + d + symbol.length + f; } const parts = [0, ...[10, 10, 10]]; throw total(...parts, ...'🎮', 10);").unwrap();
 	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
 	for boundary in 0..1000 {
 		let status = interpreter.step(1);

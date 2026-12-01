@@ -606,13 +606,44 @@ pub(crate) fn single_unit(
 	heap: &mut Heap<'_>,
 	unit: u16,
 ) -> Result<Id, MemoryError> {
+	text_from_units(heap, &[unit])
+}
+
+pub(crate) fn take_code_point(
+	heap: &mut Heap<'_>,
+	cursor: Id,
+	offset: u8,
+	remaining: u32,
+) -> Result<(Id, u8, u32, Record), MemoryError> {
+	let (first, next, offset) = read_unit(heap, cursor, offset);
+	if (0xd800..=0xdbff).contains(&first) && remaining > 1 {
+		let (second, after, after_offset) = read_unit(heap, next, offset);
+		if (0xdc00..=0xdfff).contains(&second) {
+			return Ok((
+				after,
+				after_offset,
+				2,
+				operand(text_from_units(heap, &[first, second])?),
+			));
+		}
+	}
+	Ok((next, offset, 1, operand(single_unit(heap, first)?)))
+}
+
+fn text_from_units(
+	heap: &mut Heap<'_>,
+	units: &[u16],
+) -> Result<Id, MemoryError> {
 	heap.require(2)?;
 	let mut source = Record::new(Kind::Source);
-	let length = write_unit(&mut source.data[1..], u32::from(unit));
+	let mut length = 0;
+	for &unit in units {
+		length += write_unit(&mut source.data[1 + length..], u32::from(unit));
+	}
 	source.data[0] = length as u8;
 	let mut text = Record::new(Kind::Text);
 	text.edges[0] = heap.allocate(source)?;
-	text.set_word(0, 1);
+	text.set_word(0, units.len() as u32);
 	text.set_word(4, length as u32);
 	heap.allocate(text)
 }
