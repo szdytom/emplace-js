@@ -4272,6 +4272,14 @@ fn invoke<C>(
 		Outcome::AdvanceGenerated(state) => {
 			match generated::step(heap, state)? {
 				generated::Step::Pending => return Ok(work),
+				generated::Step::ConvertArgument(value) => {
+					let mut resume = Record::new(Kind::Instruction);
+					resume.data[0] = Op::GeneratedArgument as u8;
+					resume.edges[1] = frame;
+					resume.edges[2] = state;
+					request_conversion(heap, job, resume, Op::ToString, value)?;
+					return Ok(work);
+				}
 				generated::Step::Invalid(offset) => {
 					raise_runtime(heap, job, SYNTAX);
 					job.set_word(4, offset);
@@ -7041,6 +7049,12 @@ fn execute(
 				instruction.edges[2],
 				job.edges[STACK],
 			);
+		}
+		Op::GeneratedArgument => {
+			let value = heap.read(job.edges[STACK]);
+			generated::receive_argument(heap, instruction.edges[2], value);
+			job.edges[STACK] = value.edges[0];
+			job.edges[NATIVE] = instruction.edges[1];
 		}
 		Op::ThenableGetterResult => {
 			let slot = job.edges[STACK];

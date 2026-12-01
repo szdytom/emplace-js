@@ -291,10 +291,11 @@ pub(crate) enum Op {
 	Yield,
 	YieldDelegate,
 	YieldDelegateResult,
+	GeneratedArgument,
 }
 
 impl Op {
-	const ALL: [Self; 169] = [
+	const ALL: [Self; 170] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -464,6 +465,7 @@ impl Op {
 		Self::Yield,
 		Self::YieldDelegate,
 		Self::YieldDelegateResult,
+		Self::GeneratedArgument,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -6540,6 +6542,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::YieldDelegateResult) => {
 						is(record.edges[2], Kind::GeneratorDelegation)
 					}
+					Some(Op::GeneratedArgument) => {
+						is(record.edges[2], Kind::Generated)
+					}
 					Some(Op::TypedArrayWriteValue) => {
 						heap.get(record.edges[0]).is_some_and(|origin| {
 							origin.kind == Kind::Instruction
@@ -6760,6 +6765,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							| Op::TypedArrayFillValue
 							| Op::TypedArrayRangeValue
 							| Op::TypedArrayCopyWithinValue
+							| Op::GeneratedArgument
 							| Op::OwnValueResult
 							| Op::ObjectTagResult
 							| Op::BulkDescriptorValue

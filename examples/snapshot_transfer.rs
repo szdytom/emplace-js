@@ -140,8 +140,10 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		                                         function* offsets() {
 		                                           yield* (function*() {
 		                                             yield Array.prototype.at.call({length: 1, get 0() {
-		                                               if (++conversions === 1) checkpoint();
-		                                               return 1;
+		                                               return Function({toString() {
+		                                                 if (++conversions === 1) checkpoint();
+		                                                 return \"'use strict'; return 1;\";
+		                                               }})();
 		                                             }}, 0);
 		                                           })();
 		                                         }

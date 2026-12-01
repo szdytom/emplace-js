@@ -113,12 +113,39 @@ fn indirect_eval_and_function_require_a_strict_directive() {
 #[test]
 fn generated_code_resumes_through_parser_compiler_and_call_frames() {
 	let source = r#"const f = Function("n /* a comment that takes more than one source chunk */", "m", "'use strict'; n = n + m; return n;"); throw eval("f(40, 2);");"#;
-	let mut bytes = [0; 64 * 1024];
-	let mut other = [0; 64 * 1024];
+	assert_generated_result(source);
+}
+
+#[test]
+fn dynamic_function_converts_arguments_in_order_across_restoration() {
+	assert_generated_result(
+		r#"
+		let trace = '';
+		const f = Function(
+			{ [Symbol.toPrimitive](hint) { trace += hint; return 'a'; } },
+			{ toString() { trace += '2'; return 'b'; } },
+			{ toString() { trace += '3'; return "'use strict'; return a + b;"; } }
+		);
+		if (trace !== 'string23') throw 1;
+		try {
+			Function({ toString() { trace += '4'; throw 19; } },
+				{ toString() { trace += 'x'; } });
+			throw 2;
+		} catch (e) { if (e !== 19 || trace !== 'string234') throw e; }
+		try { Function(Symbol(), "'use strict';"); throw 3; }
+		catch (e) { if (e.constructor !== TypeError) throw e; }
+		throw f(40, 2);
+		"#,
+	);
+}
+
+fn assert_generated_result(source: &str) {
+	let mut bytes = [0; 128 * 1024];
+	let mut other = [0; 128 * 1024];
 	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
 	interpreter.start_module(source).unwrap();
 	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
-	for boundary in 0..3000 {
+	for boundary in 0..6000 {
 		if boundary % 11 == 0 {
 			let mut snapshot = vec![0; interpreter.snapshot_size()];
 			interpreter.capture(&mut snapshot).unwrap();

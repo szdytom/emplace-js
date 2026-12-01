@@ -48,6 +48,7 @@ impl Mode {
 
 pub(crate) enum Step {
 	Pending,
+	ConvertArgument(Record),
 	Invalid(u32),
 	Ready {
 		function: Record,
@@ -133,25 +134,28 @@ fn gather_parameter(
 	heap: &mut Heap<'_>,
 	state: &mut Record,
 ) -> Result<Step, MemoryError> {
-	let Some(argument) = heap
-		.get(state.edges[PARAMETERS])
-		.filter(|arg| arg.data[0] == intrinsic::TEXT)
-	else {
+	let Some(argument) = heap.get(state.edges[PARAMETERS]) else {
 		return Ok(Step::Invalid(0));
 	};
+	if state.data[COPYING] == 0 {
+		if argument.data[0] != intrinsic::TEXT {
+			return Ok(Step::ConvertArgument(argument));
+		}
+		begin_argument_copy(heap, state, argument);
+		return Ok(Step::Pending);
+	}
 	let next = argument.edges[0];
 	if next == Id::NONE {
 		state.edges[ACTIVE] =
 			heap.allocate(syntax::start(state.edges[ACTIVE], false))?;
 		let mut owner = heap.read(state.edges[OWNER]);
-		owner.edges[0] = heap.read(argument.edges[1]).edges[0];
+		owner.edges[0] = state.edges[TOKENS];
 		heap.write(state.edges[OWNER], owner);
 		state.edges[SCOPE] = Id::NONE;
+		state.edges[TOKENS] = Id::NONE;
 		state.edges[PARAMETERS] = Id::NONE;
+		state.data[COPYING] = 0;
 		state.data[0] = LEX_PARAMETERS;
-	} else if state.data[COPYING] == 0 {
-		state.edges[TOKENS] = heap.read(argument.edges[1]).edges[0];
-		state.data[COPYING] = 1;
 	} else if let Some(chunk) = heap.get(state.edges[TOKENS]) {
 		append_source(heap, state, chunk)?;
 		state.edges[TOKENS] = chunk.edges[0];
@@ -166,6 +170,17 @@ fn gather_parameter(
 		state.data[COPYING] = 0;
 	}
 	Ok(Step::Pending)
+}
+
+fn begin_argument_copy(heap: &Heap<'_>, state: &mut Record, value: Record) {
+	state.edges[TOKENS] = heap.read(value.edges[1]).edges[0];
+	state.data[COPYING] = 1;
+}
+
+pub(crate) fn receive_argument(heap: &mut Heap<'_>, id: Id, value: Record) {
+	let mut state = heap.read(id);
+	begin_argument_copy(heap, &mut state, value);
+	heap.write(id, state);
 }
 
 fn compile(
