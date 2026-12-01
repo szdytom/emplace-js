@@ -1,5 +1,5 @@
 use crate::heap::{Heap, Id, Kind, Record};
-use crate::{MemoryError, evaluation, intrinsic, module, promise};
+use crate::{MemoryError, evaluation, intrinsic, module, promise, thenable};
 
 const NEXT: usize = 0;
 const ORIGIN: usize = 1;
@@ -18,6 +18,7 @@ const ADOPT: u8 = 3;
 const FINALLY: u8 = 4;
 const AFTER_FINALLY: u8 = 5;
 const COMBINATOR: u8 = 6;
+const THENABLE: u8 = 7;
 
 pub(crate) fn reserve_queue(
 	heap: &mut Heap<'_>,
@@ -168,19 +169,32 @@ pub(crate) fn complete(
 	heap: &mut Heap<'_>,
 	reaction: Id,
 	value: Record,
-) -> Result<(), MemoryError> {
+	lookup: &mut Id,
+) -> Result<bool, MemoryError> {
 	let reaction = heap.read(reaction);
 	if reaction.data[0] != FINALLY {
-		return resolve(heap, reaction.edges[TARGET], value);
+		return thenable::resolve(heap, reaction.edges[TARGET], value, lookup);
 	}
-	let is_promise = value.data[0] == intrinsic::PROMISE;
-	heap.require(3 + u32::from(!is_promise))?;
-	let origin = if is_promise {
+	let origin = if *lookup != Id::NONE {
+		let Some(origin) = thenable::step(heap, *lookup)? else {
+			return Ok(false);
+		};
+		origin
+	} else if value.data[0] == intrinsic::PROMISE {
 		value.edges[1]
+	} else if let Some((receiver, property)) = thenable::probe(heap, value) {
+		*lookup = thenable::wrap(heap, receiver, property)?;
+		return Ok(false);
 	} else {
+		Id::NONE
+	};
+	heap.require(3 + u32::from(origin == Id::NONE))?;
+	let origin = if origin == Id::NONE {
 		let promise = heap.allocate(Record::new(Kind::Promise))?;
 		promise::settle_value(heap, promise, value, false);
 		promise
+	} else {
+		origin
 	};
 	let intermediate = heap.allocate(Record::new(Kind::Promise))?;
 	let mut next = Record::new(Kind::Reaction);
@@ -190,7 +204,8 @@ pub(crate) fn complete(
 	next.edges[ON_FULFILLED] = reaction.edges[ORIGIN];
 	let id = heap.allocate(next)?;
 	attach(heap, id, origin);
-	resolve(heap, reaction.edges[TARGET], promise::operand(intermediate))
+	resolve(heap, reaction.edges[TARGET], promise::operand(intermediate))?;
+	Ok(true)
 }
 
 pub(crate) fn resolve(
@@ -223,8 +238,36 @@ pub(crate) fn resolve(
 	Ok(())
 }
 
+pub(crate) fn enqueue_thenable(
+	heap: &mut Heap<'_>,
+	target: Id,
+	receiver: Id,
+	mut callback: Record,
+) -> Result<(), MemoryError> {
+	reserve_queue(heap, 2)?;
+	callback.edges[0] = Id::NONE;
+	intrinsic::detach_receiver(&mut callback);
+	let mut reaction = Record::new(Kind::Reaction);
+	reaction.data[0] = THENABLE;
+	reaction.edges[ORIGIN] = receiver;
+	reaction.edges[TARGET] = target;
+	reaction.edges[ON_FULFILLED] = heap.allocate(callback)?;
+	let reaction = heap.allocate(reaction)?;
+	enqueue_one(heap, reaction);
+	promise::mark_resolved(heap, target);
+	Ok(())
+}
+
 pub(crate) fn fail(heap: &mut Heap<'_>, reaction: Id, job: Record) {
-	let target = heap.read(reaction).edges[TARGET];
+	let reaction = heap.read(reaction);
+	let target = reaction.edges[TARGET];
+	if reaction.data[0] == THENABLE {
+		let resolver = reaction.edges[ON_REJECTED];
+		if promise::unresolved_target(heap, resolver).is_none() {
+			return;
+		}
+		promise::claim_resolver(heap, resolver);
+	}
 	evaluation::reject_job_result(heap, target, job);
 }
 
@@ -295,6 +338,20 @@ pub(crate) fn run_ready(
 				origin,
 			);
 		}
+		THENABLE => {
+			heap.require(11)?;
+			let resolver = promise::resolver(heap, target)?;
+			let receiver =
+				crate::object::from_id(heap, reaction.edges[ORIGIN]).unwrap();
+			let callback = heap.read(reaction.edges[ON_FULFILLED]);
+			let job = evaluation::allocate_thenable_job(
+				heap, code, callback, receiver, resolver,
+			)?;
+			reaction.edges[ON_REJECTED] = resolver;
+			heap.write(head_id, reaction);
+			module::activate_reaction(heap, graph, job, head_id)?;
+			pop(heap, queue, reaction);
+		}
 		THEN | FINALLY => {
 			let origin = heap.read(reaction.edges[ORIGIN]);
 			let finally = reaction.data[0] == FINALLY;
@@ -339,6 +396,22 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	let optional = |id, kind| id == Id::NONE || is(id, kind);
 	match record.kind {
 		Kind::Reaction => {
+			if record.data[0] == THENABLE {
+				return optional(record.edges[NEXT], Kind::Reaction)
+					&& crate::object::from_id(heap, record.edges[ORIGIN])
+						.is_some()
+					&& is(record.edges[TARGET], Kind::Promise)
+					&& heap.get(record.edges[ON_FULFILLED]).is_some_and(
+						|value| {
+							value.kind == Kind::Operand
+								&& intrinsic::callable(value)
+						},
+					)
+					&& optional(
+						record.edges[ON_REJECTED],
+						Kind::PromiseResolver,
+					);
+			}
 			optional(record.edges[NEXT], Kind::Reaction)
 				&& if record.data[0] == AWAIT {
 					optional(record.edges[ORIGIN], Kind::Promise)

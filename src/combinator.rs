@@ -1,11 +1,13 @@
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::{
 	MemoryError, array, evaluation, intrinsic, object, promise, reaction,
+	thenable,
 };
 
 const RESULT: usize = 0;
 const INPUT: usize = 1;
 const VALUES: usize = 2;
+const LOOKUP: usize = 3;
 const LENGTH: usize = 4;
 const INDEX: usize = 8;
 const REMAINING: usize = 12;
@@ -64,7 +66,19 @@ pub(crate) fn step(
 	if index == combinator.word(LENGTH) {
 		return Ok(Some(promise::operand(combinator.edges[RESULT])));
 	}
-	let (next, value) = array::take_at(heap, combinator.edges[INPUT], index);
+	let (next, mut value) =
+		array::take_at(heap, combinator.edges[INPUT], index);
+	if combinator.edges[LOOKUP] != Id::NONE {
+		let Some(target) = thenable::step(heap, combinator.edges[LOOKUP])?
+		else {
+			return Ok(None);
+		};
+		value = promise::operand(target);
+	} else if let Some((receiver, property)) = thenable::probe(heap, value) {
+		combinator.edges[LOOKUP] = thenable::wrap(heap, receiver, property)?;
+		heap.write(id, combinator);
+		return Ok(None);
+	}
 	let values = combinator.edges[VALUES];
 	reaction::reserve_queue(
 		heap,
@@ -79,6 +93,7 @@ pub(crate) fn step(
 	};
 	reaction::subscribe_combinator(heap, id, position, value)?;
 	combinator.edges[INPUT] = next;
+	combinator.edges[LOOKUP] = Id::NONE;
 	combinator.set_word(INDEX, index + 1);
 	heap.write(id, combinator);
 	Ok(None)
@@ -115,6 +130,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	is(record.edges[RESULT], Kind::Promise)
 		&& optional(record.edges[INPUT], Kind::ArrayItem)
 		&& optional(record.edges[VALUES], Kind::Array)
+		&& optional(record.edges[LOOKUP], Kind::ThenableLookup)
 		&& record.word(INDEX) <= record.word(LENGTH)
 		&& record.word(REMAINING) <= record.word(LENGTH)
 }

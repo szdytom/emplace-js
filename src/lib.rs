@@ -26,6 +26,7 @@ mod promise;
 mod reaction;
 mod syntax;
 mod text;
+mod thenable;
 mod weak;
 
 use heap::{Heap, Id, Kind, Record, SLOT_BYTES};
@@ -575,6 +576,7 @@ impl<'mem> Interpreter<'mem> {
 					| Kind::HostCompletion
 					| Kind::PromiseResolver => promise::valid(&heap, record),
 					Kind::PromiseCombinator => combinator::valid(&heap, record),
+					Kind::ThenableLookup => thenable::valid(&heap, record),
 					Kind::ImportOptions => import_options::valid(&heap, record),
 					Kind::ExportResolution
 					| Kind::ExportFrame

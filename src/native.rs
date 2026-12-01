@@ -321,6 +321,10 @@ pub(crate) enum Outcome {
 		value: Record,
 		reject: bool,
 	},
+	ContinueThenable {
+		lookup: Id,
+		resolver: Id,
+	},
 	PromiseReaction {
 		origin: Id,
 		arguments: Id,
@@ -673,6 +677,15 @@ pub(crate) fn step<C>(
 			}
 			method @ (Builtin::PromiseResolveFunction
 			| Builtin::PromiseRejectFunction) => {
+				if frame.edges[NAME_CURSOR] != Id::NONE {
+					return (
+						Outcome::ContinueThenable {
+							lookup: frame.edges[NAME_CURSOR],
+							resolver: frame.edges[GLOBAL],
+						},
+						1,
+					);
+				}
 				let value = heap
 					.get(frame.edges[ARGUMENTS])
 					.unwrap_or_else(|| Record::new(Kind::Operand));
@@ -689,6 +702,15 @@ pub(crate) fn step<C>(
 				);
 			}
 			method @ (Builtin::PromiseResolve | Builtin::PromiseReject) => {
+				if frame.edges[NAME_CURSOR] != Id::NONE {
+					return (
+						Outcome::ContinueThenable {
+							lookup: frame.edges[NAME_CURSOR],
+							resolver: Id::NONE,
+						},
+						1,
+					);
+				}
 				let value = heap
 					.get(frame.edges[ARGUMENTS])
 					.unwrap_or_else(|| Record::new(Kind::Operand));
@@ -1462,6 +1484,20 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						if matches!(builtin, Some(Builtin::Number)) =>
 					{
 						optional(record.edges[NAME_CURSOR], Kind::NumericString)
+					}
+					INVOKE_BUILTIN
+						if matches!(
+							builtin,
+							Some(
+								Builtin::PromiseResolve
+									| Builtin::PromiseResolveFunction
+							)
+						) =>
+					{
+						optional(
+							record.edges[NAME_CURSOR],
+							Kind::ThenableLookup,
+						)
 					}
 					INVOKE_BUILTIN
 						if matches!(

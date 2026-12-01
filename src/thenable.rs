@@ -1,0 +1,99 @@
+use crate::heap::{Heap, Id, Kind, Record};
+use crate::{MemoryError, intrinsic, object, promise, reaction, syntax};
+
+const TARGET: usize = 0;
+const RECEIVER: usize = 1;
+const PROPERTY: usize = 2;
+
+pub(crate) fn probe(heap: &Heap<'_>, value: Record) -> Option<(Id, Id)> {
+	let receiver = object::operand_id(value)?;
+	let property = object::first_property(heap.read(receiver));
+	(property != Id::NONE).then_some((receiver, property))
+}
+
+pub(crate) fn start(
+	heap: &mut Heap<'_>,
+	target: Id,
+	receiver: Id,
+	property: Id,
+) -> Result<Id, MemoryError> {
+	let mut lookup = Record::new(Kind::ThenableLookup);
+	lookup.edges[TARGET] = target;
+	lookup.edges[RECEIVER] = receiver;
+	lookup.edges[PROPERTY] = property;
+	heap.allocate(lookup)
+}
+
+pub(crate) fn wrap(
+	heap: &mut Heap<'_>,
+	receiver: Id,
+	property: Id,
+) -> Result<Id, MemoryError> {
+	heap.require(2)?;
+	let target = heap.allocate(Record::new(Kind::Promise))?;
+	start(heap, target, receiver, property)
+}
+
+pub(crate) fn resolve(
+	heap: &mut Heap<'_>,
+	target: Id,
+	value: Record,
+	lookup: &mut Id,
+) -> Result<bool, MemoryError> {
+	if *lookup != Id::NONE {
+		return Ok(step(heap, *lookup)?.is_some());
+	}
+	if let Some((receiver, property)) = probe(heap, value) {
+		*lookup = start(heap, target, receiver, property)?;
+		return Ok(false);
+	}
+	reaction::resolve(heap, target, value)?;
+	Ok(true)
+}
+
+pub(crate) fn step(
+	heap: &mut Heap<'_>,
+	id: Id,
+) -> Result<Option<Id>, MemoryError> {
+	let mut lookup = heap.read(id);
+	let target = lookup.edges[TARGET];
+	if lookup.data[0] != 0 {
+		return Ok(Some(target));
+	}
+	let receiver = lookup.edges[RECEIVER];
+	if let Some(property) = heap.get(lookup.edges[PROPERTY]) {
+		let name = object::property_name(property);
+		if !syntax::span_matches(
+			heap,
+			name.cursor,
+			name.offset,
+			name.length,
+			b"then",
+		) {
+			lookup.edges[PROPERTY] = object::next_property(property);
+			heap.write(id, lookup);
+			return Ok(None);
+		}
+		let callable = object::operand(property);
+		if intrinsic::callable(callable) {
+			reaction::enqueue_thenable(heap, target, receiver, callable)?;
+			lookup.data[0] = 1;
+			heap.write(id, lookup);
+			return Ok(Some(target));
+		}
+	}
+	let value = object::from_id(heap, receiver).unwrap();
+	promise::settle_value(heap, target, value, false);
+	lookup.data[0] = 1;
+	heap.write(id, lookup);
+	Ok(Some(target))
+}
+
+pub(crate) fn valid(heap: &Heap<'_>, lookup: Record) -> bool {
+	let is = |id, kind| heap.get(id).is_some_and(|record| record.kind == kind);
+	is(lookup.edges[TARGET], Kind::Promise)
+		&& lookup.data[0] <= 1
+		&& object::from_id(heap, lookup.edges[RECEIVER]).is_some()
+		&& (lookup.edges[PROPERTY] == Id::NONE
+			|| is(lookup.edges[PROPERTY], Kind::Property))
+}

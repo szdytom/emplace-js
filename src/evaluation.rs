@@ -15,7 +15,7 @@ use crate::{
 	import_options,
 };
 use crate::{promise, reaction};
-use crate::{text, truncated_modulo, weak};
+use crate::{text, thenable, truncated_modulo, weak};
 use core::cmp::Ordering;
 
 pub(crate) const JOB: usize = 1;
@@ -391,6 +391,39 @@ fn allocate_callback_job(
 	heap.allocate(job)
 }
 
+pub(crate) fn allocate_thenable_job(
+	heap: &mut Heap<'_>,
+	code: Id,
+	mut callback: Record,
+	receiver: Record,
+	resolver: Id,
+) -> Result<Id, MemoryError> {
+	let reject = promise::resolving_function(
+		resolver,
+		intrinsic::Builtin::PromiseRejectFunction,
+	);
+	let mut resolve = promise::resolving_function(
+		resolver,
+		intrinsic::Builtin::PromiseResolveFunction,
+	);
+	resolve.edges[0] = heap.allocate(reject)?;
+	let arguments = heap.allocate(resolve)?;
+	attach_receiver(heap, &mut callback, receiver)?;
+	callback.edges[0] = Id::NONE;
+	let mut end = Record::new(Kind::Instruction);
+	end.data[0] = Op::Drop as u8;
+	let mut call = Record::new(Kind::Instruction);
+	call.data[0] = Op::Call as u8;
+	call.edges[0] = heap.allocate(end)?;
+	let mut job = Record::new(Kind::Evaluation);
+	job.data[0] = RUN;
+	job.edges[CODE] = code;
+	job.edges[ACTIVE] = heap.allocate(call)?;
+	job.edges[STACK] = heap.allocate(callback)?;
+	job.edges[NATIVE] = native::start_with_arguments(heap, arguments)?;
+	heap.allocate(job)
+}
+
 pub(crate) fn blocked(heap: &Heap<'_>, job: Record, graph: &Record) -> bool {
 	if let Some(resolution) = heap.get(job.edges[NATIVE])
 		&& resolution.kind == Kind::ExportResolution
@@ -440,7 +473,11 @@ fn return_to_parent(
 			let value = heap
 				.get(job.edges[NATIVE])
 				.unwrap_or_else(|| Record::new(Kind::Operand));
-			reaction::resolve(heap, promise, value)?;
+			if !thenable::resolve(heap, promise, value, &mut job.edges[STACK])?
+			{
+				return Ok(());
+			}
+			job.edges[STACK] = Id::NONE;
 		} else {
 			reject_job_result(heap, promise, *job);
 		}
@@ -1015,6 +1052,9 @@ fn advance<C>(
 			if op == Op::Await {
 				let slot = job.edges[STACK];
 				let mut awaited = heap.read(slot);
+				if prepare_awaitable(heap, job, slot, awaited)? {
+					return Ok(1);
+				}
 				let continuation = if has_evaluation_parent(task) {
 					reaction::reserve_queue(heap, 2)?;
 					module::detach_evaluation(heap, graph, task)?
@@ -1036,13 +1076,17 @@ fn advance<C>(
 			if op == Op::ReactionResult {
 				let id = job.edges[STACK];
 				let value = heap.read(id);
-				reaction::complete(
+				if !reaction::complete(
 					heap,
 					task.edges[module::TASK_IMPORT],
 					value,
-				)?;
+					&mut job.edges[NATIVE],
+				)? {
+					return Ok(1);
+				}
 				job.edges[STACK] = value.edges[0];
 				job.edges[ACTIVE] = instruction.edges[0];
+				job.edges[NATIVE] = Id::NONE;
 				return Ok(1);
 			}
 			if matches!(op, Op::GetIndex | Op::SetIndex | Op::DefineIndex) {
@@ -1231,6 +1275,29 @@ fn execute_dynamic_import(
 	}
 	job.edges[ACTIVE] = instruction.edges[0];
 	Ok(())
+}
+
+fn prepare_awaitable(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	slot: Id,
+	value: Record,
+) -> Result<bool, MemoryError> {
+	let lookup = job.edges[NATIVE];
+	if lookup != Id::NONE {
+		if let Some(target) = thenable::step(heap, lookup)? {
+			let mut awaited = promise::operand(target);
+			awaited.edges[0] = value.edges[0];
+			heap.write(slot, awaited);
+			job.edges[NATIVE] = Id::NONE;
+		}
+		return Ok(true);
+	}
+	if let Some((receiver, property)) = thenable::probe(heap, value) {
+		job.edges[NATIVE] = thenable::wrap(heap, receiver, property)?;
+		return Ok(true);
+	}
+	Ok(false)
 }
 
 fn coerce_numeric_text(
@@ -1913,6 +1980,13 @@ fn invoke<C>(
 			return Ok(work);
 		}
 		Outcome::PromiseResult { value, reject } => {
+			if !reject
+				&& let Some((receiver, property)) = thenable::probe(heap, value)
+			{
+				let lookup = thenable::wrap(heap, receiver, property)?;
+				native::set_builtin_cursor(heap, frame, lookup);
+				return Ok(work);
+			}
 			let target = heap.allocate(Record::new(Kind::Promise))?;
 			promise::settle_value(heap, target, value, reject);
 			job.edges[STACK] = native::push_operand(
@@ -1921,6 +1995,20 @@ fn invoke<C>(
 				job.edges[STACK],
 				promise::operand(target),
 			);
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
+		Outcome::ContinueThenable { lookup, resolver } => {
+			let Some(target) = thenable::step(heap, lookup)? else {
+				return Ok(work);
+			};
+			let operand = if resolver == Id::NONE {
+				promise::operand(target)
+			} else {
+				promise::claim_resolver(heap, resolver);
+				Record::new(Kind::Operand)
+			};
+			job.edges[STACK] =
+				native::push_operand(heap, frame, job.edges[STACK], operand);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
 		Outcome::PromiseReaction {
@@ -1996,6 +2084,13 @@ fn invoke<C>(
 			if let Some(target) = promise::unresolved_target(heap, resolver) {
 				if reject {
 					promise::settle_value(heap, target, value, true);
+				} else if let Some((receiver, property)) =
+					thenable::probe(heap, value)
+				{
+					let lookup =
+						thenable::start(heap, target, receiver, property)?;
+					native::set_builtin_cursor(heap, frame, lookup);
+					return Ok(work);
 				} else {
 					reaction::resolve(heap, target, value)?;
 				}
@@ -2742,7 +2837,15 @@ fn execute(
 		Op::PromiseExecutorResult | Op::PromiseTryResult => {
 			if op == Op::PromiseTryResult {
 				let target = heap.read(job.edges[ACTIVATION]).edges[4];
-				reaction::resolve(heap, target, heap.read(job.edges[STACK]))?;
+				let value = heap.read(job.edges[STACK]);
+				if !thenable::resolve(
+					heap,
+					target,
+					value,
+					&mut job.edges[NATIVE],
+				)? {
+					return Ok(());
+				}
 			}
 			return_from_call(heap, job, Ok(Record::new(Kind::Operand)));
 			return Ok(());
@@ -2986,7 +3089,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& record.data[1] <= RETRY
 				&& (record.data[0] != THROW || Value::decode(&record).is_some())
 				&& is(record.edges[CODE], Kind::Code)
-				&& stack(record.edges[STACK])
+				&& (stack(record.edges[STACK])
+					|| record.data[0] == COMPLETE
+						&& record.data[ASYNC_JOB] != 0
+						&& is(record.edges[STACK], Kind::ThenableLookup))
 				&& optional(record.edges[ACTIVATION], Kind::Activation)
 				&& (record.edges[NATIVE] == Id::NONE
 					|| match record.data[0] {
@@ -3052,6 +3158,14 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 											Kind::ImportOptions,
 										)
 								}
+								Some(
+									Op::Await
+									| Op::ReactionResult
+									| Op::PromiseTryResult,
+								) => is(
+									record.edges[NATIVE],
+									Kind::ThenableLookup,
+								),
 								Some(op) if numeric_operator(op).is_some() => {
 									is(
 										record.edges[NATIVE],

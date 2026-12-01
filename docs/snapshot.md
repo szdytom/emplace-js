@@ -89,12 +89,12 @@ All payload integers are unsigned unless otherwise specified.
 | 54 | Array index lookup | Next candidate and previous item | 32-bit target index at 0 |
 | 55 | Control-flow handler | Previous stack slot, handler instruction, saved lexical environment, pending abrupt operand or continue target | Handler type at 0, pending completion at 1, saved error payload at 4 |
 | 56 | Error object | Optional message string | Error phase at 0, explicit error class at 1, source offset at 4 when present |
-| 57 | Promise reaction | Next reaction, source promise, destination promise or task or combinator, fulfillment callback or original promise or result item, rejection callback | Reaction type at 0, with callback (0), await (1), forwarding (2), adoption (3), finally callback (4), finally completion (5), and combinator (6) |
+| 57 | Promise reaction | Next reaction, source promise or thenable receiver, destination promise or task or combinator, fulfillment callback or original promise or result item, rejection callback or thenable resolver cell | Reaction type at 0, with callback (0), await (1), forwarding (2), adoption (3), finally callback (4), finally completion (5), combinator (6), and thenable job (7) |
 | 58 | Promise reaction queue | First ready reaction, last ready reaction, selected awaiting task | |
 | 59 | String index access | Current text chunk | Chunk offset at 0 and remaining UTF-16 units at 4 |
 | 60 | Export alias | Next alias, local or imported name token, exported name token, resolved local binding, hidden import declaration | Namespace re-export flag at 0 |
 | 61 | Export alias validation | Candidate binding or alias, left and right comparison cursors | Validation stage at 0, comparison flag at 1, cursor offsets at 2 and 3, remaining name length at 4 |
-| 62 | Promise combinator | Result promise, next input array item, optional result array | 32-bit input length at 4, next input index at 8, and pending fulfillment count at 12 |
+| 62 | Promise combinator | Result promise, next input array item, optional result array, thenable lookup for the current element | 32-bit input length at 4, next input index at 8, and pending fulfillment count at 12 |
 | 63 | Compiler block metadata | Enclosing scope instruction, first variable declaration occurrence | |
 | 64 | String-to-number conversion | Input cursor, unused, unused, numeric start cursor, first significant digit | Scan mode and cursor offsets, number parsing state, optional sign at 32 |
 | 65 | Module attribute list | Decoded specifier, first attribute, last attribute | |
@@ -104,6 +104,7 @@ All payload integers are unsigned unless otherwise specified.
 | 69 | Export resolution frame | Parent frame, module evaluation, explicit export lookup, visit or star import cursor, name comparison or candidate binding | Frame phase at 0 |
 | 70 | Visited export pair | Next visit, frame with module and requested name | |
 | 71 | Promise resolving-function cell | Target promise | Shared claimed flag at 0 |
+| 72 | Thenable lookup | Target promise, receiver object, current property | Completion flag at 0 |
 
 ## Evaluation state
 
