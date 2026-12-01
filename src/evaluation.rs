@@ -1,5 +1,4 @@
 use crate::compiler::{self, CompileStep, Op};
-use crate::generated;
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::intrinsic;
 use crate::lexical;
@@ -13,6 +12,7 @@ use crate::text;
 use crate::{
 	Interpreter, MemoryError, ScriptError, StartError, StepStatus, Value,
 };
+use crate::{date, generated};
 
 pub(crate) const JOB: usize = 1;
 pub(crate) const CODE: usize = 0;
@@ -39,6 +39,7 @@ const AWAIT: u8 = 14;
 const LINK_PREPARE: u8 = 15;
 const LINK_FAILED: u8 = 16;
 const NATIVE_OBJECT: u8 = 17;
+const RANGE: u8 = 18;
 
 const NORMAL: u8 = 0;
 const FINISH_COLLECTION: u8 = 1;
@@ -333,6 +334,7 @@ pub(crate) fn is_error(phase: u8) -> bool {
 			| LOAD_FAILED
 			| LINK_FAILED
 			| NATIVE_OBJECT
+			| RANGE
 	)
 }
 
@@ -445,6 +447,7 @@ fn status(job: &Record) -> Option<StepStatus> {
 			native::BindingId(job.number(8)),
 		)),
 		TYPE => StepStatus::Failed(ScriptError::Type),
+		RANGE => StepStatus::Failed(ScriptError::Range),
 		LOAD_FAILED => StepStatus::Failed(ScriptError::ModuleLoad {
 			offset: job.word(4),
 		}),
@@ -507,7 +510,10 @@ fn advance<C>(
 			}
 			let instruction = heap.read(job.edges[ACTIVE]);
 			let op = Op::decode(instruction.data[0]).unwrap();
-			if matches!(op, Op::Call | Op::ResolveName | Op::SetName) {
+			if matches!(
+				op,
+				Op::Call | Op::Construct | Op::ResolveName | Op::SetName
+			) {
 				return invoke(heap, job, host, instruction, op);
 			}
 			if matches!(op, Op::OpenScope | Op::CloseScope | Op::Initialize) {
@@ -793,7 +799,8 @@ fn invoke<C>(
 ) -> Result<u64, MemoryError> {
 	let frame = job.edges[NATIVE];
 	if frame == Id::NONE {
-		let scope = (op != Op::Call).then(|| current_scope(heap, job));
+		let scope = (!matches!(op, Op::Call | Op::Construct))
+			.then(|| current_scope(heap, job));
 		job.edges[NATIVE] = native::start(heap, instruction, scope)?;
 		return Ok(1);
 	}
@@ -858,6 +865,32 @@ fn invoke<C>(
 			job.edges[ACTIVE] = code;
 			job.edges[NATIVE] = Id::NONE;
 			return Ok(work);
+		}
+		Outcome::Date { time, method } => {
+			let operand = if let Some(method) = method {
+				match date::evaluate(heap, time, method)? {
+					date::Outcome::Number(value) => {
+						let mut operand = Record::new(Kind::Operand);
+						value.encode(&mut operand);
+						Some(operand)
+					}
+					date::Outcome::Text(text) => Some(text::operand(text)),
+					date::Outcome::Range => None,
+				}
+			} else {
+				Some(date::operand(date::object(heap, time)?))
+			};
+			if let Some(operand) = operand {
+				job.edges[STACK] = native::push_operand(
+					heap,
+					frame,
+					job.edges[STACK],
+					operand,
+				);
+				job.edges[ACTIVE] = instruction.edges[0];
+			} else {
+				stop(job, RANGE);
+			}
 		}
 		Outcome::Binding(binding) => {
 			let local = heap.read(binding);
@@ -1072,7 +1105,15 @@ fn execute(
 			}
 			let mut property = Record::new(Kind::Operand);
 			property.edges[0] = operand.edges[0];
-			if operand.data[0] == intrinsic::TEXT
+			if operand.data[0] == intrinsic::DATE_OBJECT {
+				let (name, length) = intrinsic::read_name(heap, instruction);
+				if let Some(method) = date::Method::lookup(&name[..length]) {
+					property.data[0] = intrinsic::BUILTIN_FUNCTION;
+					property.data[1] = intrinsic::Builtin::DateMethod as u8;
+					property.data[3] = method as u8;
+					property.edges[2] = operand.edges[1];
+				}
+			} else if operand.data[0] == intrinsic::TEXT
 				&& syntax::span_matches(
 					heap,
 					instruction.edges[1],
@@ -1184,7 +1225,8 @@ fn equal(left: &Record, right: &Record) -> bool {
 		| intrinsic::TEXT
 		| intrinsic::PROMISE
 		| intrinsic::MODULE_NAMESPACE
-		| intrinsic::ORDINARY_OBJECT => left.edges[1] == right.edges[1],
+		| intrinsic::ORDINARY_OBJECT
+		| intrinsic::DATE_OBJECT => left.edges[1] == right.edges[1],
 		_ => unreachable!(),
 	}
 }
@@ -1229,7 +1271,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					entry.kind == Kind::Instruction
 						&& entry.data[0] == Op::OpenScope as u8
 				}),
-				LINKED | LOAD_FAILED | LINK_FAILED | NATIVE_OBJECT => {
+				LINKED | LOAD_FAILED | LINK_FAILED | NATIVE_OBJECT | RANGE => {
 					active == Id::NONE
 				}
 				COMPLETE | SYNTAX | THROW | REFERENCE | INCOMPATIBLE
@@ -1251,7 +1293,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						RUN => heap.get(active).is_some_and(|entry| {
 							match Op::decode(entry.data[0]) {
 								Some(
-									Op::Call | Op::ResolveName | Op::SetName,
+									Op::Call
+									| Op::Construct
+									| Op::ResolveName
+									| Op::SetName,
 								) => is(record.edges[NATIVE], Kind::Native),
 								Some(Op::OpenScope | Op::Initialize) => {
 									is(record.edges[NATIVE], Kind::ScopeSetup)
@@ -1303,7 +1348,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							&& optional(record.edges[1], Kind::Operand)
 							&& heap.get(record.edges[2]).is_some_and(|entry| {
 								entry.kind == Kind::Instruction
-									&& entry.data[0] == Op::Call as u8
+									&& matches!(
+										Op::decode(entry.data[0]),
+										Some(Op::Call | Op::Construct)
+									)
 							})
 							&& is(record.edges[3], Kind::Native)
 					}

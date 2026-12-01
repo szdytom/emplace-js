@@ -40,6 +40,18 @@ pub(crate) fn literal(
 	heap.allocate(builder)
 }
 
+pub(crate) fn ascii(
+	heap: &mut Heap<'_>,
+	text: &str,
+) -> Result<Id, MemoryError> {
+	let source = syntax::store_source(heap, text, 1)?;
+	let mut record = Record::new(Kind::Text);
+	record.edges[0] = source;
+	record.set_word(0, text.len() as u32);
+	record.set_word(4, text.len() as u32);
+	heap.allocate(record)
+}
+
 pub(crate) fn concat(
 	heap: &mut Heap<'_>,
 	first: Id,

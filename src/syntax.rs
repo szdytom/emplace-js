@@ -72,10 +72,11 @@ pub(crate) enum Token {
 	Let,
 	Const,
 	Colon,
+	New,
 }
 
 impl Token {
-	const ALL: [Self; 39] = [
+	const ALL: [Self; 40] = [
 		Self::End,
 		Self::Name,
 		Self::Number,
@@ -115,6 +116,7 @@ impl Token {
 		Self::Let,
 		Self::Const,
 		Self::Colon,
+		Self::New,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -139,6 +141,7 @@ impl Token {
 				| Self::Await
 				| Self::Let
 				| Self::Const
+				| Self::New
 		)
 	}
 
@@ -158,6 +161,7 @@ impl Token {
 			b"await" => Self::Await,
 			b"let" => Self::Let,
 			b"const" => Self::Const,
+			b"new" => Self::New,
 			_ => Self::Name,
 		}
 	}

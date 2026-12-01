@@ -52,10 +52,11 @@ pub(crate) enum Op {
 	PushText,
 	EvalValue,
 	ReturnEval,
+	Construct,
 }
 
 impl Op {
-	const ALL: [Self; 38] = [
+	const ALL: [Self; 39] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -94,6 +95,7 @@ impl Op {
 		Self::PushText,
 		Self::EvalValue,
 		Self::ReturnEval,
+		Self::Construct,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -135,10 +137,11 @@ enum Task {
 	ObjectValue,
 	PropertyAssignment,
 	StringLiteral,
+	Constructor,
 }
 
 impl Task {
-	const ALL: [Self; 31] = [
+	const ALL: [Self; 32] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -170,6 +173,7 @@ impl Task {
 		Self::ObjectValue,
 		Self::PropertyAssignment,
 		Self::StringLiteral,
+		Self::Constructor,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -529,15 +533,20 @@ impl Compiler<'_, '_> {
 	fn finish_call(
 		&mut self,
 		id: Id,
-		task: Record,
+		mut task: Record,
 		arg: u8,
 		count: u32,
 	) -> Result<(), CompileError> {
 		self.expect(Token::RightParen)?;
-		let call = self.append(Op::Call)?;
+		let call = self.append(if task.data[3] != 0 {
+			Op::Construct
+		} else {
+			Op::Call
+		})?;
 		let mut instruction = self.heap.read(call);
 		instruction.set_word(20, count);
 		self.heap.write(call, instruction);
+		task.data[3] = 0;
 		self.replace(id, task, Task::Infix, arg);
 		Ok(())
 	}
@@ -848,6 +857,10 @@ impl Compiler<'_, '_> {
 						self.push(Task::Expression, 0)?;
 						self.replace(id, task, Task::Group, arg);
 					}
+					Token::New => {
+						self.push(Task::Expression, 11)?;
+						self.replace(id, task, Task::Constructor, arg);
+					}
 					Token::String => {
 						task.edges[4] = crate::text::literal(self.heap, token)?;
 						task.set_word(4, token.word(4));
@@ -1054,7 +1067,13 @@ impl Compiler<'_, '_> {
 				self.consume(token);
 				self.replace(id, task, Task::Property, arg);
 			}
-			Task::Infix if symbol == Token::LeftParen => {
+			Task::Infix | Task::Constructor
+				if symbol == Token::LeftParen
+					&& (arg < 11
+						|| task.data[0] == Task::Constructor as u8) =>
+			{
+				task.data[3] =
+					u8::from(task.data[0] == Task::Constructor as u8);
 				self.consume(token);
 				if self.token().data[0] == Token::RightParen as u8 {
 					self.finish_call(id, task, arg, 0)?;
@@ -1063,6 +1082,10 @@ impl Compiler<'_, '_> {
 					task.set_word(8, 1);
 					self.replace(id, task, Task::CallArgument, arg);
 				}
+			}
+			Task::Constructor => {
+				self.append(Op::Construct)?;
+				self.replace(id, task, Task::Infix, arg);
 			}
 			Task::Infix => {
 				if let Some((op, precedence)) = infix(symbol)

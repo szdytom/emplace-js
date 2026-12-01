@@ -77,3 +77,84 @@ fn seeded_random_matches_reference_and_resumes_the_sequence() {
 		assert_eq!(thrown_number(&mut restored).to_bits(), expected);
 	}
 }
+
+#[test]
+fn date_calls_capture_the_clock_and_use_utc_for_local_fields() {
+	let mut bytes = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	let source = r#"
+		const date = new Date();
+		if (date.getHours() === 23)
+			if (date.getTimezoneOffset() === 0)
+				if (Date() === "Thu Jan 01 1970 00:00:00 GMT+0000 (Coordinated Universal Time)")
+					throw date.getTime();
+	"#;
+	interpreter.start_module(source).unwrap();
+	let mut clock = [-1, 0].into_iter();
+	assert_eq!(
+		interpreter.step_with_clock(10_000, &mut (), &[], &mut || clock
+			.next()
+			.unwrap()),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(-1.0)))
+	);
+	assert!(clock.next().is_none());
+}
+
+#[test]
+fn date_formats_and_getters_handle_leap_days_and_invalid_times() {
+	for (source, expected) in [
+		(
+			r#"if (new Date(1709164800000).toISOString() === "2024-02-29T00:00:00.000Z") throw new Date(0).getUTCFullYear();"#,
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(1970.0))),
+		),
+		(
+			r#"new Date(Infinity).toISOString();"#,
+			StepStatus::Failed(ScriptError::Range),
+		),
+		(
+			r#"const f = new Date(0).getTime; f();"#,
+			StepStatus::Failed(ScriptError::Type),
+		),
+		(
+			r#"throw new Function("'use strict'; return 42;")();"#,
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
+		),
+	] {
+		let mut bytes = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert_eq!(interpreter.step(10_000), expected, "{source}");
+	}
+}
+
+#[test]
+fn a_sampled_clock_value_is_preserved_at_a_budget_pause() {
+	let mut bytes = [0; 64 * 1024];
+	let mut other = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter.start_module(r#"throw Date() === "Thu Jan 01 1970 00:00:00 GMT+0000 (Coordinated Universal Time)";"#).unwrap();
+	let mut samples = 0;
+	for _ in 0..2000 {
+		assert_eq!(
+			interpreter.step_with_clock(1, &mut (), &[], &mut || {
+				samples += 1;
+				0
+			}),
+			StepStatus::BudgetExhausted
+		);
+		if samples == 0 {
+			continue;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		let mut restored = Interpreter::restore(&mut other, &image).unwrap();
+		assert_eq!(
+			restored.step_with_clock(10_000, &mut (), &[], &mut || panic!(
+				"clock sampled again"
+			)),
+			StepStatus::Failed(ScriptError::Thrown(Value::Boolean(true)))
+		);
+		return;
+	}
+	panic!("the clock was never sampled");
+}

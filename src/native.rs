@@ -8,6 +8,7 @@ use crate::{
 	HostCompletionId, HostValue, Interpreter, MemoryError, ObjectHandle, Value,
 	object, promise, syntax,
 };
+use crate::{compiler::Op, date};
 
 pub(crate) const GLOBALS: usize = 2;
 const ARGUMENTS: usize = 0;
@@ -26,6 +27,7 @@ const STATE: usize = 16;
 const BUILTIN: usize = 32;
 const BUILTIN_DIRECT: usize = 33;
 const LOOKUP_GLOBALS: usize = 34;
+const CONSTRUCT: usize = 35;
 
 const GATHER: u8 = 0;
 const FIND: u8 = 1;
@@ -277,11 +279,21 @@ pub(crate) enum Outcome {
 	Pending,
 	Resolved(Record),
 	ReserveCompletion,
-	StartGenerated { source: Id, mode: generated::Mode },
+	StartGenerated {
+		source: Id,
+		mode: generated::Mode,
+	},
 	AdvanceGenerated(Id),
 	GeneratedSyntax(u32),
+	Date {
+		time: f64,
+		method: Option<date::Method>,
+	},
 	Binding(Id),
-	Call { code: Id, scope: Id },
+	Call {
+		code: Id,
+		scope: Id,
+	},
 	Return(Value),
 	Throw(Record),
 	Incompatible(BindingId),
@@ -304,6 +316,8 @@ pub(crate) fn start(
 		frame.data[PHASE] = FIND;
 	} else {
 		frame.set_word(LEFT, instruction.word(20));
+		frame.data[CONSTRUCT] =
+			u8::from(instruction.data[0] == Op::Construct as u8);
 	}
 	heap.allocate(frame)
 }
@@ -338,14 +352,28 @@ pub(crate) fn step<C>(
 			let function = heap.read(*stack);
 			*stack = function.edges[0];
 			match function.data[0] {
-				intrinsic::NATIVE_FUNCTION => {
+				intrinsic::NAMESPACE if function.data[1] == intrinsic::DATE => {
+					frame.data[BUILTIN] = Builtin::Date as u8;
+					frame.data[PHASE] = INVOKE_BUILTIN;
+				}
+				intrinsic::NATIVE_FUNCTION if frame.data[CONSTRUCT] == 0 => {
 					frame.set_number(BINDING, function.number(16));
 					frame.data[PHASE] = RESERVE_COMPLETION;
 				}
 				intrinsic::BUILTIN_FUNCTION => {
 					let method = function.data[1];
+					if frame.data[CONSTRUCT] != 0
+						&& method != Builtin::Function as u8
+					{
+						return (Outcome::NotCallable, 1);
+					}
+					if method == Builtin::DateMethod as u8 {
+						frame.edges[GLOBAL] = function.edges[2];
+						frame.data[BUILTIN_DIRECT] = function.data[3];
+					} else {
+						frame.data[BUILTIN_DIRECT] = function.data[2];
+					}
 					frame.data[BUILTIN] = method;
-					frame.data[BUILTIN_DIRECT] = function.data[2];
 					frame.data[PHASE] = INVOKE_BUILTIN;
 					if matches!(
 						Builtin::decode(method),
@@ -359,7 +387,7 @@ pub(crate) fn step<C>(
 						);
 					}
 				}
-				intrinsic::SCRIPT_FUNCTION => {
+				intrinsic::SCRIPT_FUNCTION if frame.data[CONSTRUCT] == 0 => {
 					frame.edges[NAME_CURSOR] = function.edges[1];
 					frame.data[PHASE] = INVOKE_SCRIPT;
 				}
@@ -475,6 +503,46 @@ pub(crate) fn step<C>(
 					Outcome::Return(Value::Number((host.clock)() as f64)),
 					1,
 				);
+			}
+			Builtin::Date => {
+				let constructor = frame.data[CONSTRUCT] != 0;
+				if frame.data[LOOKUP_GLOBALS] == 0 {
+					let time = if constructor {
+						match heap.get(frame.edges[ARGUMENTS]) {
+							Some(arg)
+								if arg.data[0] == intrinsic::DATE_OBJECT =>
+							{
+								f64::from_bits(
+									heap.read(arg.edges[1]).number(0),
+								)
+							}
+							Some(arg) => Value::decode(&arg).unwrap().numeric(),
+							None => (host.clock)() as f64,
+						}
+					} else {
+						(host.clock)() as f64
+					};
+					frame.set_number(STATE, date::clip(time).to_bits());
+					frame.data[LOOKUP_GLOBALS] = 1;
+					heap.write(frame_id, frame);
+					return (Outcome::Pending, 1);
+				}
+				let time = f64::from_bits(frame.number(STATE));
+				return (
+					Outcome::Date {
+						time,
+						method: (!constructor).then_some(date::Method::String),
+					},
+					1,
+				);
+			}
+			Builtin::DateMethod => {
+				let Some(date) = heap.get(frame.edges[GLOBAL]) else {
+					return (Outcome::NotCallable, 1);
+				};
+				let time = f64::from_bits(date.number(0));
+				let method = date::Method::decode(frame.data[BUILTIN_DIRECT]);
+				return (Outcome::Date { time, method }, 1);
 			}
 			Builtin::Eval | Builtin::Function => {
 				let method = Builtin::decode(frame.data[BUILTIN]).unwrap();
@@ -658,6 +726,7 @@ pub(crate) fn set_eval_result(
 	mut value: Record,
 ) {
 	value.edges[0] = Id::NONE;
+	value.edges[2] = Id::NONE;
 	value.data[2] = 0;
 	let result = heap.read(frame).edges[RESULT];
 	heap.write(result, value);
@@ -678,6 +747,7 @@ pub(crate) fn deliver(
 		Err(value) => (2, value),
 	};
 	value.edges[0] = Id::NONE;
+	value.edges[2] = Id::NONE;
 	value.data[2] = 0;
 	heap.write(frame.edges[RESULT], value);
 	frame.data[RESUME] = resume;
@@ -738,6 +808,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					optional(record.edges[ARGUMENTS], Kind::Operand)
 						&& if matches!(phase, INVOKE | SEEK_CALLBACK) {
 							is(record.edges[GLOBAL], Kind::HostCompletion)
+						} else if phase == INVOKE_BUILTIN {
+							optional(record.edges[GLOBAL], Kind::DateObject)
 						} else {
 							record.edges[GLOBAL] == Id::NONE
 						}
@@ -748,6 +820,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					}
 					INVOKE_BUILTIN => {
 						Builtin::decode(record.data[BUILTIN]).is_some()
+							&& (record.data[BUILTIN]
+								!= Builtin::DateMethod as u8
+								|| date::Method::decode(
+									record.data[BUILTIN_DIRECT],
+								)
+								.is_some())
 							&& optional(
 								record.edges[NAME_CURSOR],
 								Kind::Operand,

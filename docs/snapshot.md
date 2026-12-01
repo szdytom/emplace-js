@@ -73,6 +73,7 @@ All payload integers are unsigned unless otherwise specified.
 | 38 | String builder | Input cursor, output string, last output chunk, second string for concatenation | String builder state |
 | 39 | String comparison | Left and right input cursors | Chunk offsets at 0 and 1, 32-bit remaining byte count at 4 |
 | 40 | Generated code | Active lexer, token or compiler, code owner, captured scope, first directive token | Phase at 0 and generation mode at 1 |
+| 41 | Date object | | IEEE 754 binary64 milliseconds at 0 |
 
 ## Evaluation state
 
@@ -135,7 +136,7 @@ The name resolution, assignment, and property lookup opcodes store a chunk offse
 byte 1, a 32-bit name length at byte 16 and a 32-bit source position at
 byte 24. Operand byte 0 identifies a scalar, native function, built-in
 namespace, built-in function, JavaScript function, promise, or module
-namespace, ordinary object, or string with tags 0 through 8. A native function stores its 64-bit binding ID at byte 16. A built-in
+namespace, ordinary object, string, or Date object with tags 0 through 9. A native function stores its 64-bit binding ID at byte 16. A built-in
 namespace or function uses byte 1 for its discriminant, defined in
 `src/intrinsic.rs`. The call opcode stores a 32-bit argument count at
 byte 20.

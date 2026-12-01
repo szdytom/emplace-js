@@ -66,6 +66,7 @@ pub(crate) enum Kind {
 	TextBuilder = 38,
 	TextCompare = 39,
 	Generated = 40,
+	DateObject = 41,
 }
 
 impl Kind {
@@ -111,6 +112,7 @@ impl Kind {
 			38 => Self::TextBuilder,
 			39 => Self::TextCompare,
 			40 => Self::Generated,
+			41 => Self::DateObject,
 			_ => return None,
 		})
 	}

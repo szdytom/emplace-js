@@ -90,7 +90,7 @@ pub(crate) fn store(
 	value: Record,
 ) {
 	cell.edges[2] = value.edges[1];
-	cell.edges[3] = value.edges[2];
+	cell.edges[3] = Id::NONE;
 	cell.data[..INITIALIZED].copy_from_slice(&value.data[..INITIALIZED]);
 	cell.data[2] = 0;
 	cell.data[INITIALIZED] = 1;

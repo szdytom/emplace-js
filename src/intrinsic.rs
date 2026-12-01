@@ -10,9 +10,10 @@ pub(crate) const PROMISE: u8 = 5;
 pub(crate) const MODULE_NAMESPACE: u8 = 6;
 pub(crate) const ORDINARY_OBJECT: u8 = 7;
 pub(crate) const TEXT: u8 = 8;
+pub(crate) const DATE_OBJECT: u8 = 9;
 
 const MATH: u8 = 1;
-const DATE: u8 = 2;
+pub(crate) const DATE: u8 = 2;
 
 #[derive(Clone, Copy)]
 #[repr(u8)]
@@ -23,6 +24,8 @@ pub(crate) enum Builtin {
 	Min,
 	Eval,
 	Function,
+	Date,
+	DateMethod,
 }
 
 impl Builtin {
@@ -34,47 +37,54 @@ impl Builtin {
 			4 => Self::Min,
 			5 => Self::Eval,
 			6 => Self::Function,
+			7 => Self::Date,
+			8 => Self::DateMethod,
 			_ => return None,
 		})
 	}
 }
 
-fn read_name(heap: &Heap<'_>, instruction: Record) -> [u8; 9] {
-	let mut word = [0; 9];
+pub(crate) fn read_name(
+	heap: &Heap<'_>,
+	instruction: Record,
+) -> ([u8; 20], usize) {
+	let mut word = [0; 20];
 	let length = instruction.word(16) as usize;
-	if length <= word.len() {
-		let mut chunk = instruction.edges[1];
-		let mut offset = instruction.data[1];
-		for letter in &mut word[..length] {
-			(*letter, chunk, offset) = syntax::read_source(heap, chunk, offset);
-		}
+	if length > word.len() {
+		return (word, 0);
 	}
-	word
+	let mut chunk = instruction.edges[1];
+	let mut offset = instruction.data[1];
+	for letter in &mut word[..length] {
+		(*letter, chunk, offset) = syntax::read_source(heap, chunk, offset);
+	}
+	(word, length)
 }
 
 pub(crate) fn global(heap: &Heap<'_>, instruction: Record) -> Option<Record> {
 	let mut operand = Record::new(crate::heap::Kind::Operand);
-	match &read_name(heap, instruction) {
-		b"Math\0\0\0\0\0" => {
+	let (name, length) = read_name(heap, instruction);
+	match &name[..length] {
+		b"Math" => {
 			operand.data[0] = NAMESPACE;
 			operand.data[1] = MATH;
 		}
-		b"Date\0\0\0\0\0" => {
+		b"Date" => {
 			operand.data[0] = NAMESPACE;
 			operand.data[1] = DATE;
 		}
-		b"eval\0\0\0\0\0" => {
+		b"eval" => {
 			operand.data[0] = BUILTIN_FUNCTION;
 			operand.data[1] = Builtin::Eval as u8;
 			operand.data[2] = 1;
 		}
-		b"Function\0" => {
+		b"Function" => {
 			operand.data[0] = BUILTIN_FUNCTION;
 			operand.data[1] = Builtin::Function as u8;
 		}
 		b"undefined" => Value::Undefined.encode(&mut operand),
-		b"Infinity\0" => Value::Number(f64::INFINITY).encode(&mut operand),
-		b"NaN\0\0\0\0\0\0" => Value::Number(f64::NAN).encode(&mut operand),
+		b"Infinity" => Value::Number(f64::INFINITY).encode(&mut operand),
+		b"NaN" => Value::Number(f64::NAN).encode(&mut operand),
 		_ => return None,
 	}
 	Some(operand)
@@ -88,12 +98,12 @@ pub(crate) fn property(
 	if object.data[0] != NAMESPACE {
 		return None;
 	}
-	let name = read_name(heap, instruction);
-	match (object.data[1], &name) {
-		(MATH, b"random\0\0\0") => Some(Builtin::Random),
-		(MATH, b"max\0\0\0\0\0\0") => Some(Builtin::Max),
-		(MATH, b"min\0\0\0\0\0\0") => Some(Builtin::Min),
-		(DATE, b"now\0\0\0\0\0\0") => Some(Builtin::Now),
+	let (name, length) = read_name(heap, instruction);
+	match (object.data[1], &name[..length]) {
+		(MATH, b"random") => Some(Builtin::Random),
+		(MATH, b"max") => Some(Builtin::Max),
+		(MATH, b"min") => Some(Builtin::Min),
+		(DATE, b"now") => Some(Builtin::Now),
 		_ => None,
 	}
 }
@@ -171,6 +181,7 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 		MODULE_NAMESPACE => Some(crate::heap::Kind::Evaluation),
 		ORDINARY_OBJECT => Some(crate::heap::Kind::Object),
 		TEXT => Some(crate::heap::Kind::Text),
+		DATE_OBJECT => Some(crate::heap::Kind::DateObject),
 		_ => None,
 	};
 	if let Some(kind) = target_kind {
@@ -182,7 +193,17 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 		&& match operand.data[0] {
 			PRIMITIVE | NATIVE_FUNCTION => true,
 			NAMESPACE => matches!(operand.data[1], MATH | DATE),
-			BUILTIN_FUNCTION => Builtin::decode(operand.data[1]).is_some(),
+			BUILTIN_FUNCTION => match Builtin::decode(operand.data[1]) {
+				Some(Builtin::DateMethod) => {
+					crate::date::Method::decode(operand.data[3]).is_some()
+						&& (operand.edges[2] == Id::NONE
+							|| heap.get(operand.edges[2]).is_some_and(|date| {
+								date.kind == crate::heap::Kind::DateObject
+							}))
+				}
+				Some(_) => operand.edges[2] == Id::NONE,
+				None => false,
+			},
 			_ => false,
 		}
 }

@@ -5,6 +5,7 @@
 use core::sync::atomic::{AtomicU64, Ordering};
 
 mod compiler;
+mod date;
 mod evaluation;
 mod generated;
 mod heap;
@@ -120,6 +121,7 @@ pub enum ScriptError {
 	NativeContinuation(BindingId),
 	NativeWorkLimit(BindingId),
 	NativeObject(BindingId),
+	Range,
 }
 
 /// Result of advancing the interpreter for one host tick.
@@ -548,6 +550,7 @@ impl<'mem> Interpreter<'mem> {
 					| Kind::Binding
 					| Kind::ScopeSetup => lexical::valid(&heap, record),
 					Kind::ExportSearch => linking::valid(&heap, record),
+					Kind::DateObject => date::valid(record),
 					Kind::Object | Kind::Property | Kind::PropertySearch => {
 						object::valid(&heap, record)
 					}

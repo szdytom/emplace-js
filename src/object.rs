@@ -41,6 +41,7 @@ pub(crate) fn from_id(heap: &Heap<'_>, object: Id) -> Option<Record> {
 		Kind::Function => intrinsic::SCRIPT_FUNCTION,
 		Kind::Promise => intrinsic::PROMISE,
 		Kind::Evaluation => intrinsic::MODULE_NAMESPACE,
+		Kind::DateObject => intrinsic::DATE_OBJECT,
 		_ => return None,
 	};
 	let mut operand = Record::new(Kind::Operand);
@@ -54,7 +55,8 @@ pub(crate) fn operand_id(operand: Record) -> Option<Id> {
 		intrinsic::ORDINARY_OBJECT
 		| intrinsic::SCRIPT_FUNCTION
 		| intrinsic::PROMISE
-		| intrinsic::MODULE_NAMESPACE => Some(operand.edges[1]),
+		| intrinsic::MODULE_NAMESPACE
+		| intrinsic::DATE_OBJECT => Some(operand.edges[1]),
 		_ => None,
 	}
 }
