@@ -104,6 +104,9 @@ pub(crate) enum Kind {
 	JsonStringify = 76,
 	JsonFrame = 77,
 	PropertyDefinition = 78,
+	NamespaceKeys = 79,
+	NamespaceKeyFrame = 80,
+	NamespaceKey = 81,
 }
 
 impl Kind {
@@ -187,6 +190,9 @@ impl Kind {
 			76 => Self::JsonStringify,
 			77 => Self::JsonFrame,
 			78 => Self::PropertyDefinition,
+			79 => Self::NamespaceKeys,
+			80 => Self::NamespaceKeyFrame,
+			81 => Self::NamespaceKey,
 			_ => return None,
 		})
 	}

@@ -2147,6 +2147,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						if matches!(builtin, Some(Builtin::ObjectKeys)) =>
 					{
 						optional(record.edges[NAME_CURSOR], Kind::PropertyKeys)
+							|| is(
+								record.edges[NAME_CURSOR],
+								Kind::NamespaceKeys,
+							)
 					}
 					INVOKE_BUILTIN
 						if matches!(

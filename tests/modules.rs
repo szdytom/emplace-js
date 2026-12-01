@@ -124,6 +124,8 @@ fn namespace_own_property_queries_check_uninitialized_exports() {
 	let mut interpreter = Interpreter::new(&mut memory).unwrap();
 	interpreter.start_named_module(ModuleId(1), "import * as ns from './self.js';
 		if (!Reflect.has(ns, 'x') || !('x' in ns) || Object.hasOwn(ns, 'missing')) throw 0;
+		try { Object.keys(ns); throw 0; }
+		catch (err) { if (!(err instanceof ReferenceError)) throw err; }
 		try { Object.prototype.hasOwnProperty.call(ns, 'x'); throw 0; }
 		catch (err) { if (!(err instanceof ReferenceError)) throw err; }
 		try { Object.hasOwn(ns, 'x'); } catch (err) { if (err instanceof ReferenceError) throw 42; }
@@ -294,9 +296,11 @@ fn json_modules_share_their_default_value_between_static_and_dynamic_imports() {
 		.start_module(
 			"import data from './data.json' with { type: 'json' };
 		 const ns = await import('./data.json', { with: { type: 'json' } });
+		 const keys = Object.keys(ns);
 		 if (ns.default === data && ns.first === undefined && data.duplicate === 42 &&
 		     1 / data.zero === -Infinity && data.surrogate.length === 1 &&
-		     data.a === 'ok' && data.__proto__.kept)
+		     data.a === 'ok' && data.__proto__.kept &&
+		     keys.length === 1 && keys[0] === 'default')
 		     throw data.first[0] + data.first[1].n;",
 		)
 		.unwrap();
@@ -1541,7 +1545,10 @@ fn star_exports_are_live_through_cycles_namespaces_and_snapshots() {
 			"import { count, tick } from './barrel.js';
 		 import * as ns from './barrel.js';
 		 tick(); tick();
-		 if (ns.count === count && ns.default === undefined) throw count;",
+		 const keys = Object.keys(ns);
+		 if (keys.length === 3 && keys[0] === 'COUNT' && keys[1] === 'count'
+		     && keys[2] === 'tick' && ns.COUNT === count
+		     && ns.count === count && ns.default === undefined) throw count;",
 		)
 		.unwrap();
 	for (name, module, source) in [
@@ -1555,7 +1562,7 @@ fn star_exports_are_live_through_cycles_namespaces_and_snapshots() {
 		(
 			"./leaf.js",
 			4,
-			"export let count = 40; export function tick() { count++; } export default 900;",
+			"export let count = 40; export function tick() { count++; } export { count as COUNT }; export default 900;",
 		),
 		("./barrel.js", 2, ""),
 	] {
@@ -1599,7 +1606,8 @@ fn star_exports_are_live_through_cycles_namespaces_and_snapshots() {
 fn star_export_ambiguity_uses_binding_identity_and_respects_explicit_exports() {
 	for (entry, barrel, success) in [
 		(
-			"import * as ns from './barrel.js'; throw ns.shared;",
+			"import * as ns from './barrel.js'; const keys = Object.keys(ns);
+			 if (keys.length === 1 && keys[0] === 'common') throw ns.shared;",
 			"export * from './left.js'; export * from './right.js';",
 			Some(Value::Undefined),
 		),

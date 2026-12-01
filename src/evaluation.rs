@@ -2812,7 +2812,11 @@ fn invoke<C>(
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
 		Outcome::StartPropertyKeys(input) => {
-			let cursor = crate::property_keys::start(heap, input)?;
+			let cursor = if input.data[0] == intrinsic::MODULE_NAMESPACE {
+				crate::namespace_keys::start(heap, input.edges[1])?
+			} else {
+				crate::property_keys::start(heap, input)?
+			};
 			native::set_builtin_cursor(heap, frame, cursor);
 			return Ok(work);
 		}
@@ -2920,8 +2924,22 @@ fn invoke<C>(
 			}
 		}
 		Outcome::StepPropertyKeys(cursor) => {
-			let Some(result) = crate::property_keys::step(heap, cursor)? else {
-				return Ok(work);
+			let result = if heap.read(cursor).kind == Kind::NamespaceKeys {
+				use crate::namespace_keys::{self, Step};
+				match namespace_keys::step(heap, cursor)? {
+					Step::Pending => return Ok(work),
+					Step::Done(result) => result,
+					Step::Uninitialized => {
+						raise_runtime(heap, job, REFERENCE);
+						return Ok(work);
+					}
+				}
+			} else {
+				let Some(result) = crate::property_keys::step(heap, cursor)?
+				else {
+					return Ok(work);
+				};
+				result
 			};
 			job.edges[STACK] =
 				native::push_operand(heap, frame, job.edges[STACK], result);

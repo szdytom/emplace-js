@@ -50,7 +50,7 @@ impl Name {
 		})
 	}
 
-	fn from_token(token: Record) -> Self {
+	pub(crate) fn from_token(token: Record) -> Self {
 		Self {
 			cursor: token.edges[1],
 			offset: token.data[2],
@@ -73,6 +73,15 @@ impl Name {
 			length: declaration.word(12),
 		}
 	}
+}
+
+pub(crate) fn binding_export_name(
+	heap: &Heap<'_>,
+	binding: Record,
+) -> Option<Name> {
+	let definition = heap.read(binding.edges[lexical::DEFINITION]);
+	(definition.data[0] & lexical::EXPORTED != 0)
+		.then(|| Name::from_declaration(definition))
 }
 
 pub(crate) fn search_name(search: Record) -> Name {
@@ -120,9 +129,7 @@ pub(crate) fn search_step(heap: &mut Heap<'_>, id: Id, env: Id) -> SearchStep {
 		let name = if search.data[USING_ALIASES] != 0 {
 			Some(Name::from_token(heap.read(candidate.edges[2])))
 		} else {
-			let definition = heap.read(candidate.edges[lexical::DEFINITION]);
-			(definition.data[0] & lexical::EXPORTED != 0)
-				.then(|| Name::from_declaration(definition))
+			binding_export_name(heap, candidate)
 		};
 		if let Some(name) = name.filter(|name| name.length == search.word(4)) {
 			search.edges[LEFT] = search.edges[SOURCE];
