@@ -2320,7 +2320,9 @@ fn has_property(
 			}
 		}
 		intrinsic::BUILTIN_FUNCTION | intrinsic::NAMESPACE => {
-			if name_is(heap, b"call") && intrinsic::callable(owner) {
+			if (name_is(heap, b"call") || name_is(heap, b"apply"))
+				&& intrinsic::callable(owner)
+			{
 				return Ok(if own { Absent } else { Present(empty, 0) });
 			}
 			let flags = if name_is(heap, b"prototype") {
@@ -2485,10 +2487,10 @@ fn attach_receiver(
 		receiver.edges[0] = Id::NONE;
 		intrinsic::detach_receiver(&mut receiver);
 		value.edges[intrinsic::SCRIPT_RECEIVER] = heap.allocate(receiver)?;
-	} else if intrinsic::is_function_call(*value)
+	} else if let Some(method) = intrinsic::explicit_call(*value)
 		&& intrinsic::callable(receiver)
 	{
-		*value = intrinsic::call_reference(heap, receiver)?;
+		*value = intrinsic::call_reference(heap, receiver, method)?;
 	} else if intrinsic::uses_object_receiver(*value) {
 		receiver.edges[0] = Id::NONE;
 		intrinsic::detach_receiver(&mut receiver);
@@ -2570,7 +2572,53 @@ fn invoke<C>(
 	match outcome {
 		Outcome::Pending => return Ok(work),
 		Outcome::BindExplicitCall => {
-			native::bind_call(heap, frame, &mut job.edges[STACK])?;
+			native::bind_call(heap, frame, &mut job.edges[STACK], None)?;
+			return Ok(work);
+		}
+		Outcome::ApplyArguments {
+			source,
+			cursor,
+			reflect,
+		} => {
+			if cursor != Id::NONE {
+				if let Some(arguments) =
+					crate::apply_arguments::step(heap, cursor)?
+				{
+					native::bind_call(
+						heap,
+						frame,
+						&mut job.edges[STACK],
+						Some(arguments),
+					)?;
+				}
+			} else {
+				let source = heap
+					.get(source)
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				if matches!(
+					source.data[0],
+					intrinsic::PRIMITIVE | intrinsic::TEXT
+				) {
+					if !reflect
+						&& source.data[0] == intrinsic::PRIMITIVE
+						&& matches!(
+							Value::decode(&source),
+							Some(Value::Null | Value::Undefined)
+						) {
+						native::bind_call(
+							heap,
+							frame,
+							&mut job.edges[STACK],
+							Some(Id::NONE),
+						)?;
+					} else {
+						raise_runtime(heap, job, TYPE);
+					}
+				} else {
+					let cursor = crate::apply_arguments::start(heap, source)?;
+					native::set_apply_cursor(heap, frame, cursor);
+				}
+			}
 			return Ok(work);
 		}
 		Outcome::StartGlobalProperty => {
@@ -3911,9 +3959,19 @@ fn execute(
 			}
 			let mut property = Record::new(Kind::Operand);
 			property.edges[0] = operand.edges[0];
-			if intrinsic::callable(operand) && named(heap, instruction, b"call")
-			{
-				property = intrinsic::call_reference(heap, operand)?;
+			let caller = if intrinsic::callable(operand) {
+				if named(heap, instruction, b"call") {
+					Some(intrinsic::Builtin::FunctionCall)
+				} else if named(heap, instruction, b"apply") {
+					Some(intrinsic::Builtin::FunctionApply)
+				} else {
+					None
+				}
+			} else {
+				None
+			};
+			if let Some(method) = caller {
+				property = intrinsic::call_reference(heap, operand, method)?;
 				property.edges[0] = operand.edges[0];
 			} else if operand.data[0] == intrinsic::ERROR_OBJECT {
 				let error = heap.read(operand.edges[1]);

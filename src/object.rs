@@ -29,7 +29,7 @@ const STRING_PROTOTYPE: usize = 2;
 const FUNCTION_PROTOTYPE_INTRINSIC: usize = 3;
 const OBJECT_PROTOTYPE_SLOTS: u32 = 12;
 const STRING_PROTOTYPE_SLOTS: u32 = 8;
-const FUNCTION_PROTOTYPE_SLOTS: u32 = 11;
+const FUNCTION_PROTOTYPE_SLOTS: u32 = 13;
 pub(crate) const NON_EXTENSIBLE: usize = 31;
 
 pub(crate) const WRITABLE: u8 = 1;
@@ -223,6 +223,7 @@ pub(crate) fn function_prototype_intrinsic(
 	for (name, builtin) in [
 		("constructor", intrinsic::Builtin::Function),
 		("call", intrinsic::Builtin::FunctionCall),
+		("apply", intrinsic::Builtin::FunctionApply),
 	] {
 		add_intrinsic_property(
 			heap,

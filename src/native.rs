@@ -45,6 +45,7 @@ const CREATE_SCRIPT_RECEIVER: u8 = 11;
 const GATHER_SPREAD: u8 = 12;
 const GLOBAL_PROPERTY: u8 = 13;
 const CALL_WITH_THIS: u8 = 14;
+const APPLY_ARGUMENTS: u8 = 15;
 
 /// Stable identifier of a native implementation.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -290,6 +291,11 @@ pub(crate) enum Outcome {
 	Pending,
 	GatherSpread,
 	BindExplicitCall,
+	ApplyArguments {
+		source: Id,
+		cursor: Id,
+		reflect: bool,
+	},
 	StartGlobalProperty,
 	FindGlobalProperty {
 		object: Id,
@@ -511,7 +517,7 @@ pub(crate) fn step<C>(
 					frame.data[PHASE] = RESERVE_COMPLETION;
 				}
 				intrinsic::BUILTIN_FUNCTION
-					if intrinsic::is_function_call(function)
+					if intrinsic::explicit_call(function).is_some()
 						&& frame.data[CONSTRUCT] == 0 =>
 				{
 					let target_id = function.edges[intrinsic::SCRIPT_RECEIVER];
@@ -519,7 +525,12 @@ pub(crate) fn step<C>(
 						return (Outcome::NotCallable, 1);
 					}
 					frame.edges[NAME_CURSOR] = target_id;
-					frame.data[PHASE] = CALL_WITH_THIS;
+					frame.data[PHASE] =
+						if function.data[1] == Builtin::FunctionApply as u8 {
+							APPLY_ARGUMENTS
+						} else {
+							CALL_WITH_THIS
+						};
 				}
 				intrinsic::BUILTIN_FUNCTION => {
 					let method = function.data[1];
@@ -1056,6 +1067,19 @@ pub(crate) fn step<C>(
 					1,
 				);
 			}
+			Builtin::ReflectApply => {
+				let target_id = frame.edges[ARGUMENTS];
+				let Some(target) = heap
+					.get(target_id)
+					.filter(|target| intrinsic::callable(*target))
+				else {
+					return (Outcome::NotCallable, 1);
+				};
+				frame.edges[NAME_CURSOR] = target_id;
+				frame.edges[ARGUMENTS] = target.edges[0];
+				frame.data[PHASE] = APPLY_ARGUMENTS;
+				frame.data[BUILTIN_DIRECT] = 1;
+			}
 			method @ (Builtin::ObjectToString | Builtin::ObjectValueOf) => {
 				let mut value = heap
 					.get(frame.edges[GLOBAL])
@@ -1494,7 +1518,7 @@ pub(crate) fn step<C>(
 					1,
 				);
 			}
-			Builtin::FunctionCall => unreachable!(),
+			Builtin::FunctionCall | Builtin::FunctionApply => unreachable!(),
 			Builtin::JsonStringify => {
 				let cursor = frame.edges[NAME_CURSOR];
 				if cursor != Id::NONE {
@@ -1544,6 +1568,19 @@ pub(crate) fn step<C>(
 		CREATE_SCRIPT_RECEIVER => return (Outcome::CreateScriptReceiver, 1),
 		GATHER_SPREAD => return (Outcome::GatherSpread, 1),
 		CALL_WITH_THIS => return (Outcome::BindExplicitCall, 1),
+		APPLY_ARGUMENTS => {
+			let source = heap
+				.get(frame.edges[ARGUMENTS])
+				.map_or(Id::NONE, |receiver| receiver.edges[0]);
+			return (
+				Outcome::ApplyArguments {
+					source,
+					cursor: frame.edges[GLOBAL_CURSOR],
+					reflect: frame.data[BUILTIN_DIRECT] != 0,
+				},
+				1,
+			);
+		}
 		GLOBAL_PROPERTY => {
 			return (
 				Outcome::FindGlobalProperty {
@@ -1910,6 +1947,7 @@ pub(crate) fn bind_call(
 	heap: &mut Heap<'_>,
 	frame_id: Id,
 	stack: &mut Id,
+	arguments: Option<Id>,
 ) -> Result<(), MemoryError> {
 	let mut frame = heap.read(frame_id);
 	let mut target = heap.read(frame.edges[NAME_CURSOR]);
@@ -1917,10 +1955,13 @@ pub(crate) fn bind_call(
 	intrinsic::bind_explicit_receiver(heap, &mut target, receiver);
 	target.edges[0] = *stack;
 	*stack = heap.allocate(target)?;
-	frame.edges[ARGUMENTS] =
-		heap.get(receiver).map_or(Id::NONE, |value| value.edges[0]);
+	frame.edges[ARGUMENTS] = arguments.unwrap_or_else(|| {
+		heap.get(receiver).map_or(Id::NONE, |value| value.edges[0])
+	});
 	frame.edges[NAME_CURSOR] = Id::NONE;
+	frame.edges[GLOBAL_CURSOR] = Id::NONE;
 	frame.data[PHASE] = GATHER;
+	frame.data[BUILTIN_DIRECT] = 0;
 	heap.write(frame_id, frame);
 	Ok(())
 }
@@ -1993,6 +2034,12 @@ pub(crate) fn js_receiver(heap: &Heap<'_>, frame: Id) -> Id {
 pub(crate) fn set_builtin_cursor(heap: &mut Heap<'_>, frame: Id, cursor: Id) {
 	let mut record = heap.read(frame);
 	record.edges[NAME_CURSOR] = cursor;
+	heap.write(frame, record);
+}
+
+pub(crate) fn set_apply_cursor(heap: &mut Heap<'_>, frame: Id, cursor: Id) {
+	let mut record = heap.read(frame);
+	record.edges[GLOBAL_CURSOR] = cursor;
 	heap.write(frame, record);
 }
 
@@ -2123,7 +2170,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					builtin,
 					Some(Builtin::WeakRef | Builtin::WeakDeref)
 				);
-			record.data[PHASE] <= CALL_WITH_THIS
+			record.data[PHASE] <= APPLY_ARGUMENTS
 				&& record.data[RESUME] <= 3
 				&& if resolving {
 					optional(record.edges[ARGUMENTS], Kind::Environment)
@@ -2318,6 +2365,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						builtin.is_some()
 							&& record.data[BUILTIN]
 								!= Builtin::FunctionCall as u8
+							&& record.data[BUILTIN]
+								!= Builtin::FunctionApply as u8
 							&& (record.data[BUILTIN]
 								!= Builtin::DateMethod as u8
 								|| date::Method::decode(
@@ -2363,8 +2412,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					GLOBAL_PROPERTY => {
 						is(record.edges[NAME_CURSOR], Kind::PropertySearch)
 					}
-					CALL_WITH_THIS => {
+					CALL_WITH_THIS | APPLY_ARGUMENTS => {
 						record.data[CONSTRUCT] == 0
+							&& record.data[BUILTIN_DIRECT] <= 1
 							&& record.word(LEFT) == 0
 							&& heap.get(record.edges[NAME_CURSOR]).is_some_and(
 								|target| {
@@ -2385,6 +2435,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				}
 				&& (weak_reference
 					|| phase == INVOKE_SCRIPT
+					|| phase == APPLY_ARGUMENTS
+						&& optional(
+							record.edges[GLOBAL_CURSOR],
+							Kind::ApplyArguments,
+						)
 					|| property_query
 						&& optional(record.edges[GLOBAL_CURSOR], Kind::Operand)
 					|| syntax::valid_cursor(

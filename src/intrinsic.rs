@@ -98,6 +98,8 @@ pub(crate) enum Builtin {
 	String,
 	StringToString,
 	StringValueOf,
+	FunctionApply,
+	ReflectApply,
 }
 
 impl Builtin {
@@ -172,6 +174,8 @@ impl Builtin {
 			67 => Self::String,
 			68 => Self::StringToString,
 			69 => Self::StringValueOf,
+			70 => Self::FunctionApply,
+			71 => Self::ReflectApply,
 			_ => return None,
 		})
 	}
@@ -294,8 +298,15 @@ pub(crate) fn property(
 ) -> Result<Option<Record>, MemoryError> {
 	let (name, length) = read_name(heap, instruction);
 	let name = &name[..length];
-	if name == b"call" && callable(owner) {
-		return Ok(Some(call_reference(heap, owner)?));
+	if callable(owner) {
+		let method = match name {
+			b"call" => Some(Builtin::FunctionCall),
+			b"apply" => Some(Builtin::FunctionApply),
+			_ => None,
+		};
+		if let Some(method) = method {
+			return Ok(Some(call_reference(heap, owner, method)?));
+		}
 	}
 	if owner.data[0] == BUILTIN_FUNCTION {
 		if owner.data[1] == Builtin::Object as u8 && name == b"prototype" {
@@ -401,6 +412,7 @@ fn property_method(
 		}
 		(REFLECT, b"isExtensible") => Some(Builtin::ReflectIsExtensible),
 		(REFLECT, b"deleteProperty") => Some(Builtin::ReflectDeleteProperty),
+		(REFLECT, b"apply") => Some(Builtin::ReflectApply),
 		(REFLECT, b"getOwnPropertyDescriptor") => {
 			Some(Builtin::ReflectGetOwnPropertyDescriptor)
 		}
@@ -512,7 +524,7 @@ pub(crate) fn builtin_instance(
 
 pub(crate) fn detach_receiver(value: &mut Record) {
 	if value.data[0] == SCRIPT_FUNCTION
-		|| is_function_call(*value)
+		|| explicit_call(*value).is_some()
 		|| uses_object_receiver(*value)
 	{
 		value.edges[SCRIPT_RECEIVER] = Id::NONE;
@@ -524,14 +536,20 @@ pub(crate) fn uses_object_receiver(value: Record) -> bool {
 		&& Builtin::decode(value.data[1]).is_some_and(Builtin::object_receiver)
 }
 
-pub(crate) fn is_function_call(value: Record) -> bool {
-	value.data[0] == BUILTIN_FUNCTION
-		&& value.data[1] == Builtin::FunctionCall as u8
+pub(crate) fn explicit_call(value: Record) -> Option<Builtin> {
+	if value.data[0] != BUILTIN_FUNCTION {
+		return None;
+	}
+	match Builtin::decode(value.data[1]) {
+		method @ Some(Builtin::FunctionCall | Builtin::FunctionApply) => method,
+		_ => None,
+	}
 }
 
 pub(crate) fn call_reference(
 	heap: &mut Heap<'_>,
 	mut target: Record,
+	method: Builtin,
 ) -> Result<Record, MemoryError> {
 	target.edges[0] = Id::NONE;
 	detach_receiver(&mut target);
@@ -540,7 +558,7 @@ pub(crate) fn call_reference(
 	{
 		target.data[2] = 0;
 	}
-	let mut method = callable_value(Builtin::FunctionCall);
+	let mut method = callable_value(method);
 	method.edges[SCRIPT_RECEIVER] = heap.allocate(target)?;
 	Ok(method)
 }
@@ -565,7 +583,7 @@ pub(crate) fn bind_explicit_receiver(
 		target.edges[SCRIPT_RECEIVER] = receiver;
 		return;
 	}
-	if matches!(builtin, Builtin::FunctionCall) {
+	if matches!(builtin, Builtin::FunctionCall | Builtin::FunctionApply) {
 		target.edges[SCRIPT_RECEIVER] =
 			if callable(value) { receiver } else { Id::NONE };
 		return;
@@ -714,7 +732,7 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 								date.kind == crate::heap::Kind::DateObject
 							}))
 				}
-				Some(Builtin::FunctionCall) => {
+				Some(Builtin::FunctionCall | Builtin::FunctionApply) => {
 					operand.edges[SCRIPT_RECEIVER] == Id::NONE
 						|| heap.get(operand.edges[SCRIPT_RECEIVER]).is_some_and(
 							|target| {

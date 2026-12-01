@@ -319,6 +319,60 @@ fn callable_function_prototype_is_shared_by_guest_and_builtin_functions() {
 }
 
 #[test]
+fn apply_reads_array_like_arguments_with_an_explicit_receiver_across_snapshots()
+{
+	let source = "
+		function add(first, second, third) {
+			if (second !== undefined) throw 1;
+			return this.offset + first + third;
+		}
+		const receiver = {offset: 12};
+		const inherited = Object.create({length: '3.9', 0: 10});
+		inherited[2] = 20;
+		const sparse = [10, , 20];
+		if (add.apply(receiver, inherited) !== 42
+			|| Reflect.apply(add, receiver, sparse) !== 42
+			|| Function.prototype.apply.call(add, receiver, inherited) !== 42
+			|| Math.max.apply(null, [10, 42, 20]) !== 42) throw 2;
+		sparse.push(30);
+		const view = new Int16Array(2);
+		view[0] = 20;
+		view[1] = 22;
+		const sum = Reflect.apply((a, b) => a + b, null, view);
+		const units = Function.prototype.apply.call((a, b) => a + b, null, new String('🎮'));
+		if (sum !== 42 || units !== '🎮'
+			|| (function () { return this; }).apply(42, null) !== 42
+			|| (function (x) { return x; }).apply(null) !== undefined) throw 3;
+		try { Reflect.apply(add, receiver, null); throw 4; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		try { add.apply(receiver, '12'); throw 5; }
+		catch (error) { if (error instanceof TypeError) throw sum; }
+	";
+	let mut memory = [0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	let capture = |interpreter: Interpreter<'_>| {
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		snapshot
+	};
+	for boundary in 0..2500 {
+		let status = interpreter.step(7);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let snapshot = capture(interpreter);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("apply did not finish");
+}
+
+#[test]
 fn string_conversion_and_prototype_methods_use_primitive_and_boxed_receivers() {
 	let source = "
 		if (String() !== '' || String(undefined) !== 'undefined' || String(null) !== 'null'
