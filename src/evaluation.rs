@@ -4384,6 +4384,13 @@ fn current_receiver(heap: &Heap<'_>, job: &Record) -> Id {
 	}
 }
 
+fn binding_input(heap: &Heap<'_>, mut top: Id, target_slots: u8) -> Id {
+	for _ in 0..target_slots {
+		top = heap.read(top).edges[0];
+	}
+	top
+}
+
 fn current_arguments(heap: &Heap<'_>, job: &Record) -> Id {
 	heap.get(job.edges[ACTIVATION])
 		.map_or(Id::NONE, |activation| {
@@ -4821,7 +4828,16 @@ fn execute(
 			} else {
 				Mode::Read
 			};
-			let handler = job.edges[STACK];
+			let top = job.edges[STACK];
+			let handler = if op == Op::NextBindingValue {
+				binding_input(
+					heap,
+					top,
+					instruction.data[compiler::BINDING_TARGET_SLOTS],
+				)
+			} else {
+				top
+			};
 			let iterator = heap.read(handler).edges[0];
 			if let Some(state) = crate::iteration::protocol(heap.read(iterator))
 			{
@@ -4831,7 +4847,7 @@ fn execute(
 					None => return Ok(()),
 					Some(Step::Done) if op == Op::NextBindingValue => {
 						let mut value = Record::new(Kind::Operand);
-						value.edges[0] = handler;
+						value.edges[0] = top;
 						job.edges[STACK] = heap.allocate(value)?;
 					}
 					Some(Step::Done) if op == Op::SkipBindingValue => {}
@@ -4843,7 +4859,7 @@ fn execute(
 						let slot =
 							iterator_protocol::take_element(heap, state, true);
 						let mut value = heap.read(slot);
-						value.edges[0] = handler;
+						value.edges[0] = top;
 						heap.write(slot, value);
 						job.edges[STACK] = slot;
 					}
@@ -4868,7 +4884,12 @@ fn execute(
 			}
 		}
 		Op::TakeBindingRest => {
-			let handler = job.edges[STACK];
+			let top = job.edges[STACK];
+			let handler = binding_input(
+				heap,
+				top,
+				instruction.data[compiler::BINDING_TARGET_SLOTS],
+			);
 			let frame = job.edges[NATIVE];
 			if frame == Id::NONE {
 				let iterator = heap.read(heap.read(handler).edges[0]);
@@ -4880,7 +4901,7 @@ fn execute(
 				return Ok(());
 			};
 			let mut value = object::from_id(heap, array).unwrap();
-			value.edges[0] = handler;
+			value.edges[0] = top;
 			job.edges[STACK] = heap.allocate(value)?;
 			job.edges[NATIVE] = Id::NONE;
 		}
@@ -5010,6 +5031,27 @@ fn execute(
 			key.edges[0] = heap.allocate(base)?;
 			job.edges[STACK] = heap.allocate(key)?;
 		}
+		Op::RotateBindingInputs => {
+			let target = job.edges[STACK];
+			let last_target = binding_input(
+				heap,
+				target,
+				instruction.data[compiler::BINDING_TARGET_SLOTS] - 1,
+			);
+			let mut reference = heap.read(last_target);
+			let source = reference.edges[0];
+			let last_source = binding_input(
+				heap,
+				source,
+				instruction.data[compiler::BINDING_SOURCE_SLOTS] - 1,
+			);
+			let mut input = heap.read(last_source);
+			reference.edges[0] = input.edges[0];
+			input.edges[0] = target;
+			heap.write(last_target, reference);
+			heap.write(last_source, input);
+			job.edges[STACK] = source;
+		}
 		Op::SetClassConstructor => {
 			let implementation = heap.read(job.edges[STACK]);
 			let class = heap.read(implementation.edges[0]);
@@ -5130,7 +5172,12 @@ fn execute(
 			}
 		}
 		Op::BindingRestValue => {
-			let source = job.edges[STACK];
+			let top = job.edges[STACK];
+			let source = binding_input(
+				heap,
+				top,
+				instruction.data[compiler::BINDING_TARGET_SLOTS],
+			);
 			let state = job.edges[NATIVE];
 			if state == Id::NONE {
 				heap.require(3)?;
@@ -5145,7 +5192,7 @@ fn execute(
 			else {
 				return Ok(());
 			};
-			value.edges[0] = source;
+			value.edges[0] = top;
 			job.edges[STACK] = heap.allocate(value)?;
 			job.edges[NATIVE] = Id::NONE;
 		}

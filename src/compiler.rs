@@ -37,6 +37,8 @@ pub(crate) const ACCESSOR_MODE: usize = 3;
 pub(crate) const SETTER: u8 = 2;
 pub(crate) const ENUMERATE_KEYS: usize = 1;
 pub(crate) const PARAMETER_REST: usize = 1;
+pub(crate) const BINDING_TARGET_SLOTS: usize = 1;
+pub(crate) const BINDING_SOURCE_SLOTS: usize = 2;
 const GETTER: u8 = 1;
 const ACCESSOR_METHOD: usize = 22;
 const ARROW_FUNCTION: usize = 24;
@@ -47,6 +49,7 @@ const CHECKING_FORMALS: usize = 23;
 const BINDING_ELEMENT: usize = 18;
 const BINDING_CONTINUATION: usize = 19;
 const BINDING_ASSIGNMENT: usize = 27;
+const BINDING_SHORTHAND: usize = 28;
 const VAR_STATEMENT: usize = 26;
 const ASYNC_METHOD: usize = 27;
 const LOOP_CLONES: usize = 24;
@@ -200,10 +203,11 @@ pub(crate) enum Op {
 	SkipBindingValue,
 	TakeBindingRest,
 	ReadParameter,
+	RotateBindingInputs,
 }
 
 impl Op {
-	const ALL: [Self; 116] = [
+	const ALL: [Self; 117] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -320,6 +324,7 @@ impl Op {
 		Self::SkipBindingValue,
 		Self::TakeBindingRest,
 		Self::ReadParameter,
+		Self::RotateBindingInputs,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -449,10 +454,11 @@ enum Task {
 	ParameterBindingEnd,
 	AssignmentBindingName,
 	AssignmentBindingDefault,
+	AssignmentBindingReference,
 }
 
 impl Task {
-	const ALL: [Self; 119] = [
+	const ALL: [Self; 120] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -572,6 +578,7 @@ impl Task {
 		Self::ParameterBindingEnd,
 		Self::AssignmentBindingName,
 		Self::AssignmentBindingDefault,
+		Self::AssignmentBindingReference,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -757,6 +764,14 @@ impl Compiler<'_, '_> {
 		instruction.edges[1] = argument;
 		instruction.data[0] = op as u8;
 		value.encode(&mut instruction);
+		self.emit_instruction(instruction)
+	}
+
+	fn emit_instruction(
+		&mut self,
+		mut instruction: Record,
+	) -> Result<Id, MemoryError> {
+		instruction.edges[0] = Id::NONE;
 		let id = self.heap.allocate(instruction)?;
 		if self.state.edges[LAST] == Id::NONE {
 			self.state.edges[FIRST] = id;
@@ -2220,15 +2235,29 @@ impl Compiler<'_, '_> {
 		after: Task,
 	) -> Result<(), CompileError> {
 		let token = self.token();
-		let pattern = match Token::decode(token.data[0]) {
-			Some(Token::LeftBrace) => {
+		let assignment = task.data[BINDING_ASSIGNMENT] != 0;
+		let literal_target = assignment
+			&& syntax::after_delimiter(self.heap, token).is_some_and(|next| {
+				matches!(
+					Token::decode(next.data[0]),
+					Some(
+						Token::Dot
+							| Token::LeftBracket
+							| Token::LeftParen
+							| Token::OptionalChain
+					)
+				)
+			});
+		let pattern = match (literal_target, Token::decode(token.data[0])) {
+			(false, Some(Token::LeftBrace)) => {
 				Some((Op::RequireBindingObject, Task::ObjectBindingKey))
 			}
-			Some(Token::LeftBracket) => {
+			(false, Some(Token::LeftBracket)) => {
 				Some((Op::StartBindingIteration, Task::ArrayBindingValue))
 			}
 			_ => None,
 		};
+		let extraction = self.state.edges[LAST];
 		let (require, binding_task, continuation) =
 			if let Some((operation, binding_task)) = pattern {
 				task.edges[3] = self.append(Op::Jump)?;
@@ -2246,6 +2275,11 @@ impl Compiler<'_, '_> {
 		binding.edges[2] = require;
 		binding.data[VAR_STATEMENT] = task.data[VAR_STATEMENT];
 		binding.data[BINDING_ASSIGNMENT] = task.data[BINDING_ASSIGNMENT];
+		if assignment && pattern.is_none() {
+			binding.edges[4] = extraction;
+			binding.data[BINDING_SHORTHAND] = task.data[BINDING_SHORTHAND];
+		}
+		task.data[BINDING_SHORTHAND] = 0;
 		binding.data[BINDING_ELEMENT] = if pattern.is_some() {
 			0
 		} else if after == Task::ArrayBindingRestEnd {
@@ -2289,16 +2323,82 @@ impl Compiler<'_, '_> {
 	fn finish_binding_assignment(
 		&mut self,
 		task: Record,
-		name: Record,
+		setter: Record,
 	) -> Result<(), MemoryError> {
 		self.heap.require(2)?;
-		self.emit_name(Op::SetName, name)?;
+		let write = self.emit_instruction(setter)?;
 		if task.edges[2] != Id::NONE {
-			self.patch(task.edges[2], self.state.edges[LAST]);
+			self.patch(task.edges[2], write);
 		}
 		self.append(Op::Drop)?;
 		self.pop(task);
 		Ok(())
+	}
+
+	fn write_binding_assignment(
+		&mut self,
+		id: Id,
+		mut task: Record,
+		setter: Record,
+		initializer: Record,
+	) -> Result<(), CompileError> {
+		if initializer.data[0] != Token::Assign as u8 {
+			self.finish_binding_assignment(task, setter)?;
+		} else {
+			if task.data[BINDING_ELEMENT] == 2 {
+				return Err(CompileError::Syntax(initializer.word(4)));
+			}
+			self.heap.require(3)?;
+			task.edges[1] = self.heap.allocate(setter)?;
+			task.edges[2] = self.append(Op::BindingDefault)?;
+			task.edges[4] = Id::NONE;
+			self.consume(initializer);
+			self.push(Task::Expression, 0)?;
+			self.replace(id, task, Task::AssignmentBindingDefault, 0);
+		}
+		Ok(())
+	}
+
+	fn binding_reference(
+		&mut self,
+		id: Id,
+		task: Record,
+		token: Record,
+	) -> Result<(), CompileError> {
+		let terminal = self.state.edges[LAST];
+		let mut setter = self.heap.read(terminal);
+		let (op, target_slots) = match Op::decode(setter.data[0]) {
+			Some(Op::ResolveName) => {
+				if Self::forbidden_assignment_name(self.heap, setter) {
+					return Err(CompileError::Syntax(setter.word(24)));
+				}
+				(Op::SetName, 0)
+			}
+			Some(Op::GetProperty) => (Op::SetProperty, 1),
+			Some(Op::GetIndex) => (Op::SetIndex, 2),
+			_ => return Err(CompileError::Syntax(token.word(4))),
+		};
+		setter.data[0] = op as u8;
+		setter.edges[0] = Id::NONE;
+		let mut extraction = self.heap.read(task.edges[4]);
+		let source_slots = binding_source_slots(extraction).unwrap();
+		let rotate = source_slots != 0 && target_slots != 0;
+		self.heap.require(
+			3 + u32::from(rotate)
+				+ u32::from(token.data[0] == Token::Assign as u8),
+		)?;
+		self.disable(terminal);
+		if rotate {
+			let rotate = self.append(Op::RotateBindingInputs)?;
+			let mut instruction = self.heap.read(rotate);
+			instruction.data[BINDING_TARGET_SLOTS] = target_slots;
+			instruction.data[BINDING_SOURCE_SLOTS] = source_slots;
+			self.heap.write(rotate, instruction);
+		} else if source_slots == 0 {
+			extraction.data[BINDING_TARGET_SLOTS] = target_slots;
+		}
+		self.emit_instruction(extraction)?;
+		self.write_binding_assignment(id, task, setter, token)
 	}
 
 	fn direct_binding_pattern(
@@ -2375,14 +2475,34 @@ impl Compiler<'_, '_> {
 		Ok(())
 	}
 
-	fn emit_name(&mut self, op: Op, token: Record) -> Result<(), MemoryError> {
-		let id = self.emit(op, token.edges[1], Value::Undefined)?;
-		let mut instruction = self.heap.read(id);
+	fn named_instruction(op: Op, token: Record) -> Record {
+		let mut instruction = Record::new(Kind::Instruction);
+		instruction.data[0] = op as u8;
+		instruction.edges[1] = token.edges[1];
 		instruction.data[1] = token.data[2];
 		instruction.set_word(16, token.word(8));
 		instruction.set_word(24, token.word(4));
-		self.heap.write(id, instruction);
+		instruction
+	}
+
+	fn emit_name(&mut self, op: Op, token: Record) -> Result<(), MemoryError> {
+		self.emit_instruction(Self::named_instruction(op, token))?;
 		Ok(())
+	}
+
+	fn forbidden_assignment_name(heap: &Heap<'_>, instruction: Record) -> bool {
+		let name = crate::linking::Name::from_instruction(instruction);
+		[b"eval".as_slice(), b"arguments"]
+			.into_iter()
+			.any(|reserved| {
+				syntax::span_matches(
+					heap,
+					name.cursor,
+					name.offset,
+					name.length,
+					reserved,
+				)
+			})
 	}
 
 	fn update_name(
@@ -3406,27 +3526,42 @@ impl Compiler<'_, '_> {
 			}
 			Task::DeclarationName => self.declare_name(id, task, token, arg)?,
 			Task::AssignmentBindingName => {
+				let Some(next) = self.heap.get(token.edges[0]) else {
+					return Err(CompileError::Syntax(token.word(4)));
+				};
+				let simple = symbol == Token::Name
+					&& matches!(
+						Token::decode(next.data[0]),
+						Some(
+							Token::Assign
+								| Token::Comma
+								| Token::RightBrace
+								| Token::RightBracket
+						)
+					);
+				if task.data[BINDING_SHORTHAND] == 0 && !simple {
+					self.heap.require(2)?;
+					let extraction = task.edges[4];
+					let mut delayed = self.heap.read(extraction);
+					delayed.edges[0] = Id::NONE;
+					task.edges[4] = self.heap.allocate(delayed)?;
+					self.disable(extraction);
+					self.push(Task::Expression, UNARY_PRECEDENCE + 1)?;
+					self.replace(id, task, Task::AssignmentBindingReference, 0);
+					return Ok(());
+				}
 				if symbol != Token::Name
 					|| syntax::matches_text(self.heap, token, b"eval")
 					|| syntax::matches_text(self.heap, token, b"arguments")
 				{
 					return Err(CompileError::Syntax(token.word(4)));
 				}
-				let initializer = self.heap.read(token.edges[0]);
-				if initializer.data[0] == Token::Assign as u8 {
-					if task.data[BINDING_ELEMENT] == 2 {
-						return Err(CompileError::Syntax(initializer.word(4)));
-					}
-					self.heap.require(2)?;
-					task.edges[1] = self.state.edges[TOKEN];
-					task.edges[2] = self.append(Op::BindingDefault)?;
-					self.consume(initializer);
-					self.push(Task::Expression, 0)?;
-					self.replace(id, task, Task::AssignmentBindingDefault, arg);
-				} else {
-					self.finish_binding_assignment(task, token)?;
-					self.consume(token);
-				}
+				let setter = Self::named_instruction(Op::SetName, token);
+				self.consume(token);
+				self.write_binding_assignment(id, task, setter, next)?;
+			}
+			Task::AssignmentBindingReference => {
+				self.binding_reference(id, task, token)?;
 			}
 			Task::AssignmentBindingDefault => {
 				self.finish_binding_assignment(
@@ -3442,18 +3577,22 @@ impl Compiler<'_, '_> {
 					self.heap.require(2)?;
 					self.consume(token);
 					let name = self.token();
-					if name.data[0] != Token::Name as u8 {
+					let assignment = task.data[BINDING_ASSIGNMENT] != 0;
+					if !assignment && name.data[0] != Token::Name as u8 {
 						return Err(CompileError::Syntax(name.word(4)));
 					}
 					let mut require = self.heap.read(task.edges[2]);
 					require.data[1] = 1;
 					self.heap.write(task.edges[2], require);
-					self.append(Op::BindingRestValue)?;
+					let extract = self.append(Op::BindingRestValue)?;
 					self.push(Self::binding_name_task(task), arg)?;
 					let child = self.state.edges[TOP];
 					let mut binding = self.heap.read(child);
 					binding.data[VAR_STATEMENT] = task.data[VAR_STATEMENT];
 					binding.data[BINDING_ELEMENT] = 2;
+					if assignment {
+						binding.edges[4] = extract;
+					}
 					self.heap.write(child, binding);
 					self.replace(id, task, Task::ObjectBindingRestEnd, arg);
 				}
@@ -3491,6 +3630,8 @@ impl Compiler<'_, '_> {
 				_ if symbol.identifier_name() => {
 					self.heap.require(6)?;
 					let colon = self.heap.read(token.edges[0]);
+					task.data[BINDING_SHORTHAND] =
+						u8::from(colon.data[0] != Token::Colon as u8);
 					if colon.data[0] == Token::Colon as u8 {
 						self.consume(colon);
 					} else if symbol != Token::Name {
@@ -4803,6 +4944,18 @@ impl Assignment {
 	}
 }
 
+fn binding_source_slots(extract: Record) -> Option<u8> {
+	if extract.kind != Kind::Instruction {
+		return None;
+	}
+	Some(match Op::decode(extract.data[0])? {
+		Op::GetProperty => 1,
+		Op::GetIndex => 2,
+		Op::BindingRestValue | Op::NextBindingValue | Op::TakeBindingRest => 0,
+		_ => return None,
+	})
+}
+
 fn assignment(token: Token) -> Option<Assignment> {
 	Some(match token {
 		Token::Assign => Assignment::Plain,
@@ -4983,17 +5136,35 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					.iter()
 					.all(|&edge| is(edge, Kind::Instruction)),
 				Task::BindingDefaultEnd | Task::AssignmentBindingDefault => {
-					is(
-						record.edges[1],
-						if task == Task::BindingDefaultEnd {
-							Kind::Declaration
-						} else {
-							Kind::Token
-						},
-					) && heap.get(record.edges[2]).is_some_and(|gate| {
-						gate.kind == Kind::Instruction
-							&& gate.data[0] == Op::BindingDefault as u8
-					})
+					let target = if task == Task::BindingDefaultEnd {
+						is(record.edges[1], Kind::Declaration)
+					} else {
+						heap.get(record.edges[1]).is_some_and(|setter| {
+							setter.kind == Kind::Instruction
+								&& setter.edges[0] == Id::NONE
+								&& matches!(
+									Op::decode(setter.data[0]),
+									Some(
+										Op::SetName
+											| Op::SetProperty
+											| Op::SetIndex
+									)
+								)
+						})
+					};
+					target
+						&& heap.get(record.edges[2]).is_some_and(|gate| {
+							gate.kind == Kind::Instruction
+								&& gate.data[0] == Op::BindingDefault as u8
+						})
+				}
+				Task::AssignmentBindingName
+				| Task::AssignmentBindingReference => {
+					record.data[BINDING_SHORTHAND] <= 1
+						&& heap
+							.get(record.edges[4])
+							.and_then(binding_source_slots)
+							.is_some()
 				}
 				Task::Assignment
 				| Task::PropertyAssignment
@@ -5207,6 +5378,16 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						record.data[ENUMERATE_KEYS] == 0
 					}
 					Some(Op::ReadParameter) => record.data[PARAMETER_REST] <= 1,
+					Some(Op::RotateBindingInputs) => {
+						(1..=2).contains(&record.data[BINDING_SOURCE_SLOTS])
+							&& (1..=2)
+								.contains(&record.data[BINDING_TARGET_SLOTS])
+					}
+					Some(
+						Op::NextBindingValue
+						| Op::TakeBindingRest
+						| Op::BindingRestValue,
+					) => record.data[BINDING_TARGET_SLOTS] <= 2,
 					Some(Op::OptionalGate) => {
 						record.data[1] <= 1
 							&& optional(record.edges[1], Kind::Instruction)

@@ -72,8 +72,8 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		     };
 		   } };
 		   function fail() { throw 83; }
-		   let value;
-		   [, value = fail()] = iterable;
+		   const target = {};
+		   [, target.value = fail()] = iterable;
 		 });"
 	} else {
 		"const root = globalThis.Object.prototype;

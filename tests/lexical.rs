@@ -1046,3 +1046,78 @@ fn nested_literals_reuse_matching_delimiters_during_lookahead() {
 		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
 	);
 }
+
+#[test]
+fn destructuring_member_targets_evaluate_in_order_across_restores() {
+	let source = r#"
+		let log = "";
+		let assigned = 0;
+		const bag = {set x(v) { log += "s"; assigned = v; }};
+		function target() { log += "t"; return bag; }
+		function key() { log += "k"; return "n"; }
+		function init() { log += "i"; return 10; }
+		const computed = {toString() { log += "c"; return "x"; }};
+		const source = {
+			get n() { log += "g"; return undefined; },
+			get extra() { log += "r"; return 20; }
+		};
+		({[key()]: target()[computed] = init(), ...target().rest} = source);
+		if (log !== "ktgicstr") throw log;
+		log = "";
+		const iterable = {[Symbol.iterator]() {
+			log += "o";
+			return {
+				next() { log += "n"; return {value: 7}; },
+				return() { log += "z"; return {}; }
+			};
+		}};
+		[, target().last] = iterable;
+		if (log !== "ontnz") throw log;
+		[...target()["tail"]] = [5, 6];
+		throw assigned + bag.rest.extra + bag.last + bag.tail[0];
+	"#;
+	let mut memory = vec![0; 192 * 1024];
+	let mut destination = vec![0; 192 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1000 {
+		let status = interpreter.step(29);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("destructuring member assignment did not finish");
+}
+
+#[test]
+fn destructuring_closes_the_iterator_if_a_member_target_throws() {
+	let source = r#"
+		let closed = 0;
+		const iterable = {[Symbol.iterator]() {
+			return {
+				next() { throw 1; },
+				return() { closed++; throw 2; }
+			};
+		}};
+		function target() { throw 41; }
+		try { [target().x] = iterable; } catch (error) { throw error + closed; }
+	"#;
+	let mut memory = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	assert_eq!(
+		drive(&mut interpreter),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
