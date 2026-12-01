@@ -50,23 +50,24 @@ The driver supplies unmodified module sources and same-directory
 fixtures. Early-error cases use `$DONOTEVALUATE()`. Positive cases without
 extra harness requirements use basic assertions installed through the
 Rust embedding API. The assertion implementation supports `assert`,
-`assert.sameValue`, and `assert.notSameValue`. Supported asynchronous
+`assert.sameValue`, `assert.notSameValue`, and `assert.throws`.
+Supported asynchronous
 cases must also complete successfully through `$DONE()`.
 The example uses 2 MiB of interpreter memory and up to two million
 logical work units per case. The Python runner imposes a ten-second
 timeout.
 
-The report at interpreter commit `6d5f972` covers 606 module checks.
+The report at interpreter commit `dd84140` covers 644 module checks.
 
 | Check | Passed | Failed |
 | --- | ---: | ---: |
 | Parse and resolution negatives with the sentinel | 202 | 29 |
-| Synchronous positives with basic assertions | 74 | 236 |
-| Asynchronous positives with basic assertions | 12 | 52 |
+| Synchronous positives with basic assertions | 84 | 263 |
+| Asynchronous positives with basic assertions | 12 | 53 |
 | Synchronous raw positives | 1 | 0 |
-| Total run | 289 | 317 |
+| Total run | 299 | 345 |
 
-The other 78 module candidates are awaiting more harness support or
+The other 40 module candidates are awaiting more harness support or
 lack the early-error sentinel. The manifest records each result and the
 expected and observed outcome. [Individual module failures](test262-module-failures.tsv)
 

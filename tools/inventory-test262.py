@@ -34,7 +34,7 @@ DO_NOT_EVALUATE = re.compile(r"(?m)^\s*\$DONOTEVALUATE\s*\(\s*\)")
 ASSERTION_PROPERTIES = re.compile(r"\bassert\s*\.\s*([A-Za-z_$][\w$]*)")
 ADDITIONAL_HARNESS = re.compile(r"\$262\b|\$DONOTEVALUATE\b|\bTest262Error\b|\bprint\b")
 ASYNC_DONE = re.compile(r"\$DONE\b")
-BASIC_ASSERTIONS = {"_isSameValue", "sameValue", "notSameValue"}
+BASIC_ASSERTIONS = {"_isSameValue", "sameValue", "notSameValue", "throws"}
 
 
 def disposition(path, metadata):

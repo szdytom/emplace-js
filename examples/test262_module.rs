@@ -20,6 +20,15 @@ const ASSERTIONS: &str = r#"
 	assert._isSameValue = same;
 	assert.sameValue = (actual, expected) => { if (!same(actual, expected)) fail(); };
 	assert.notSameValue = (actual, unexpected) => { if (same(actual, unexpected)) fail(); };
+	assert.throws = (constructor, callback) => {
+		if (typeof callback !== 'function') fail();
+		try {
+			callback();
+		} catch (value) {
+			if (value !== null && typeof value === 'object' && value.constructor === constructor) return;
+		}
+		fail();
+	};
 	export function $DONE(reason) { $test262Signal(reason === undefined); }
 "#;
 const DO_NOT_EVALUATE: BindingId = BindingId(1);
@@ -251,6 +260,16 @@ mod tests {
 			),
 			(
 				"assert.sameValue(1, 2);",
+				Harness::Assertions,
+				"runtime:throw",
+			),
+			(
+				"assert.throws(TypeError, () => { null.x; }); assert.throws(Error, () => { throw new Error(); });",
+				Harness::Assertions,
+				"complete",
+			),
+			(
+				"assert.throws(TypeError, () => { throw new RangeError(); });",
 				Harness::Assertions,
 				"runtime:throw",
 			),
