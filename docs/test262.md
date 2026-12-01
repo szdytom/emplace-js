@@ -108,6 +108,21 @@ source filter flags references to Script context for review. Reviewing
 whether conversion to a Module preserves each test's original behavior
 remains part of validating the release denominator.
 
+The diagnostic at interpreter commit `18c5650` covered all 38,090
+Script candidates.
+
+| Script probe outcome | Cases |
+| --- | ---: |
+| Passed | 4,695 |
+| Failed | 15,519 |
+| Unrun pending Script context review | 9,089 |
+| Unrun pending runtime harness support | 8,767 |
+| Unrun without the early-error sentinel | 20 |
+
+The pass count includes 3,077 early-error probes. The manifest retains
+the harness and expected and actual outcomes for each case. [Individual
+Script probe failures](test262-script-probe-failures.tsv)
+
 The release report is pending. Unsupported syntax can satisfy a parse
 negative. Ordinary Script adaptation and the remaining harness APIs
 still need validation. The release
