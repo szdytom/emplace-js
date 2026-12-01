@@ -200,6 +200,45 @@ fn compound_property_assignments_preserve_order_and_short_circuit_after_restore(
 }
 
 #[test]
+fn parentheses_preserve_assignment_references() {
+	let mut memory = [0; 96 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter
+		.start_module(
+			"
+		let n = 0;
+		let calls = 0;
+		const object = { count: null };
+		function base() { calls++; return object; }
+		((n)) = 40;
+		const fill = (base()['count']) ??= 2;
+		const total = (n) += (base().count);
+		if (calls === 2 && fill === 2 && total === 42 && n === 42) throw total;
+	",
+		)
+		.unwrap();
+	assert_eq!(
+		run(&mut interpreter, 1),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+	for invalid in [
+		"(eval) = 0;",
+		"(arguments) += 1;",
+		"const object = {}; (object?.count) = 42;",
+		"let a = 0; let b = 0; (true ? a : b) = 42;",
+	] {
+		interpreter.start_module(invalid).unwrap();
+		assert!(
+			matches!(
+				run(&mut interpreter, 1),
+				StepStatus::Failed(ScriptError::Syntax { .. })
+			),
+			"{invalid}"
+		);
+	}
+}
+
+#[test]
 fn for_of_uses_fresh_bindings_and_unwinds_break_continue_and_return() {
 	let source = "
 		const closures = [];

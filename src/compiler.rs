@@ -1100,14 +1100,7 @@ impl Compiler<'_, '_> {
 		let assignment =
 			assignment(Token::decode(operator.data[0]).unwrap()).unwrap();
 		let compound = !matches!(assignment, Assignment::Plain);
-		let load = if compound {
-			1 + u32::from(target != Task::Assignment)
-		} else {
-			0
-		};
-		self.heap.require(
-			1 + load + u32::from(matches!(assignment, Assignment::Logical(_))),
-		)?;
+		self.heap.require(assignment.start_slots(target))?;
 		if compound {
 			match target {
 				Task::Assignment => {
@@ -1141,6 +1134,48 @@ impl Compiler<'_, '_> {
 		self.push(Task::Expression, 0)?;
 		self.consume(operator);
 		self.replace(id, task, target, 0);
+		Ok(())
+	}
+
+	fn grouped_assignment(
+		&mut self,
+		id: Id,
+		mut task: Record,
+		operator: Record,
+		assignment: Assignment,
+	) -> Result<(), CompileError> {
+		let terminal = self.state.edges[LAST];
+		let reference = self.heap.read(terminal);
+		let target = match Op::decode(reference.data[0]) {
+			Some(Op::ResolveName) => Task::Assignment,
+			Some(Op::GetProperty) => Task::PropertyAssignment,
+			Some(Op::GetIndex) => Task::IndexAssignment,
+			_ => return Err(CompileError::Syntax(operator.word(4))),
+		};
+		let named = target != Task::IndexAssignment;
+		self.heap
+			.require(assignment.start_slots(target) + u32::from(named))?;
+		let name = if named {
+			let name = crate::linking::Name::from_instruction(reference);
+			let mut token = Record::new(Kind::Token);
+			token.data[0] = Token::Name as u8;
+			token.data[2] = name.offset;
+			token.edges[1] = name.cursor;
+			token.set_word(4, reference.word(24));
+			token.set_word(8, name.length);
+			if target == Task::Assignment
+				&& (syntax::matches_text(self.heap, token, b"eval")
+					|| syntax::matches_text(self.heap, token, b"arguments"))
+			{
+				return Err(CompileError::Syntax(token.word(4)));
+			}
+			task.edges[3] = self.heap.allocate(token)?;
+			Some(token)
+		} else {
+			None
+		};
+		self.start_assignment(id, task, target, operator, name)?;
+		self.disable(terminal);
 		Ok(())
 	}
 
@@ -3639,7 +3674,15 @@ impl Compiler<'_, '_> {
 			}
 			Task::Group => {
 				self.expect(Token::RightParen)?;
-				self.replace(id, task, Task::Infix, arg);
+				let operator = self.token();
+				if arg == 0
+					&& let Some(assignment) =
+						assignment(Token::decode(operator.data[0]).unwrap())
+				{
+					self.grouped_assignment(id, task, operator, assignment)?;
+				} else {
+					self.replace(id, task, Task::Infix, arg);
+				}
 			}
 			Task::Infix if symbol == Token::OptionalChain => {
 				self.start_optional_chain(id, task, arg, token)?;
@@ -3895,6 +3938,17 @@ enum Assignment {
 	Plain,
 	Binary(Op),
 	Logical(u8),
+}
+
+impl Assignment {
+	fn start_slots(&self, target: Task) -> u32 {
+		let reference = if matches!(self, Assignment::Plain) {
+			0
+		} else {
+			1 + u32::from(target != Task::Assignment)
+		};
+		1 + reference + u32::from(matches!(self, Assignment::Logical(_)))
+	}
 }
 
 fn assignment(token: Token) -> Option<Assignment> {
