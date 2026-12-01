@@ -571,10 +571,11 @@ enum Task {
 	SwitchClause,
 	SwitchCaseTest,
 	SwitchBody,
+	FunctionName,
 }
 
 impl Task {
-	const ALL: [Self; 135] = [
+	const ALL: [Self; 136] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -710,6 +711,7 @@ impl Task {
 		Self::SwitchClause,
 		Self::SwitchCaseTest,
 		Self::SwitchBody,
+		Self::FunctionName,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -4861,6 +4863,47 @@ impl Compiler<'_, '_> {
 				}
 				self.finish_dynamic_import(id, task, arg, true)?;
 			}
+			Task::FunctionStart
+				if symbol == Token::Name
+					&& task.edges[4] == Id::NONE
+					&& task.data[FUNCTION_METHOD] == 0 =>
+			{
+				if syntax::matches_text(self.heap, token, b"eval")
+					|| syntax::matches_text(self.heap, token, b"arguments")
+				{
+					return Err(CompileError::Syntax(token.word(4)));
+				}
+				task.edges[3] = self.state.edges[TOKEN];
+				task.edges[4] = text::copy_name(
+					self.heap,
+					crate::linking::Name::from_token(token),
+				)?;
+				self.consume(token);
+				self.replace(id, task, Task::FunctionName, arg);
+			}
+			Task::FunctionName => {
+				let Some(name) =
+					self.decode_text_step(task.edges[4], token.word(4))?
+				else {
+					return Ok(());
+				};
+				self.expect(Token::LeftParen)?;
+				self.heap.require(6)?;
+				let token = self.heap.read(task.edges[3]);
+				let mut binding = Record::new(Kind::Declaration);
+				binding.data[0] = lexical::CONSTANT;
+				binding.data[1] = token.data[2];
+				binding.edges[1] = token.edges[1];
+				binding.set_word(4, token.word(8));
+				binding.set_word(8, token.word(4));
+				let mut function = Record::new(Kind::Instruction);
+				function.data[0] = Op::PushFunction as u8;
+				function.edges[2] = self.heap.allocate(binding)?;
+				function.edges[3] = name;
+				task.edges[4] = self.heap.allocate(function)?;
+				self.begin_function(&mut task, false)?;
+				self.replace(id, task, Task::FunctionParameters, arg);
+			}
 			Task::FunctionStart => {
 				self.expect(Token::LeftParen)?;
 				self.begin_function(&mut task, false)?;
@@ -5011,30 +5054,32 @@ impl Compiler<'_, '_> {
 					self.set_scope(task.edges[3]);
 					task.edges[3] = Id::NONE;
 				}
-				if let Some(mut declaration) = self.heap.get(task.edges[4]) {
+				let definition = self.heap.get(task.edges[4]);
+				if let Some(mut declaration) =
+					definition.filter(|record| record.kind == Kind::Declaration)
+				{
 					let skip = self.append(Op::Nop)?;
 					declaration.edges[2] = task.edges[2];
 					self.heap.write(task.edges[4], declaration);
 					self.patch(task.edges[1], skip);
 					self.pop(task);
 				} else {
-					let function = self.emit(
-						Op::PushFunction,
-						task.edges[2],
-						Value::Undefined,
-					)?;
-					let mut entry = self.heap.read(function);
+					let mut entry = definition.unwrap_or_else(|| {
+						let mut entry = Record::new(Kind::Instruction);
+						entry.data[0] = Op::PushFunction as u8;
+						entry
+					});
+					entry.edges[1] = task.edges[2];
 					entry.data[2] = task.data[FUNCTION_ASYNC];
 					entry.data[LEXICAL_THIS] =
 						u8::from(task.data[ARROW_FUNCTION] != 0);
 					entry.data[METHOD] = task.data[FUNCTION_METHOD];
-					self.heap.write(function, entry);
+					let function = self.emit_instruction(entry)?;
 					self.patch(task.edges[1], function);
 					if task.data[FUNCTION_METHOD] != 0 {
 						self.pop(task);
 					} else {
-						task.edges[1] = Id::NONE;
-						task.edges[2] = Id::NONE;
+						task.edges[1..].fill(Id::NONE);
 						self.replace(id, task, Task::Infix, arg);
 					}
 				}
@@ -6117,8 +6162,13 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				| Task::FunctionBody => {
 					optional(record.edges[1], Kind::Instruction)
 						&& optional(record.edges[2], Kind::Instruction)
-						&& optional(record.edges[4], Kind::Declaration)
+						&& (optional(record.edges[4], Kind::Declaration)
+							|| is(record.edges[4], Kind::Instruction))
 						&& record.data[ACCESSOR_METHOD] <= SETTER
+				}
+				Task::FunctionName => {
+					is(record.edges[3], Kind::Token)
+						&& is(record.edges[4], Kind::TextBuilder)
 				}
 				Task::ClassBody
 				| Task::ClassHeritage
@@ -6378,6 +6428,14 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						record.data[2] <= 1
 							&& record.data[LEXICAL_THIS] <= 1
 							&& record.data[METHOD] <= 1
+							&& if record.edges[2] == Id::NONE {
+								record.edges[3] == Id::NONE
+							} else {
+								is(record.edges[2], Kind::Declaration)
+									&& is(record.edges[3], Kind::Text)
+									&& record.data[LEXICAL_THIS] == 0
+									&& record.data[METHOD] == 0
+							}
 					}
 					Some(Op::CreateClass) => {
 						is(record.edges[1], Kind::Instruction)

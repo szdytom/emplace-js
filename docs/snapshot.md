@@ -253,6 +253,10 @@ A compiler task has its discriminant at byte 0 and arguments starting at
 byte 1. The task's kind determines which references it uses, including
 pending instructions, source cursors, and declaration slots. Task discriminants and instruction opcodes are listed in the
 `Task` and `Op` enumerations in `src/compiler.rs`.
+A named function expression compiles its identifier into a text value
+and a constant binding declaration. Its `PushFunction` instruction
+stores the declaration and text in references three and four. The
+closure captures an environment containing the binding to itself.
 
 An open-scope instruction points to its declarations. A module's initial
 open-scope instruction also retains the instantiated environment in its

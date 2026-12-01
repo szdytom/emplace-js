@@ -105,7 +105,7 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		 const object = new Box(...[JSON.parse('1') + Box.initial - 1]);
 		 globalThis.saved = object;
 		 Math.random();
-		 throw 100 + bridge(function () {
+		 throw 100 + bridge(function readResult() {
 		   for (const [value] of [[object]]) {
 		     const read = value?.['read']?.bind(value, undefined);
 		     if (iterator.next().value !== 0) throw 0;

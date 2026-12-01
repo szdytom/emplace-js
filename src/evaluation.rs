@@ -6499,7 +6499,20 @@ fn execute(
 			heap.write(id, operand);
 		}
 		Op::Push | Op::PushFunction | Op::CreateClass => {
-			let mut operand = if op != Op::Push {
+			let mut operand = if op == Op::Push {
+				Record::new(Kind::Operand)
+			} else if op == Op::PushFunction && instruction.edges[2] != Id::NONE
+			{
+				heap.require(6)?;
+				lexical::named_closure(
+					heap,
+					instruction.edges[1],
+					current_scope(heap, job),
+					instruction.data[2] != 0,
+					instruction.edges[2],
+					instruction.edges[3],
+				)?
+			} else {
 				let receiver = if instruction.data[compiler::LEXICAL_THIS] != 0
 				{
 					Some(capture_receiver(heap, job, 2)?)
@@ -6515,8 +6528,6 @@ fn execute(
 					receiver,
 					instruction.data[compiler::METHOD] != 0,
 				)?
-			} else {
-				Record::new(Kind::Operand)
 			};
 			if op == Op::CreateClass {
 				let mut function = heap.read(operand.edges[1]);

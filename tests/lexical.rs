@@ -11,6 +11,93 @@ fn drive(interpreter: &mut Interpreter<'_>) -> StepStatus {
 }
 
 #[test]
+fn named_function_expressions_keep_a_private_immutable_binding() {
+	for source in [
+		"let inner = 900;
+		 const run = function inner(n, self = inner) {
+		   if (n !== 0) return self(n - 1);
+		   return inner === self ? 42 : 900;
+		 };
+		 const desc = Object.getOwnPropertyDescriptor(run, 'name');
+		 if (inner === 900 && desc.value === 'inner' && !desc.writable &&
+		     !desc.enumerable && desc.configurable) throw run(3);",
+		"const run = function inner(inner) { return inner; };
+		 if (typeof inner === 'undefined') throw run(42);",
+		"const run = function inner() {
+		   const captured = () => inner;
+		   try { inner = 900; }
+		   catch (e) { if (e.constructor === TypeError) return captured(); }
+		 };
+		 delete run.name;
+		 if (run() === run) throw 42;",
+		"const run = async function inner(n) {
+		   if (n > 0) return await inner(n - 1);
+		   return 42;
+		 };
+		 if (run.name === 'inner' && run.prototype === undefined)
+		   throw await run(2);",
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert_eq!(
+			drive(&mut interpreter),
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
+			"{source}"
+		);
+	}
+	for source in [
+		"const run = function eval() {};",
+		"const run = async function arguments() {};",
+		"function run duplicate() {}",
+		"const obj = { run duplicate() {} };",
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert!(
+			matches!(
+				drive(&mut interpreter),
+				StepStatus::Failed(ScriptError::Syntax { .. })
+			),
+			"{source}"
+		);
+	}
+}
+
+#[test]
+fn a_named_closure_and_its_compiled_name_survive_restoration() {
+	let name = "recursiveName".repeat(8);
+	let source = format!(
+		"const run = function {name}(n, next = {name}) {{
+		   if (n === 0) return 42;
+		   return next(n - 1);
+		 }};
+		 if (run.name === '{name}') throw run(2);"
+	);
+	let mut memory = [0; 64 * 1024];
+	let mut destination = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(&source).unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in 0..1500 {
+		let status = interpreter.step(7);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		let mut restored = Interpreter::restore(&mut destination, &image)
+			.unwrap_or_else(|error| {
+				panic!("restore at budget boundary {boundary}: {error:?}")
+			});
+		assert_eq!(drive(&mut restored), expected);
+	}
+	panic!("named closure did not finish");
+}
+
+#[test]
 fn rest_parameters_collect_trailing_arguments_in_source_order() {
 	for source in [
 		"function f(first, ...tail) { return tail.length === 2 ? first + tail[0] + tail[1] : 0; } throw f(10, 20, 12);",

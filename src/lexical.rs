@@ -84,6 +84,40 @@ pub(crate) fn closure(
 	Ok(operand)
 }
 
+pub(crate) fn named_closure(
+	heap: &mut Heap<'_>,
+	entry: Id,
+	scope: Id,
+	asynchronous: bool,
+	declaration: Id,
+	name: Id,
+) -> Result<Record, MemoryError> {
+	let mut environment = Record::new(Kind::Environment);
+	environment.edges[PARENT_SCOPE] = scope;
+	let environment_id = heap.allocate(environment)?;
+	let value =
+		closure(heap, entry, environment_id, asynchronous, None, false)?;
+	let mut binding = Record::new(Kind::Binding);
+	binding.edges[DEFINITION] = declaration;
+	assign_value(&mut binding, value);
+	environment.edges[BINDINGS] = heap.allocate(binding)?;
+	heap.write(environment_id, environment);
+	let key = crate::linking::Name {
+		cursor: syntax::store_source(heap, "name", 1)?,
+		offset: 0,
+		length: 4,
+	};
+	object::set_data_property(
+		heap,
+		value.edges[1],
+		Id::NONE,
+		key,
+		crate::text::operand(name),
+		object::CONFIGURABLE,
+	)?;
+	Ok(value)
+}
+
 pub(crate) fn capture_receiver(
 	heap: &mut Heap<'_>,
 	receiver: Id,
