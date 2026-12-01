@@ -41,13 +41,15 @@ All payload integers are unsigned unless otherwise specified.
 | 6 | Source | Next source chunk | Byte count at 0, UTF-8 bytes from 1 |
 | 7 | Lexer | Input cursor, first token, last token, token start cursor | Lexer state |
 | 8 | Token | Next token, source cursor | Token state |
-| 9 | Compiler | Current token, first instruction, last instruction, top task | |
+| 9 | Compiler | Current token, first instruction, last instruction, top task | 32-bit function nesting depth at 0 |
 | 10 | Compiler task | Next task, pending branch, loop start | Task state |
-| 11 | Instruction | Next instruction, branch target or name cursor | Opcode at 0, value or call metadata |
-| 12 | Evaluation | Full source, active phase, operand stack, entry instruction, active native frame | Phase at 0, memory recovery phase at 1, error offset at 4 or thrown value |
-| 13 | Operand | Next operand | Value or callable |
+| 11 | Instruction | Next instruction, branch or function entry target or name cursor | Opcode at 0, value or call metadata |
+| 12 | Evaluation | Code instance, active phase, operand stack, JavaScript activation, active native frame | Phase at 0, memory recovery phase at 1, error offset at 4 or thrown value |
+| 13 | Operand | Next operand, JavaScript function code | Value or callable |
 | 14 | Native name | Next name, name source | 32-bit length at 4, 64-bit binding ID at 8 |
-| 15 | Native frame | Argument list, candidate name, source cursor, candidate cursor, reserved result operand | Native frame state |
+| 15 | Native frame | Argument list, candidate name, source or argument cursor, candidate cursor, reserved result operand | Native frame state |
+| 16 | Code instance | Full source, entry instruction | |
+| 17 | JavaScript activation | Previous activation, saved operand stack, saved instruction, suspended native frame | |
 
 ## Evaluation state
 
@@ -88,11 +90,13 @@ a 32-bit name length at byte 16 and a 32-bit source position at byte 24.
 Its result is a callable operand containing the 64-bit binding ID at byte
 16. The call opcode stores a 32-bit argument count at byte 20.
 
-Native frame phases 0 through 3 represent gathering arguments, finding a
-candidate name, comparing the names, and running the bound implementation.
-The phase occupies byte 0. Bytes 1 and 2 hold source chunk offsets, byte
-4 holds a 32-bit count of remaining arguments or name bytes, and byte 8
-holds the 64-bit binding ID. Bytes 16 through 31 hold portable continuation
+Native frame phases 0 through 4 represent gathering arguments, finding a
+candidate name, comparing the names, running the bound implementation, and
+finding the JavaScript function selected for a callback. The phase occupies
+byte 0. Bytes 1 and 2 hold source chunk offsets. Byte 3 records callback
+completion, where tags 0 through 3 represent no result, return, throw and
+an invalid callback argument. Byte 4 holds a 32-bit argument index or
+remaining count, and byte 8 holds the 64-bit binding ID. Bytes 16 through 31 hold portable continuation
 bytes supplied by the native implementation. All active arguments are
 represented as operand slots. The result slot is reserved before invoking
 the native implementation, so committing a returned value requires no

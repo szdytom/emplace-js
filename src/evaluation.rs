@@ -7,10 +7,10 @@ use crate::{
 };
 
 pub(crate) const JOB: usize = 1;
-const SOURCE: usize = 0;
+const CODE: usize = 0;
 const ACTIVE: usize = 1;
 const STACK: usize = 2;
-const CODE: usize = 3;
+const ACTIVATION: usize = 3;
 const NATIVE: usize = 4;
 
 const LEX: u8 = 0;
@@ -40,9 +40,11 @@ impl Interpreter<'_> {
 		{
 			return Err(StartError::Busy);
 		}
-		let source = syntax::store_source(&mut self.heap, source, 2)?;
+		let source = syntax::store_source(&mut self.heap, source, 3)?;
+		let mut code = Record::new(Kind::Code);
+		code.edges[0] = source;
 		let mut job = Record::new(Kind::Evaluation);
-		job.edges[SOURCE] = source;
+		job.edges[CODE] = self.heap.allocate(code)?;
 		job.edges[ACTIVE] = self.heap.allocate(syntax::start(source))?;
 		root.edges[JOB] = self.heap.allocate(job)?;
 		self.heap.write(self.root, root);
@@ -157,7 +159,10 @@ fn advance<C>(
 			CompileStep::Running => {}
 			CompileStep::Finished(code) => {
 				job.edges[ACTIVE] = code;
-				job.edges[CODE] = code;
+				let id = job.edges[CODE];
+				let mut owner = heap.read(id);
+				owner.edges[1] = code;
+				heap.write(id, owner);
 				job.data[0] = RUN;
 			}
 			CompileStep::Syntax(offset) => syntax_error(job, offset),
@@ -215,6 +220,18 @@ fn invoke<C>(
 	);
 	match outcome {
 		Outcome::Pending => return Ok(work),
+		Outcome::Call(code) => {
+			let mut activation = Record::new(Kind::Activation);
+			activation.edges[0] = job.edges[ACTIVATION];
+			activation.edges[1] = job.edges[STACK];
+			activation.edges[2] = job.edges[ACTIVE];
+			activation.edges[3] = frame;
+			job.edges[ACTIVATION] = heap.allocate(activation)?;
+			job.edges[STACK] = Id::NONE;
+			job.edges[ACTIVE] = code;
+			job.edges[NATIVE] = Id::NONE;
+			return Ok(work);
+		}
 		Outcome::Resolved(binding) => {
 			job.edges[STACK] =
 				native::push_callable(heap, frame, job.edges[STACK], binding);
@@ -226,8 +243,8 @@ fn invoke<C>(
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
 		Outcome::Throw(value) => {
-			stop(job, THROW);
-			value.encode(job);
+			return_from_call(heap, job, Err(value));
+			return Ok(work);
 		}
 		Outcome::UnknownName => {
 			stop(job, REFERENCE);
@@ -250,6 +267,27 @@ fn stop(job: &mut Record, phase: u8) {
 	job.data[0] = phase;
 	job.edges[ACTIVE] = Id::NONE;
 	job.edges[STACK] = Id::NONE;
+	job.edges[ACTIVATION] = Id::NONE;
+	job.edges[NATIVE] = Id::NONE;
+}
+
+fn return_from_call(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	result: Result<Value, Value>,
+) {
+	if let Some(activation) = heap.get(job.edges[ACTIVATION]) {
+		job.edges[ACTIVATION] = activation.edges[0];
+		job.edges[STACK] = activation.edges[1];
+		job.edges[ACTIVE] = activation.edges[2];
+		job.edges[NATIVE] = activation.edges[3];
+		native::deliver(heap, activation.edges[3], result);
+	} else if let Err(value) = result {
+		stop(job, THROW);
+		value.encode(job);
+	} else {
+		unreachable!();
+	}
 }
 
 fn execute(
@@ -262,23 +300,32 @@ fn execute(
 
 	match op {
 		Op::Nop => {}
-		Op::Push => {
+		Op::Push | Op::PushFunction => {
 			let mut operand = Record::new(Kind::Operand);
 			operand.edges[0] = job.edges[STACK];
+			operand.edges[1] = instruction.edges[1];
 			Value::decode(&instruction).unwrap().encode(&mut operand);
 			job.edges[STACK] = heap.allocate(operand)?;
 		}
 		Op::Jump => next = instruction.edges[1],
+		Op::ReturnUndefined => {
+			return_from_call(heap, job, Ok(Value::Undefined));
+			return Ok(());
+		}
 		_ => {
 			let top = job.edges[STACK];
 			let mut operand = heap.read(top);
 			let value = Value::decode(&operand).unwrap();
 			match op {
 				Op::Drop => job.edges[STACK] = operand.edges[0],
-				Op::Throw => {
-					stop(job, THROW);
-					value.encode(job);
-					next = Id::NONE;
+				Op::Return | Op::Throw => {
+					let result = if op == Op::Return {
+						Ok(value)
+					} else {
+						Err(value)
+					};
+					return_from_call(heap, job, result);
+					return Ok(());
 				}
 				Op::JumpFalse => {
 					job.edges[STACK] = operand.edges[0];
@@ -346,9 +393,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			correct_phase
 				&& record.data[1] <= RETRY
 				&& (record.data[0] != THROW || Value::decode(&record).is_some())
-				&& optional(record.edges[SOURCE], Kind::Source)
+				&& is(record.edges[CODE], Kind::Code)
 				&& optional(record.edges[STACK], Kind::Operand)
-				&& optional(record.edges[CODE], Kind::Instruction)
+				&& optional(record.edges[ACTIVATION], Kind::Activation)
 				&& (record.edges[NATIVE] == Id::NONE
 					|| (record.data[0] == RUN
 						&& is(record.edges[NATIVE], Kind::Native)
@@ -362,6 +409,20 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		Kind::Operand => {
 			Value::decode(&record).is_some()
 				&& optional(record.edges[0], Kind::Operand)
+				&& optional(record.edges[1], Kind::Instruction)
+		}
+		Kind::Code => {
+			optional(record.edges[0], Kind::Source)
+				&& optional(record.edges[1], Kind::Instruction)
+		}
+		Kind::Activation => {
+			optional(record.edges[0], Kind::Activation)
+				&& optional(record.edges[1], Kind::Operand)
+				&& heap.get(record.edges[2]).is_some_and(|entry| {
+					entry.kind == Kind::Instruction
+						&& entry.data[0] == Op::CallNative as u8
+				})
+				&& is(record.edges[3], Kind::Native)
 		}
 		_ => unreachable!(),
 	}

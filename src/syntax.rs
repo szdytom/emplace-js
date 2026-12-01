@@ -63,10 +63,12 @@ pub(crate) enum Token {
 	False,
 	Null,
 	Comma,
+	Function,
+	Return,
 }
 
 impl Token {
-	const ALL: [Self; 30] = [
+	const ALL: [Self; 32] = [
 		Self::End,
 		Self::Name,
 		Self::Number,
@@ -97,6 +99,8 @@ impl Token {
 		Self::False,
 		Self::Null,
 		Self::Comma,
+		Self::Function,
+		Self::Return,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -112,6 +116,8 @@ impl Token {
 			b"true" => Self::True,
 			b"false" => Self::False,
 			b"null" => Self::Null,
+			b"function" => Self::Function,
+			b"return" => Self::Return,
 			_ => Self::Name,
 		}
 	}

@@ -234,3 +234,103 @@ fn missing_callee_throws_before_argument_evaluation() {
 	);
 	assert_eq!(effects, 0);
 }
+
+#[test]
+fn a_snapshot_inside_a_reentrant_call_preserves_returns_and_throws() {
+	use emplace_js::NativeResume;
+
+	fn bridge(
+		context: &mut Rc<Cell<u32>>,
+		frame: NativeFrame<'_, '_>,
+	) -> NativeStep {
+		context.set(context.get() + 1);
+		let mut state = frame.state();
+		let action = match frame.resume() {
+			None => {
+				assert_eq!(state[0], 0);
+				state[0] = 41;
+				NativeAction::CallArgument { index: 0, state }
+			}
+			Some(NativeResume::Return(Value::Number(number))) => {
+				NativeAction::Return(Value::Number(
+					number + f64::from(state[0]),
+				))
+			}
+			Some(NativeResume::Throw(Value::Number(number))) => {
+				NativeAction::Throw(Value::Number(number - f64::from(state[0])))
+			}
+			other => panic!("unexpected completion {other:?}"),
+		};
+		NativeStep {
+			action,
+			work: NonZeroU64::MIN,
+		}
+	}
+
+	fn checkpoint(
+		context: &mut Rc<Cell<u32>>,
+		_: NativeFrame<'_, '_>,
+	) -> NativeStep {
+		context.set(context.get() + 1);
+		NativeStep {
+			action: NativeAction::Return(Value::Undefined),
+			work: WORK,
+		}
+	}
+
+	let bindings = [
+		NativeBinding {
+			id: BindingId(1),
+			max_step_work: NonZeroU64::MIN,
+			step: bridge,
+		},
+		NativeBinding {
+			id: BindingId(2),
+			max_step_work: WORK,
+			step: checkpoint,
+		},
+	];
+	for (statement, answer) in [("return 1;", 142.0), ("throw 83;", 42.0)] {
+		let source = format!(
+			"throw 100 + bridge(function () {{ checkpoint(); {statement} }});"
+		);
+		let mut original_memory = [0; 32 * 1024];
+		let mut restored_memory = [0; 32 * 1024];
+		let mut interpreter = Interpreter::new(&mut original_memory).unwrap();
+		let mut context = Rc::new(Cell::new(0));
+		interpreter.define_native("bridge", BindingId(1)).unwrap();
+		interpreter
+			.define_native("checkpoint", BindingId(2))
+			.unwrap();
+		interpreter.start_module(&source).unwrap();
+
+		assert_eq!(
+			interpreter.step_with(1000, &mut context, &bindings),
+			StepStatus::BudgetExhausted
+		);
+		assert_eq!(context.get(), 2);
+
+		let interpreter = std::thread::scope(|scope| {
+			scope
+				.spawn(move || {
+					assert_eq!(
+						interpreter.collect_step(),
+						emplace_js::Collection::InProgress
+					);
+					interpreter
+				})
+				.join()
+				.unwrap()
+		});
+
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		let mut restored =
+			Interpreter::restore(&mut restored_memory, &snapshot).unwrap();
+		assert_eq!(
+			restored.step_with(1000, &mut context, &bindings),
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(answer)))
+		);
+		assert_eq!(context.get(), 3);
+	}
+}

@@ -13,6 +13,7 @@ const RESULT: usize = 4;
 const PHASE: usize = 0;
 const NAME_OFFSET: usize = 1;
 const GLOBAL_OFFSET: usize = 2;
+const RESUME: usize = 3;
 const LEFT: usize = 4;
 const BINDING: usize = 8;
 const STATE: usize = 16;
@@ -21,6 +22,7 @@ const GATHER: u8 = 0;
 const FIND: u8 = 1;
 const COMPARE: u8 = 2;
 const INVOKE: u8 = 3;
+const SEEK_CALLBACK: u8 = 4;
 
 /// Stable identifier of a native implementation.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -46,6 +48,11 @@ impl From<MemoryError> for DefineNativeError {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum NativeAction {
 	Continue(NativeState),
+	/// Calls a JavaScript function argument and resumes with its completion.
+	CallArgument {
+		index: u32,
+		state: NativeState,
+	},
 	Return(Value),
 	Throw(Value),
 	IncompatibleContinuation,
@@ -70,6 +77,14 @@ pub struct NativeBinding<C> {
 	pub step: fn(&mut C, NativeFrame<'_, '_>) -> NativeStep,
 }
 
+/// Completion delivered after a native frame calls back into JavaScript.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NativeResume {
+	Return(Value),
+	Throw(Value),
+	NotCallable,
+}
+
 /// The arguments and saved continuation of a native invocation.
 pub struct NativeFrame<'view, 'mem> {
 	heap: &'view Heap<'mem>,
@@ -79,6 +94,20 @@ pub struct NativeFrame<'view, 'mem> {
 impl NativeFrame<'_, '_> {
 	pub fn state(&self) -> NativeState {
 		self.record.data[STATE..STATE + 16].try_into().unwrap()
+	}
+
+	/// Returns the completion delivered by the preceding JavaScript call.
+	pub fn resume(&self) -> Option<NativeResume> {
+		let result = || {
+			Value::decode(&self.heap.read(self.record.edges[RESULT])).unwrap()
+		};
+		match self.record.data[RESUME] {
+			0 => None,
+			1 => Some(NativeResume::Return(result())),
+			2 => Some(NativeResume::Throw(result())),
+			3 => Some(NativeResume::NotCallable),
+			_ => unreachable!(),
+		}
 	}
 
 	/// Reads one argument per iterator advance, in source order.
@@ -158,6 +187,7 @@ fn same_name(heap: &Heap<'_>, global: &Record, name: &str) -> bool {
 pub(crate) enum Outcome {
 	Pending,
 	Resolved(BindingId),
+	Call(Id),
 	Return(Value),
 	Throw(Value),
 	Incompatible(BindingId),
@@ -250,6 +280,24 @@ pub(crate) fn step<C>(
 				frame.set_word(LEFT, frame.word(LEFT) - 1);
 			}
 		}
+		SEEK_CALLBACK => {
+			let cursor = frame.edges[NAME_CURSOR];
+			let argument = heap.get(cursor);
+			match argument {
+				Some(argument) if frame.word(LEFT) != 0 => {
+					frame.edges[NAME_CURSOR] = argument.edges[0];
+					frame.set_word(LEFT, frame.word(LEFT) - 1);
+				}
+				Some(argument) if argument.edges[1] != Id::NONE => {
+					return (Outcome::Call(argument.edges[1]), 1);
+				}
+				_ => {
+					frame.data[RESUME] = 3;
+					frame.data[PHASE] = INVOKE;
+					frame.edges[NAME_CURSOR] = Id::NONE;
+				}
+			}
+		}
 		INVOKE => {
 			let id = BindingId(frame.number(BINDING));
 			let Some(binding) = bindings
@@ -271,6 +319,16 @@ pub(crate) fn step<C>(
 			let outcome = match result.action {
 				NativeAction::Continue(saved) => {
 					frame.data[STATE..STATE + 16].copy_from_slice(&saved);
+					frame.data[RESUME] = 0;
+					heap.write(frame_id, frame);
+					Outcome::Pending
+				}
+				NativeAction::CallArgument { index, state } => {
+					frame.data[STATE..STATE + 16].copy_from_slice(&state);
+					frame.data[RESUME] = 0;
+					frame.data[PHASE] = SEEK_CALLBACK;
+					frame.edges[NAME_CURSOR] = frame.edges[ARGUMENTS];
+					frame.set_word(LEFT, index);
 					heap.write(frame_id, frame);
 					Outcome::Pending
 				}
@@ -286,6 +344,25 @@ pub(crate) fn step<C>(
 	}
 	heap.write(frame_id, frame);
 	(Outcome::Pending, 1)
+}
+
+pub(crate) fn deliver(
+	heap: &mut Heap<'_>,
+	id: Id,
+	result: Result<Value, Value>,
+) {
+	let mut frame = heap.read(id);
+	let mut operand = Record::new(Kind::Operand);
+	let (resume, value) = match result {
+		Ok(value) => (1, value),
+		Err(value) => (2, value),
+	};
+	value.encode(&mut operand);
+	heap.write(frame.edges[RESULT], operand);
+	frame.data[RESUME] = resume;
+	frame.data[PHASE] = INVOKE;
+	frame.edges[NAME_CURSOR] = Id::NONE;
+	heap.write(id, frame);
 }
 
 pub(crate) fn push_callable(
@@ -326,14 +403,19 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& is(record.edges[1], Kind::Source)
 		}
 		Kind::Native => {
-			record.data[PHASE] <= INVOKE
+			record.data[PHASE] <= SEEK_CALLBACK
+				&& record.data[RESUME] <= 3
 				&& optional(record.edges[ARGUMENTS], Kind::Operand)
 				&& optional(record.edges[GLOBAL], Kind::Global)
-				&& syntax::valid_cursor(
-					heap,
-					record.edges[NAME_CURSOR],
-					record.data[NAME_OFFSET],
-				)
+				&& if record.data[PHASE] == SEEK_CALLBACK {
+					optional(record.edges[NAME_CURSOR], Kind::Operand)
+				} else {
+					syntax::valid_cursor(
+						heap,
+						record.edges[NAME_CURSOR],
+						record.data[NAME_OFFSET],
+					)
+				}
 				&& syntax::valid_cursor(
 					heap,
 					record.edges[GLOBAL_CURSOR],

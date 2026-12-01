@@ -14,7 +14,7 @@ use heap::{Heap, Id, Kind, Record, SLOT_BYTES};
 
 pub use native::{
 	BindingId, DefineNativeError, NativeAction, NativeBinding, NativeFrame,
-	NativeState, NativeStep,
+	NativeResume, NativeState, NativeStep,
 };
 
 /// Failure to supply a memory region usable by the interpreter.
@@ -470,9 +470,10 @@ impl<'mem> Interpreter<'mem> {
 						compiler::valid(&heap, record)
 					}
 					Kind::Global | Kind::Native => native::valid(&heap, record),
-					Kind::Evaluation | Kind::Operand => {
-						evaluation::valid(&heap, record)
-					}
+					Kind::Evaluation
+					| Kind::Operand
+					| Kind::Code
+					| Kind::Activation => evaluation::valid(&heap, record),
 					_ => true,
 				};
 				if !valid {

@@ -6,6 +6,7 @@ const TOKEN: usize = 0;
 const FIRST: usize = 1;
 const LAST: usize = 2;
 const TOP: usize = 3;
+const FUNCTION_DEPTH: usize = 0;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
@@ -32,10 +33,13 @@ pub(crate) enum Op {
 	StrictNotEqual,
 	CallNative,
 	ResolveNative,
+	PushFunction,
+	Return,
+	ReturnUndefined,
 }
 
 impl Op {
-	const ALL: [Self; 22] = [
+	const ALL: [Self; 25] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -58,6 +62,9 @@ impl Op {
 		Self::StrictNotEqual,
 		Self::CallNative,
 		Self::ResolveNative,
+		Self::PushFunction,
+		Self::Return,
+		Self::ReturnUndefined,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -81,10 +88,12 @@ enum Task {
 	Terminator,
 	CallStart,
 	CallArgument,
+	FunctionStart,
+	FunctionBody,
 }
 
 impl Task {
-	const ALL: [Self; 13] = [
+	const ALL: [Self; 15] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -98,6 +107,8 @@ impl Task {
 		Self::Terminator,
 		Self::CallStart,
 		Self::CallArgument,
+		Self::FunctionStart,
+		Self::FunctionBody,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -259,6 +270,9 @@ impl Compiler<'_, '_> {
 			}
 			Task::Statements => self.push(Task::Statement, 0)?,
 			Task::Statement => match symbol {
+				Token::Function => {
+					return Err(CompileError::Syntax(token.word(4)));
+				}
 				Token::Semicolon => {
 					self.consume(token);
 					self.pop(task);
@@ -275,16 +289,41 @@ impl Compiler<'_, '_> {
 					self.replace(id, task, Task::ControlStart, 0);
 				}
 				_ => {
-					let op = if symbol == Token::Throw {
-						self.consume(token);
-						if self.token().data[1] != 0 {
-							return Err(CompileError::Syntax(
-								self.token().word(4),
-							));
+					match symbol {
+						Token::Return => {
+							if self.state.word(FUNCTION_DEPTH) == 0 {
+								return Err(CompileError::Syntax(
+									token.word(4),
+								));
+							}
+							self.consume(token);
+							let next = self.token();
+							if next.data[1] != 0
+								|| matches!(
+									Token::decode(next.data[0]),
+									Some(Token::RightBrace | Token::Semicolon)
+								) {
+								self.append(Op::ReturnUndefined)?;
+								if next.data[0] == Token::Semicolon as u8 {
+									self.consume(next);
+								}
+								self.pop(task);
+								return Ok(());
+							}
 						}
-						Op::Throw
-					} else {
-						Op::Drop
+						Token::Throw => {
+							self.consume(token);
+							let next = self.token();
+							if next.data[1] != 0 {
+								return Err(CompileError::Syntax(next.word(4)));
+							}
+						}
+						_ => {}
+					}
+					let op = match symbol {
+						Token::Return => Op::Return,
+						Token::Throw => Op::Throw,
+						_ => Op::Drop,
 					};
 					self.push(Task::Expression, 0)?;
 					self.replace(id, task, Task::Terminator, op as u8);
@@ -343,6 +382,9 @@ impl Compiler<'_, '_> {
 						self.push(Task::Expression, 0)?;
 						self.replace(id, task, Task::Group, arg);
 					}
+					Token::Function => {
+						self.replace(id, task, Task::FunctionStart, arg);
+					}
 					Token::Name => {
 						task.edges[3] = token.edges[1];
 						task.data[3] = token.data[2];
@@ -379,6 +421,37 @@ impl Compiler<'_, '_> {
 					}
 				}
 				self.consume(token);
+			}
+			Task::FunctionStart => {
+				self.expect(Token::LeftParen)?;
+				self.expect(Token::RightParen)?;
+				self.expect(Token::LeftBrace)?;
+				self.heap.require(3)?;
+				task.edges[1] = self.append(Op::Jump)?;
+				task.edges[2] = self.append(Op::Nop)?;
+				self.push(Task::Statements, 1)?;
+				self.state.set_word(
+					FUNCTION_DEPTH,
+					self.state.word(FUNCTION_DEPTH) + 1,
+				);
+				self.replace(id, task, Task::FunctionBody, arg);
+			}
+			Task::FunctionBody => {
+				self.heap.require(2)?;
+				self.append(Op::ReturnUndefined)?;
+				let function = self.emit(
+					Op::PushFunction,
+					task.edges[2],
+					Value::Undefined,
+				)?;
+				self.patch(task.edges[1], function);
+				self.state.set_word(
+					FUNCTION_DEPTH,
+					self.state.word(FUNCTION_DEPTH) - 1,
+				);
+				task.edges[1] = Id::NONE;
+				task.edges[2] = Id::NONE;
+				self.replace(id, task, Task::Infix, arg);
 			}
 			Task::CallStart => {
 				self.expect(Token::LeftParen)?;
@@ -479,7 +552,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				Task::Terminator
 					if !matches!(
 						Op::decode(record.data[1]),
-						Some(Op::Drop | Op::Throw)
+						Some(Op::Drop | Op::Throw | Op::Return)
 					) =>
 				{
 					return false;
