@@ -261,9 +261,12 @@ pub(crate) fn property(
 	owner: Record,
 	instruction: Record,
 ) -> Result<Option<Record>, MemoryError> {
+	let (name, length) = read_name(heap, instruction);
+	let name = &name[..length];
+	if name == b"call" && callable(owner) {
+		return Ok(Some(call_reference(heap, owner)?));
+	}
 	if owner.data[0] == BUILTIN_FUNCTION {
-		let (name, length) = read_name(heap, instruction);
-		let name = &name[..length];
 		if owner.data[1] == Builtin::Object as u8 && name == b"prototype" {
 			return Ok(Some(object::ordinary(object::object_prototype(heap)?)));
 		}
@@ -442,6 +445,64 @@ pub(crate) fn is_function_call(value: Record) -> bool {
 		&& value.data[1] == Builtin::FunctionCall as u8
 }
 
+pub(crate) fn call_reference(
+	heap: &mut Heap<'_>,
+	mut target: Record,
+) -> Result<Record, MemoryError> {
+	target.edges[0] = Id::NONE;
+	detach_receiver(&mut target);
+	if target.data[0] == BUILTIN_FUNCTION
+		&& target.data[1] == Builtin::Eval as u8
+	{
+		target.data[2] = 0;
+	}
+	let mut method = callable_value(Builtin::FunctionCall);
+	method.edges[SCRIPT_RECEIVER] = heap.allocate(target)?;
+	Ok(method)
+}
+
+pub(crate) fn bind_explicit_receiver(
+	heap: &Heap<'_>,
+	target: &mut Record,
+	receiver: Id,
+) {
+	if target.data[0] == SCRIPT_FUNCTION {
+		target.edges[SCRIPT_RECEIVER] = receiver;
+		return;
+	}
+	if target.data[0] != BUILTIN_FUNCTION {
+		return;
+	}
+	let value = heap
+		.get(receiver)
+		.unwrap_or_else(|| Record::new(crate::heap::Kind::Operand));
+	let builtin = Builtin::decode(target.data[1]).unwrap();
+	if matches!(builtin, Builtin::FunctionCall) {
+		target.edges[SCRIPT_RECEIVER] =
+			if callable(value) { receiver } else { Id::NONE };
+		return;
+	}
+	let tag = match builtin {
+		Builtin::DateMethod => DATE_OBJECT,
+		Builtin::WeakDeref => WEAK_REFERENCE,
+		Builtin::Register | Builtin::Unregister => REGISTRY,
+		Builtin::ArrayPush | Builtin::ArrayPop => ARRAY,
+		Builtin::PromiseThen
+		| Builtin::PromiseCatch
+		| Builtin::PromiseFinally => PROMISE,
+		Builtin::Eval => {
+			target.data[2] = 0;
+			return;
+		}
+		_ => return,
+	};
+	target.edges[SCRIPT_RECEIVER] = if value.data[0] == tag {
+		value.edges[1]
+	} else {
+		Id::NONE
+	};
+}
+
 pub(crate) fn initial_seed(seed: u64) -> [u64; 2] {
 	fn mix(mut word: u64) -> u64 {
 		word = (word ^ (word >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -568,7 +629,10 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 				Some(Builtin::FunctionCall) => {
 					operand.edges[SCRIPT_RECEIVER] == Id::NONE
 						|| heap.get(operand.edges[SCRIPT_RECEIVER]).is_some_and(
-							|target| target.kind == crate::heap::Kind::Function,
+							|target| {
+								target.kind == crate::heap::Kind::Operand
+									&& callable(target)
+							},
 						)
 				}
 				Some(Builtin::WeakDeref) => {

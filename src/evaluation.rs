@@ -1568,7 +1568,9 @@ fn index_property(
 		if !write
 			&& matches!(
 				base.data[0],
-				intrinsic::BUILTIN_FUNCTION | intrinsic::NAMESPACE
+				intrinsic::BUILTIN_FUNCTION
+					| intrinsic::NAMESPACE
+					| intrinsic::NATIVE_FUNCTION
 			) {
 			let named = name_instruction(instruction, name);
 			if let Some(mut result) = intrinsic::property(heap, base, named)? {
@@ -2168,6 +2170,9 @@ fn has_property(
 			}
 		}
 		intrinsic::BUILTIN_FUNCTION | intrinsic::NAMESPACE => {
+			if name_is(heap, b"call") && intrinsic::callable(owner) {
+				return Ok(if own { Absent } else { Present(empty, 0) });
+			}
 			let flags = if name_is(heap, b"prototype") {
 				0
 			} else if name_is(heap, b"length") {
@@ -2324,9 +2329,9 @@ fn attach_receiver(
 		intrinsic::detach_receiver(&mut receiver);
 		value.edges[intrinsic::SCRIPT_RECEIVER] = heap.allocate(receiver)?;
 	} else if intrinsic::is_function_call(*value)
-		&& receiver.data[0] == intrinsic::SCRIPT_FUNCTION
+		&& intrinsic::callable(receiver)
 	{
-		value.edges[intrinsic::SCRIPT_RECEIVER] = receiver.edges[1];
+		*value = intrinsic::call_reference(heap, receiver)?;
 	}
 	Ok(())
 }
@@ -2403,6 +2408,10 @@ fn invoke<C>(
 	);
 	match outcome {
 		Outcome::Pending => return Ok(work),
+		Outcome::BindExplicitCall => {
+			native::bind_call(heap, frame, &mut job.edges[STACK])?;
+			return Ok(work);
+		}
 		Outcome::StartGlobalProperty => {
 			let owner = object::global_object(heap)?;
 			native::start_global_property(heap, frame, owner)?;
@@ -3576,7 +3585,11 @@ fn execute(
 			}
 			let mut property = Record::new(Kind::Operand);
 			property.edges[0] = operand.edges[0];
-			if operand.data[0] == intrinsic::ERROR_OBJECT {
+			if intrinsic::callable(operand) && named(heap, instruction, b"call")
+			{
+				property = intrinsic::call_reference(heap, operand)?;
+				property.edges[0] = operand.edges[0];
+			} else if operand.data[0] == intrinsic::ERROR_OBJECT {
 				let error = heap.read(operand.edges[1]);
 				let class = error::class(error);
 				if named(heap, instruction, b"name") {

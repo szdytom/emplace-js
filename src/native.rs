@@ -44,6 +44,7 @@ const FOLLOW_BINDING: u8 = 10;
 const CREATE_SCRIPT_RECEIVER: u8 = 11;
 const GATHER_SPREAD: u8 = 12;
 const GLOBAL_PROPERTY: u8 = 13;
+const CALL_WITH_THIS: u8 = 14;
 
 /// Stable identifier of a native implementation.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -288,6 +289,7 @@ fn same_name(heap: &Heap<'_>, global: &Record, name: &str) -> bool {
 pub(crate) enum Outcome {
 	Pending,
 	GatherSpread,
+	BindExplicitCall,
 	StartGlobalProperty,
 	FindGlobalProperty {
 		object: Id,
@@ -496,19 +498,11 @@ pub(crate) fn step<C>(
 						&& frame.data[CONSTRUCT] == 0 =>
 				{
 					let target_id = function.edges[intrinsic::SCRIPT_RECEIVER];
-					let Some(target) = heap.get(target_id) else {
-						return (Outcome::NotCallable, 1);
-					};
-					if target.data[lexical::CLASS_CLOSURE] != 0 {
+					if target_id == Id::NONE {
 						return (Outcome::NotCallable, 1);
 					}
-					let receiver = frame.edges[ARGUMENTS];
-					frame.edges[ARGUMENTS] = heap
-						.get(receiver)
-						.map_or(Id::NONE, |argument| argument.edges[0]);
-					prepare_script_call(
-						&mut frame, target_id, target, receiver,
-					);
+					frame.edges[NAME_CURSOR] = target_id;
+					frame.data[PHASE] = CALL_WITH_THIS;
 				}
 				intrinsic::BUILTIN_FUNCTION => {
 					let method = function.data[1];
@@ -1419,6 +1413,7 @@ pub(crate) fn step<C>(
 		}
 		CREATE_SCRIPT_RECEIVER => return (Outcome::CreateScriptReceiver, 1),
 		GATHER_SPREAD => return (Outcome::GatherSpread, 1),
+		CALL_WITH_THIS => return (Outcome::BindExplicitCall, 1),
 		GLOBAL_PROPERTY => {
 			return (
 				Outcome::FindGlobalProperty {
@@ -1781,6 +1776,25 @@ pub(crate) fn gather_spread(
 	Ok(())
 }
 
+pub(crate) fn bind_call(
+	heap: &mut Heap<'_>,
+	frame_id: Id,
+	stack: &mut Id,
+) -> Result<(), MemoryError> {
+	let mut frame = heap.read(frame_id);
+	let mut target = heap.read(frame.edges[NAME_CURSOR]);
+	let receiver = frame.edges[ARGUMENTS];
+	intrinsic::bind_explicit_receiver(heap, &mut target, receiver);
+	target.edges[0] = *stack;
+	*stack = heap.allocate(target)?;
+	frame.edges[ARGUMENTS] =
+		heap.get(receiver).map_or(Id::NONE, |value| value.edges[0]);
+	frame.edges[NAME_CURSOR] = Id::NONE;
+	frame.data[PHASE] = GATHER;
+	heap.write(frame_id, frame);
+	Ok(())
+}
+
 pub(crate) fn create_script_receiver(
 	heap: &mut Heap<'_>,
 	id: Id,
@@ -1959,7 +1973,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					builtin,
 					Some(Builtin::WeakRef | Builtin::WeakDeref)
 				);
-			record.data[PHASE] <= GLOBAL_PROPERTY
+			record.data[PHASE] <= CALL_WITH_THIS
 				&& record.data[RESUME] <= 3
 				&& if resolving {
 					optional(record.edges[ARGUMENTS], Kind::Environment)
@@ -2180,6 +2194,16 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					}
 					GLOBAL_PROPERTY => {
 						is(record.edges[NAME_CURSOR], Kind::PropertySearch)
+					}
+					CALL_WITH_THIS => {
+						record.data[CONSTRUCT] == 0
+							&& record.word(LEFT) == 0
+							&& heap.get(record.edges[NAME_CURSOR]).is_some_and(
+								|target| {
+									target.kind == Kind::Operand
+										&& intrinsic::callable(target)
+								},
+							)
 					}
 					SCRIPT_RETURNED => {
 						matches!(record.data[RESUME], 1 | 2)

@@ -1,6 +1,6 @@
 # Snapshot format
 
-Version 29 is an implementation format for this development version of Emplace
+Version 30 is an implementation format for this development version of Emplace
 JS. A snapshot contains an explicit little-endian encoding of state. All
 offsets below are byte offsets. Reserved bytes must be zero.
 
@@ -9,7 +9,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 29 |
+| 8 | 4 | Format version, currently 30 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -214,14 +214,14 @@ namespace or function uses byte 1 for its discriminant, defined in
 byte 20. An array operand with byte 6 set holds a completed spread
 argument ready for the native frame to gather.
 
-Native frame phases 0 through 13 represent gathering arguments, finding a
+Native frame phases 0 through 14 represent gathering arguments, finding a
 candidate name, comparing the names, running the bound implementation,
 finding the JavaScript function selected for a callback, stepping a
 built-in, entering a JavaScript function, returning from that function,
 reserving a host completion and promise before invoking the host binding,
 processing generated code, following an imported binding, creating the
 receiver for a JavaScript constructor, gathering a spread argument, and
-looking up a name on the global object.
+looking up a name on the global object, and binding an explicit receiver.
 The phase occupies
 byte 0. Bytes 1 and 2 hold source chunk offsets. Byte 3 records callback
 completion, where tags 0 through 3 represent no result, return, throw and

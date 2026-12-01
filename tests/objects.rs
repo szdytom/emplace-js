@@ -454,6 +454,10 @@ fn call_overrides_strict_method_receivers_and_preserves_arrow_receivers() {
 		"function who() { return this; } if (who.call() === undefined && who.call(null) === null && who.call(false) === false) throw who.call(42);",
 		"const obj = { value: 42, make() { return () => this.value; } }; const arrow = obj.make(); throw arrow.call({value: 0});",
 		"async function read(n) { await 0; return this.value + n; } throw await read.call({ value: 20 }, 22);",
+		"function read(n) { return this.value + n; } throw read.call.call(read, {value: 20}, 22);",
+		"const target = []; const source = []; source.push['call'](target, 42); if (source.length === 0) throw target[0];",
+		"throw Math.max.call(null, 10, 42, 2);",
+		"const n = 900; globalThis.n = 42; throw eval.call(null, '\"use strict\"; n;');",
 		"function f() {} const call = f.call; try { call(null); } catch (err) { if (err instanceof TypeError) throw 42; }",
 		"function f() {} try { new f.call(null); } catch (err) { if (err instanceof TypeError) throw 42; }",
 	] {
