@@ -11,16 +11,6 @@ pub(crate) const LINK_NEXT: usize = 1;
 const LINK_PREVIOUS: usize = 0;
 pub(crate) const TOKEN: usize = 1;
 
-pub(crate) fn callable(value: Record) -> bool {
-	matches!(
-		value.data[0],
-		intrinsic::SCRIPT_FUNCTION
-			| intrinsic::NATIVE_FUNCTION
-			| intrinsic::BUILTIN_FUNCTION
-	) || value.data[0] == intrinsic::NAMESPACE
-		&& value.data[1] == intrinsic::DATE
-}
-
 fn detach(mut value: Record) -> Record {
 	value.edges[0] = Id::NONE;
 	value.edges[2] = Id::NONE;
@@ -144,7 +134,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	match record.kind {
 		Kind::Registry => {
 			is(record.edges[0], Kind::Operand)
-				&& callable(heap.read(record.edges[0]))
+				&& intrinsic::callable(heap.read(record.edges[0]))
 				&& optional(record.edges[REGISTRY_HEAD], Kind::RegistryLink)
 				&& is(record.edges[2], Kind::Code)
 		}

@@ -1,5 +1,5 @@
 use crate::heap::{Heap, Id, Kind, Record};
-use crate::{MemoryError, evaluation, finalizer, intrinsic, module, promise};
+use crate::{MemoryError, evaluation, intrinsic, module, promise};
 
 const NEXT: usize = 0;
 const ORIGIN: usize = 1;
@@ -68,7 +68,7 @@ fn attach(heap: &mut Heap<'_>, id: Id, origin: Id) {
 
 fn callback(candidate: Option<Record>) -> Option<Record> {
 	candidate
-		.filter(|&value| finalizer::callable(value))
+		.filter(|&value| intrinsic::callable(value))
 		.map(|mut value| {
 			value.edges[0] = Id::NONE;
 			value.edges[2] = Id::NONE;

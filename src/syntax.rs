@@ -84,10 +84,12 @@ pub(crate) enum Token {
 	RightBracket,
 	Try,
 	Catch,
+	TypeOf,
+	Void,
 }
 
 impl Token {
-	const ALL: [Self; 50] = [
+	const ALL: [Self; 52] = [
 		Self::End,
 		Self::Name,
 		Self::Number,
@@ -138,6 +140,8 @@ impl Token {
 		Self::RightBracket,
 		Self::Try,
 		Self::Catch,
+		Self::TypeOf,
+		Self::Void,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -165,6 +169,8 @@ impl Token {
 				| Self::New
 				| Self::Try
 				| Self::Catch
+				| Self::TypeOf
+				| Self::Void
 		)
 	}
 
@@ -187,6 +193,8 @@ impl Token {
 			b"new" => Self::New,
 			b"try" => Self::Try,
 			b"catch" => Self::Catch,
+			b"typeof" => Self::TypeOf,
+			b"void" => Self::Void,
 			_ => Self::Name,
 		}
 	}

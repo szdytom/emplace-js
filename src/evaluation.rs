@@ -1457,6 +1457,18 @@ fn invoke<C>(
 			raise_operand(heap, job, operand, job.edges[STACK]);
 			return Ok(work);
 		}
+		Outcome::UnknownName
+			if op == Op::ResolveName
+				&& instruction.data[compiler::OPTIONAL_NAME] != 0 =>
+		{
+			job.edges[STACK] = native::push_result(
+				heap,
+				frame,
+				job.edges[STACK],
+				Value::Undefined,
+			);
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
 		Outcome::UnknownName => {
 			raise_runtime(heap, job, REFERENCE);
 			job.set_word(4, instruction.word(24));
@@ -1643,6 +1655,30 @@ fn execute(
 			}
 		}
 		Op::Jump => next = instruction.edges[1],
+		Op::TypeOf => {
+			let top = job.edges[STACK];
+			let operand = heap.read(top);
+			let name = match operand.data[0] {
+				intrinsic::PRIMITIVE => {
+					match Value::decode(&operand).unwrap() {
+						Value::Undefined => "undefined",
+						Value::Null => "object",
+						Value::Boolean(_) => "boolean",
+						Value::Number(_) => "number",
+					}
+				}
+				intrinsic::TEXT => "string",
+				_ if intrinsic::callable(operand) => "function",
+				_ => "object",
+			};
+			let mut result = text::operand(text::ascii(heap, name)?);
+			result.edges[0] = operand.edges[0];
+			heap.write(top, result);
+		}
+		Op::Void => {
+			let top = job.edges[STACK];
+			write_scalar(heap, top, heap.read(top).edges[0], Value::Undefined);
+		}
 		Op::GetProperty => {
 			let id = job.edges[STACK];
 			let operand = heap.read(id);

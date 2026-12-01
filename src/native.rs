@@ -691,7 +691,7 @@ pub(crate) fn step<C>(
 			Builtin::FinalizationRegistry => {
 				let Some(callback) = heap
 					.get(frame.edges[ARGUMENTS])
-					.filter(|&callback| finalizer::callable(callback))
+					.filter(|&callback| intrinsic::callable(callback))
 				else {
 					return (Outcome::NotCallable, 1);
 				};

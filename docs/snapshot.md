@@ -155,7 +155,9 @@ rather than to a host handle.
 
 The name resolution, assignment, and property lookup opcodes store a chunk offset at
 byte 1, a 32-bit name length at byte 16 and a 32-bit source position at
-byte 24. Operand byte 0 identifies a scalar, native function, built-in
+byte 24. Name resolution uses byte 2 to distinguish a bare identifier
+inside `typeof`, where an unresolvable reference yields undefined.
+Operand byte 0 identifies a scalar, native function, built-in
 namespace, built-in function, JavaScript function, promise, or module
 namespace, ordinary object, string, Date object, weak reference, or finalization registry, ArrayBuffer, typed array, or ordinary array, or error object with tags 0 through 15. A native function stores its 64-bit binding ID at byte 16. A built-in
 namespace or function uses byte 1 for its discriminant, defined in

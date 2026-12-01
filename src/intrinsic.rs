@@ -186,6 +186,14 @@ pub(crate) fn property(
 	}
 }
 
+pub(crate) fn callable(value: Record) -> bool {
+	matches!(
+		value.data[0],
+		SCRIPT_FUNCTION | NATIVE_FUNCTION | BUILTIN_FUNCTION
+	) || value.data[0] == NAMESPACE
+		&& matches!(value.data[1], DATE | PROMISE_CONSTRUCTOR)
+}
+
 pub(crate) fn initial_seed(seed: u64) -> [u64; 2] {
 	fn mix(mut word: u64) -> u64 {
 		word = (word ^ (word >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);

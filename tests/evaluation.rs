@@ -1,5 +1,49 @@
 use emplace_js::{Interpreter, ScriptError, StartError, StepStatus, Value};
 
+#[test]
+fn typeof_only_suppresses_unresolvable_identifier_references() {
+	let cases = [
+		(
+			"throw typeof ((unknown)) === 'undefined';",
+			Value::Boolean(true),
+		),
+		(
+			"try { typeof unknown.field; } catch (err) { throw err.name === 'ReferenceError'; }",
+			Value::Boolean(true),
+		),
+		(
+			"try { typeof blocked; let blocked; } catch (err) { throw err.name === 'ReferenceError'; }",
+			Value::Boolean(true),
+		),
+		(
+			"throw typeof Date === 'function' && typeof Promise === 'function' && typeof Math === 'object';",
+			Value::Boolean(true),
+		),
+		(
+			"throw typeof function () {} === 'function' && typeof null === 'object' && typeof [] === 'object';",
+			Value::Boolean(true),
+		),
+		(
+			"throw typeof 0 === 'number' && typeof '' === 'string' && typeof true === 'boolean';",
+			Value::Boolean(true),
+		),
+		(
+			"let n = 0; if (void (n = 42) === undefined) throw n;",
+			Value::Number(42.0),
+		),
+	];
+	for (source, value) in cases {
+		let mut bytes = [0; 48 * 1024];
+		let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert_eq!(
+			run(&mut interpreter, 1),
+			StepStatus::Failed(ScriptError::Thrown(value)),
+			"{source}",
+		);
+	}
+}
+
 fn run(interpreter: &mut Interpreter<'_>, budget: u64) -> StepStatus {
 	for _ in 0..20_000 {
 		let outcome = interpreter.step(budget);

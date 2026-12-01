@@ -14,6 +14,7 @@ const UNARY_PRECEDENCE: u8 = 13;
 const CONSTRUCTOR_HEAD: u8 = 15;
 const LOGICAL_KIND: usize = 35;
 const FUNCTION_BODY: u8 = 3;
+pub(crate) const OPTIONAL_NAME: usize = 2;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
@@ -68,10 +69,12 @@ pub(crate) enum Op {
 	EnterHandler,
 	LeaveHandler,
 	ReactionResult,
+	TypeOf,
+	Void,
 }
 
 impl Op {
-	const ALL: [Self; 50] = [
+	const ALL: [Self; 52] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -122,6 +125,8 @@ impl Op {
 		Self::EnterHandler,
 		Self::LeaveHandler,
 		Self::ReactionResult,
+		Self::TypeOf,
+		Self::Void,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -176,10 +181,11 @@ enum Task {
 	CatchStart,
 	CatchBinding,
 	CatchBody,
+	TypeOf,
 }
 
 impl Task {
-	const ALL: [Self; 44] = [
+	const ALL: [Self; 45] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -224,6 +230,7 @@ impl Task {
 		Self::CatchStart,
 		Self::CatchBinding,
 		Self::CatchBody,
+		Self::TypeOf,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -1043,10 +1050,16 @@ impl Compiler<'_, '_> {
 						task.edges[3] = self.state.edges[TOKEN];
 						self.replace(id, task, Task::Name, arg);
 					}
-					Token::Plus | Token::Minus | Token::Not => {
+					Token::TypeOf => {
+						task.edges[1] = self.state.edges[LAST];
+						self.push(Task::Expression, UNARY_PRECEDENCE)?;
+						self.replace(id, task, Task::TypeOf, arg);
+					}
+					Token::Plus | Token::Minus | Token::Not | Token::Void => {
 						let op = match symbol {
 							Token::Plus => Op::Positive,
 							Token::Minus => Op::Negative,
+							Token::Void => Op::Void,
 							_ => Op::Not,
 						};
 						self.push(Task::Expression, UNARY_PRECEDENCE)?;
@@ -1397,6 +1410,18 @@ impl Compiler<'_, '_> {
 				self.append(Op::decode(task.data[2]).unwrap())?;
 				self.replace(id, task, Task::Infix, arg);
 			}
+			Task::TypeOf => {
+				let end = self.state.edges[LAST];
+				let first = self.heap.read(task.edges[1]).edges[0];
+				self.append(Op::TypeOf)?;
+				let mut operand = self.heap.read(end);
+				if first == end && operand.data[0] == Op::ResolveName as u8 {
+					operand.data[OPTIONAL_NAME] = 1;
+					self.heap.write(end, operand);
+				}
+				task.edges[1] = Id::NONE;
+				self.replace(id, task, Task::Infix, arg);
+			}
 		}
 		Ok(())
 	}
@@ -1462,7 +1487,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				{
 					return false;
 				}
-				Task::ControlBody | Task::Alternate
+				Task::ControlBody | Task::Alternate | Task::TypeOf
 					if !is(record.edges[1], Kind::Instruction) =>
 				{
 					return false;
@@ -1528,6 +1553,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::Call | Op::Construct) => {
 						optional(record.edges[2], Kind::Code)
 					}
+					Some(Op::ResolveName) => record.data[OPTIONAL_NAME] <= 1,
 					_ => true,
 				}
 				&& if matches!(
