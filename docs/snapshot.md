@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 123 |
+| 8 | 4 | Format version, currently 124 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -191,6 +191,8 @@ prelude clears its temporary receiver operand before entering the body.
 String indexing converts the receiver and position in separate steps.
 The access cursor advances by one UTF-16 code unit per step. `codePointAt`
 checks the following unit when the selected unit begins a surrogate pair.
+`Array.prototype.at` retains the captured length through index conversion
+(array traversal phase 8) and stores the indexed value until return (phase 9).
 
 `ArrayPopContinue` keeps the native call frame and the source span for
 `length`. Payload byte 1 selects the next phase and the retained index

@@ -25,6 +25,8 @@ const CALLBACK: u8 = 4;
 const SHORT_CIRCUIT: u8 = 5;
 const FROM_INDEX: u8 = 6;
 const COMPARE: u8 = 7;
+const AT_INDEX: u8 = 8;
+const AT_RESULT: u8 = 9;
 
 fn is_reduction(method: u8) -> bool {
 	method == Builtin::ArrayReduce as u8
@@ -80,7 +82,9 @@ fn advance(state: &mut Record) {
 
 fn finish_length(state: &mut Record, length: u64) {
 	state.set_number(LENGTH, length);
-	state.data[PHASE] = if is_search(state.data[0]) {
+	state.data[PHASE] = if state.data[0] == Builtin::ArrayAt as u8 {
+		AT_INDEX
+	} else if is_search(state.data[0]) {
 		FROM_INDEX
 	} else {
 		PRESENT
@@ -185,6 +189,14 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			}
 		}
 		COMPARE => compare_element(heap, id, &mut state)?,
+		AT_INDEX => Step::Request(Request::Number(
+			heap.get(state.edges[ARGUMENTS])
+				.unwrap_or_else(|| Record::new(Kind::Operand)),
+		)),
+		AT_RESULT => Step::Done(
+			heap.get(state.edges[VALUE])
+				.unwrap_or_else(|| Record::new(Kind::Operand)),
+		),
 		SHORT_CIRCUIT if searching => Step::Done(search_result(state, true)),
 		SHORT_CIRCUIT if is_find(state.data[0]) => {
 			Step::Done(find_result(heap, state, true))
@@ -344,7 +356,9 @@ fn receive_element(state: &mut Record, slot: Id) {
 		advance(state);
 	} else {
 		state.edges[VALUE] = slot;
-		state.data[PHASE] = if is_search(state.data[0]) {
+		state.data[PHASE] = if state.data[0] == Builtin::ArrayAt as u8 {
+			AT_RESULT
+		} else if is_search(state.data[0]) {
 			COMPARE
 		} else {
 			CALLBACK
@@ -420,6 +434,24 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
 			&mut state,
 			Value::decode(&value).unwrap().numeric(),
 		),
+		AT_INDEX => {
+			let number = Value::decode(&value).unwrap().numeric();
+			let mut index = if number.is_nan() {
+				0.0
+			} else {
+				libm::trunc(number)
+			};
+			let length = state.number(LENGTH) as f64;
+			if index < 0.0 {
+				index += length;
+			}
+			if (0.0..length).contains(&index) {
+				state.set_number(VISITED, index as u64);
+				state.data[PHASE] = ELEMENT;
+			} else {
+				state.data[PHASE] = AT_RESULT;
+			}
+		}
 		PRESENT if reads_holes => receive_element(&mut state, slot),
 		PRESENT => {
 			if evaluation::truthy(heap, &value) {
@@ -462,19 +494,24 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 	let length = state.number(LENGTH);
 	let reducing = is_reduction(state.data[0]);
 	let searching = is_search(state.data[0]);
+	let indexing = state.data[0] == Builtin::ArrayAt as u8;
 	let accumulator = state.edges[ACCUMULATOR];
 	let comparison = state.edges[COMPARISON];
 	Builtin::decode(state.data[0]).is_some_and(Builtin::array_traversal)
-		&& phase <= COMPARE
+		&& phase <= AT_RESULT
 		&& visited <= length
 		&& length <= MAX_LENGTH
 		&& match phase {
 			READ_LENGTH | CONVERT_LENGTH => length == 0,
 			FROM_INDEX => searching && visited == 0,
+			AT_INDEX => indexing && visited == 0,
+			AT_RESULT => indexing,
 			COMPARE => searching && visited < length,
 			ELEMENT | CALLBACK | SHORT_CIRCUIT => {
 				visited < length
-					&& if searching {
+					&& if indexing {
+						phase == ELEMENT
+					} else if searching {
 						phase != CALLBACK
 					} else {
 						operand(state.edges[ARGUMENTS])
@@ -493,6 +530,9 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 			|| phase == SHORT_CIRCUIT && is_find(state.data[0])
 		{
 			operand(state.edges[VALUE]).is_some()
+		} else if phase == AT_RESULT {
+			state.edges[VALUE] == Id::NONE
+				|| visited < length && operand(state.edges[VALUE]).is_some()
 		} else {
 			state.edges[VALUE] == Id::NONE
 		}

@@ -125,8 +125,10 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		                         let conversions = 0;
 		                         const length = { valueOf() {
 		                           const position = { valueOf() {
-		                             if (++conversions === 1) checkpoint();
-		                             return 0;
+		                             return Array.prototype.at.call({length: 1, get 0() {
+		                               if (++conversions === 1) checkpoint();
+		                               return 0;
+		                             }}, 0);
 		                           } };
 		                           return Number('1'.at(position));
 		                         } };
@@ -193,7 +195,7 @@ fn verify(throws: bool, snapshot: &[u8]) {
 	} else {
 		142.0 + f64::from_bits(0x3fc0_9930_b59a_ab28)
 	};
-	let result = (0..24)
+	let result = (0..64)
 		.map(|_| interpreter.step_with(1000, &mut calls, &BINDINGS))
 		.find(|&status| status != StepStatus::BudgetExhausted);
 	assert_eq!(

@@ -1592,7 +1592,8 @@ pub(crate) fn step<C>(
 			| Builtin::ArrayFind
 			| Builtin::ArrayFindIndex
 			| Builtin::ArrayFindLast
-			| Builtin::ArrayFindLastIndex) => {
+			| Builtin::ArrayFindLastIndex
+			| Builtin::ArrayAt) => {
 				let cursor = frame.edges[NAME_CURSOR];
 				if cursor != Id::NONE {
 					return (Outcome::StepArrayTraversal(cursor), 1);

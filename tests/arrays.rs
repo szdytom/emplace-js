@@ -26,6 +26,37 @@ fn check_traversal_snapshots(source: &str, scenario: &str) {
 }
 
 #[test]
+fn array_at_uses_captured_length_and_reads_one_live_property() {
+	let source = r#"
+		const at = Array.prototype.at;
+		let order = '';
+		const source = {
+			get length() { order += 'l'; return { valueOf() { order += 'n'; return 2; } }; },
+			get 1() { order += 'g'; return this.marker; },
+			marker: 42
+		};
+		const index = { valueOf() { order += 'i'; Object.defineProperty(source, 'length', {value: 0}); return -1; } };
+		if (at.call(source, index) !== 42 || order !== 'lnig') throw 1;
+		const arr = [40,,42];
+		let effects = 0;
+		Object.defineProperty(Array.prototype, '1', {configurable: true, get() { effects++; return this[0] + 1; }});
+		if (arr.at(-2) !== 41 || effects !== 1 || arr.at(-1) !== 42) throw 2;
+		delete Array.prototype[1];
+		if (arr.at(1) !== undefined || arr.at(-4) !== undefined || arr.at(Infinity) !== undefined) throw 3;
+		if (arr.at(-0.8) !== 40 || arr.at() !== 40 || at.call('ABC', -1) !== 'C') throw 4;
+		if (at.call({length: Infinity, 9007199254740990: 42}, -1) !== 42) throw 5;
+		if ([].at({valueOf() { effects++; return 0; }}) !== undefined || effects !== 2) throw 6;
+		try { at.call({length: Symbol()}, index); throw 7; }
+		catch (error) { if (!(error instanceof TypeError) || order !== 'lnig') throw error; }
+		try { [].at(Symbol()); throw 8; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		const method = { read() { if (this !== undefined) throw 9; return 42; } }.read;
+		throw [method].at(0)();
+	"#;
+	check_traversal_snapshots(source, "array at");
+}
+
+#[test]
 fn array_traversal_preserves_callback_order_across_snapshots() {
 	let source = r#"
 		const trace = [];
