@@ -4,6 +4,7 @@ pub(crate) mod format;
 pub(crate) mod multiply;
 pub(crate) mod power;
 pub(crate) mod shift;
+pub(crate) mod truncate;
 
 use core::cmp::Ordering;
 
@@ -45,7 +46,11 @@ const METHODS: &[(&str, Builtin)] = &[
 	("toString", Builtin::BigIntToString),
 	("valueOf", Builtin::BigIntValueOf),
 ];
-const PROPERTIES: u32 = 14 + 2 * METHODS.len() as u32;
+const STATICS: &[(&str, Builtin)] = &[
+	("asIntN", Builtin::BigIntAsIntN),
+	("asUintN", Builtin::BigIntAsUintN),
+];
+const PROPERTIES: u32 = 14 + 2 * (METHODS.len() + STATICS.len()) as u32;
 
 pub(crate) enum ArithmeticStart {
 	Value(Id),
@@ -87,14 +92,16 @@ pub(crate) fn constructor(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 		"BigInt",
 		1.0,
 	)?;
-	for &(name, builtin) in METHODS {
-		object::add_intrinsic_property(
-			heap,
-			prototype,
-			name,
-			intrinsic::callable_value(builtin),
-			object::WRITABLE | object::CONFIGURABLE,
-		)?;
+	for (owner, methods) in [(prototype, METHODS), (constructor, STATICS)] {
+		for &(name, builtin) in methods {
+			object::add_intrinsic_property(
+				heap,
+				owner,
+				name,
+				intrinsic::callable_value(builtin),
+				object::WRITABLE | object::CONFIGURABLE,
+			)?;
+		}
 	}
 	let symbol = symbol::well_known(heap, symbol::TO_STRING_TAG)?;
 	let tag = text::operand(text::ascii(heap, "BigInt")?);
@@ -129,6 +136,18 @@ pub(crate) fn operand(value: Id) -> Record {
 
 pub(crate) fn is_zero(value: Record) -> bool {
 	value.word(LENGTH) == 0
+}
+
+fn bit_length(heap: &Heap<'_>, value: Record) -> u64 {
+	let length = value.word(LENGTH);
+	if length == 0 {
+		return 0;
+	}
+	let index = length - 1;
+	let high = heap
+		.read(value.edges[TAIL])
+		.word(index as usize % LIMBS * 4);
+	u64::from(index) * 32 + u64::from(32 - high.leading_zeros())
 }
 
 pub(crate) fn ready(value: Record) -> bool {

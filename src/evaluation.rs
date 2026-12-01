@@ -3353,6 +3353,71 @@ fn install_call(
 	Ok(())
 }
 
+fn convert_bigint(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	frame: Id,
+	input: Record,
+	cursor: Id,
+	allow_number: bool,
+) -> Result<Option<Id>, MemoryError> {
+	use crate::bigint;
+	let input = match heap.get(cursor) {
+		Some(state) if state.kind == Kind::BigIntParse => {
+			return Ok(match bigint::parse_step(heap, cursor)? {
+				bigint::Parse::Pending => None,
+				bigint::Parse::Invalid => {
+					raise_runtime(heap, job, SYNTAX);
+					None
+				}
+				bigint::Parse::Done(value) => {
+					bigint::finish(heap, value);
+					Some(value)
+				}
+			});
+		}
+		Some(state) => {
+			let Some(value) = crate::coercion::result(heap, state) else {
+				continue_coercion(heap, job, frame, cursor)?;
+				return Ok(None);
+			};
+			value
+		}
+		None if object::stores_properties(input) => {
+			let cursor = crate::coercion::start(heap, input, Hint::Number)?;
+			native::set_builtin_cursor(heap, frame, cursor);
+			return Ok(None);
+		}
+		None => input,
+	};
+	let numeric = match input.data[0] {
+		intrinsic::BIGINT => return Ok(Some(input.edges[1])),
+		intrinsic::TEXT => {
+			let cursor = bigint::start_string(heap, heap.read(input.edges[1]))?;
+			native::set_builtin_cursor(heap, frame, cursor);
+			return Ok(None);
+		}
+		intrinsic::PRIMITIVE => match Value::decode(&input).unwrap() {
+			Value::Boolean(value) => Some(f64::from(value)),
+			Value::Number(number) if allow_number => {
+				if !number.is_finite() || libm::trunc(number) != number {
+					raise_runtime(heap, job, RANGE);
+					return Ok(None);
+				}
+				Some(number)
+			}
+			_ => None,
+		},
+		_ => None,
+	};
+	if let Some(numeric) = numeric {
+		bigint::from_number(heap, numeric).map(Some)
+	} else {
+		raise_runtime(heap, job, TYPE);
+		Ok(None)
+	}
+}
+
 fn continue_coercion(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
@@ -7255,74 +7320,45 @@ fn invoke<C>(
 			);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
-		Outcome::ConvertBigInt { input, cursor } => {
+		Outcome::ConvertBigInt {
+			input,
+			cursor,
+			width,
+		} => {
 			use crate::bigint;
-			let state = heap.get(cursor);
-			let value =
-				if state.is_some_and(|state| state.kind == Kind::BigIntParse) {
-					match bigint::parse_step(heap, cursor)? {
-						bigint::Parse::Pending => return Ok(work),
-						bigint::Parse::Invalid => {
-							raise_runtime(heap, job, SYNTAX);
-							return Ok(work);
-						}
-						bigint::Parse::Done(value) => {
-							bigint::finish(heap, value);
-							value
-						}
+			let value = if let Some((bits, signed)) = width {
+				match heap.get(cursor).map(|state| state.kind) {
+					Some(Kind::BigIntTruncate) => {
+						bigint::truncate::step(heap, cursor)?
 					}
-				} else {
-					let input = if let Some(state) = state {
-						let Some(input) = crate::coercion::result(heap, state)
-						else {
-							continue_coercion(heap, job, frame, cursor)?;
-							return Ok(work);
-						};
-						input
-					} else if object::stores_properties(input) {
-						let cursor =
-							crate::coercion::start(heap, input, Hint::Number)?;
-						native::set_builtin_cursor(heap, frame, cursor);
-						return Ok(work);
-					} else {
-						input
-					};
-					match input.data[0] {
-						intrinsic::BIGINT => input.edges[1],
-						intrinsic::TEXT => {
-							let cursor = bigint::start_string(
-								heap,
-								heap.read(input.edges[1]),
-							)?;
-							native::set_builtin_cursor(heap, frame, cursor);
-							return Ok(work);
+					Some(Kind::BigInt) => match bigint::truncate::start(
+						heap, cursor, bits, signed,
+					)? {
+						bigint::ArithmeticStart::Value(value) => Some(value),
+						bigint::ArithmeticStart::Frame(state) => {
+							native::set_builtin_cursor(heap, frame, state);
+							None
 						}
-						intrinsic::PRIMITIVE => {
-							match Value::decode(&input).unwrap() {
-								Value::Boolean(value) => {
-									bigint::from_number(heap, f64::from(value))?
-								}
-								Value::Number(number) => {
-									if !number.is_finite()
-										|| libm::trunc(number) != number
-									{
-										raise_runtime(heap, job, RANGE);
-										return Ok(work);
-									}
-									bigint::from_number(heap, number)?
-								}
-								_ => {
-									raise_runtime(heap, job, TYPE);
-									return Ok(work);
-								}
-							}
+						bigint::ArithmeticStart::Range => {
+							raise_runtime(heap, job, RANGE);
+							None
 						}
-						_ => {
-							raise_runtime(heap, job, TYPE);
-							return Ok(work);
+					},
+					_ => {
+						if let Some(value) = convert_bigint(
+							heap, job, frame, input, cursor, false,
+						)? {
+							native::set_builtin_cursor(heap, frame, value);
 						}
+						None
 					}
-				};
+				}
+			} else {
+				convert_bigint(heap, job, frame, input, cursor, true)?
+			};
+			let Some(value) = value else {
+				return Ok(work);
+			};
 			job.edges[STACK] = native::push_operand(
 				heap,
 				frame,

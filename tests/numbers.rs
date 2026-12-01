@@ -718,3 +718,57 @@ fn bigint_shifts_resume_across_limbs_and_reverse_negative_counts() {
 	}
 	panic!("BigInt shifts did not finish");
 }
+
+#[test]
+fn bigint_width_conversions_resume_index_and_value_coercion() {
+	let source = r#"
+		const big = 1n << 325n;
+		if (BigInt.asIntN(8, 0x80n) !== -128n || BigInt.asIntN(8, -129n) !== 127n ||
+		    BigInt.asIntN(1, 3n) !== -1n || BigInt.asUintN(1, -3n) !== 1n ||
+		    BigInt.asIntN(325, big - 1n) !== -1n ||
+		    BigInt.asIntN(325, -(big >> 1n)) !== -(big >> 1n) ||
+		    BigInt.asUintN(325, -1n) !== big - 1n ||
+		    BigInt.asUintN(325, big * 2n + 42n) !== 42n ||
+		    BigInt.asUintN(32, -2n) !== 0xfffffffen ||
+		    BigInt.asUintN(64, -2n) !== 0xfffffffffffffffen ||
+		    BigInt.asUintN(Number.MAX_SAFE_INTEGER, big) !== big ||
+		    BigInt.asIntN(Number.MAX_SAFE_INTEGER, -big) !== -big ||
+		    BigInt.asUintN(NaN, true) !== 0n || BigInt.asIntN(-0.25, -1n) !== 0n) throw 1;
+		let effects = '';
+		const count = { valueOf() { effects += 'width;'; return '325.9'; } };
+		const input = { [Symbol.toPrimitive](hint) {
+			if (hint !== 'number') throw 2;
+			effects += 'value;';
+			return ' -42 ';
+		} };
+		if (BigInt.asUintN(count, input) !== big - 42n || effects !== 'width;value;') throw 3;
+		try { BigInt.asUintN(-1, input); throw 4; }
+		catch (error) { if (!(error instanceof RangeError) || effects !== 'width;value;') throw error; }
+		try { BigInt.asIntN(0, 1); throw 5; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		try { BigInt.asIntN(1n, input); throw 6; }
+		catch (error) { if (!(error instanceof TypeError) || effects !== 'width;value;') throw error; }
+		try { BigInt.asIntN(0, 'x'); throw 7; }
+		catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+		throw Number(BigInt.asUintN(6, -22n));
+	"#;
+	let mut memory = vec![0; 256 * 1024];
+	let mut other = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1200 {
+		let status = interpreter.step(43);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, number(42.0));
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut other);
+		interpreter =
+			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("BigInt width conversions did not finish");
+}

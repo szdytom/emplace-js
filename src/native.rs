@@ -683,6 +683,7 @@ pub(crate) enum Outcome {
 	ConvertBigInt {
 		input: Record,
 		cursor: Id,
+		width: Option<(u64, bool)>,
 	},
 	StartBigIntFormat {
 		value: Id,
@@ -2074,6 +2075,41 @@ pub(crate) fn step<C>(
 					Outcome::ConvertBigInt {
 						input,
 						cursor: frame.edges[NAME_CURSOR],
+						width: None,
+					},
+					1,
+				);
+			}
+			builtin @ (Builtin::BigIntAsIntN | Builtin::BigIntAsUintN) => {
+				let cursor = frame.edges[NAME_CURSOR];
+				let width = heap
+					.get(frame.edges[ARGUMENTS])
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				if frame.data[LOOKUP_GLOBALS] == 0 {
+					let number = match to_number(heap, cursor, width) {
+						Ok(number) => number,
+						Err(outcome) => return (outcome, 1),
+					};
+					let Some(bits) = crate::coercion::to_index(number) else {
+						return (Outcome::ArrayRange, 1);
+					};
+					frame.set_number(STATE, bits);
+					frame.data[LOOKUP_GLOBALS] = 1;
+					frame.edges[NAME_CURSOR] = Id::NONE;
+					heap.write(frame_id, frame);
+					return (Outcome::Pending, 1);
+				}
+				let input = heap
+					.get(width.edges[0])
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				return (
+					Outcome::ConvertBigInt {
+						input,
+						cursor,
+						width: Some((
+							frame.number(STATE),
+							matches!(builtin, Builtin::BigIntAsIntN),
+						)),
 					},
 					1,
 				);
@@ -4923,6 +4959,20 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						{
 							let cursor = record.edges[NAME_CURSOR];
 							number_cursor(cursor) || is(cursor, Kind::BigIntFormat)
+						}
+					INVOKE_BUILTIN
+						if matches!(builtin, Some(Builtin::BigIntAsIntN | Builtin::BigIntAsUintN)) =>
+						{
+							let cursor = record.edges[NAME_CURSOR];
+							match record.data[LOOKUP_GLOBALS] {
+								0 => number_cursor(cursor),
+								1 => record.number(STATE) <= 9_007_199_254_740_991
+									&& (optional(cursor, Kind::Coercion)
+										|| is(cursor, Kind::BigIntParse)
+										|| is(cursor, Kind::BigIntTruncate)
+										|| heap.get(cursor).is_some_and(crate::bigint::ready)),
+								_ => false,
+							}
 						}
 					INVOKE_BUILTIN
 						if matches!(builtin, Some(Builtin::BigInt)) =>

@@ -245,6 +245,8 @@ pub(crate) enum Builtin {
 	BigIntToLocaleString,
 	BigIntToString,
 	BigIntValueOf,
+	BigIntAsIntN,
+	BigIntAsUintN,
 }
 
 impl Builtin {
@@ -466,6 +468,8 @@ impl Builtin {
 			214 => Self::BigIntToLocaleString,
 			215 => Self::BigIntToString,
 			216 => Self::BigIntValueOf,
+			217 => Self::BigIntAsIntN,
+			218 => Self::BigIntAsUintN,
 			_ => return None,
 		})
 	}
@@ -687,6 +691,8 @@ impl Builtin {
 			Self::BigIntToLocaleString => ("toLocaleString", 0.0),
 			Self::BigIntToString => ("toString", 1.0),
 			Self::BigIntValueOf => ("valueOf", 0.0),
+			Self::BigIntAsIntN => ("asIntN", 2.0),
+			Self::BigIntAsUintN => ("asUintN", 2.0),
 			Self::NumberValueOf => ("valueOf", 0.0),
 			Self::NumberToString => ("toString", 1.0),
 			Self::NumberToLocaleString => ("toLocaleString", 0.0),

@@ -302,7 +302,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 202;
+const VERSION: u32 = 203;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -684,6 +684,9 @@ impl<'mem> Interpreter<'mem> {
 						bigint::bitwise::valid(&heap, record)
 					}
 					Kind::BigIntShift => bigint::shift::valid(&heap, record),
+					Kind::BigIntTruncate => {
+						bigint::truncate::valid(&heap, record)
+					}
 					Kind::BindingObject => binding_object::valid(&heap, record),
 					Kind::ParameterAccess => lexical::valid(&heap, record),
 					Kind::ArrayLengthChange => {
