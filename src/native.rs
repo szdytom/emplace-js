@@ -349,7 +349,10 @@ pub(crate) enum Outcome {
 	StartSymbolString(Id),
 	StepSymbolString(Id),
 	StepSymbolIntern(Id),
-	CreateWithPrototype(Id),
+	CreateWithPrototype {
+		prototype: Id,
+		properties: Option<Record>,
+	},
 	GetPrototypeOf {
 		input: Record,
 		box_strings: bool,
@@ -974,19 +977,41 @@ pub(crate) fn step<C>(
 				return (result, 1);
 			}
 			Builtin::ObjectCreate => {
-				let outcome = match heap.get(frame.edges[ARGUMENTS]) {
+				let cursor = frame.edges[NAME_CURSOR];
+				if cursor != Id::NONE {
+					return (Outcome::StepBulkDefinitions(cursor), 1);
+				}
+				let (prototype, argument) = match heap
+					.get(frame.edges[ARGUMENTS])
+				{
 					Some(value) if object::stores_properties(value) => {
-						Outcome::CreateWithPrototype(value.edges[1])
+						(value.edges[1], value.edges[0])
 					}
 					Some(value)
 						if value.data[0] == intrinsic::PRIMITIVE
 							&& Value::decode(&value) == Some(Value::Null) =>
 					{
-						Outcome::CreateWithPrototype(Id::NONE)
+						(Id::NONE, value.edges[0])
 					}
-					_ => Outcome::NotCallable,
+					_ => return (Outcome::NotCallable, 1),
 				};
-				return (outcome, 1);
+				let properties = heap.get(argument).filter(|value| {
+					value.data[0] != intrinsic::PRIMITIVE
+						|| Value::decode(value) != Some(Value::Undefined)
+				});
+				if properties.is_some_and(|value| {
+					value.data[0] == intrinsic::PRIMITIVE
+						&& Value::decode(&value) == Some(Value::Null)
+				}) {
+					return (Outcome::NotCallable, 1);
+				}
+				return (
+					Outcome::CreateWithPrototype {
+						prototype,
+						properties,
+					},
+					1,
+				);
 			}
 			method @ (Builtin::ObjectGetPrototypeOf
 			| Builtin::ReflectGetPrototypeOf) => {
@@ -2703,7 +2728,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					INVOKE_BUILTIN
 						if matches!(
 							builtin,
-							Some(Builtin::ObjectDefineProperties)
+							Some(
+								Builtin::ObjectDefineProperties
+									| Builtin::ObjectCreate
+							)
 						) =>
 					{
 						optional(

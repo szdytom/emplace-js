@@ -1523,7 +1523,21 @@ fn bulk_property_definitions_collect_live_descriptors_before_applying_them() {
 		Object.preventExtensions(target);
 		try { Object.defineProperties(target, { a: { value: 42 }, blocked: { value: 0 } }); throw 11; }
 		catch (error) { if (!(error instanceof TypeError)) throw error; }
-		throw target.a;
+		const proto = { inherited: 2 };
+		let reads = 0;
+		const child = Object.create(proto, {
+			[key]: { get() { return this.own + this.inherited; } },
+			get own() { reads++; return { value: 40, enumerable: true }; }
+		});
+		if (Object.getPrototypeOf(child) !== proto || child[key] !== target.a || reads !== 1
+			|| Object.keys(child).join() !== 'own') throw 12;
+		const bare = Object.create(null, { value: { value: child[key] } });
+		if (Object.getPrototypeOf(bare) !== null || Object.keys(bare).length !== 0
+			|| Object.getPrototypeOf(Object.create(proto, undefined)) !== proto) throw 13;
+		try { Object.create(proto, null); throw 14; } catch (error) { if (!(error instanceof TypeError)) throw error; }
+		try { Object.create(1, { get x() { throw 15; } }); throw 16; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		throw bare.value;
 	"#;
 	let mut memory = vec![0; 256 * 1024];
 	let mut destination = vec![0; 256 * 1024];

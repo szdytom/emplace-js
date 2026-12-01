@@ -3284,8 +3284,20 @@ fn invoke<C>(
 				}
 			}
 		}
-		Outcome::CreateWithPrototype(prototype) => {
+		Outcome::CreateWithPrototype {
+			prototype,
+			properties,
+		} => {
+			if properties.is_some() {
+				heap.require(5)?;
+			}
 			let object = object::with_prototype(heap, prototype)?;
+			if let Some(source) = properties {
+				let state =
+					crate::bulk_definitions::start(heap, object, source)?;
+				native::set_builtin_cursor(heap, frame, state);
+				return Ok(work);
+			}
 			job.edges[STACK] = native::push_operand(
 				heap,
 				frame,
