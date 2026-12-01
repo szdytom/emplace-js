@@ -16,6 +16,7 @@ pub(crate) const REGISTRY: u8 = 11;
 pub(crate) const ARRAY_BUFFER: u8 = 12;
 pub(crate) const TYPED_ARRAY: u8 = 13;
 pub(crate) const ARRAY: u8 = 14;
+pub(crate) const ERROR_OBJECT: u8 = 15;
 
 const MATH: u8 = 1;
 pub(crate) const DATE: u8 = 2;
@@ -249,6 +250,7 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 		ARRAY_BUFFER => Some(crate::heap::Kind::ArrayBuffer),
 		TYPED_ARRAY => Some(crate::heap::Kind::TypedArray),
 		ARRAY => Some(crate::heap::Kind::Array),
+		ERROR_OBJECT => Some(crate::heap::Kind::ErrorObject),
 		_ => None,
 	};
 	if let Some(kind) = target_kind {

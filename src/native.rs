@@ -7,6 +7,7 @@ use crate::{
 	HostCompletionId, HostValue, Interpreter, MemoryError, ObjectHandle, Value,
 	object, promise, syntax,
 };
+use crate::{ScriptError, evaluation};
 use crate::{array, buffer, compiler::Op, date};
 use crate::{finalizer, generated};
 
@@ -75,6 +76,7 @@ pub enum NativeAction {
 	/// Returns a promise to be resolved through the frame's completion ID.
 	ReturnPromise,
 	Throw(Value),
+	PropagateException,
 	IncompatibleContinuation,
 }
 
@@ -102,6 +104,7 @@ pub struct NativeBinding<C> {
 pub enum NativeResume {
 	Return(Value),
 	Throw(Value),
+	Error(ScriptError),
 	NotCallable,
 }
 
@@ -126,13 +129,16 @@ impl NativeFrame<'_, '_> {
 
 	/// Returns the completion delivered by the preceding JavaScript call.
 	pub fn resume(&self) -> Option<NativeResume> {
-		let result = || {
-			Value::decode(&self.heap.read(self.record.edges[RESULT])).unwrap()
-		};
+		let result = || self.heap.read(self.record.edges[RESULT]);
 		match self.record.data[RESUME] {
 			0 => None,
-			1 => Some(NativeResume::Return(result())),
-			2 => Some(NativeResume::Throw(result())),
+			1 => Some(NativeResume::Return(Value::decode(&result()).unwrap())),
+			2 => Some(
+				evaluation::error_operand(self.heap, result()).map_or_else(
+					|| NativeResume::Throw(Value::decode(&result()).unwrap()),
+					NativeResume::Error,
+				),
+			),
 			3 => Some(NativeResume::NotCallable),
 			_ => unreachable!(),
 		}
@@ -939,6 +945,10 @@ pub(crate) fn step<C>(
 					value.encode(&mut operand);
 					Outcome::Throw(operand)
 				}
+				NativeAction::PropagateException if frame.data[RESUME] == 2 => {
+					Outcome::Throw(heap.read(frame.edges[RESULT]))
+				}
+				NativeAction::PropagateException => Outcome::Incompatible(id),
 				NativeAction::IncompatibleContinuation => {
 					Outcome::Incompatible(id)
 				}

@@ -64,10 +64,12 @@ pub(crate) enum Op {
 	CreateArray,
 	ArrayInsert,
 	ArrayElision,
+	EnterHandler,
+	LeaveHandler,
 }
 
 impl Op {
-	const ALL: [Self; 47] = [
+	const ALL: [Self; 49] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -115,6 +117,8 @@ impl Op {
 		Self::CreateArray,
 		Self::ArrayInsert,
 		Self::ArrayElision,
+		Self::EnterHandler,
+		Self::LeaveHandler,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -165,10 +169,14 @@ enum Task {
 	IndexAssignment,
 	ArrayValue,
 	ArrayEnd,
+	TryBody,
+	CatchStart,
+	CatchBinding,
+	CatchBody,
 }
 
 impl Task {
-	const ALL: [Self; 40] = [
+	const ALL: [Self; 44] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -209,6 +217,10 @@ impl Task {
 		Self::IndexAssignment,
 		Self::ArrayValue,
 		Self::ArrayEnd,
+		Self::TryBody,
+		Self::CatchStart,
+		Self::CatchBinding,
+		Self::CatchBody,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -650,6 +662,17 @@ impl Compiler<'_, '_> {
 					self.consume(token);
 					self.pop(task);
 				}
+				Token::Try => {
+					self.consume(token);
+					let next = self.token();
+					if next.data[0] != Token::LeftBrace as u8 {
+						return Err(CompileError::Syntax(next.word(4)));
+					}
+					self.heap.require(2)?;
+					task.edges[1] = self.append(Op::EnterHandler)?;
+					self.push(Task::Statement, 2)?;
+					self.replace(id, task, Task::TryBody, 0);
+				}
 				Token::LeftBrace => {
 					self.enter_scope(&mut task)?;
 					self.consume(token);
@@ -708,6 +731,51 @@ impl Compiler<'_, '_> {
 					self.replace(id, task, Task::Terminator, op as u8);
 				}
 			},
+			Task::TryBody => {
+				self.expect(Token::Catch)?;
+				self.heap.require(3)?;
+				self.append(Op::LeaveHandler)?;
+				task.edges[2] = self.append(Op::Jump)?;
+				let target = self.append(Op::Nop)?;
+				self.patch(task.edges[1], target);
+				task.edges[1] = Id::NONE;
+				self.replace(id, task, Task::CatchStart, 0);
+			}
+			Task::CatchStart if symbol == Token::LeftBrace => {
+				self.heap.require(2)?;
+				self.append(Op::Drop)?;
+				self.push(Task::Statement, 2)?;
+				self.replace(id, task, Task::CatchBody, 0);
+			}
+			Task::CatchStart => {
+				self.expect(Token::LeftParen)?;
+				self.heap.require(3)?;
+				self.enter_scope(&mut task)?;
+				self.push(Task::DeclarationName, lexical::CATCH)?;
+				let binding = self.state.edges[TOP];
+				self.declare_name(
+					binding,
+					self.heap.read(binding),
+					self.token(),
+					lexical::CATCH,
+				)?;
+				self.replace(id, task, Task::CatchBinding, 0);
+			}
+			Task::CatchBinding => {
+				self.expect(Token::RightParen)?;
+				self.expect(Token::LeftBrace)?;
+				self.push(Task::Statements, 1)?;
+				let top = self.state.edges[TOP];
+				let mut body = self.heap.read(top);
+				body.edges[1] = task.edges[1];
+				self.heap.write(top, body);
+				self.replace(id, task, Task::CatchBody, 0);
+			}
+			Task::CatchBody => {
+				let end = self.append(Op::Nop)?;
+				self.patch(task.edges[2], end);
+				self.pop(task);
+			}
 			Task::ControlStart => {
 				self.expect(Token::LeftParen)?;
 				self.push(Task::Expression, 0)?;
@@ -850,6 +918,10 @@ impl Compiler<'_, '_> {
 			Task::DeclarationCheck => self.check_declaration(id, task, arg)?,
 			Task::DeclarationCompare => {
 				self.compare_declaration(id, task, arg)?
+			}
+			Task::DeclarationValue if arg & lexical::CATCH != 0 => {
+				self.emit(Op::Initialize, task.edges[1], Value::Undefined)?;
+				self.pop(task);
 			}
 			Task::DeclarationValue
 				if arg & (lexical::IMPORTED | lexical::PARAMETER) != 0 =>

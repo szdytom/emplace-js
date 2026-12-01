@@ -1,0 +1,104 @@
+use core::num::NonZeroU64;
+
+use emplace_js::{
+	BindingId, Interpreter, NativeAction, NativeBinding, NativeFrame,
+	NativeResume, NativeStep, ScriptError, StepStatus, Value,
+};
+
+fn drive(interpreter: &mut Interpreter<'_>) -> StepStatus {
+	for _ in 0..20_000 {
+		match interpreter.step(1) {
+			StepStatus::BudgetExhausted => {}
+			status => return status,
+		}
+	}
+	panic!("evaluation did not finish");
+}
+
+#[test]
+fn catch_receives_values_and_runtime_errors_and_restores_scope() {
+	for source in [
+		"try { throw 41; } catch (n) { throw n + 1; }",
+		"let n = 42; try { let n = 10; throw n; } catch { throw n; }",
+		"try { missing(); } catch (error) { if (error.name === 'ReferenceError') throw 42; }",
+		"try { null.length; } catch (error) { if (error.name === 'TypeError') throw 42; }",
+		"try { eval('let =;'); } catch (error) { if (error.name === 'SyntaxError') throw 42; }",
+		"try { new Uint8Array(-1); } catch (error) { if (error.name === 'RangeError') throw 42; }",
+		"const f = function () { try { return 42; } catch { return 900; } }; throw f();",
+		"let n = 0; try { n = 42; } catch { throw 999; } throw n;",
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert_eq!(
+			drive(&mut interpreter),
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
+			"{source}"
+		);
+	}
+}
+
+#[test]
+fn native_frames_can_rethrow_a_guest_error_into_the_caller() {
+	fn bridge(_: &mut (), frame: NativeFrame<'_, '_>) -> NativeStep {
+		let action = match frame.resume() {
+			None => NativeAction::CallArgument {
+				index: 0,
+				state: [0; 16],
+			},
+			Some(NativeResume::Error(ScriptError::Reference { .. })) => {
+				NativeAction::PropagateException
+			}
+			other => panic!("unexpected completion {other:?}"),
+		};
+		NativeStep {
+			action,
+			work: NonZeroU64::MIN,
+		}
+	}
+
+	let bindings = [NativeBinding {
+		id: BindingId(1),
+		max_step_work: NonZeroU64::MIN,
+		step: bridge,
+	}];
+	let mut bytes = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter.define_native("bridge", BindingId(1)).unwrap();
+	interpreter.start_module(
+		"try { bridge(function () { missing(); }); } catch (error) { if (error.name === 'ReferenceError') throw 42; }",
+	).unwrap();
+	assert_eq!(
+		interpreter.step_with(10_000, &mut (), &bindings),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
+fn an_unfinished_stack_unwind_is_portable() {
+	let source = "const f = function () { throw 42; }; try { 1 + (2 + (3 + f())); } catch (reason) { throw reason; }";
+	let mut bytes = [0; 64 * 1024];
+	let mut other = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter.start_module(source).unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for step in 0..1500 {
+		if step % 7 == 0 {
+			let mut snapshot = vec![0; interpreter.snapshot_size()];
+			interpreter.capture(&mut snapshot).unwrap();
+			let mut restored = Interpreter::restore(&mut other, &snapshot)
+				.unwrap_or_else(|error| {
+					panic!("restore at work step {step}: {error:?}")
+				});
+			assert_eq!(drive(&mut restored), expected, "work step {step}");
+		}
+		match interpreter.step(1) {
+			StepStatus::BudgetExhausted => {}
+			status => {
+				assert_eq!(status, expected);
+				return;
+			}
+		}
+	}
+	panic!("evaluation did not finish");
+}

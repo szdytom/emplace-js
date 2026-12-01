@@ -575,7 +575,9 @@ impl<'mem> Interpreter<'mem> {
 					| Kind::Operand
 					| Kind::Code
 					| Kind::Activation
-					| Kind::Function => evaluation::valid(&heap, record),
+					| Kind::Function
+					| Kind::Handler
+					| Kind::ErrorObject => evaluation::valid(&heap, record),
 					Kind::Registry
 					| Kind::Registration
 					| Kind::RegistryLink

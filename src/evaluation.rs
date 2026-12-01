@@ -40,6 +40,8 @@ const LINK_PREPARE: u8 = 15;
 const LINK_FAILED: u8 = 16;
 const NATIVE_OBJECT: u8 = 17;
 const RANGE: u8 = 18;
+const UNWIND: u8 = 19;
+const EXCEPTION: usize = 3;
 
 const NORMAL: u8 = 0;
 const FINISH_COLLECTION: u8 = 1;
@@ -344,7 +346,7 @@ pub(crate) fn completed(job: Record) -> bool {
 pub(crate) fn is_active(job: Record) -> bool {
 	matches!(
 		job.data[0],
-		LINK_PREPARE | LINK | DEPENDENCIES | RUN | AWAIT
+		LINK_PREPARE | LINK | DEPENDENCIES | RUN | AWAIT | UNWIND
 	)
 }
 
@@ -487,6 +489,120 @@ fn status(job: &Record) -> Option<StepStatus> {
 	})
 }
 
+pub(crate) fn catchable(phase: u8) -> bool {
+	matches!(
+		phase,
+		THROW | TYPE | REFERENCE | RANGE | SYNTAX | LOAD_FAILED | LINK_FAILED
+	)
+}
+
+pub(crate) fn error_operand(
+	heap: &Heap<'_>,
+	operand: Record,
+) -> Option<ScriptError> {
+	if operand.data[0] != intrinsic::ERROR_OBJECT {
+		return None;
+	}
+	match status(&heap.read(operand.edges[1])) {
+		Some(StepStatus::Failed(error)) => Some(error),
+		_ => None,
+	}
+}
+
+fn error_name(phase: u8) -> &'static str {
+	match phase {
+		REFERENCE => "ReferenceError",
+		SYNTAX | LINK_FAILED => "SyntaxError",
+		TYPE | LOAD_FAILED => "TypeError",
+		RANGE => "RangeError",
+		_ => unreachable!(),
+	}
+}
+
+fn called(heap: &Heap<'_>, job: &Record) -> bool {
+	heap.get(job.edges[ACTIVATION])
+		.is_some_and(|frame| frame.data[0] != 0)
+}
+
+fn raise_runtime(heap: &Heap<'_>, job: &mut Record, phase: u8) {
+	if job.edges[STACK] == Id::NONE && !called(heap, job) {
+		stop(job, phase);
+	} else {
+		job.data[0] = UNWIND;
+		job.data[EXCEPTION] = phase;
+		job.edges[NATIVE] = Id::NONE;
+	}
+}
+
+fn finish_throw(heap: &Heap<'_>, job: &mut Record, operand: Record) {
+	if operand.data[0] == intrinsic::ERROR_OBJECT {
+		let error = heap.read(operand.edges[1]);
+		stop(job, error.data[0]);
+		job.data[4..16].copy_from_slice(&error.data[4..16]);
+	} else {
+		stop(job, THROW);
+		Value::decode(&operand).unwrap().encode(job);
+	}
+}
+
+fn raise_operand(heap: &Heap<'_>, job: &mut Record, operand: Id, rest: Id) {
+	job.edges[STACK] = rest;
+	if rest == Id::NONE && !called(heap, job) {
+		finish_throw(heap, job, heap.read(operand));
+	} else {
+		job.data[0] = UNWIND;
+		job.data[EXCEPTION] = THROW;
+		job.edges[NATIVE] = operand;
+	}
+}
+
+fn materialize_error(
+	heap: &mut Heap<'_>,
+	job: &Record,
+) -> Result<Id, MemoryError> {
+	if job.edges[NATIVE] != Id::NONE {
+		return Ok(job.edges[NATIVE]);
+	}
+	heap.require(2)?;
+	let mut error = Record::new(Kind::ErrorObject);
+	error.data[0] = job.data[EXCEPTION];
+	error.data[4..16].copy_from_slice(&job.data[4..16]);
+	let error = heap.allocate(error)?;
+	let operand = object::from_id(heap, error).unwrap();
+	heap.allocate(operand)
+}
+
+fn unwind(heap: &mut Heap<'_>, job: &mut Record) -> Result<(), MemoryError> {
+	if let Some(entry) = heap.get(job.edges[STACK]) {
+		if entry.kind != Kind::Handler {
+			job.edges[STACK] = entry.edges[0];
+			return Ok(());
+		}
+		let operand = materialize_error(heap, job)?;
+		let mut value = heap.read(operand);
+		value.edges[0] = entry.edges[0];
+		heap.write(operand, value);
+		if let Some(mut activation) = heap.get(job.edges[ACTIVATION]) {
+			activation.edges[lexical::ACT_SCOPE] = entry.edges[2];
+			heap.write(job.edges[ACTIVATION], activation);
+		}
+		job.edges[STACK] = operand;
+		job.edges[ACTIVE] = entry.edges[1];
+		job.edges[NATIVE] = Id::NONE;
+		job.data[0] = RUN;
+		return Ok(());
+	}
+	if called(heap, job) {
+		let operand = materialize_error(heap, job)?;
+		return_from_call(heap, job, Err(heap.read(operand)));
+	} else if job.data[EXCEPTION] == THROW {
+		finish_throw(heap, job, heap.read(job.edges[NATIVE]));
+	} else {
+		stop(job, job.data[EXCEPTION]);
+	}
+	Ok(())
+}
+
 fn advance<C>(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
@@ -529,6 +645,7 @@ fn advance<C>(
 		LINK => link_step(heap, job, task, graph)?,
 		DEPENDENCIES => evaluate_dependencies(heap, job, task, task_id)?,
 		AWAIT => resume_await(heap, job),
+		UNWIND => unwind(heap, job)?,
 		RUN => {
 			if job.edges[ACTIVE] == Id::NONE {
 				job.data[0] = COMPLETE;
@@ -593,7 +710,7 @@ fn advance<C>(
 							job.edges[ACTIVE] = instruction.edges[0];
 						}
 					} else {
-						stop(job, RANGE);
+						raise_runtime(heap, job, RANGE);
 					}
 				} else if matches!(
 					target.data[0],
@@ -603,7 +720,7 @@ fn advance<C>(
 				) {
 					object_property(heap, job, target, instruction, op)?;
 				} else {
-					stop(job, TYPE);
+					raise_runtime(heap, job, TYPE);
 				}
 				return Ok(1);
 			}
@@ -708,7 +825,7 @@ fn index_property(
 	if base.data[0] == intrinsic::PRIMITIVE
 		&& matches!(Value::decode(&base), Some(Value::Undefined | Value::Null))
 	{
-		stop(job, TYPE);
+		raise_runtime(heap, job, TYPE);
 		return Ok(());
 	}
 	if base.data[0] == intrinsic::ARRAY {
@@ -724,7 +841,7 @@ fn index_property(
 	let frame = job.edges[NATIVE];
 	let result = if base.data[0] != intrinsic::TYPED_ARRAY {
 		if write {
-			stop(job, TYPE);
+			raise_runtime(heap, job, TYPE);
 			return Ok(());
 		}
 		Value::Undefined
@@ -934,7 +1051,7 @@ fn namespace_property(
 		SearchStep::Found(binding) => {
 			let cell = heap.read(binding);
 			if cell.data[lexical::INITIALIZED] == 0 {
-				stop(job, REFERENCE);
+				raise_runtime(heap, job, REFERENCE);
 				job.set_word(4, instruction.word(24));
 				return Ok(());
 			}
@@ -987,8 +1104,18 @@ fn resume_await(heap: &mut Heap<'_>, job: &mut Record) {
 				heap.write(slot, result);
 			}
 			promise::REJECTED => {
-				stop(job, promise.data[1]);
 				job.data[4..16].copy_from_slice(&promise.data[4..16]);
+				let phase = promise.data[1];
+				if phase == THROW {
+					let reason = Value::decode(&promise).unwrap();
+					write_scalar(heap, slot, Id::NONE, reason);
+					raise_operand(heap, job, slot, value.edges[0]);
+				} else if catchable(phase) {
+					job.edges[STACK] = value.edges[0];
+					raise_runtime(heap, job, phase);
+				} else {
+					stop(job, phase);
+				}
 				return;
 			}
 			_ => unreachable!(),
@@ -1047,7 +1174,7 @@ fn invoke<C>(
 			match generated::step(heap, state)? {
 				generated::Step::Pending => return Ok(work),
 				generated::Step::Invalid(offset) => {
-					stop(job, SYNTAX);
+					raise_runtime(heap, job, SYNTAX);
 					job.set_word(4, offset);
 				}
 				generated::Step::Ready { function, run } => {
@@ -1070,7 +1197,7 @@ fn invoke<C>(
 			}
 		}
 		Outcome::GeneratedSyntax(offset) => {
-			stop(job, SYNTAX);
+			raise_runtime(heap, job, SYNTAX);
 			job.set_word(4, offset);
 		}
 		Outcome::Call { code, scope } => {
@@ -1087,7 +1214,7 @@ fn invoke<C>(
 			job.edges[NATIVE] = Id::NONE;
 			return Ok(work);
 		}
-		Outcome::ArrayRange => stop(job, RANGE),
+		Outcome::ArrayRange => raise_runtime(heap, job, RANGE),
 		Outcome::ArrayBegin { length, items } => {
 			let array = array::allocate(heap, length)?;
 			native::array_begin(heap, frame, array, items);
@@ -1114,8 +1241,8 @@ fn invoke<C>(
 				);
 				job.edges[ACTIVE] = instruction.edges[0];
 			}
-			buffer::Request::Range => stop(job, RANGE),
-			buffer::Request::Type => stop(job, TYPE),
+			buffer::Request::Range => raise_runtime(heap, job, RANGE),
+			buffer::Request::Type => raise_runtime(heap, job, TYPE),
 		},
 		Outcome::BufferStep(builder) => {
 			let Some(operand) = buffer::step(heap, builder)? else {
@@ -1180,7 +1307,7 @@ fn invoke<C>(
 				);
 				job.edges[ACTIVE] = instruction.edges[0];
 			} else {
-				stop(job, RANGE);
+				raise_runtime(heap, job, RANGE);
 			}
 		}
 		Outcome::Binding(binding) => {
@@ -1193,13 +1320,13 @@ fn invoke<C>(
 				local
 			};
 			if imported && op == Op::SetName {
-				stop(job, TYPE);
+				raise_runtime(heap, job, TYPE);
 			} else if cell.data[lexical::INITIALIZED] == 0 {
-				stop(job, REFERENCE);
+				raise_runtime(heap, job, REFERENCE);
 				job.set_word(4, instruction.word(24));
 			} else if op == Op::SetName {
 				if definition.data[0] & lexical::CONSTANT != 0 {
-					stop(job, TYPE);
+					raise_runtime(heap, job, TYPE);
 				} else {
 					let value = heap.read(job.edges[STACK]);
 					lexical::store(heap, binding, cell, value);
@@ -1216,7 +1343,9 @@ fn invoke<C>(
 				job.edges[ACTIVE] = instruction.edges[0];
 			}
 		}
-		Outcome::Resolved(_) if op == Op::SetName => stop(job, TYPE),
+		Outcome::Resolved(_) if op == Op::SetName => {
+			raise_runtime(heap, job, TYPE)
+		}
 		Outcome::Resolved(operand) => {
 			job.edges[STACK] =
 				native::push_operand(heap, frame, job.edges[STACK], operand);
@@ -1228,14 +1357,15 @@ fn invoke<C>(
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
 		Outcome::Throw(value) => {
-			return_from_call(heap, job, Err(value));
+			let operand = native::push_operand(heap, frame, Id::NONE, value);
+			raise_operand(heap, job, operand, job.edges[STACK]);
 			return Ok(work);
 		}
 		Outcome::UnknownName => {
-			stop(job, REFERENCE);
+			raise_runtime(heap, job, REFERENCE);
 			job.set_word(4, instruction.word(24));
 		}
-		Outcome::NotCallable => stop(job, TYPE),
+		Outcome::NotCallable => raise_runtime(heap, job, TYPE),
 		Outcome::Incompatible(id) => {
 			stop(job, INCOMPATIBLE);
 			job.set_number(8, id.0);
@@ -1345,14 +1475,14 @@ fn return_from_call(
 		.get(job.edges[ACTIVATION])
 		.filter(|activation| activation.data[0] != 0)
 	{
+		job.data[0] = RUN;
 		job.edges[ACTIVATION] = activation.edges[0];
 		job.edges[STACK] = activation.edges[1];
 		job.edges[ACTIVE] = activation.edges[2];
 		job.edges[NATIVE] = activation.edges[3];
 		native::deliver(heap, activation.edges[3], result);
 	} else if let Err(value) = result {
-		stop(job, THROW);
-		Value::decode(&value).unwrap().encode(job);
+		finish_throw(heap, job, value);
 	} else {
 		unreachable!();
 	}
@@ -1368,6 +1498,16 @@ fn execute(
 
 	match op {
 		Op::Nop => {}
+		Op::EnterHandler => {
+			let mut handler = Record::new(Kind::Handler);
+			handler.edges[0] = job.edges[STACK];
+			handler.edges[1] = instruction.edges[1];
+			handler.edges[2] = current_scope(heap, job);
+			job.edges[STACK] = heap.allocate(handler)?;
+		}
+		Op::LeaveHandler => {
+			job.edges[STACK] = heap.read(job.edges[STACK]).edges[0]
+		}
 		Op::PushText => {
 			let mut operand = text::operand(instruction.edges[1]);
 			operand.edges[0] = job.edges[STACK];
@@ -1416,12 +1556,24 @@ fn execute(
 					Value::decode(&operand),
 					Some(Value::Null | Value::Undefined)
 				) {
-				stop(job, TYPE);
+				raise_runtime(heap, job, TYPE);
 				return Ok(());
 			}
 			let mut property = Record::new(Kind::Operand);
 			property.edges[0] = operand.edges[0];
-			if matches!(
+			if operand.data[0] == intrinsic::ERROR_OBJECT {
+				let string = if named(heap, instruction, b"name") {
+					Some(error_name(heap.read(operand.edges[1]).data[0]))
+				} else if named(heap, instruction, b"message") {
+					Some("")
+				} else {
+					None
+				};
+				if let Some(value) = string {
+					property = text::operand(text::ascii(heap, value)?);
+					property.edges[0] = operand.edges[0];
+				}
+			} else if matches!(
 				operand.data[0],
 				intrinsic::ARRAY_BUFFER | intrinsic::TYPED_ARRAY
 			) {
@@ -1499,13 +1651,12 @@ fn execute(
 			let value = Value::decode(&operand).unwrap();
 			match op {
 				Op::Drop => job.edges[STACK] = operand.edges[0],
-				Op::Return | Op::Throw => {
-					let result = if op == Op::Return {
-						Ok(operand)
-					} else {
-						Err(operand)
-					};
-					return_from_call(heap, job, result);
+				Op::Return => {
+					return_from_call(heap, job, Ok(operand));
+					return Ok(());
+				}
+				Op::Throw => {
+					raise_operand(heap, job, top, operand.edges[0]);
 					return Ok(());
 				}
 				Op::JumpFalse => {
@@ -1616,7 +1767,8 @@ fn equal(left: &Record, right: &Record) -> bool {
 		| intrinsic::REGISTRY
 		| intrinsic::ARRAY_BUFFER
 		| intrinsic::TYPED_ARRAY
-		| intrinsic::ARRAY => left.edges[1] == right.edges[1],
+		| intrinsic::ARRAY
+		| intrinsic::ERROR_OBJECT => left.edges[1] == right.edges[1],
 		_ => unreachable!(),
 	}
 }
@@ -1642,6 +1794,8 @@ fn binary(op: Op, left: Value, right: Value) -> Value {
 pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	let is = |id, kind| heap.get(id).is_some_and(|entry| entry.kind == kind);
 	let optional = |id, kind| id == Id::NONE || is(id, kind);
+	let stack =
+		|id| id == Id::NONE || is(id, Kind::Operand) || is(id, Kind::Handler);
 	match record.kind {
 		Kind::Evaluation => {
 			let active = record.edges[ACTIVE];
@@ -1655,6 +1809,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							instruction.kind == Kind::Instruction
 								&& instruction.data[0] == Op::Await as u8
 						})
+				}
+				UNWIND => {
+					is(active, Kind::Instruction)
+						&& catchable(record.data[EXCEPTION])
+						&& (record.data[EXCEPTION] != THROW
+							|| is(record.edges[NATIVE], Kind::Operand))
 				}
 				LINK | DEPENDENCIES => optional(active, Kind::Import),
 				LINK_PREPARE => heap.get(active).is_some_and(|entry| {
@@ -1672,7 +1832,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& record.data[1] <= RETRY
 				&& (record.data[0] != THROW || Value::decode(&record).is_some())
 				&& is(record.edges[CODE], Kind::Code)
-				&& optional(record.edges[STACK], Kind::Operand)
+				&& stack(record.edges[STACK])
 				&& optional(record.edges[ACTIVATION], Kind::Activation)
 				&& (record.edges[NATIVE] == Id::NONE
 					|| match record.data[0] {
@@ -1680,6 +1840,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							is(record.edges[NATIVE], Kind::ScopeSetup)
 						}
 						LINK => is(record.edges[NATIVE], Kind::ExportSearch),
+						UNWIND => is(record.edges[NATIVE], Kind::Operand),
 						RUN => heap.get(active).is_some_and(|entry| {
 							match Op::decode(entry.data[0]) {
 								Some(
@@ -1725,7 +1886,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		}
 		Kind::Operand => {
 			Value::decode(&record).is_some()
-				&& optional(record.edges[0], Kind::Operand)
+				&& stack(record.edges[0])
 				&& intrinsic::valid_operand(heap, record)
 		}
 		Kind::Code => {
@@ -1742,7 +1903,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					0 => record.edges[..4].iter().all(|&edge| edge == Id::NONE),
 					1 => {
 						optional(record.edges[0], Kind::Activation)
-							&& optional(record.edges[1], Kind::Operand)
+							&& stack(record.edges[1])
 							&& heap.get(record.edges[2]).is_some_and(|entry| {
 								entry.kind == Kind::Instruction
 									&& matches!(
@@ -1763,6 +1924,14 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					record.edges[object::FUNCTION_PROPERTIES],
 					Kind::Property,
 				)
+		}
+		Kind::Handler => {
+			stack(record.edges[0])
+				&& is(record.edges[1], Kind::Instruction)
+				&& optional(record.edges[2], Kind::Environment)
+		}
+		Kind::ErrorObject => {
+			record.data[0] != THROW && catchable(record.data[0])
 		}
 		_ => unreachable!(),
 	}

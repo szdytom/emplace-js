@@ -80,6 +80,8 @@ pub(crate) enum Kind {
 	Array = 52,
 	ArrayItem = 53,
 	ArraySearch = 54,
+	Handler = 55,
+	ErrorObject = 56,
 }
 
 impl Kind {
@@ -139,6 +141,8 @@ impl Kind {
 			52 => Self::Array,
 			53 => Self::ArrayItem,
 			54 => Self::ArraySearch,
+			55 => Self::Handler,
+			56 => Self::ErrorObject,
 			_ => return None,
 		})
 	}

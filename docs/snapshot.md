@@ -87,6 +87,8 @@ All payload integers are unsigned unless otherwise specified.
 | 52 | Array | First item, last item, first own property | 32-bit length at 0 |
 | 53 | Array item | Next item, previous item, referenced value | Value payload and 32-bit index at 24 |
 | 54 | Array index lookup | Next candidate and previous item | 32-bit target index at 0 |
+| 55 | Exception handler | Previous stack slot, catch instruction, saved lexical environment | |
+| 56 | Error object | | Error phase at 0 and source offset at 4 when present |
 
 ## Evaluation state
 
@@ -151,7 +153,7 @@ The name resolution, assignment, and property lookup opcodes store a chunk offse
 byte 1, a 32-bit name length at byte 16 and a 32-bit source position at
 byte 24. Operand byte 0 identifies a scalar, native function, built-in
 namespace, built-in function, JavaScript function, promise, or module
-namespace, ordinary object, string, Date object, weak reference, or finalization registry, ArrayBuffer, typed array, or ordinary array with tags 0 through 14. A native function stores its 64-bit binding ID at byte 16. A built-in
+namespace, ordinary object, string, Date object, weak reference, or finalization registry, ArrayBuffer, typed array, or ordinary array, or error object with tags 0 through 15. A native function stores its 64-bit binding ID at byte 16. A built-in
 namespace or function uses byte 1 for its discriminant, defined in
 `src/intrinsic.rs`. The call opcode stores a 32-bit argument count at
 byte 20.
@@ -199,7 +201,7 @@ The dynamic import opcode uses the same span fields as name resolution
 with the span pointing to the quoted module specifier.
 
 A declaration stores flags at byte 0 for constant (bit 0), exported
-(bit 1), imported (bit 2), and parameter (bit 3). Byte 1 is the local name's chunk offset,
+(bit 1), imported (bit 2), parameter (bit 3), and catch binding (bit 4). Byte 1 is the local name's chunk offset,
 and bytes 4 and 8 hold its 32-bit length and position. An imported
 declaration also stores the remote chunk offset at byte 2 and the remote
 name's 32-bit length and position at bytes 12 and 16. Its linked binding

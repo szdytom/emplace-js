@@ -81,10 +81,12 @@ pub(crate) enum Token {
 	LooseNotEqual,
 	LeftBracket,
 	RightBracket,
+	Try,
+	Catch,
 }
 
 impl Token {
-	const ALL: [Self; 48] = [
+	const ALL: [Self; 50] = [
 		Self::End,
 		Self::Name,
 		Self::Number,
@@ -133,6 +135,8 @@ impl Token {
 		Self::LooseNotEqual,
 		Self::LeftBracket,
 		Self::RightBracket,
+		Self::Try,
+		Self::Catch,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -158,6 +162,8 @@ impl Token {
 				| Self::Let
 				| Self::Const
 				| Self::New
+				| Self::Try
+				| Self::Catch
 		)
 	}
 
@@ -178,6 +184,8 @@ impl Token {
 			b"let" => Self::Let,
 			b"const" => Self::Const,
 			b"new" => Self::New,
+			b"try" => Self::Try,
+			b"catch" => Self::Catch,
 			_ => Self::Name,
 		}
 	}

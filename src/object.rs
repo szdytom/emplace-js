@@ -47,6 +47,7 @@ pub(crate) fn from_id(heap: &Heap<'_>, object: Id) -> Option<Record> {
 		Kind::ArrayBuffer => intrinsic::ARRAY_BUFFER,
 		Kind::TypedArray => intrinsic::TYPED_ARRAY,
 		Kind::Array => intrinsic::ARRAY,
+		Kind::ErrorObject => intrinsic::ERROR_OBJECT,
 		_ => return None,
 	};
 	let mut operand = Record::new(Kind::Operand);
@@ -66,7 +67,8 @@ pub(crate) fn operand_id(operand: Record) -> Option<Id> {
 		| intrinsic::REGISTRY
 		| intrinsic::ARRAY_BUFFER
 		| intrinsic::TYPED_ARRAY
-		| intrinsic::ARRAY => Some(operand.edges[1]),
+		| intrinsic::ARRAY
+		| intrinsic::ERROR_OBJECT => Some(operand.edges[1]),
 		_ => None,
 	}
 }
