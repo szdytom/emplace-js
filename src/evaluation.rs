@@ -1050,6 +1050,7 @@ fn advance<C>(
 				Op::OpenScope
 					| Op::CloseScope
 					| Op::Initialize
+					| Op::BindParameter
 					| Op::CloneLoopScope
 			) {
 				scope_step(heap, job, instruction, op)?;
@@ -3695,7 +3696,9 @@ fn scope_step(
 				heap.write(frame_id, frame);
 			}
 		}
-		Op::Initialize if setup == Id::NONE => {
+		Op::BindParameter
+			if heap.read(argument).data[0] & lexical::PARAMETER == 0 => {}
+		Op::Initialize | Op::BindParameter if setup == Id::NONE => {
 			job.edges[NATIVE] = lexical::prepare_initialization(
 				heap,
 				current_scope(heap, job),
@@ -3709,6 +3712,19 @@ fn scope_step(
 				return Ok(());
 			}
 			job.edges[STACK] = value.edges[0];
+		}
+		Op::BindParameter => {
+			let skip = instruction.edges[2];
+			let Some(use_default) =
+				lexical::bind_parameter_step(heap, setup, skip != Id::NONE)
+			else {
+				return Ok(());
+			};
+			if skip != Id::NONE && !use_default {
+				job.edges[NATIVE] = Id::NONE;
+				job.edges[ACTIVE] = skip;
+				return Ok(());
+			}
 		}
 		_ => unreachable!(),
 	}
@@ -4424,6 +4440,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								Some(
 									Op::OpenScope
 									| Op::Initialize
+									| Op::BindParameter
 									| Op::CloneLoopScope,
 								) => is(record.edges[NATIVE], Kind::ScopeSetup),
 								Some(Op::GetProperty) => {

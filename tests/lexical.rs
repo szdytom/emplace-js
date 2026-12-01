@@ -78,6 +78,111 @@ fn partial_rest_array_survives_restoration_during_scope_setup() {
 }
 
 #[test]
+fn default_parameters_initialize_left_to_right_in_their_own_scope() {
+	for source in [
+		"let n = 0; function f(a = ++n, b = a + 40, ...tail) { return a + b + tail.length; } throw f();",
+		"let n = 0; const f = (a = ++n, b = ++n) => a + b; throw f(42, null) + n;",
+		"const f = (a = (() => ({x: 42}))().x, b = a) => b; throw f(undefined);",
+		"let hidden = 42; function f(read = () => hidden) { let hidden = 0; return read(); } throw f();",
+		"let hidden = 42; function f(read = () => hidden) { { var hidden = 0; } return read(); } throw f();",
+		"function f(a = 41, read = () => a) { var a; a++; return read() + (a - 41); } throw f();",
+		"function f(a = 40, read = () => a) { function a() { return 2; } return read() + a(); } throw f();",
+		"function f(a) { function a() { return 42; } return a(); } throw f(0);",
+		"const f = async (a = (async () => await 42)()) => await a; throw await f();",
+		"const o = { getValue(n = this.n) { return n; }, n: 42 }; throw o.getValue();",
+		"class C { constructor(a = 40, b = a + 2) { this.n = b; } } throw (new C()).n;",
+		"let a = 1; const result = (a = 42); throw result;",
+		"const async = (x) => x; let n; throw async(n = 42);",
+		"function f(a = 42) { for (var a; false;) {} return a; } throw f();",
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert_eq!(
+			drive(&mut interpreter),
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
+			"{source}"
+		);
+	}
+
+	for source in [
+		"function f(a = a) {} f();",
+		"function f(a = b, b = 42) {} f(undefined, 42);",
+		"const f = (a = typeof b, b) => a; f(undefined, 42);",
+		"function f(a = (b = 42), b) {} f();",
+		"const o = { m(a = hidden) { function hidden() {} } }; o.m();",
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert!(
+			matches!(
+				drive(&mut interpreter),
+				StepStatus::Failed(ScriptError::Reference { .. })
+			),
+			"{source}"
+		);
+	}
+
+	for source in [
+		"function f(a = 1, a) {}",
+		"function f(a = 1) { let a; }",
+		"const f = (a = 1) => { 'other'; 'use strict'; };",
+		"const f = async (a = await 1) => a;",
+		"function f(a = await 1) {}",
+		"Function('a = 42', '\"use strict\"; return a;');",
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert!(
+			matches!(
+				drive(&mut interpreter),
+				StepStatus::Failed(ScriptError::Syntax { .. })
+			),
+			"{source}"
+		);
+	}
+}
+
+#[test]
+fn default_parameter_execution_and_body_setup_resume_from_snapshots() {
+	let source = r#"
+		let evaluations = 0;
+		const f = (a = (() => { evaluations++; return 20; })(), b = () => a, c) => {
+			var a;
+			a += 2;
+			return b() + a + evaluations - 1;
+		};
+		throw f(undefined, undefined, 99);
+	"#;
+	let mut memory = [0; 64 * 1024];
+	let mut destination = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in (0..1500).step_by(3) {
+		let status = interpreter.step(3);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		let mut restored = Interpreter::restore(&mut destination, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+		assert_eq!(
+			drive(&mut restored),
+			expected,
+			"restore at boundary {boundary}"
+		);
+	}
+	panic!("default parameter setup did not finish");
+}
+
+#[test]
 fn script_calls_use_strict_this_and_extract_function_values() {
 	for source in [
 		"const obj = { n: 42, read: function () { return this.n; } }; throw obj.read();",

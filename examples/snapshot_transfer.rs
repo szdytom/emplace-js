@@ -71,14 +71,14 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		 const arrayPrototype = Array.prototype;
 		 class Box {
 		   constructor(...values) { this.value = values[0]; }
-		   ['read']() { return this.value; }
+		   ['read'](value = this.value) { return value; }
 		 }
 		 const object = new Box(...[JSON.parse('1')]);
 		 globalThis.saved = object;
 		 Math.random();
 		 throw 100 + bridge(function () {
 		   for (const value of [object]) {
-		     const read = value?.['read']?.bind(value, 0);
+		     const read = value?.['read']?.bind(value, undefined);
 		     checkpoint();
 		     if (!(saved instanceof Box) || !('value' in object) || Object.getPrototypeOf(Box.prototype) !== root
 		         || functionPrototype !== Function.prototype || Object.getPrototypeOf([]) !== arrayPrototype

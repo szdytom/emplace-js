@@ -14,10 +14,12 @@ const DECLARATION_SCOPE: usize = 3;
 const BLOCK_METADATA: usize = 4;
 const OUTER_SCOPE: usize = 0;
 const BLOCK_VARS: usize = 1;
+const FUNCTION_BODY_SCOPE: usize = 0;
 const FUNCTION_DEPTH: usize = 0;
 const FINALLY_DEPTH: usize = 4;
 const LOOP_DEPTH: usize = 8;
 const ASYNC_CONTEXT: usize = 12;
+const PARAMETER_CONTEXT: usize = 13;
 const EXPONENT_PRECEDENCE: u8 = 20;
 const UNARY_PRECEDENCE: u8 = 21;
 const CONSTRUCTOR_HEAD: u8 = 23;
@@ -35,6 +37,7 @@ const ARROW_FUNCTION: usize = 24;
 const DEFAULT_EXPORT: usize = 12;
 const FOR_HEADER: usize = 13;
 const CHECKING_BLOCK_VARS: usize = 25;
+const CHECKING_FORMALS: usize = 23;
 const VAR_STATEMENT: usize = 26;
 const ASYNC_METHOD: usize = 27;
 const LOOP_CLONES: usize = 24;
@@ -42,6 +45,8 @@ const ENCLOSING_LOOPS: usize = 28;
 const ENCLOSING_ASYNC: usize = 32;
 const FUNCTION_ASYNC: usize = 33;
 const FUNCTION_METHOD: usize = 34;
+const PARAMETER_DEFAULTS: usize = 35;
+const ENCLOSING_PARAMETER_CONTEXT: usize = 14;
 const CLASS_DECLARATION: usize = 33;
 const CLASS_HAS_CONSTRUCTOR: usize = 2;
 const CLASS_STATIC: usize = 3;
@@ -63,6 +68,7 @@ const PARAMETER_NAME: u8 = 0;
 const PARAMETER_SEPARATOR: u8 = 1;
 const REST_NAME: u8 = 2;
 const REST_END: u8 = 3;
+const ARROW_DEFAULT_SCAN: u8 = 4;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
@@ -159,10 +165,11 @@ pub(crate) enum Op {
 	NextIteration,
 	OptionalGate,
 	OptionalEnd,
+	BindParameter,
 }
 
 impl Op {
-	const ALL: [Self; 92] = [
+	const ALL: [Self; 93] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -255,6 +262,7 @@ impl Op {
 		Self::NextIteration,
 		Self::OptionalGate,
 		Self::OptionalEnd,
+		Self::BindParameter,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -366,10 +374,11 @@ enum Task {
 	ForOfIterable,
 	ForOfBody,
 	OptionalFinish,
+	ParameterDefault,
 }
 
 impl Task {
-	const ALL: [Self; 101] = [
+	const ALL: [Self; 102] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -471,6 +480,7 @@ impl Task {
 		Self::ForOfIterable,
 		Self::ForOfBody,
 		Self::OptionalFinish,
+		Self::ParameterDefault,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -566,6 +576,7 @@ fn start_compilation(
 		context.edges[FUNCTION_TOKENS] = tokens;
 		compiler.edges[TOKEN] = parameters;
 		task.data[0] = Task::FunctionParameters as u8;
+		compiler.data[PARAMETER_CONTEXT] = 1;
 	} else {
 		compiler.edges[TOKEN] = tokens;
 		task.data[0] = match mode {
@@ -941,6 +952,9 @@ impl Compiler<'_, '_> {
 		self.state.set_word(LOOP_DEPTH, 0);
 		task.data[ENCLOSING_ASYNC] = self.state.data[ASYNC_CONTEXT];
 		self.state.data[ASYNC_CONTEXT] = task.data[FUNCTION_ASYNC];
+		task.data[ENCLOSING_PARAMETER_CONTEXT] =
+			self.state.data[PARAMETER_CONTEXT];
+		self.state.data[PARAMETER_CONTEXT] = 1;
 		Ok(())
 	}
 
@@ -1631,14 +1645,28 @@ impl Compiler<'_, '_> {
 		task: &mut Record,
 	) -> Result<(), CompileError> {
 		self.expect(Token::LeftBrace)?;
-		let rest = task.data[3] == REST_END;
-		self.heap.require(1 + u32::from(rest))?;
+		let defaults = task.data[PARAMETER_DEFAULTS] != 0;
+		let non_simple = task.data[3] == REST_END || defaults;
+		self.heap
+			.require(1 + u32::from(non_simple) + 2 * u32::from(defaults))?;
+		let mut outer = task.edges[3];
+		if defaults {
+			let mut body = Record::new(Kind::Task);
+			let scope = self.enter_scope(&mut body)?;
+			outer = body.edges[1];
+			let metadata = self.heap.read(scope).edges[BLOCK_METADATA];
+			let mut record = self.heap.read(metadata);
+			record.data[FUNCTION_BODY_SCOPE] = 1;
+			self.heap.write(metadata, record);
+		} else {
+			task.edges[3] = Id::NONE;
+		}
 		self.push(Task::Statements, FUNCTION_BODY)?;
 		let top = self.state.edges[TOP];
 		let mut body = self.heap.read(top);
-		body.edges[1] = task.edges[3];
+		body.edges[1] = outer;
 		self.heap.write(top, body);
-		if rest {
+		if non_simple {
 			self.push(Task::CheckFunctionDirectives, 0)?;
 			let check = self.state.edges[TOP];
 			let mut scan = self.heap.read(check);
@@ -1646,7 +1674,7 @@ impl Compiler<'_, '_> {
 			self.heap.write(check, scan);
 		}
 		self.next_function_depth(true);
-		task.edges[3] = Id::NONE;
+		self.state.data[PARAMETER_CONTEXT] = 0;
 		Ok(())
 	}
 
@@ -1663,7 +1691,8 @@ impl Compiler<'_, '_> {
 		let token = self.heap.read(task.edges[3]);
 		match (task.data[3], Token::decode(token.data[0]).unwrap()) {
 			(_, Token::RightParen)
-				if Self::arrow_follows(self.heap.read(token.edges[0])) =>
+				if task.word(8) == 0
+					&& Self::arrow_follows(self.heap.read(token.edges[0])) =>
 			{
 				if asynchronous {
 					self.consume(self.token());
@@ -1673,6 +1702,29 @@ impl Compiler<'_, '_> {
 				self.begin_function(&mut task)?;
 				task.data[ARROW_FUNCTION] = 1;
 				self.replace(id, task, Task::FunctionParameters, 0);
+			}
+			(PARAMETER_SEPARATOR, Token::Assign) => {
+				task.data[3] = ARROW_DEFAULT_SCAN;
+				task.edges[3] = token.edges[0];
+				self.heap.write(id, task);
+			}
+			(ARROW_DEFAULT_SCAN, symbol)
+				if symbol != Token::End
+					&& !(symbol == Token::RightParen && task.word(8) == 0) =>
+			{
+				let depth = task.word(8);
+				let depth = match symbol {
+					Token::LeftParen
+					| Token::LeftBracket
+					| Token::LeftBrace => depth + 1,
+					Token::RightParen
+					| Token::RightBracket
+					| Token::RightBrace => depth.saturating_sub(1),
+					_ => depth,
+				};
+				task.set_word(8, depth);
+				task.edges[3] = token.edges[0];
+				self.heap.write(id, task);
 			}
 			(0, Token::Name) | (1, Token::Comma) => {
 				task.data[3] ^= 1;
@@ -1746,6 +1798,7 @@ impl Compiler<'_, '_> {
 		self.set_declaration_scope(scope);
 		task.edges[2] = self.heap.read(scope).edges[1];
 		task.data[CHECKING_BLOCK_VARS] = 0;
+		task.data[CHECKING_FORMALS] = 0;
 		self.consume(token);
 		self.replace(id, task, Task::DeclarationCheck, flags);
 		Ok(())
@@ -1784,7 +1837,18 @@ impl Compiler<'_, '_> {
 			let mut entry = self.heap.read(scope);
 			let metadata_id = entry.edges[BLOCK_METADATA];
 			if let Some(mut metadata) = self.heap.get(metadata_id) {
-				if task.data[VAR_STATEMENT] != 0 {
+				if metadata.data[FUNCTION_BODY_SCOPE] != 0 {
+					if task.data[CHECKING_FORMALS] == 0
+						&& flags & lexical::FUNCTION_VAR == 0
+					{
+						let formals =
+							self.heap.read(metadata.edges[OUTER_SCOPE]);
+						task.edges[2] = formals.edges[1];
+						task.data[CHECKING_FORMALS] = 1;
+						self.heap.write(id, task);
+						return Ok(());
+					}
+				} else if task.data[VAR_STATEMENT] != 0 {
 					// A lexical declaration later in this block must see the var.
 					let mut occurrence = declaration;
 					occurrence.edges[0] = metadata.edges[BLOCK_VARS];
@@ -1845,6 +1909,17 @@ impl Compiler<'_, '_> {
 		} else if remaining == 1 {
 			let mut previous = self.heap.read(task.edges[2]);
 			let variable = task.data[VAR_STATEMENT] != 0;
+			if task.data[CHECKING_FORMALS] != 0 {
+				let mut declaration = self.heap.read(task.edges[1]);
+				if !variable {
+					return Err(CompileError::Syntax(declaration.word(8)));
+				}
+				declaration.edges[4] = task.edges[2];
+				self.heap.write(task.edges[1], declaration);
+				task.edges[2..].fill(Id::NONE);
+				self.replace(id, task, Task::DeclarationCheck, flags);
+				return Ok(());
+			}
 			let function = flags & lexical::FUNCTION_VAR != 0;
 			let previous_var = previous.data[lexical::VAR_DECLARATION] != 0
 				|| previous.data[0]
@@ -1864,6 +1939,8 @@ impl Compiler<'_, '_> {
 			if function {
 				previous.data[0] = flags;
 				previous.data[lexical::VAR_DECLARATION] = 0;
+				previous.data[lexical::REST_PARAMETER] = 0;
+				previous.edges[4] = Id::NONE;
 			} else {
 				previous.data[0] |= flags;
 			}
@@ -2972,10 +3049,44 @@ impl Compiler<'_, '_> {
 				self.push(Task::Expression, 0)?;
 				self.replace(id, task, Task::DeclarationEnd, arg);
 			}
-			Task::DeclarationValue
-				if arg & (lexical::IMPORTED | lexical::PARAMETER) != 0 =>
-			{
+			Task::DeclarationValue if arg & lexical::PARAMETER != 0 => {
+				let parent = task.edges[0];
+				let mut function = self.heap.read(parent);
+				let default = symbol == Token::Assign;
+				if default
+					&& (function.data[3] == REST_END
+						|| function.edges[1] == Id::NONE)
+				{
+					return Err(CompileError::Syntax(token.word(4)));
+				}
+				self.heap.require(1 + u32::from(default))?;
+				let bind = self.emit(
+					Op::BindParameter,
+					task.edges[1],
+					Value::Undefined,
+				)?;
+				if default {
+					function.data[PARAMETER_DEFAULTS] = 1;
+					self.heap.write(parent, function);
+					self.consume(token);
+					self.push(Task::Expression, 0)?;
+					task.edges[2] = bind;
+					self.replace(id, task, Task::ParameterDefault, arg);
+				} else {
+					self.pop(task);
+				}
+			}
+			Task::DeclarationValue if arg & lexical::IMPORTED != 0 => {
 				self.pop(task)
+			}
+			Task::ParameterDefault => {
+				self.heap.require(2)?;
+				self.emit(Op::Initialize, task.edges[1], Value::Undefined)?;
+				let end = self.append(Op::Nop)?;
+				let mut bind = self.heap.read(task.edges[2]);
+				bind.edges[2] = end;
+				self.heap.write(task.edges[2], bind);
+				self.pop(task);
 			}
 			Task::DeclarationValue => {
 				if symbol == Token::Assign {
@@ -3050,9 +3161,11 @@ impl Compiler<'_, '_> {
 						self.replace(id, task, Task::DynamicImport, arg);
 					}
 					Token::Await
-						if self.state.data[ASYNC_CONTEXT] != 0
-							|| self.mode() == Mode::Module
-								&& self.state.word(FUNCTION_DEPTH) == 0 =>
+						if self.state.data[PARAMETER_CONTEXT] == 0
+							&& (self.state.data[ASYNC_CONTEXT] != 0
+								|| self.mode() == Mode::Module
+									&& self.state.word(FUNCTION_DEPTH)
+										== 0) =>
 					{
 						self.push(Task::Expression, UNARY_PRECEDENCE)?;
 						task.data[2] = Op::Await as u8;
@@ -3288,6 +3401,7 @@ impl Compiler<'_, '_> {
 					self.state.edges[TOKEN] = context.edges[FUNCTION_TOKENS];
 					context.edges[FUNCTION_TOKENS] = Id::NONE;
 					self.heap.write(self.state.edges[CONTEXT], context);
+					self.state.data[PARAMETER_CONTEXT] = 0;
 					self.replace(id, task, Task::Statements, 0);
 				}
 				(_, Token::RightParen) if task.edges[1] == Id::NONE => {
@@ -3348,6 +3462,7 @@ impl Compiler<'_, '_> {
 				} else {
 					self.push(Task::Expression, 0)?;
 					self.next_function_depth(true);
+					self.state.data[PARAMETER_CONTEXT] = 0;
 					self.replace(id, task, Task::ArrowExpression, arg);
 				}
 			}
@@ -3367,6 +3482,12 @@ impl Compiler<'_, '_> {
 				self.next_function_depth(false);
 				self.state.set_word(LOOP_DEPTH, task.word(ENCLOSING_LOOPS));
 				self.state.data[ASYNC_CONTEXT] = task.data[ENCLOSING_ASYNC];
+				self.state.data[PARAMETER_CONTEXT] =
+					task.data[ENCLOSING_PARAMETER_CONTEXT];
+				if task.edges[3] != Id::NONE {
+					self.set_scope(task.edges[3]);
+					task.edges[3] = Id::NONE;
+				}
 				if let Some(mut declaration) = self.heap.get(task.edges[4]) {
 					let skip = self.append(Op::Nop)?;
 					declaration.edges[2] = task.edges[2];
@@ -4004,6 +4125,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		Kind::Compiler => {
 			is(record.edges[TOKEN], Kind::Token)
 				&& record.data[ASYNC_CONTEXT] <= 1
+				&& record.data[PARAMETER_CONTEXT] <= 1
 				&& is(record.edges[CONTEXT], Kind::CompilerContext)
 				&& optional(record.edges[FIRST], Kind::Instruction)
 				&& optional(record.edges[LAST], Kind::Instruction)
@@ -4021,6 +4143,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				entry.kind == Kind::Instruction
 					&& entry.data[0] == Op::OpenScope as u8
 			}) && optional(record.edges[BLOCK_VARS], Kind::Declaration)
+				&& record.data[FUNCTION_BODY_SCOPE] <= 1
 		}
 		Kind::Task => {
 			let Some(task) = Task::decode(record.data[0]) else {
@@ -4054,12 +4177,14 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						&& optional(record.edges[2], Kind::Declaration)
 						&& record.data[VAR_STATEMENT] <= 1
 						&& record.data[CHECKING_BLOCK_VARS] <= 1
+						&& record.data[CHECKING_FORMALS] <= 1
 				}
 				Task::DeclarationCompare => {
 					is(record.edges[1], Kind::Declaration)
 						&& is(record.edges[2], Kind::Declaration)
 						&& record.data[VAR_STATEMENT] <= 1
 						&& record.data[CHECKING_BLOCK_VARS] <= 1
+						&& record.data[CHECKING_FORMALS] <= 1
 						&& syntax::has_span(
 							heap,
 							record.edges[3],
@@ -4076,6 +4201,13 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				}
 				Task::Name | Task::ArrowLookahead | Task::ObjectValue => {
 					is(record.edges[3], Kind::Token)
+				}
+				Task::ParameterDefault => {
+					is(record.edges[1], Kind::Declaration)
+						&& heap.get(record.edges[2]).is_some_and(|bind| {
+							bind.kind == Kind::Instruction
+								&& bind.data[0] == Op::BindParameter as u8
+						})
 				}
 				Task::Assignment
 				| Task::PropertyAssignment
@@ -4266,6 +4398,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						record.data[1] <= 1
 							&& optional(record.edges[1], Kind::Instruction)
 					}
+					Some(Op::BindParameter) => {
+						optional(record.edges[2], Kind::Instruction)
+					}
 					Some(Op::OptionalEnd) => {
 						is(record.edges[1], Kind::Instruction)
 					}
@@ -4314,7 +4449,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							record.edges[crate::module::IMPORT_META],
 							Kind::Object,
 						))
-				} else if record.data[0] == Op::Initialize as u8 {
+				} else if matches!(
+					Op::decode(record.data[0]),
+					Some(Op::Initialize | Op::BindParameter)
+				) {
 					is(record.edges[1], Kind::Declaration)
 				} else if record.data[0] == Op::PushText as u8 {
 					is(record.edges[1], Kind::Text)

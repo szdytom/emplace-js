@@ -145,13 +145,28 @@ pub(crate) fn scope_step(
 			setup.edges[REST_ARRAY] = Id::NONE;
 		} else if let Some(argument) = argument {
 			assign_value(&mut binding, argument);
-		} else {
-			binding.data[INITIALIZED] = 1;
 		}
+		binding.data[INITIALIZED] = 0;
 		setup.data[LOOKUP_PARAMETER] = 0;
 		setup.edges[ARGUMENT_CURSOR] = Id::NONE;
 	} else if definition.data[VAR_DECLARATION] != 0 {
-		binding.data[INITIALIZED] = 1;
+		if definition.edges[4] == Id::NONE {
+			binding.data[INITIALIZED] = 1;
+		} else {
+			let parameter = if setup.edges[ARGUMENT_CURSOR] == Id::NONE {
+				let formals = heap.read(env.edges[PARENT_SCOPE]);
+				heap.read(formals.edges[BINDINGS])
+			} else {
+				heap.read(setup.edges[ARGUMENT_CURSOR])
+			};
+			if parameter.edges[DEFINITION] != definition.edges[4] {
+				setup.edges[ARGUMENT_CURSOR] = parameter.edges[NEXT];
+				heap.write(id, setup);
+				return Ok(None);
+			}
+			assign_value(&mut binding, operand(parameter));
+			setup.edges[ARGUMENT_CURSOR] = Id::NONE;
+		}
 	}
 	env.edges[BINDINGS] = heap.allocate(binding)?;
 	heap.write(scope, env);
@@ -217,6 +232,34 @@ pub(crate) fn initialize_step(
 	id: Id,
 	value: Record,
 ) -> bool {
+	if let Some((binding, cell)) = initialization_binding_step(heap, id) {
+		store(heap, binding, cell, value);
+		true
+	} else {
+		false
+	}
+}
+
+pub(crate) fn bind_parameter_step(
+	heap: &mut Heap<'_>,
+	id: Id,
+	with_default: bool,
+) -> Option<bool> {
+	let (binding, mut cell) = initialization_binding_step(heap, id)?;
+	let supplied = cell.data[0] != intrinsic::PRIMITIVE
+		|| Value::decode(&cell) != Some(Value::Undefined);
+	let use_default = with_default && !supplied;
+	if !use_default {
+		cell.data[INITIALIZED] = 1;
+		heap.write(binding, cell);
+	}
+	Some(use_default)
+}
+
+fn initialization_binding_step(
+	heap: &mut Heap<'_>,
+	id: Id,
+) -> Option<(Id, Record)> {
 	let mut setup = heap.read(id);
 	let binding = setup.edges[NEXT];
 	if binding == Id::NONE {
@@ -224,16 +267,15 @@ pub(crate) fn initialize_step(
 		setup.edges[NEXT] = outer.edges[BINDINGS];
 		setup.edges[ARGUMENTS] = outer.edges[PARENT_SCOPE];
 		heap.write(id, setup);
-		return false;
+		return None;
 	}
 	let cell = heap.read(binding);
 	if cell.edges[DEFINITION] == setup.edges[SCOPE] {
-		store(heap, binding, cell, value);
-		true
+		Some((binding, cell))
 	} else {
 		setup.edges[NEXT] = cell.edges[NEXT];
 		heap.write(id, setup);
-		false
+		None
 	}
 }
 
@@ -332,7 +374,16 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							) && optional(record.edges[4], Kind::Binding)
 						}
 				} else {
-					record.edges[3..].iter().all(|&edge| edge == Id::NONE)
+					record.edges[3] == Id::NONE
+						&& (record.edges[4] == Id::NONE
+							|| record.data[VAR_DECLARATION] != 0
+								&& heap.get(record.edges[4]).is_some_and(
+									|parameter| {
+										parameter.kind == Kind::Declaration
+											&& parameter.data[0] & PARAMETER
+												!= 0
+									},
+								))
 						&& if record.data[0] & HOISTED_FUNCTION != 0 {
 							optional(record.edges[2], Kind::Instruction)
 						} else {
@@ -358,10 +409,20 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		}
 		Kind::ScopeSetup => match record.data[0] {
 			OPEN => {
+				let copy_parameter =
+					heap.get(record.edges[NEXT]).is_some_and(|definition| {
+						definition.data[VAR_DECLARATION] != 0
+							&& definition.edges[4] != Id::NONE
+					});
+				let cursor_kind = if copy_parameter {
+					Kind::Binding
+				} else {
+					Kind::Operand
+				};
 				optional(record.edges[NEXT], Kind::Declaration)
 					&& is(record.edges[SCOPE], Kind::Environment)
 					&& optional(record.edges[ARGUMENTS], Kind::Operand)
-					&& optional(record.edges[ARGUMENT_CURSOR], Kind::Operand)
+					&& optional(record.edges[ARGUMENT_CURSOR], cursor_kind)
 					&& (record.edges[REST_ARRAY] == Id::NONE
 						|| record.data[LOOKUP_PARAMETER] == 1
 							&& is(record.edges[REST_ARRAY], Kind::Array)
@@ -370,7 +431,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 									declaration.data[REST_PARAMETER] != 0
 								},
 							))
-					&& record.data[LOOKUP_PARAMETER] <= 1
+					&& record.data[LOOKUP_PARAMETER]
+						<= u8::from(!copy_parameter)
 			}
 			INITIALIZE => {
 				optional(record.edges[NEXT], Kind::Binding)
