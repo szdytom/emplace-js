@@ -17,6 +17,41 @@ fn drive(interpreter: &mut Interpreter<'_>) -> StepStatus {
 }
 
 #[test]
+fn object_literals_support_shorthand_and_methods_with_strict_receivers() {
+	for source in [
+		"const n = 41; const obj = { n, read(step) { return this.n + step; } }; throw obj.read(1);",
+		"const obj = { n: 40, 'a b'(delta) { return this.n + delta; } }; throw obj['a b'](2);",
+		"let computed = 0; function key() { computed++; return 'read'; } const obj = { n: 41, [key()]() { return this.n; } }; throw obj.read() + computed;",
+		"const n = 42; const key = 'run'; const obj = { n, async [key]() { await 0; return this.n; } }; throw await obj.run();",
+		"const obj = { n: 42, async 'read'() { return await this.n; } }; throw await obj.read();",
+		"const async = 42; throw ({ async }).async;",
+		"throw ({ async() { return 42; } }).async();",
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert_eq!(
+			drive(&mut interpreter),
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
+			"{source}",
+		);
+	}
+	for invalid in [
+		"const obj = { async\nread() {} };",
+		"const obj = { async read: 42 };",
+		"const obj = { 'read' + 'more': 42 };",
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(invalid).unwrap();
+		assert!(matches!(
+			drive(&mut interpreter),
+			StepStatus::Failed(ScriptError::Syntax { .. })
+		));
+	}
+}
+
+#[test]
 fn ordinary_objects_keep_identity_and_properties_at_snapshot_boundaries() {
 	let mut memory = [0; 64 * 1024];
 	let mut other = [0; 64 * 1024];

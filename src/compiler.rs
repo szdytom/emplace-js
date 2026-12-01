@@ -34,6 +34,7 @@ const DEFAULT_EXPORT: usize = 12;
 const FOR_HEADER: usize = 13;
 const CHECKING_BLOCK_VARS: usize = 25;
 const VAR_STATEMENT: usize = 26;
+const ASYNC_METHOD: usize = 27;
 const LOOP_CLONES: usize = 24;
 const ENCLOSING_LOOPS: usize = 28;
 const ENCLOSING_ASYNC: usize = 32;
@@ -282,10 +283,11 @@ enum Task {
 	ImportAttributeValue,
 	ImportAttributeCheck,
 	DynamicImportOptions,
+	ObjectStringKey,
 }
 
 impl Task {
-	const ALL: [Self; 76] = [
+	const ALL: [Self; 77] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -362,6 +364,7 @@ impl Task {
 		Self::ImportAttributeValue,
 		Self::ImportAttributeCheck,
 		Self::DynamicImportOptions,
+		Self::ObjectStringKey,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -814,7 +817,7 @@ impl Compiler<'_, '_> {
 		Ok(())
 	}
 
-	fn import_text(
+	fn decode_text_step(
 		&mut self,
 		builder: Id,
 		offset: u32,
@@ -824,6 +827,37 @@ impl Compiler<'_, '_> {
 			text::Build::Invalid => Err(CompileError::Syntax(offset)),
 			text::Build::Done(value) => Ok(Some(value)),
 		}
+	}
+
+	fn object_property_value(
+		&mut self,
+		method_async: bool,
+	) -> Result<(), CompileError> {
+		let token = self.token();
+		if token.data[0] == Token::LeftParen as u8 {
+			self.push(Task::FunctionStart, 0)?;
+			let id = self.state.edges[TOP];
+			let mut function = self.heap.read(id);
+			function.data[FUNCTION_ASYNC] = u8::from(method_async);
+			self.heap.write(id, function);
+		} else if method_async {
+			return Err(CompileError::Syntax(token.word(4)));
+		} else {
+			self.expect(Token::Colon)?;
+			self.push(Task::Expression, 0)?;
+		}
+		Ok(())
+	}
+
+	fn async_method_prefix(&self, token: Record) -> bool {
+		if !syntax::matches_text(self.heap, token, b"async") {
+			return false;
+		}
+		let next = self.heap.read(token.edges[0]);
+		let symbol = Token::decode(next.data[0]).unwrap();
+		next.data[1] == 0
+			&& (symbol.identifier_name()
+				|| matches!(symbol, Token::String | Token::LeftBracket))
 	}
 
 	fn check_import_attribute(
@@ -1791,7 +1825,7 @@ impl Compiler<'_, '_> {
 			}
 			Task::ImportSpecifier => {
 				if let Some(specifier) =
-					self.import_text(task.edges[4], task.word(4))?
+					self.decode_text_step(task.edges[4], task.word(4))?
 				{
 					if symbol == Token::With {
 						self.consume(token);
@@ -1824,7 +1858,7 @@ impl Compiler<'_, '_> {
 			}
 			Task::ImportAttributeKey => {
 				if let Some(key) =
-					self.import_text(task.edges[4], task.word(8))?
+					self.decode_text_step(task.edges[4], task.word(8))?
 				{
 					self.expect(Token::String)?;
 					task.edges[3] = key;
@@ -1835,7 +1869,7 @@ impl Compiler<'_, '_> {
 			}
 			Task::ImportAttributeValue => {
 				if let Some(value) =
-					self.import_text(task.edges[4], task.word(12))?
+					self.decode_text_step(task.edges[4], task.word(12))?
 				{
 					let mut attribute = Record::new(Kind::ImportAttribute);
 					attribute.edges[module::NEXT_ATTRIBUTE] =
@@ -2434,32 +2468,49 @@ impl Compiler<'_, '_> {
 				};
 				self.replace(id, task, next, arg);
 			}
-			Task::ObjectKey if symbol == Token::RightBrace => {
+			Task::ObjectKey
+				if symbol == Token::RightBrace
+					&& task.data[ASYNC_METHOD] == 0 =>
+			{
 				self.consume(token);
 				self.replace(id, task, Task::Infix, arg);
 			}
 			Task::ObjectKey
-				if matches!(symbol, Token::String | Token::LeftBracket) =>
+				if symbol == Token::Name
+					&& task.data[ASYNC_METHOD] == 0
+					&& self.async_method_prefix(token) =>
 			{
-				if symbol == Token::String {
-					let following = self.heap.read(token.edges[0]);
-					if following.data[0] != Token::Colon as u8 {
-						return Err(CompileError::Syntax(following.word(4)));
-					}
-				}
+				self.consume(token);
+				task.data[ASYNC_METHOD] = 1;
+				self.heap.write(id, task);
+			}
+			Task::ObjectKey if symbol == Token::String => {
+				task.edges[4] = text::literal(self.heap, token)?;
+				task.set_word(4, token.word(4));
+				task.data[2] = 0;
+				self.consume(token);
+				self.replace(id, task, Task::ObjectStringKey, arg);
+			}
+			Task::ObjectKey if symbol == Token::LeftBracket => {
 				self.push(Task::Expression, 0)?;
-				task.data[2] = u8::from(symbol == Token::LeftBracket);
-				if symbol == Token::LeftBracket {
-					self.consume(token);
-				}
+				task.data[2] = 1;
+				self.consume(token);
 				self.replace(id, task, Task::ObjectComputedKey, arg);
+			}
+			Task::ObjectStringKey => {
+				if let Some(text) =
+					self.decode_text_step(task.edges[4], task.word(4))?
+				{
+					self.emit(Op::PushText, text, Value::Undefined)?;
+					task.edges[4] = Id::NONE;
+					self.replace(id, task, Task::ObjectComputedKey, arg);
+				}
 			}
 			Task::ObjectComputedKey => {
 				if task.data[2] != 0 {
 					self.expect(Token::RightBracket)?;
 				}
-				self.expect(Token::Colon)?;
-				self.push(Task::Expression, 0)?;
+				self.object_property_value(task.data[ASYNC_METHOD] != 0)?;
 				self.replace(id, task, Task::ObjectComputedValue, arg);
 			}
 			Task::ObjectKey => {
@@ -2468,8 +2519,15 @@ impl Compiler<'_, '_> {
 				}
 				task.edges[3] = self.state.edges[TOKEN];
 				self.consume(token);
-				self.expect(Token::Colon)?;
-				self.push(Task::Expression, 0)?;
+				let next = Token::decode(self.token().data[0]).unwrap();
+				if symbol == Token::Name
+					&& task.data[ASYNC_METHOD] == 0
+					&& matches!(next, Token::Comma | Token::RightBrace)
+				{
+					self.emit_name(Op::ResolveName, token)?;
+				} else {
+					self.object_property_value(task.data[ASYNC_METHOD] != 0)?;
+				}
 				self.replace(id, task, Task::ObjectValue, arg);
 			}
 			Task::ObjectValue | Task::ObjectComputedValue => {
@@ -2485,6 +2543,7 @@ impl Compiler<'_, '_> {
 					self.append(Op::DefineIndex)?;
 				}
 				task.edges[3] = Id::NONE;
+				task.data[ASYNC_METHOD] = 0;
 				self.consume(token);
 				let next = if symbol == Token::Comma {
 					Task::ObjectKey
@@ -2791,7 +2850,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				| Task::Assignment
 				| Task::ObjectValue
 				| Task::PropertyAssignment => is(record.edges[3], Kind::Token),
-				Task::StringLiteral => is(record.edges[4], Kind::TextBuilder),
+				Task::StringLiteral | Task::ObjectStringKey => {
+					is(record.edges[4], Kind::TextBuilder)
+				}
 				Task::AsyncArrowLookahead => {
 					is(record.edges[3], Kind::Token)
 						&& is(record.edges[4], Kind::Token)
