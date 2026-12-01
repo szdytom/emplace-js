@@ -54,7 +54,8 @@ pub(crate) fn start(
 	let mut code = Record::new(Kind::Code);
 	code.edges[0] = source;
 	let mut state = Record::new(Kind::Generated);
-	state.edges[ACTIVE] = heap.allocate(syntax::start(source))?;
+	state.edges[ACTIVE] =
+		heap.allocate(syntax::start(source, mode != Mode::Function))?;
 	state.edges[OWNER] = heap.allocate(code)?;
 	state.edges[SCOPE] = if mode == Mode::DirectEval {
 		scope

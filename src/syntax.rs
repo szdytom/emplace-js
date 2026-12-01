@@ -16,6 +16,7 @@ const POSITION: usize = 4;
 const TOKEN_POSITION: usize = 8;
 const WORD: usize = 12;
 const NUMBER: usize = 24;
+const HASHBANG: usize = 32;
 
 const SCAN: u8 = 0;
 const IDENTIFIER: u8 = 1;
@@ -292,9 +293,10 @@ pub(crate) fn has_span(
 	len == 0
 }
 
-pub(crate) fn start(source: Id) -> Record {
+pub(crate) fn start(source: Id, hashbang: bool) -> Record {
 	let mut record = Record::new(Kind::Lexer);
 	record.edges[INPUT] = source;
+	record.data[HASHBANG] = u8::from(hashbang);
 	record
 }
 
@@ -310,6 +312,37 @@ fn advance(heap: &Heap<'_>, state: &mut Record) {
 	if state.data[OFFSET] == chunk.data[0] {
 		state.edges[INPUT] = chunk.edges[0];
 		state.data[OFFSET] = 0;
+	}
+}
+
+fn spacing(heap: &Heap<'_>, state: &Record, byte: u8) -> (u8, bool) {
+	match byte {
+		b' ' | b'\t' | 0x0b | 0x0c => return (1, false),
+		b'\r' | b'\n' => return (1, true),
+		0xc2 | 0xe1 | 0xe2 | 0xe3 | 0xef => {}
+		_ => return (0, false),
+	}
+	let (_, id, offset) =
+		read_source(heap, state.edges[INPUT], state.data[OFFSET]);
+	if id == Id::NONE {
+		return (0, false);
+	}
+	let (second, id, offset) = read_source(heap, id, offset);
+	if byte == 0xc2 && second == 0xa0 {
+		return (2, false);
+	}
+	if id == Id::NONE {
+		return (0, false);
+	}
+	let (third, _, _) = read_source(heap, id, offset);
+	match (byte, second, third) {
+		(0xe2, 0x80, 0xa8 | 0xa9) => (3, true),
+		(0xe1, 0x9a, 0x80)
+		| (0xe2, 0x80, 0x80..=0x8a | 0xaf)
+		| (0xe2, 0x81, 0x9f)
+		| (0xe3, 0x80, 0x80)
+		| (0xef, 0xbb, 0xbf) => (3, false),
+		_ => (0, false),
 	}
 }
 
@@ -368,10 +401,19 @@ pub(crate) fn step(
 			state.data[MODE] = DONE;
 		}
 		(SCAN, Some(ch)) => match ch {
-			b' ' | b'\t' | 0x0b | 0x0c => advance(heap, &mut state),
-			b'\r' | b'\n' => {
-				state.data[LINE_BREAK] = 1;
+			_ if let (width @ 1..=3, line) = spacing(heap, &state, ch) => {
+				state.data[LINE_BREAK] |= u8::from(line);
+				for _ in 0..width {
+					advance(heap, &mut state);
+				}
+			}
+			b'#' if state.word(POSITION) == 0 && state.data[HASHBANG] != 0 => {
 				advance(heap, &mut state);
+				if peek(heap, &state) != Some(b'!') {
+					return Ok(LexStep::Syntax(0));
+				}
+				advance(heap, &mut state);
+				state.data[MODE] = LINE_COMMENT;
 			}
 			b'0'..=b'9' => begin(&mut state, INTEGER),
 			b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'$' => {
@@ -502,13 +544,16 @@ pub(crate) fn step(
 				}
 			}
 		}
-		(LINE_COMMENT, None | Some(b'\r' | b'\n')) => state.data[MODE] = SCAN,
+		(LINE_COMMENT, None) => state.data[MODE] = SCAN,
+		(LINE_COMMENT, Some(ch)) if spacing(heap, &state, ch).1 => {
+			state.data[MODE] = SCAN;
+		}
 		(COMMENT_STAR, Some(b'/')) => {
 			advance(heap, &mut state);
 			state.data[MODE] = SCAN;
 		}
 		(BLOCK_COMMENT | COMMENT_STAR, Some(ch)) => {
-			if matches!(ch, b'\r' | b'\n') {
+			if spacing(heap, &state, ch).1 {
 				state.data[LINE_BREAK] = 1;
 			}
 			state.data[MODE] = if ch == b'*' {
@@ -562,6 +607,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		}
 		Kind::Lexer => {
 			record.data[MODE] <= DONE
+				&& record.data[HASHBANG] <= 1
 				&& record.word(TOKEN_POSITION) <= record.word(POSITION)
 				&& cursor(record.edges[INPUT], record.data[OFFSET])
 				&& (record.edges[START] == Id::NONE

@@ -98,7 +98,8 @@ The lexer stores its mode at payload byte 0, current and starting chunk
 offsets at 1 and 2, the preceding line break flag at 3, a 32-bit current
 source position at 4, and a 32-bit token starting position at 8. Bytes
 12 through 19 hold the current identifier prefix or punctuator. Bytes
-24 through 31 hold the binary64 numeric accumulator. The lexer mode
+24 through 31 hold the binary64 numeric accumulator. Byte 32 enables the
+initial hashbang lexical goal for modules and eval source. The lexer mode
 discriminants are defined in `src/syntax.rs`.
 
 Tokens store their discriminant at byte 0, preceding line break flag at 1,

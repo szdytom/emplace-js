@@ -286,7 +286,7 @@ pub(crate) fn allocate_job(
 	}
 	let mut job = Record::new(Kind::Evaluation);
 	job.edges[CODE] = heap.allocate(code)?;
-	job.edges[ACTIVE] = heap.allocate(syntax::start(source))?;
+	job.edges[ACTIVE] = heap.allocate(syntax::start(source, true))?;
 	heap.allocate(job)
 }
 

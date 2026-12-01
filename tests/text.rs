@@ -52,6 +52,46 @@ fn strict_string_escape_errors_are_detected_before_evaluation() {
 }
 
 #[test]
+fn the_lexer_handles_hashbang_and_unicode_spacing_across_source_chunks() {
+	for source in [
+		format!("#!{}\u{2028}\u{a0}throw\u{3000}42;", "x".repeat(32)),
+		"// comment\u{2029}throw 42;".to_owned(),
+		"\u{feff}function f() { return/* foo\u{2028}*/ 99; } if (f() === undefined) throw 42;".to_owned(),
+		r#"throw eval('#!ignored\n42');"#.to_owned(),
+	] {
+		let mut memory = [0; 32 * 1024];
+		let mut other = [0; 32 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(&source).unwrap();
+		assert_eq!(interpreter.step(12), StepStatus::BudgetExhausted);
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		let mut restored = Interpreter::restore(&mut other, &image).unwrap();
+		assert_eq!(
+			drive(&mut restored),
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
+			"{source}",
+		);
+	}
+
+	for (source, offset) in [
+		(" #! misplaced", 1),
+		("\u{feff}#! misplaced", 3),
+		("# alone", 0),
+		(r#"Function('#!ignored\n"use strict";');"#, 0),
+	] {
+		let mut memory = [0; 32 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert_eq!(
+			drive(&mut interpreter),
+			StepStatus::Failed(ScriptError::Syntax { offset }),
+			"{source}",
+		);
+	}
+}
+
+#[test]
 fn string_decoding_and_comparison_resume_from_snapshots() {
 	let prefix = "😀αxyz".repeat(20);
 	let source = format!("throw '{prefix}\\x61' === '{prefix}a';");
