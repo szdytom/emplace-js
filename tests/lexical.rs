@@ -603,6 +603,14 @@ fn object_binding_patterns_initialize_in_order_across_compiler_and_runtime_pause
 		if (x !== 1 || nested.y !== 2 || outer.z !== 3 || Object.hasOwn(outer, 'inner')) throw 9;
 		const { 0: lead, ...trail } = '🎮';
 		if (Object.hasOwn(trail, '0') || lead + trail[1] !== '🎮') throw 10;
+		function defaults() { reads++; return { first: 12, second: 30 }; }
+		const {
+			missing: { first: defaultFirst, ...defaultRest } = defaults(),
+			existing: { value: supplied } = fail()
+		} = { existing: { value: 42 } };
+		if (defaultFirst + defaultRest.second !== supplied || reads !== 3) throw 11;
+		try { const { some: {} = fail() } = { some: null }; throw 12; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
 		throw f();
 	"#;
 	let mut memory = vec![0; 192 * 1024];

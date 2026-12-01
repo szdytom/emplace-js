@@ -424,10 +424,12 @@ enum Task {
 	BindingPatternSource,
 	BindingDefaultEnd,
 	ObjectBindingRestEnd,
+	NestedBindingInitializer,
+	NestedBindingDefault,
 }
 
 impl Task {
-	const ALL: [Self; 110] = [
+	const ALL: [Self; 112] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -538,6 +540,8 @@ impl Task {
 		Self::BindingPatternSource,
 		Self::BindingDefaultEnd,
 		Self::ObjectBindingRestEnd,
+		Self::NestedBindingInitializer,
+		Self::NestedBindingDefault,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -2109,13 +2113,15 @@ impl Compiler<'_, '_> {
 	fn object_binding_value(
 		&mut self,
 		id: Id,
-		task: Record,
+		mut task: Record,
 		flags: u8,
 	) -> Result<(), CompileError> {
 		let token = self.token();
 		let nested = token.data[0] == Token::LeftBrace as u8;
 		let require = if nested {
+			task.edges[3] = self.append(Op::Jump)?;
 			let require = self.append(Op::RequireBindingObject)?;
+			task.edges[4] = require;
 			self.consume(token);
 			require
 		} else {
@@ -2135,7 +2141,16 @@ impl Compiler<'_, '_> {
 		binding.data[VAR_STATEMENT] = task.data[VAR_STATEMENT];
 		binding.data[BINDING_ELEMENT] = u8::from(!nested);
 		self.heap.write(child, binding);
-		self.replace(id, task, Task::ObjectBindingAfter, flags);
+		self.replace(
+			id,
+			task,
+			if nested {
+				Task::NestedBindingInitializer
+			} else {
+				Task::ObjectBindingAfter
+			},
+			flags,
+		);
 		Ok(())
 	}
 
@@ -3239,7 +3254,7 @@ impl Compiler<'_, '_> {
 					self.replace(id, task, Task::ObjectBindingString, arg);
 				}
 				Token::Number => {
-					self.heap.require(7)?;
+					self.heap.require(8)?;
 					self.consume(token);
 					self.expect(Token::Colon)?;
 					self.append(Op::BindingReceiver)?;
@@ -3252,7 +3267,7 @@ impl Compiler<'_, '_> {
 					self.object_binding_value(id, task, arg)?;
 				}
 				_ if symbol.identifier_name() => {
-					self.heap.require(5)?;
+					self.heap.require(6)?;
 					let colon = self.heap.read(token.edges[0]);
 					if colon.data[0] == Token::Colon as u8 {
 						self.consume(colon);
@@ -3267,7 +3282,7 @@ impl Compiler<'_, '_> {
 				_ => return Err(CompileError::Syntax(token.word(4))),
 			},
 			Task::ObjectBindingComputed => {
-				self.heap.require(5)?;
+				self.heap.require(6)?;
 				self.expect(Token::RightBracket)?;
 				self.expect(Token::Colon)?;
 				self.append(Op::ToPropertyKey)?;
@@ -3281,7 +3296,7 @@ impl Compiler<'_, '_> {
 				else {
 					return Ok(());
 				};
-				self.heap.require(6)?;
+				self.heap.require(7)?;
 				self.expect(Token::Colon)?;
 				self.append(Op::BindingReceiver)?;
 				self.emit(Op::PushText, key, Value::Undefined)?;
@@ -3302,6 +3317,35 @@ impl Compiler<'_, '_> {
 			},
 			Task::ObjectBindingRestEnd => {
 				self.finish_object_binding(id, task, arg)?
+			}
+
+			Task::NestedBindingInitializer => {
+				let start = task.edges[3];
+				if symbol == Token::Assign {
+					self.heap.require(3)?;
+					task.edges[3] = self.append(Op::Jump)?;
+					let gate = self.emit(
+						Op::BindingDefault,
+						task.edges[4],
+						Value::Undefined,
+					)?;
+					self.patch(start, gate);
+					self.consume(token);
+					self.push(Task::Expression, 0)?;
+					self.replace(id, task, Task::NestedBindingDefault, arg);
+				} else {
+					self.disable(start);
+					task.edges[3..].fill(Id::NONE);
+					self.replace(id, task, Task::ObjectBindingAfter, arg);
+				}
+			}
+			Task::NestedBindingDefault => {
+				self.heap.require(2)?;
+				self.emit(Op::Jump, task.edges[4], Value::Undefined)?;
+				let after = self.append(Op::Nop)?;
+				self.patch(task.edges[3], after);
+				task.edges[3..].fill(Id::NONE);
+				self.replace(id, task, Task::ObjectBindingAfter, arg);
 			}
 			Task::BindingPatternSource => {
 				self.heap.require(2)?;
@@ -4595,6 +4639,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						} else {
 							record.edges[4] == Id::NONE
 						}
+				}
+				Task::NestedBindingInitializer | Task::NestedBindingDefault => {
+					optional(record.edges[1], Kind::Instruction)
+						&& record.edges[2..]
+							.iter()
+							.all(|&edge| is(edge, Kind::Instruction))
 				}
 				Task::BindingPatternSource => record.edges[1..4]
 					.iter()
