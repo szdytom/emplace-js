@@ -89,6 +89,7 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		 class Box extends BaseBox {
 		   static initial = 0;
 		   static { this.initial = 1; }
+		   origin = this.value;
 		   constructor(...values) {
 		     const read = () => this;
 		     const initialize = () => super(...values);
@@ -154,7 +155,7 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		     };
 		     Object.defineProperties(Box.prototype, { [{ toString() { return 'current'; } }]: descriptor });
 		     if (!(saved instanceof Box) || !(saved instanceof BaseBox) || !('value' in object)
-		         || !saved.isBox()
+		         || !saved.isBox() || saved.origin !== 1
 		         || Object.getPrototypeOf(Box.prototype) !== BaseBox.prototype
 		         || Object.getPrototypeOf(BaseBox.prototype) !== root
 		         || functionPrototype !== Function.prototype || Object.getPrototypeOf([]) !== arrayPrototype

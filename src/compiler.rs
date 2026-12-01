@@ -36,6 +36,8 @@ pub(crate) const IMPORT_OPTIONS: usize = 1;
 pub(crate) const LEXICAL_THIS: usize = 3;
 pub(crate) const METHOD: usize = 4;
 pub(crate) const SUPER_CALL: usize = 1;
+pub(crate) const FORWARD_SUPER_ARGUMENTS: usize = 2;
+pub(crate) const POP_FIELD_RECEIVER: usize = 1;
 pub(crate) const EVAL_CONTEXT: usize = 2;
 pub(crate) const HAS_NEW_TARGET: u8 = 1;
 pub(crate) const HAS_SUPER_CALL: u8 = 2;
@@ -247,12 +249,13 @@ pub(crate) enum Op {
 	AddClassField,
 	AddClassFieldIndex,
 	InitializeStaticElements,
-	StaticElementResult,
+	ClassElementResult,
 	AddClassStaticBlock,
+	InitializeInstanceElements,
 }
 
 impl Op {
-	const ALL: [Self; 141] = [
+	const ALL: [Self; 142] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -392,8 +395,9 @@ impl Op {
 		Self::AddClassField,
 		Self::AddClassFieldIndex,
 		Self::InitializeStaticElements,
-		Self::StaticElementResult,
+		Self::ClassElementResult,
 		Self::AddClassStaticBlock,
+		Self::InitializeInstanceElements,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -1285,13 +1289,29 @@ impl Compiler<'_, '_> {
 			self.expect(Token::LeftBrace)?;
 		}
 		self.heap
-			.require(4 + u32::from(name.is_some()) + u32::from(derived))?;
+			.require(4 + u32::from(name.is_some()) + 4 * u32::from(derived))?;
 		let mut exit = Record::new(Kind::Instruction);
 		exit.data[0] = Op::ReturnUndefined as u8;
 		let exit = self.heap.allocate(exit)?;
+		let body = if derived {
+			let mut bind = Record::new(Kind::Instruction);
+			bind.data[0] = Op::BindSuperReceiver as u8;
+			bind.edges[0] = exit;
+			let mut construct = Record::new(Kind::Instruction);
+			construct.data[0] = Op::Construct as u8;
+			construct.data[SUPER_CALL] = 1;
+			construct.data[FORWARD_SUPER_ARGUMENTS] = 1;
+			construct.edges[0] = self.heap.allocate(bind)?;
+			let mut read = Record::new(Kind::Instruction);
+			read.data[0] = Op::ReadSuperConstructor as u8;
+			read.edges[0] = self.heap.allocate(construct)?;
+			self.heap.allocate(read)?
+		} else {
+			exit
+		};
 		let mut entry = Record::new(Kind::Instruction);
 		entry.data[0] = Op::OpenScope as u8;
-		entry.edges[0] = exit;
+		entry.edges[0] = body;
 		let entry = self.heap.allocate(entry)?;
 		task.edges[2] = self.current_scope();
 		let scope = self.append(Op::OpenScope)?;
@@ -1428,8 +1448,7 @@ impl Compiler<'_, '_> {
 		let token = self.token();
 		if token.data[0] == Token::LeftParen as u8 {
 			self.start_class_method(id, task, arg)?;
-		} else if task.data[CLASS_STATIC] != 0
-			&& task.data[CLASS_METHOD_ASYNC] == 0
+		} else if task.data[CLASS_METHOD_ASYNC] == 0
 			&& task.data[ACCESSOR_METHOD] == 0
 		{
 			self.replace(id, task, Task::ClassFieldStart, arg);
@@ -4870,19 +4889,23 @@ impl Compiler<'_, '_> {
 				{
 					return Err(CompileError::Syntax(token.word(4)));
 				}
-				if task.data[CLASS_STACK_KEY] != 0 {
-					self.append(Op::AddClassFieldIndex)?;
+				let entry = if task.data[CLASS_STACK_KEY] != 0 {
+					self.append(Op::AddClassFieldIndex)?
 				} else {
 					self.emit_name(
 						Op::AddClassField,
 						self.heap.read(task.edges[3]),
 					)?;
-				}
+					self.state.edges[LAST]
+				};
+				let mut field = self.heap.read(entry);
+				field.data[STATIC_METHOD] = task.data[CLASS_STATIC];
+				self.heap.write(entry, field);
 				if symbol == Token::Semicolon {
 					self.consume(token);
 				}
 				task.edges[3] = Id::NONE;
-				task.data[CLASS_HAS_STATIC_ELEMENTS] = 1;
+				task.data[CLASS_HAS_STATIC_ELEMENTS] |= task.data[CLASS_STATIC];
 				self.replace(id, task, Task::ClassBody, arg);
 			}
 			Task::ClassMethod => {
@@ -5855,9 +5878,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								<= u8::from(
 									record.data[0] == Op::Construct as u8,
 								)
-							&& record.data[EVAL_CONTEXT]
-								<= MAX_EVAL_CONTEXT
-									* u8::from(record.data[0] == Op::Call as u8)
+							&& if record.data[0] == Op::Call as u8 {
+								record.data[EVAL_CONTEXT] <= MAX_EVAL_CONTEXT
+							} else {
+								record.data[FORWARD_SUPER_ARGUMENTS]
+									<= record.data[SUPER_CALL]
+							}
 					}
 					Some(Op::ResolveName) => record.data[OPTIONAL_NAME] <= 1,
 					Some(Op::UpdateName) => {
@@ -5962,6 +5988,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						record.data[STATIC_METHOD] <= 1
 							&& record.data[ACCESSOR_MODE] <= SETTER
 					}
+					Some(Op::AddClassField | Op::AddClassFieldIndex) => {
+						record.data[STATIC_METHOD] <= 1
+					}
+					Some(Op::InitializeInstanceElements) => {
+						record.data[POP_FIELD_RECEIVER] <= 1
+					}
 					_ => true,
 				}
 				&& if matches!(
@@ -6005,8 +6037,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					is(record.edges[1], Kind::Declaration)
 				} else if record.data[0] == Op::AccessorResult as u8 {
 					is(record.edges[1], Kind::Operand)
-				} else if record.data[0] == Op::StaticElementResult as u8 {
-					is(record.edges[1], Kind::StaticElementState)
+				} else if record.data[0] == Op::ClassElementResult as u8 {
+					is(record.edges[1], Kind::ClassElementState)
 				} else if matches!(
 					Op::decode(record.data[0]),
 					Some(
@@ -6032,6 +6064,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					)
 				) {
 					is(record.edges[1], Kind::Native)
+						|| record.data[0] == Op::ArrayLengthValue as u8
+							&& is(record.edges[1], Kind::ClassElementState)
 						|| record.edges[1] == record.edges[2]
 				} else if record.data[0] == Op::IteratorProtocolResult as u8 {
 					record.edges[1] == Id::NONE

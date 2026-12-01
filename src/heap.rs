@@ -133,7 +133,7 @@ pub(crate) enum Kind {
 	LexicalReceiver = 105,
 	SuperReference = 106,
 	ClassElement = 107,
-	StaticElementState = 108,
+	ClassElementState = 108,
 }
 
 impl Kind {
@@ -246,7 +246,7 @@ impl Kind {
 			105 => Self::LexicalReceiver,
 			106 => Self::SuperReference,
 			107 => Self::ClassElement,
-			108 => Self::StaticElementState,
+			108 => Self::ClassElementState,
 			_ => return None,
 		})
 	}

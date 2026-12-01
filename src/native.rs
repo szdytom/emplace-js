@@ -1953,7 +1953,7 @@ pub(crate) fn step<C>(
 		CREATE_SCRIPT_RECEIVER => {
 			let function = heap.read(frame.edges[NAME_CURSOR]);
 			if let Some(heritage) = crate::class::heritage(heap, function) {
-				if crate::class::has_explicit_constructor(heritage) {
+				if crate::class::uses_derived_body(heritage) {
 					return (
 						Outcome::CreateScriptReceiver { derived: true },
 						1,
@@ -1971,11 +1971,15 @@ pub(crate) fn step<C>(
 					heap.write(frame_id, frame);
 					return (Outcome::Pending, 1);
 				}
-				if parent.data[0] != intrinsic::BUILTIN_FUNCTION
-					|| parent.data[1] != Builtin::Object as u8
+				if parent.data[0] == intrinsic::BUILTIN_FUNCTION
+					&& parent.data[1] == Builtin::Object as u8
 				{
-					return (Outcome::NotCallable, 1);
+					return (
+						Outcome::ConstructFromPrototype(frame.edges[GLOBAL]),
+						1,
+					);
 				}
+				return (Outcome::NotCallable, 1);
 			}
 			return (Outcome::CreateScriptReceiver { derived: false }, 1);
 		}
@@ -2579,6 +2583,22 @@ pub(crate) fn js_receiver(heap: &Heap<'_>, frame: Id) -> Id {
 	heap.read(frame).edges[GLOBAL_CURSOR]
 }
 
+pub(crate) fn base_instance_elements(heap: &Heap<'_>, frame: Id) -> Id {
+	let frame = heap.read(frame);
+	if frame.data[CONSTRUCT] == 0
+		|| lexical::derived_class(heap, frame.edges[GLOBAL_CURSOR]) != Id::NONE
+	{
+		return Id::NONE;
+	}
+	crate::class::instance_elements(heap, heap.read(frame.edges[NAME_CURSOR]))
+}
+
+pub(crate) fn forward_arguments(heap: &mut Heap<'_>, frame: Id, caller: Id) {
+	let mut record = heap.read(frame);
+	record.edges[ARGUMENTS] = js_arguments(heap, caller);
+	heap.write(frame, record);
+}
+
 pub(crate) fn method_home(heap: &Heap<'_>, frame: Id) -> Id {
 	lexical::method_home(heap, heap.read(heap.read(frame).edges[NAME_CURSOR]))
 }
@@ -2661,8 +2681,7 @@ pub(crate) fn deliver(
 	let mut frame = heap.read(id);
 	let derived = frame.data[PHASE] == INVOKE_SCRIPT
 		&& frame.data[CONSTRUCT] != 0
-		&& crate::class::heritage(heap, heap.read(frame.edges[NAME_CURSOR]))
-			.is_some_and(crate::class::has_explicit_constructor);
+		&& lexical::derived_class(heap, frame.edges[GLOBAL_CURSOR]) != Id::NONE;
 	let (resume, mut value) = match result {
 		Ok(value) if derived && crate::coercion::is_primitive(value) => {
 			let undefined = value.data[0] == intrinsic::PRIMITIVE

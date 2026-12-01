@@ -176,6 +176,12 @@ pub(crate) fn uninitialized_receiver(heap: &Heap<'_>, receiver: Id) -> bool {
 	})
 }
 
+pub(crate) fn derived_class(heap: &Heap<'_>, receiver: Id) -> Id {
+	heap.get(receiver)
+		.filter(|entry| entry.kind == Kind::LexicalReceiver)
+		.map_or(Id::NONE, |entry| entry.edges[2])
+}
+
 pub(crate) fn super_constructor(heap: &Heap<'_>, receiver: Id) -> Record {
 	let function = heap.read(heap.read(receiver).edges[2]);
 	let heritage = crate::class::heritage(heap, function).unwrap();
@@ -218,7 +224,7 @@ pub(crate) fn valid_receiver(heap: &Heap<'_>, record: Record) -> bool {
 			|| heap.get(record.edges[2]).is_some_and(|entry| {
 				entry.kind == Kind::Function
 					&& crate::class::heritage(heap, entry)
-						.is_some_and(crate::class::has_explicit_constructor)
+						.is_some_and(crate::class::uses_derived_body)
 			}))
 		&& (record.edges[3] == Id::NONE
 			|| object::from_id(heap, record.edges[3]).is_some())

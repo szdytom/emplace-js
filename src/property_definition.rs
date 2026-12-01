@@ -57,6 +57,34 @@ pub(crate) fn start(
 	start_definition(heap, target, key, source, false)
 }
 
+pub(crate) fn start_data(
+	heap: &mut Heap<'_>,
+	target: Id,
+	key: Id,
+	mut value: Record,
+) -> Result<Id, MemoryError> {
+	heap.require(2)?;
+	value.edges[0] = Id::NONE;
+	intrinsic::detach_receiver(&mut value);
+	let mut state = Record::new(Kind::PropertyDefinition);
+	state.edges[TARGET] = target;
+	state.edges[KEY] = key;
+	state.edges[NEW_VALUE] = heap.allocate(value)?;
+	state.data[PRESENT] = DATA_FIELDS | object::DATA_ATTRIBUTES;
+	state.data[ATTRIBUTES] = object::DATA_ATTRIBUTES;
+	state.data[FIELD] = DESCRIPTOR_FIELDS.len() as u8;
+	heap.allocate(state)
+}
+
+fn definition_key(heap: &Heap<'_>, id: Id) -> Option<PropertyKey> {
+	let key = heap.get(id)?;
+	match key.kind {
+		Kind::Symbol => Some(PropertyKey::Symbol(id)),
+		Kind::Text => PropertyKey::from_operand(heap, text::operand(id)),
+		_ => crate::class::field_key(heap, key),
+	}
+}
+
 pub(crate) fn collect(
 	heap: &mut Heap<'_>,
 	target: Id,
@@ -248,7 +276,10 @@ fn read_options(
 		export_resolution::start(heap, target, name, Id::NONE)?
 	} else {
 		let kind = heap.read(target).kind;
-		if kind == Kind::Function && key.matches(heap, b"prototype") {
+		if kind == Kind::Function
+			&& lexical::is_constructor(heap.read(target))
+			&& key.matches(heap, b"prototype")
+		{
 			return Ok(Step::Invalid);
 		}
 		if kind == Kind::Array {
@@ -580,13 +611,7 @@ fn check_namespace(
 pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 	let mut state = heap.read(id);
 	let namespace = heap.read(state.edges[TARGET]).kind == Kind::Evaluation;
-	let key_id = state.edges[KEY];
-	let operand = if heap.read(key_id).kind == Kind::Symbol {
-		crate::symbol::operand(key_id)
-	} else {
-		text::operand(key_id)
-	};
-	let key = PropertyKey::from_operand(heap, operand).unwrap();
+	let key = definition_key(heap, state.edges[KEY]).unwrap();
 	let outcome = match state.data[0] {
 		READ => read_options(heap, &mut state, key, namespace)?,
 		LOOKUP if namespace => check_namespace(heap, &mut state)?,
@@ -639,8 +664,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		|| is(target, Kind::Function)
 		|| is(target, Kind::Promise)
 		|| is(target, Kind::BoundFunction))
-		&& (is(record.edges[KEY], Kind::Text)
-			|| is(record.edges[KEY], Kind::Symbol))
+		&& definition_key(heap, record.edges[KEY]).is_some()
 		&& index <= DESCRIPTOR_FIELDS.len()
 		&& record.data[COLLECT_ONLY] <= 1
 		&& (record.data[COLLECT_ONLY] == 0

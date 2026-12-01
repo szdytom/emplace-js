@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 121 |
+| 8 | 4 | Format version, currently 122 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -135,11 +135,11 @@ All payload integers are unsigned unless otherwise specified.
 | 101 | Array length change | Array, optional original length operand | Conversion or application phase at 0, requested attribute flags at 1, converted 32-bit length at 4 |
 | 102 | Array traversal | Receiver operand, optional argument list, optional pending length or element operand, optional reduction accumulator or string comparison, optional own array item cursor | Built-in at 0, phase at 1, 64-bit offset from the start of traversal at 8, captured length at 16, observed array revision at 24. The built-in selects the direction of traversal. |
 | 103 | Additional intrinsic prototypes | Optional `Array.prototype`, optional `Promise.prototype` | |
-| 104 | Class metadata | Instance prototype operand, optional superclass constructor or null operand, pending static elements | Explicit derived constructor flag at 0 |
+| 104 | Class metadata | Instance prototype operand, optional superclass constructor or null operand, pending static elements, instance fields | Explicit derived constructor flag at 0 |
 | 105 | Lexical receiver | Optional receiver operand, optional original construction target, optional class whose derived constructor owns the binding, optional home object | |
 | 106 | Super property reference | Previous stack slot, method home object pending a computed key or resolved prototype, optional actual receiver operand, original key operand for a computed compound assignment | Lookup phase at 0, with base lookup (0) and own receiver lookup (1) |
 | 107 | Class element | Next element, optional literal name instruction or computed key operand, optional initializer function, last entry on the list head | A block has no key and always has an initializer. |
-| 108 | Static element initialization | Current element, optional completed initializer value, optional own property lookup | |
+| 108 | Class element initialization | Current element, optional completed initializer value, optional property definition | |
 
 ## Evaluation state
 
@@ -180,6 +180,12 @@ Bit 3 marks class initializer code. Static fields keep their resolved keys
 and initializer closures until the class name binding is initialized. Static
 blocks run in the same sequence and discard their results. The initialization
 record retains a completed field result while defining its own property.
+Instance field queues remain with the constructor and run before the base
+constructor body or after a derived receiver is bound. A default derived
+constructor that runs its own initializers forwards the saved argument list
+through `Construct`, using its payload byte 2 flag. Its instance initializer
+retains the receiver as the result of the superclass call. The base constructor
+prelude clears its temporary receiver operand before entering the body.
 
 `ArrayPopContinue` keeps the native call frame and the source span for
 `length`. Payload byte 1 selects the next phase and the retained index

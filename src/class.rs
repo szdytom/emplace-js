@@ -6,6 +6,7 @@ use crate::{
 const PROTOTYPE: usize = 0;
 const SUPERCLASS: usize = 1;
 const STATIC_ELEMENTS: usize = 2;
+const INSTANCE_ELEMENTS: usize = 3;
 const FIELD_NEXT: usize = 0;
 const FIELD_KEY: usize = 1;
 const FIELD_INITIALIZER: usize = 2;
@@ -37,11 +38,12 @@ fn ensure_metadata(heap: &mut Heap<'_>, id: Id) -> Result<Id, MemoryError> {
 	Ok(metadata)
 }
 
-pub(crate) fn add_static_element(
+pub(crate) fn add_element(
 	heap: &mut Heap<'_>,
 	class: Id,
 	key: Id,
 	initializer: Id,
+	static_element: bool,
 ) -> Result<(), MemoryError> {
 	let metadata = ensure_metadata(heap, class)?;
 	let key = if let Some(mut record) =
@@ -59,8 +61,13 @@ pub(crate) fn add_static_element(
 	field.edges[FIELD_INITIALIZER] = initializer;
 	let field = heap.allocate(field)?;
 	let mut record = heap.read(metadata);
-	if let Some(mut first) = heap.get(record.edges[STATIC_ELEMENTS]) {
-		let head = record.edges[STATIC_ELEMENTS];
+	let list = if static_element {
+		STATIC_ELEMENTS
+	} else {
+		INSTANCE_ELEMENTS
+	};
+	if let Some(mut first) = heap.get(record.edges[list]) {
+		let head = record.edges[list];
 		let tail = first.edges[FIELD_TAIL];
 		if let Some(mut last) = heap.get(tail) {
 			last.edges[FIELD_NEXT] = field;
@@ -71,10 +78,15 @@ pub(crate) fn add_static_element(
 		first.edges[FIELD_TAIL] = field;
 		heap.write(head, first);
 	} else {
-		record.edges[STATIC_ELEMENTS] = field;
+		record.edges[list] = field;
 		heap.write(metadata, record);
 	}
 	Ok(())
+}
+
+pub(crate) fn instance_elements(heap: &Heap<'_>, function: Record) -> Id {
+	metadata(heap, function)
+		.map_or(Id::NONE, |record| record.edges[INSTANCE_ELEMENTS])
 }
 
 pub(crate) fn static_elements(heap: &Heap<'_>, class: Id) -> Id {
@@ -105,7 +117,17 @@ pub(crate) fn field_key(
 		Kind::Instruction if key.data[0] == Op::AddClassField as u8 => {
 			Some(linking::Name::from_instruction(key).into())
 		}
-		Kind::Operand => object::PropertyKey::from_operand(heap, key),
+		Kind::Operand
+			if heap.get(key.edges[1]).is_some_and(|value| {
+				matches!(
+					(key.data[0], value.kind),
+					(intrinsic::TEXT, Kind::Text)
+						| (intrinsic::SYMBOL, Kind::Symbol)
+				)
+			}) =>
+		{
+			object::PropertyKey::from_operand(heap, key)
+		}
 		_ => None,
 	}
 }
@@ -118,8 +140,9 @@ pub(crate) fn superclass(heap: &Heap<'_>, heritage: Record) -> Record {
 	heap.read(heritage.edges[SUPERCLASS])
 }
 
-pub(crate) fn has_explicit_constructor(heritage: Record) -> bool {
+pub(crate) fn uses_derived_body(heritage: Record) -> bool {
 	heritage.data[EXPLICIT_CONSTRUCTOR] != 0
+		|| heritage.edges[INSTANCE_ELEMENTS] != Id::NONE
 }
 
 pub(crate) fn set_explicit_constructor(heap: &mut Heap<'_>, function: Record) {
@@ -195,5 +218,6 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						|| intrinsic::constructable(heap, operand))
 			}))
 		&& optional(record.edges[STATIC_ELEMENTS], Kind::ClassElement)
-		&& record.edges[3..].iter().all(|&id| id == Id::NONE)
+		&& optional(record.edges[INSTANCE_ELEMENTS], Kind::ClassElement)
+		&& record.edges[4] == Id::NONE
 }

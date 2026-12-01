@@ -1153,6 +1153,90 @@ fn static_blocks_share_the_ordered_class_initialization_sequence() {
 }
 
 #[test]
+fn instance_fields_run_at_each_construction_boundary_with_the_actual_receiver()
+{
+	let source = r#"
+		let order = '';
+		const key = Symbol();
+		class Base {
+			[(order += 'k', key)] = (order += 'b', {});
+			own = 1;
+			set own(value) { throw 1; }
+			constructor(first = (order += 'p', 40), second = 2) {
+				order += 'B';
+				if (!Object.hasOwn(this, 'own')) throw 2;
+				this.value = first + second;
+			}
+			read() { return this.value; }
+		}
+		class Middle extends Base {
+			middle = (order += 'm', super.read());
+		}
+		class Leaf extends Middle {
+			leaf = (order += 'l', this.middle);
+			constructor(...values) {
+				order += 's';
+				if (super(...values) !== this || this.leaf !== 42) throw 3;
+				order += 'L';
+			}
+		}
+		const first = new Leaf();
+		const second = new Leaf(20, 22);
+		if (order !== 'ksbpBmlLsbBmlL' || first.leaf !== 42 || second.leaf !== 42) throw 4;
+		if (first[key] === second[key] || first.constructor !== Leaf || !(first instanceof Base)) throw 5;
+		class Foreign { constructor() { return []; } }
+		class Indexed extends Foreign { [3] = 42; }
+		const indexed = new Indexed();
+		if (!Array.isArray(indexed) || indexed[3] !== 42 || indexed.length !== 4 || 1 in indexed) throw 6;
+		class WithObject extends Object { field = new.target; }
+		const withObject = new WithObject({ignored: true});
+		if (Object.hasOwn(withObject, 'ignored') || !(withObject instanceof WithObject) || !Object.hasOwn(withObject, 'field') || withObject.field !== undefined) throw 7;
+		const fixed = {};
+		let attempted = 0;
+		Object.defineProperty(fixed, 'locked', {value: 1});
+		class ReturnsFixed { constructor() { return fixed; } }
+		class Fails extends ReturnsFixed {
+			locked = (attempted++, 2);
+			never = 1;
+			constructor() {
+				try { super(); throw 8; }
+				catch (error) { if (!(error instanceof TypeError) || this !== fixed) throw error; }
+			}
+		}
+		if (new Fails() !== fixed || attempted !== 1 || fixed.locked !== 1 || Object.hasOwn(fixed, 'never')) throw 9;
+		class ViaStatic {
+			static instance = new ViaStatic();
+			value = 42;
+			owner = () => ViaStatic;
+		}
+		if (ViaStatic.instance.owner() !== ViaStatic) throw 10;
+		throw ViaStatic.instance.value;
+	"#;
+	let mut memory = vec![0; 384 * 1024];
+	let mut destination = vec![0; 384 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1500 {
+		let status = interpreter.step(23);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter =
+			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}");
+			});
+	}
+	panic!("instance field evaluation did not finish");
+}
+
+#[test]
 fn new_target_requires_a_function_context_and_the_literal_property_name() {
 	for source in [
 		"new.target;",
@@ -1202,6 +1286,8 @@ fn base_classes_construct_instances_with_hidden_methods_and_private_name_binding
 	}
 	for invalid in [
 		"class C { constructor() {} constructor() {} }",
+		"class C { constructor = 0; }",
+		"class C { value = arguments; }",
 		"class C { async constructor() {} }",
 		"class C { constructor() {} 'construc\\u0074or'() {} }",
 		"class C { async 'constructor'() {} }",

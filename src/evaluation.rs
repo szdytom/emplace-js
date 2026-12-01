@@ -2950,6 +2950,7 @@ fn drive_iterator_protocol(
 fn queue_class_element(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
+	instruction: Record,
 	op: Op,
 ) -> Result<(), MemoryError> {
 	let initializer = heap.read(job.edges[STACK]);
@@ -2961,48 +2962,60 @@ fn queue_class_element(
 		Op::AddClassStaticBlock => (Id::NONE, initializer.edges[0]),
 		_ => (job.edges[ACTIVE], initializer.edges[0]),
 	};
-	if heap
-		.get(key)
-		.and_then(|key| crate::class::field_key(heap, key))
-		.is_some_and(|key| key.matches(heap, b"prototype"))
+	let static_element = op == Op::AddClassStaticBlock
+		|| instruction.data[compiler::STATIC_METHOD] != 0;
+	if static_element
+		&& heap
+			.get(key)
+			.and_then(|key| crate::class::field_key(heap, key))
+			.is_some_and(|key| key.matches(heap, b"prototype"))
 	{
 		raise_runtime(heap, job, TYPE);
 		return Ok(());
 	}
 	let class_object = heap.read(class).edges[1];
-	crate::class::add_static_element(
+	crate::class::add_element(
 		heap,
 		class_object,
 		key,
 		initializer.edges[1],
+		static_element,
 	)?;
-	lexical::assign_method_home(heap, initializer, class_object);
+	let home = if static_element {
+		class_object
+	} else {
+		lexical::method_home(heap, heap.read(class_object))
+	};
+	lexical::assign_method_home(heap, initializer, home);
 	job.edges[STACK] = class;
 	Ok(())
 }
 
-fn initialize_static_elements(
+fn initialize_class_elements(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
 	instruction: Record,
 ) -> Result<(), MemoryError> {
-	let class = heap.read(job.edges[STACK]);
-	let class_id = class.edges[1];
+	let receiver = heap.read(job.edges[STACK]);
+	let receiver_id = receiver.edges[1];
 	let frame = job.edges[NATIVE];
 	if frame == Id::NONE {
-		let first = crate::class::static_elements(heap, class_id);
+		let first = crate::class::static_elements(heap, receiver_id);
 		if first == Id::NONE {
 			job.edges[ACTIVE] = instruction.edges[0];
 		} else {
-			let mut state = Record::new(Kind::StaticElementState);
+			let mut state = Record::new(Kind::ClassElementState);
 			state.edges[0] = first;
 			job.edges[NATIVE] = heap.allocate(state)?;
-			crate::class::clear_static_elements(heap, class_id);
+			crate::class::clear_static_elements(heap, receiver_id);
 		}
 		return Ok(());
 	}
 	let mut state = heap.read(frame);
 	let Some(field) = heap.get(state.edges[0]) else {
+		if instruction.data[compiler::POP_FIELD_RECEIVER] != 0 {
+			job.edges[STACK] = receiver.edges[0];
+		}
 		job.edges[NATIVE] = Id::NONE;
 		job.edges[ACTIVE] = instruction.edges[0];
 		return Ok(());
@@ -3010,54 +3023,68 @@ fn initialize_static_elements(
 	let (next, key, initializer) = crate::class::element_parts(field);
 	if initializer != Id::NONE && state.edges[1] == Id::NONE {
 		let mut resume = Record::new(Kind::Instruction);
-		resume.data[0] = Op::StaticElementResult as u8;
+		resume.data[0] = Op::ClassElementResult as u8;
 		resume.edges[1] = frame;
 		let initializer = object::from_id(heap, initializer).unwrap();
-		return call_and_resume(heap, job, resume, initializer, class, None);
+		return call_and_resume(heap, job, resume, initializer, receiver, None);
 	}
-	if key == Id::NONE {
-		state.edges = [next, Id::NONE, Id::NONE, Id::NONE, Id::NONE];
-		heap.write(frame, state);
-		return Ok(());
-	}
-	let key = crate::class::field_key(heap, heap.read(key)).unwrap();
-	let cursor = state.edges[2];
-	if cursor == Id::NONE {
-		state.edges[2] = object::prepare_search(heap, class_id, false)?;
-		heap.write(frame, state);
-		return Ok(());
-	}
-	let property = match object::search(heap, cursor, key)? {
-		object::Search::Pending => return Ok(()),
-		object::Search::Missing
-			if object::is_extensible(heap.read(class_id)) =>
-		{
-			Id::NONE
-		}
-		object::Search::Found(id)
-			if object::attributes(heap.read(id)) & object::CONFIGURABLE
-				!= 0 =>
-		{
-			id
-		}
-		_ => {
-			raise_runtime(heap, job, TYPE);
+	if key != Id::NONE {
+		use crate::property_definition::{self, Step};
+		let definition = state.edges[2];
+		if definition == Id::NONE {
+			if !object::stores_properties(receiver) {
+				raise_runtime(heap, job, TYPE);
+				return Ok(());
+			}
+			let value = heap
+				.get(state.edges[1])
+				.unwrap_or_else(|| Record::new(Kind::Operand));
+			state.edges[2] =
+				property_definition::start_data(heap, receiver_id, key, value)?;
+			heap.write(frame, state);
 			return Ok(());
 		}
-	};
-	let value = heap
-		.get(state.edges[1])
-		.unwrap_or_else(|| Record::new(Kind::Operand));
-	object::set_data_property(
-		heap,
-		class_id,
-		property,
-		key,
-		value,
-		object::DATA_ATTRIBUTES,
-	)?;
+		match property_definition::step(heap, definition)? {
+			Step::Pending => return Ok(()),
+			Step::Done(true) => {}
+			Step::ConvertLength { cursor, value } => {
+				return request_length_number(heap, job, frame, cursor, value);
+			}
+			Step::ReadAccessor { .. } | Step::Prepared => unreachable!(),
+			error => {
+				raise_runtime(
+					heap,
+					job,
+					match error {
+						Step::Range => RANGE,
+						Step::Uninitialized => REFERENCE,
+						_ => TYPE,
+					},
+				);
+				return Ok(());
+			}
+		}
+	}
 	state.edges = [next, Id::NONE, Id::NONE, Id::NONE, Id::NONE];
 	heap.write(frame, state);
+	Ok(())
+}
+
+fn start_instance_elements(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	fields: Id,
+	next: Id,
+	pop: bool,
+) -> Result<(), MemoryError> {
+	let mut state = Record::new(Kind::ClassElementState);
+	state.edges[0] = fields;
+	let mut instruction = Record::new(Kind::Instruction);
+	instruction.data[0] = Op::InitializeInstanceElements as u8;
+	instruction.data[compiler::POP_FIELD_RECEIVER] = u8::from(pop);
+	instruction.edges[0] = next;
+	job.edges[NATIVE] = heap.allocate(state)?;
+	job.edges[ACTIVE] = heap.allocate(instruction)?;
 	Ok(())
 }
 
@@ -3899,6 +3926,10 @@ fn invoke<C>(
 		if op == Op::Construct && instruction.data[compiler::SUPER_CALL] != 0 {
 			let target = current_new_target(heap, job);
 			native::set_construction_target(heap, frame, target);
+			if instruction.data[compiler::FORWARD_SUPER_ARGUMENTS] != 0 {
+				let caller = heap.read(job.edges[ACTIVATION]).edges[3];
+				native::forward_arguments(heap, frame, caller);
+			}
 		}
 		job.edges[NATIVE] = frame;
 		return Ok(1);
@@ -4087,6 +4118,8 @@ fn invoke<C>(
 			scope,
 			asynchronous: false,
 		} => {
+			let fields = native::base_instance_elements(heap, frame);
+			heap.require(1 + 2 * u32::from(fields != Id::NONE))?;
 			let mut activation = Record::new(Kind::Activation);
 			activation.data[0] = SCRIPT_ACTIVATION;
 			activation.edges[lexical::ACT_SCOPE] = scope;
@@ -4098,6 +4131,10 @@ fn invoke<C>(
 			job.edges[STACK] = Id::NONE;
 			job.edges[ACTIVE] = code;
 			job.edges[NATIVE] = Id::NONE;
+			if fields != Id::NONE {
+				job.edges[STACK] = native::js_receiver(heap, frame);
+				start_instance_elements(heap, job, fields, code, true)?;
+			}
 			return Ok(work);
 		}
 		Outcome::ArrayRange => raise_runtime(heap, job, RANGE),
@@ -6333,15 +6370,15 @@ fn execute(
 		Op::AddClassField
 		| Op::AddClassFieldIndex
 		| Op::AddClassStaticBlock => {
-			queue_class_element(heap, job, op)?;
+			queue_class_element(heap, job, instruction, op)?;
 			if job.data[0] == UNWIND {
 				return Ok(());
 			}
 		}
-		Op::InitializeStaticElements => {
-			return initialize_static_elements(heap, job, instruction);
+		Op::InitializeStaticElements | Op::InitializeInstanceElements => {
+			return initialize_class_elements(heap, job, instruction);
 		}
-		Op::StaticElementResult => {
+		Op::ClassElementResult => {
 			let frame = instruction.edges[1];
 			let mut state = heap.read(frame);
 			state.edges[1] = job.edges[STACK];
@@ -6352,8 +6389,25 @@ fn execute(
 		Op::BindSuperReceiver => {
 			let receiver = current_receiver(heap, job);
 			let instance = heap.read(job.edges[STACK]);
+			let class = heap.read(lexical::derived_class(heap, receiver));
+			let fields = crate::class::instance_elements(heap, class);
+			if fields != Id::NONE
+				&& lexical::uninitialized_receiver(heap, receiver)
+			{
+				heap.require(3)?;
+			}
 			if !lexical::bind_super_receiver(heap, receiver, instance)? {
 				raise_runtime(heap, job, REFERENCE);
+				return Ok(());
+			}
+			if fields != Id::NONE {
+				start_instance_elements(
+					heap,
+					job,
+					fields,
+					instruction.edges[0],
+					false,
+				)?;
 				return Ok(());
 			}
 		}
@@ -6933,10 +6987,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	let optional = |id, kind| id == Id::NONE || is(id, kind);
 	let stack = |id| valid_stack_slot(heap, id);
 	match record.kind {
-		Kind::StaticElementState => {
+		Kind::ClassElementState => {
 			optional(record.edges[0], Kind::ClassElement)
 				&& optional(record.edges[1], Kind::Operand)
-				&& optional(record.edges[2], Kind::PropertySearch)
+				&& optional(record.edges[2], Kind::PropertyDefinition)
 				&& record.edges[3..].iter().all(|&edge| edge == Id::NONE)
 		}
 		Kind::SuperReference => {
@@ -7067,9 +7121,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 										Kind::PropertySearch,
 									)
 								}
-								Some(Op::InitializeStaticElements) => is(
+								Some(
+									Op::InitializeStaticElements
+									| Op::InitializeInstanceElements,
+								) => is(
 									record.edges[NATIVE],
-									Kind::StaticElementState,
+									Kind::ClassElementState,
 								),
 								Some(
 									Op::DefineProperty
