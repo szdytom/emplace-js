@@ -96,6 +96,7 @@ pub(crate) enum Kind {
 	ExportResolution = 68,
 	ExportFrame = 69,
 	ExportVisit = 70,
+	PromiseResolver = 71,
 }
 
 impl Kind {
@@ -171,6 +172,7 @@ impl Kind {
 			68 => Self::ExportResolution,
 			69 => Self::ExportFrame,
 			70 => Self::ExportVisit,
+			71 => Self::PromiseResolver,
 			_ => return None,
 		})
 	}

@@ -389,7 +389,7 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 				)
 			) =>
 		{
-			Some(crate::heap::Kind::Promise)
+			Some(crate::heap::Kind::PromiseResolver)
 		}
 		_ => None,
 	};

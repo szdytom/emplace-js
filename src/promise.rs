@@ -154,6 +154,28 @@ pub(crate) fn mark_resolved(heap: &mut Heap<'_>, id: Id) {
 	heap.write(id, promise);
 }
 
+pub(crate) fn resolver(
+	heap: &mut Heap<'_>,
+	promise: Id,
+) -> Result<Id, MemoryError> {
+	let mut cell = Record::new(Kind::PromiseResolver);
+	cell.edges[0] = promise;
+	heap.allocate(cell)
+}
+
+pub(crate) fn unresolved_target(heap: &Heap<'_>, resolver: Id) -> Option<Id> {
+	let cell = heap.read(resolver);
+	let target = cell.edges[0];
+	(cell.data[0] == 0 && heap.read(target).data[0] == UNSETTLED)
+		.then_some(target)
+}
+
+pub(crate) fn claim_resolver(heap: &mut Heap<'_>, resolver: Id) {
+	let mut cell = heap.read(resolver);
+	cell.data[0] = 1;
+	heap.write(resolver, cell);
+}
+
 pub(crate) fn resolving_function(
 	id: Id,
 	function: intrinsic::Builtin,
@@ -168,22 +190,23 @@ pub(crate) fn resolving_function(
 pub(crate) fn with_resolvers(
 	heap: &mut Heap<'_>,
 ) -> Result<Record, MemoryError> {
-	heap.require(8)?;
+	heap.require(9)?;
 	let promise = heap.allocate(Record::new(Kind::Promise))?;
+	let resolver = resolver(heap, promise)?;
 	let object = heap.allocate(Record::new(Kind::Object))?;
 	for (name, value) in [
 		("promise", operand(promise)),
 		(
 			"resolve",
 			resolving_function(
-				promise,
+				resolver,
 				intrinsic::Builtin::PromiseResolveFunction,
 			),
 		),
 		(
 			"reject",
 			resolving_function(
-				promise,
+				resolver,
 				intrinsic::Builtin::PromiseRejectFunction,
 			),
 		),
@@ -265,6 +288,9 @@ pub(crate) fn valid_pending(heap: &Heap<'_>, root: Record) -> bool {
 pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	let is = |id, kind| heap.get(id).is_some_and(|slot| slot.kind == kind);
 	match record.kind {
+		Kind::PromiseResolver => {
+			is(record.edges[0], Kind::Promise) && record.data[0] <= 1
+		}
 		Kind::HostCompletion => {
 			record.number(0) != 0
 				&& (record.edges[0] == Id::NONE

@@ -338,7 +338,7 @@ pub(crate) enum Outcome {
 	},
 	AdvanceCombinator(Id),
 	PromiseSettlement {
-		target: Id,
+		resolver: Id,
 		value: Record,
 		reject: bool,
 	},
@@ -678,7 +678,7 @@ pub(crate) fn step<C>(
 					.unwrap_or_else(|| Record::new(Kind::Operand));
 				return (
 					Outcome::PromiseSettlement {
-						target: frame.edges[GLOBAL],
+						resolver: frame.edges[GLOBAL],
 						value,
 						reject: matches!(
 							method,
@@ -1421,6 +1421,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								|| is(record.edges[GLOBAL], Kind::Registry)
 								|| is(record.edges[GLOBAL], Kind::Array)
 								|| is(record.edges[GLOBAL], Kind::Promise)
+								|| is(
+									record.edges[GLOBAL],
+									Kind::PromiseResolver,
+								)
 						} else {
 							record.edges[GLOBAL] == Id::NONE
 						}

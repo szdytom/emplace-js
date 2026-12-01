@@ -1989,16 +1989,17 @@ fn invoke<C>(
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
 		Outcome::PromiseSettlement {
-			target,
+			resolver,
 			value,
 			reject,
 		} => {
-			if !promise::already_resolved(heap, target) {
+			if let Some(target) = promise::unresolved_target(heap, resolver) {
 				if reject {
 					promise::settle_value(heap, target, value, true);
 				} else {
 					reaction::resolve(heap, target, value)?;
 				}
+				promise::claim_resolver(heap, resolver);
 			}
 			job.edges[STACK] = native::push_result(
 				heap,
@@ -2285,16 +2286,17 @@ fn start_promise_executor(
 	callback: Record,
 	owner: Id,
 ) -> Result<(), MemoryError> {
-	heap.require(7)?;
+	heap.require(8)?;
 	let target =
 		install_promise_call(heap, job, owner, 2, Op::PromiseExecutorResult)?;
+	let resolver = promise::resolver(heap, target)?;
 	let mut resolve = promise::resolving_function(
-		target,
+		resolver,
 		intrinsic::Builtin::PromiseResolveFunction,
 	);
 	resolve.edges[0] = heap.allocate(promise_callback(callback))?;
 	let mut reject = promise::resolving_function(
-		target,
+		resolver,
 		intrinsic::Builtin::PromiseRejectFunction,
 	);
 	reject.edges[0] = heap.allocate(resolve)?;
