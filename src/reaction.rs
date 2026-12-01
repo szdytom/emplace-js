@@ -17,13 +17,40 @@ const FORWARD: u8 = 2;
 const ADOPT: u8 = 3;
 const FINALLY: u8 = 4;
 const AFTER_FINALLY: u8 = 5;
+const COMBINATOR: u8 = 6;
 
-fn reserve_queue(heap: &mut Heap<'_>, count: u32) -> Result<(), MemoryError> {
+pub(crate) fn reserve_queue(
+	heap: &mut Heap<'_>,
+	count: u32,
+) -> Result<(), MemoryError> {
 	heap.require(count + u32::from(heap.reactions() == Id::NONE))?;
 	if heap.reactions() == Id::NONE {
 		let queue = heap.allocate(Record::new(Kind::ReactionQueue))?;
 		heap.attach_reactions(queue);
 	}
+	Ok(())
+}
+
+pub(crate) fn subscribe_combinator(
+	heap: &mut Heap<'_>,
+	group: Id,
+	position: Id,
+	value: Record,
+) -> Result<(), MemoryError> {
+	let origin = if value.data[0] == intrinsic::PROMISE {
+		value.edges[1]
+	} else {
+		let promise = heap.allocate(Record::new(Kind::Promise))?;
+		promise::settle_value(heap, promise, value, false);
+		promise
+	};
+	let mut reaction = Record::new(Kind::Reaction);
+	reaction.data[0] = COMBINATOR;
+	reaction.edges[ORIGIN] = origin;
+	reaction.edges[TARGET] = group;
+	reaction.edges[ON_FULFILLED] = position;
+	let id = heap.allocate(reaction)?;
+	attach(heap, id, origin);
 	Ok(())
 }
 
@@ -258,6 +285,16 @@ pub(crate) fn run_ready(
 			pop(heap, queue, reaction);
 			promise::forward(heap, target, origin);
 		}
+		COMBINATOR => {
+			let origin = heap.read(reaction.edges[ORIGIN]);
+			pop(heap, queue, reaction);
+			crate::combinator::settle(
+				heap,
+				target,
+				reaction.edges[ON_FULFILLED],
+				origin,
+			);
+		}
 		THEN | FINALLY => {
 			let origin = heap.read(reaction.edges[ORIGIN]);
 			let finally = reaction.data[0] == FINALLY;
@@ -306,6 +343,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& if record.data[0] == AWAIT {
 					optional(record.edges[ORIGIN], Kind::Promise)
 						&& is(record.edges[TARGET], Kind::ModuleTask)
+				} else if record.data[0] == COMBINATOR {
+					is(record.edges[ORIGIN], Kind::Promise)
+						&& is(record.edges[TARGET], Kind::PromiseCombinator)
 				} else {
 					matches!(
 						record.data[0],
@@ -315,6 +355,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				}
 				&& if record.data[0] == AFTER_FINALLY {
 					is(record.edges[ON_FULFILLED], Kind::Promise)
+				} else if record.data[0] == COMBINATOR {
+					optional(record.edges[ON_FULFILLED], Kind::ArrayItem)
 				} else {
 					optional(record.edges[ON_FULFILLED], Kind::Operand)
 				}

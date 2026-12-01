@@ -238,3 +238,55 @@ fn an_async_finally_reaction_survives_restoration() {
 	}
 	panic!("evaluation did not finish");
 }
+
+#[test]
+fn promise_combinators_preserve_input_order_and_first_settlement() {
+	for source in [
+		"const a = Promise.withResolvers(); const b = Promise.withResolvers(); const p = Promise.all([a.promise, , b.promise]); b.resolve(2); a.resolve(40); const values = await p; if (values.length === 3 && values[1] === undefined) throw values[0] + values[2];",
+		"const a = Promise.withResolvers(); const first = Promise.race([a.promise, 42]); a.resolve(800); throw await first;",
+		"try { await Promise.all([1, Promise.reject(42)]); } catch (error) { throw error; }",
+		"try { await Promise.all(null); } catch (error) { if (error.constructor === TypeError) throw 42; }",
+		"const values = await Promise.all([]); if (values.length === 0) throw 42;",
+	] {
+		let mut bytes = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert_eq!(drive(&mut interpreter), thrown(42.0), "{source}");
+	}
+}
+
+#[test]
+fn a_promise_combinator_can_be_snapshotted_during_iteration() {
+	let source = "
+		const left = Promise.withResolvers();
+		const right = Promise.withResolvers();
+		const all = Promise.all([left.promise, , 10, 10, 10, right.promise]);
+		right.resolve(2);
+		left.resolve(10);
+		const result = await all;
+		throw result[0] + result[2] + result[3] + result[4] + result[5];
+	";
+	let mut bytes = [0; 64 * 1024];
+	let mut other = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter.start_module(source).unwrap();
+	for step in 0..2500 {
+		if step % 11 == 0 {
+			let mut snapshot = vec![0; interpreter.snapshot_size()];
+			interpreter.capture(&mut snapshot).unwrap();
+			let mut restored = Interpreter::restore(&mut other, &snapshot)
+				.unwrap_or_else(|error| {
+					panic!("restore at work step {step}: {error:?}")
+				});
+			assert_eq!(drive(&mut restored), thrown(42.0), "work step {step}");
+		}
+		match interpreter.step(1) {
+			StepStatus::BudgetExhausted => {}
+			status => {
+				assert_eq!(status, thrown(42.0));
+				return;
+			}
+		}
+	}
+	panic!("evaluation did not finish");
+}

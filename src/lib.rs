@@ -6,6 +6,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 mod array;
 mod buffer;
+mod combinator;
 mod compiler;
 mod date;
 mod error;
@@ -553,6 +554,7 @@ impl<'mem> Interpreter<'mem> {
 					Kind::Promise | Kind::HostCompletion => {
 						promise::valid(&heap, record)
 					}
+					Kind::PromiseCombinator => combinator::valid(&heap, record),
 					Kind::Declaration
 					| Kind::Environment
 					| Kind::Binding

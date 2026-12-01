@@ -55,6 +55,8 @@ pub(crate) enum Builtin {
 	ErrorConstructor,
 	PromiseFinally,
 	PromiseWithResolvers,
+	PromiseAll,
+	PromiseRace,
 }
 
 impl Builtin {
@@ -90,6 +92,8 @@ impl Builtin {
 			28 => Self::ErrorConstructor,
 			29 => Self::PromiseFinally,
 			30 => Self::PromiseWithResolvers,
+			31 => Self::PromiseAll,
+			32 => Self::PromiseRace,
 			_ => return None,
 		})
 	}
@@ -200,6 +204,8 @@ pub(crate) fn property(
 		(PROMISE_CONSTRUCTOR, b"withResolvers") => {
 			Some(Builtin::PromiseWithResolvers)
 		}
+		(PROMISE_CONSTRUCTOR, b"all") => Some(Builtin::PromiseAll),
+		(PROMISE_CONSTRUCTOR, b"race") => Some(Builtin::PromiseRace),
 		_ => None,
 	}
 }

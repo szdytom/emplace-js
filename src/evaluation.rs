@@ -1573,6 +1573,31 @@ fn invoke<C>(
 				native::push_operand(heap, frame, job.edges[STACK], value);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
+		Outcome::StartCombinator { input, race } => {
+			match crate::combinator::start(heap, input, race)? {
+				crate::combinator::Start::Ready(value) => {
+					job.edges[STACK] = native::push_operand(
+						heap,
+						frame,
+						job.edges[STACK],
+						value,
+					);
+					job.edges[ACTIVE] = instruction.edges[0];
+				}
+				crate::combinator::Start::Iterating(combinator) => {
+					native::begin_combinator(heap, frame, combinator);
+					return Ok(work);
+				}
+			}
+		}
+		Outcome::AdvanceCombinator(combinator) => {
+			let Some(value) = crate::combinator::step(heap, combinator)? else {
+				return Ok(work);
+			};
+			job.edges[STACK] =
+				native::push_operand(heap, frame, job.edges[STACK], value);
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
 		Outcome::PromiseSettlement {
 			target,
 			value,

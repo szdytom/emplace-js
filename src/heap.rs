@@ -87,6 +87,7 @@ pub(crate) enum Kind {
 	TextAccess = 59,
 	ExportAlias = 60,
 	ExportValidation = 61,
+	PromiseCombinator = 62,
 }
 
 impl Kind {
@@ -153,6 +154,7 @@ impl Kind {
 			59 => Self::TextAccess,
 			60 => Self::ExportAlias,
 			61 => Self::ExportValidation,
+			62 => Self::PromiseCombinator,
 			_ => return None,
 		})
 	}

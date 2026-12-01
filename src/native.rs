@@ -326,6 +326,11 @@ pub(crate) enum Outcome {
 	},
 	PromiseExecutor(Record),
 	PromiseWithResolvers,
+	StartCombinator {
+		input: Record,
+		race: bool,
+	},
+	AdvanceCombinator(Id),
 	PromiseSettlement {
 		target: Id,
 		value: Record,
@@ -610,6 +615,22 @@ pub(crate) fn step<C>(
 			}
 			Builtin::PromiseWithResolvers => {
 				return (Outcome::PromiseWithResolvers, 1);
+			}
+			method @ (Builtin::PromiseAll | Builtin::PromiseRace) => {
+				let cursor = frame.edges[NAME_CURSOR];
+				if cursor != Id::NONE {
+					return (Outcome::AdvanceCombinator(cursor), 1);
+				}
+				let input = heap
+					.get(frame.edges[ARGUMENTS])
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				return (
+					Outcome::StartCombinator {
+						input,
+						race: matches!(method, Builtin::PromiseRace),
+					},
+					1,
+				);
 			}
 			method @ (Builtin::PromiseResolveFunction
 			| Builtin::PromiseRejectFunction) => {
@@ -1154,6 +1175,12 @@ pub(crate) fn js_arguments(heap: &Heap<'_>, frame: Id) -> Id {
 		.map_or(Id::NONE, |record| record.edges[ARGUMENTS])
 }
 
+pub(crate) fn begin_combinator(heap: &mut Heap<'_>, frame: Id, combinator: Id) {
+	let mut record = heap.read(frame);
+	record.edges[NAME_CURSOR] = combinator;
+	heap.write(frame, record);
+}
+
 pub(crate) fn follow_binding(heap: &mut Heap<'_>, id: Id, target: Id) {
 	let mut frame = heap.read(id);
 	frame.data[PHASE] = FOLLOW_BINDING;
@@ -1287,6 +1314,17 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						if matches!(builtin, Some(Builtin::Unregister)) =>
 					{
 						optional(record.edges[NAME_CURSOR], Kind::RegistryLink)
+					}
+					INVOKE_BUILTIN
+						if matches!(
+							builtin,
+							Some(Builtin::PromiseAll | Builtin::PromiseRace)
+						) =>
+					{
+						optional(
+							record.edges[NAME_CURSOR],
+							Kind::PromiseCombinator,
+						)
 					}
 					INVOKE_BUILTIN
 						if matches!(

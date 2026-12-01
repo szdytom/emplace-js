@@ -34,6 +34,30 @@ pub(crate) fn operand(item: Record) -> Record {
 	value
 }
 
+pub(crate) fn first_item(array: Record) -> Id {
+	array.edges[HEAD]
+}
+
+pub(crate) fn last_item(array: Record) -> Id {
+	array.edges[TAIL]
+}
+
+pub(crate) fn take_at(heap: &Heap<'_>, cursor: Id, index: u32) -> (Id, Record) {
+	if let Some(item) =
+		heap.get(cursor).filter(|item| item.word(INDEX) == index)
+	{
+		(item.edges[NEXT], operand(item))
+	} else {
+		(cursor, Record::new(Kind::Operand))
+	}
+}
+
+pub(crate) fn replace_item(heap: &mut Heap<'_>, id: Id, value: Record) {
+	let mut item = heap.read(id);
+	set_value(&mut item, value);
+	heap.write(id, item);
+}
+
 fn set_value(item: &mut Record, value: Record) {
 	item.edges[VALUE] = value.edges[1];
 	item.data[..INDEX].copy_from_slice(&value.data[..INDEX]);
@@ -206,9 +230,7 @@ pub(crate) fn put(
 ) -> Result<(), MemoryError> {
 	match result {
 		Search::Found(id) => {
-			let mut entry = heap.read(id);
-			set_value(&mut entry, value);
-			heap.write(id, entry);
+			replace_item(heap, id, value);
 			Ok(())
 		}
 		Search::Missing { before, after } => {
