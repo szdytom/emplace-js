@@ -50,6 +50,7 @@ const VAR_STATEMENT: usize = 26;
 const ASYNC_METHOD: usize = 27;
 const LOOP_CLONES: usize = 24;
 const FOR_IN: usize = 25;
+const FOR_PATTERN: usize = 26;
 const ENCLOSING_LOOPS: usize = 28;
 const ENCLOSING_ASYNC: usize = 32;
 const FUNCTION_ASYNC: usize = 33;
@@ -445,10 +446,11 @@ enum Task {
 	ArrayBindingRestEnd,
 	ParameterBinding,
 	ParameterBindingEnd,
+	ForPatternLookahead,
 }
 
 impl Task {
-	const ALL: [Self; 117] = [
+	const ALL: [Self; 118] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -566,6 +568,7 @@ impl Task {
 		Self::ArrayBindingRestEnd,
 		Self::ParameterBinding,
 		Self::ParameterBindingEnd,
+		Self::ForPatternLookahead,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -820,7 +823,13 @@ impl Compiler<'_, '_> {
 		Ok(())
 	}
 
-	fn iteration_name(&self, first: Record) -> Option<Id> {
+	fn iteration_separator(&self, token: Record) -> bool {
+		token.data[0] == Token::In as u8
+			|| token.data[0] == Token::Name as u8
+				&& syntax::matches_text(self.heap, token, b"of")
+	}
+
+	fn iteration_name(&self, first: Record) -> Option<(Id, bool)> {
 		let binding = if matches!(
 			Token::decode(first.data[0]),
 			Some(Token::Let | Token::Const | Token::Var)
@@ -832,10 +841,8 @@ impl Compiler<'_, '_> {
 		let name = self.heap.read(binding);
 		let following = self.heap.get(name.edges[0])?;
 		(name.data[0] == Token::Name as u8
-			&& (following.data[0] == Token::In as u8
-				|| following.data[0] == Token::Name as u8
-					&& syntax::matches_text(self.heap, following, b"of")))
-		.then_some(binding)
+			&& self.iteration_separator(following))
+		.then_some((binding, following.data[0] == Token::In as u8))
 	}
 
 	fn start_iteration_header(
@@ -843,7 +850,8 @@ impl Compiler<'_, '_> {
 		id: Id,
 		mut task: Record,
 		first: Record,
-		name_id: Id,
+		binding: Id,
+		enumeration: bool,
 	) -> Result<(), CompileError> {
 		let kind = match Token::decode(first.data[0]).unwrap() {
 			Token::Let => FOR_ITERATION_LET,
@@ -851,9 +859,10 @@ impl Compiler<'_, '_> {
 			Token::Var => FOR_ITERATION_VAR,
 			_ => FOR_ITERATION_EXISTING,
 		};
-		let name = self.heap.read(name_id);
-		let enumeration =
-			self.heap.read(name.edges[0]).data[0] == Token::In as u8;
+		let name = self.heap.read(binding);
+		let pattern = name.data[0] != Token::Name as u8;
+		task.data[FOR_PATTERN] = u8::from(pattern);
+		task.edges[3] = binding;
 		if kind == FOR_ITERATION_EXISTING {
 			if [b"arguments".as_slice(), b"eval"].iter().any(|name_text| {
 				syntax::matches_text(self.heap, name, name_text)
@@ -864,30 +873,69 @@ impl Compiler<'_, '_> {
 			}
 			self.consume(name);
 		} else {
-			self.heap
-				.require(1 + 2 * u32::from(kind >= FOR_ITERATION_LET))?;
+			self.heap.require(
+				1 + 2 * u32::from(pattern)
+					+ 2 * u32::from(kind >= FOR_ITERATION_LET),
+			)?;
 			if kind >= FOR_ITERATION_LET {
 				task.edges[2] = self.enter_scope(&mut task)?;
 			}
-			self.push(
-				Task::DeclarationName,
-				if kind == FOR_ITERATION_CONST {
-					lexical::CONSTANT
-				} else {
-					0
-				},
-			)?;
+			self.consume(first);
+			let flags = if kind == FOR_ITERATION_CONST {
+				lexical::CONSTANT
+			} else {
+				0
+			};
+			if pattern {
+				task.edges[3] = self.append(Op::Jump)?;
+				self.direct_binding_pattern(name, flags)?;
+			} else {
+				self.push(Task::DeclarationName, flags)?;
+			}
 			let child = self.state.edges[TOP];
 			let mut declaration = self.heap.read(child);
-			declaration.data[FOR_HEADER] = 2;
+			declaration.data[FOR_HEADER] = if pattern { 0 } else { 2 };
 			declaration.data[VAR_STATEMENT] =
 				u8::from(kind == FOR_ITERATION_VAR);
 			self.heap.write(child, declaration);
-			self.consume(first);
 		}
-		task.edges[3] = name_id;
 		task.data[FOR_IN] = u8::from(enumeration);
 		self.replace(id, task, Task::IterationHead, kind);
+		Ok(())
+	}
+
+	fn start_for_declaration(
+		&mut self,
+		id: Id,
+		mut task: Record,
+		token: Record,
+	) -> Result<(), MemoryError> {
+		let variable = token.data[0] == Token::Var as u8;
+		self.heap.require(if variable { 1 } else { 4 })?;
+		self.consume(token);
+		let after = if variable {
+			Task::ForDeclarationHeader
+		} else {
+			task.edges[2] = self.enter_scope(&mut task)?;
+			self.push(
+				Task::ForDeclarationHeader,
+				u8::from(token.data[0] == Token::Let as u8),
+			)?;
+			Task::ForLexicalExit
+		};
+		let flags = if token.data[0] == Token::Const as u8 {
+			lexical::CONSTANT
+		} else {
+			0
+		};
+		self.push(Task::DeclarationName, flags)?;
+		let child = self.state.edges[TOP];
+		let mut declaration = self.heap.read(child);
+		declaration.data[FOR_HEADER] = 1;
+		declaration.data[VAR_STATEMENT] = u8::from(variable);
+		self.heap.write(child, declaration);
+		task.edges[3] = Id::NONE;
+		self.replace(id, task, after, 0);
 		Ok(())
 	}
 
@@ -899,8 +947,11 @@ impl Compiler<'_, '_> {
 	) -> Result<(), CompileError> {
 		self.expect(Token::RightParen)?;
 		let lexical = kind >= FOR_ITERATION_LET;
-		self.heap.require(if lexical { 8 } else { 6 })?;
-		let declaration = task.edges[4];
+		let pattern = task.data[FOR_PATTERN] != 0;
+		self.heap.require(
+			6 + 2 * u32::from(lexical) + u32::from(lexical && pattern),
+		)?;
+		let target = task.edges[4];
 		let outer = task.edges[1];
 		let name = task.edges[3];
 		if lexical {
@@ -917,15 +968,26 @@ impl Compiler<'_, '_> {
 		task.edges[2] = if lexical {
 			let scope = self.enter_scope(&mut task)?;
 			let mut open = self.heap.read(scope);
-			open.edges[1] = declaration;
+			open.edges[1] = if pattern {
+				self.heap.read(task.edges[2]).edges[1]
+			} else {
+				target
+			};
 			self.heap.write(scope, open);
-			self.emit(Op::Initialize, declaration, Value::Undefined)?;
 			scope
+		} else {
+			Id::NONE
+		};
+		if pattern {
+			self.emit(Op::Jump, name, Value::Undefined)?;
+			let body = self.append(Op::Nop)?;
+			self.patch(target, body);
+		} else if lexical {
+			self.emit(Op::Initialize, target, Value::Undefined)?;
 		} else {
 			self.emit_name(Op::SetName, self.heap.read(name))?;
 			self.append(Op::Drop)?;
-			Id::NONE
-		};
+		}
 		task.edges[1] = next;
 		task.edges[3] = handler;
 		task.edges[4] = outer;
@@ -2812,15 +2874,64 @@ impl Compiler<'_, '_> {
 				task.edges[1] = self.append(Op::JumpFalse)?;
 				self.close_loop(task, task.edges[2])?;
 			}
-			Task::ForStart if let Some(name) = self.iteration_name(token) => {
-				self.start_iteration_header(id, task, token, name)?;
+			Task::ForStart
+				if let Some((name, enumeration)) =
+					self.iteration_name(token) =>
+			{
+				self.start_iteration_header(
+					id,
+					task,
+					token,
+					name,
+					enumeration,
+				)?;
+			}
+			Task::ForPatternLookahead => {
+				let probe = self.heap.read(task.edges[3]);
+				let depth = task.word(8);
+				let kind = Token::decode(probe.data[0]).unwrap();
+				if depth == 0 {
+					if self.iteration_separator(probe) {
+						self.start_iteration_header(
+							id,
+							task,
+							token,
+							token.edges[0],
+							kind == Token::In,
+						)?;
+					} else {
+						self.start_for_declaration(id, task, token)?;
+					}
+				} else {
+					let depth = match kind {
+						Token::LeftParen
+						| Token::LeftBrace
+						| Token::LeftBracket => depth + 1,
+						Token::RightParen
+						| Token::RightBrace
+						| Token::RightBracket => depth - 1,
+						Token::End => {
+							return Err(CompileError::Syntax(probe.word(4)));
+						}
+						_ => depth,
+					};
+					task.set_word(8, depth);
+					task.edges[3] = probe.edges[0];
+					self.heap.write(id, task);
+				}
 			}
 			Task::IterationHead => {
-				self.heap.require(1)?;
-				if symbol != Token::In
-					&& !syntax::matches_text(self.heap, token, b"of")
-				{
+				let pattern = task.data[FOR_PATTERN] != 0;
+				self.heap.require(1 + 2 * u32::from(pattern))?;
+				if !self.iteration_separator(token) {
 					return Err(CompileError::Syntax(token.word(4)));
+				}
+				if pattern {
+					let skip = task.edges[3];
+					task.edges[3] = self.heap.read(skip).edges[0];
+					task.edges[4] = self.append(Op::Jump)?;
+					let source = self.append(Op::Nop)?;
+					self.patch(skip, source);
 				}
 				self.consume(token);
 				self.push(Task::Expression, 0)?;
@@ -2835,31 +2946,20 @@ impl Compiler<'_, '_> {
 				self.open_loop(&mut task, 0)?;
 				self.replace(id, task, Task::ForCondition, 0);
 			}
-			Task::ForStart if matches!(symbol, Token::Let | Token::Const) => {
-				self.heap.require(4)?;
-				self.consume(token);
-				task.edges[2] = self.enter_scope(&mut task)?;
-				let mutable = symbol == Token::Let;
-				self.push(Task::ForDeclarationHeader, u8::from(mutable))?;
-				self.push(
-					Task::DeclarationName,
-					if mutable { 0 } else { lexical::CONSTANT },
-				)?;
-				let child = self.state.edges[TOP];
-				let mut declaration = self.heap.read(child);
-				declaration.data[FOR_HEADER] = 1;
-				self.heap.write(child, declaration);
-				self.replace(id, task, Task::ForLexicalExit, 0);
-			}
-			Task::ForStart if symbol == Token::Var => {
-				self.push(Task::DeclarationName, 0)?;
-				let child = self.state.edges[TOP];
-				let mut declaration = self.heap.read(child);
-				declaration.data[FOR_HEADER] = 1;
-				declaration.data[VAR_STATEMENT] = 1;
-				self.heap.write(child, declaration);
-				self.consume(token);
-				self.replace(id, task, Task::ForDeclarationHeader, 0);
+			Task::ForStart
+				if matches!(symbol, Token::Let | Token::Const | Token::Var) =>
+			{
+				let binding = self.heap.read(token.edges[0]);
+				if matches!(
+					Token::decode(binding.data[0]),
+					Some(Token::LeftBrace | Token::LeftBracket)
+				) {
+					task.set_word(8, 1);
+					task.edges[3] = binding.edges[0];
+					self.replace(id, task, Task::ForPatternLookahead, 0);
+				} else {
+					self.start_for_declaration(id, task, token)?;
+				}
 			}
 			Task::ForDeclarationHeader => {
 				task.data[LOOP_CLONES] = arg;
@@ -4963,11 +5063,30 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				}
 				Task::IterationHead | Task::IterationSource => {
 					record.data[1] <= FOR_ITERATION_CONST
+						&& record.data[FOR_IN] <= 1
 						&& optional(record.edges[1], Kind::Instruction)
 						&& optional(record.edges[2], Kind::Instruction)
-						&& is(record.edges[3], Kind::Token)
-						&& optional(record.edges[4], Kind::Declaration)
+						&& match record.data[FOR_PATTERN] {
+							0 => {
+								is(record.edges[3], Kind::Token)
+									&& optional(
+										record.edges[4],
+										Kind::Declaration,
+									)
+							}
+							1 => {
+								record.data[1] >= FOR_ITERATION_VAR
+									&& is(record.edges[3], Kind::Instruction)
+									&& if task == Task::IterationSource {
+										is(record.edges[4], Kind::Instruction)
+									} else {
+										record.edges[4] == Id::NONE
+									}
+							}
+							_ => false,
+						}
 				}
+				Task::ForPatternLookahead => is(record.edges[3], Kind::Token),
 				Task::IterationBody => {
 					record.data[1] <= FOR_ITERATION_CONST
 						&& is(record.edges[1], Kind::Instruction)

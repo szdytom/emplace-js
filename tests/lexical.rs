@@ -895,3 +895,73 @@ fn catch_patterns_reject_duplicate_names_and_whole_pattern_defaults() {
 		);
 	}
 }
+
+#[test]
+fn loop_head_patterns_keep_each_iteration_scope_across_restores() {
+	let source = r#"
+		const closures = [];
+		for (let {pair: [value, add = () => value]} of [{pair: [10]}, {pair: [20]}]) {
+			closures.push(add);
+			value++;
+			continue;
+		}
+		var total = 2;
+		for (var {n: total = total + 1} of [{}, {}]) {}
+		for (const [initial] in {abc: 1, xyz: 2}) {
+			if (initial === "a") total += 2;
+		}
+		for (let [i] = [0]; i < 4; i++) total++;
+		throw closures[0]() + closures[1]() + total;
+	"#;
+	let mut memory = vec![0; 192 * 1024];
+	let mut destination = vec![0; 192 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1000 {
+		let status = interpreter.step(23);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("loop head bindings did not finish");
+}
+
+#[test]
+fn loop_head_patterns_enforce_declaration_rules() {
+	for source in [
+		"for (let [x, x] of []) {}",
+		"for (const {x} of []) { var x; }",
+		"for (var [x] = [] of []) {}",
+		"for (let [x], [y] of []) {}",
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		let status = drive(&mut interpreter);
+		assert!(
+			matches!(status, StepStatus::Failed(ScriptError::Syntax { .. })),
+			"{source}: {status:?}"
+		);
+	}
+
+	let mut memory = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter
+		.start_module("const x = []; for (let {x} of x) {}")
+		.unwrap();
+	assert!(matches!(
+		drive(&mut interpreter),
+		StepStatus::Failed(ScriptError::Reference { .. })
+	));
+}
