@@ -127,6 +127,7 @@ pub(crate) enum Builtin {
 	StringIteratorNext,
 	IteratorIdentity,
 	TypedArrayValues,
+	ObjectDefineProperties,
 }
 
 impl Builtin {
@@ -229,6 +230,7 @@ impl Builtin {
 			95 => Self::StringIteratorNext,
 			96 => Self::IteratorIdentity,
 			97 => Self::TypedArrayValues,
+			98 => Self::ObjectDefineProperties,
 			_ => return None,
 		})
 	}
@@ -286,6 +288,7 @@ impl Builtin {
 			Self::ArrayJoin => ("join", 1.0),
 			Self::ObjectValues => ("values", 1.0),
 			Self::ObjectEntries => ("entries", 1.0),
+			Self::ObjectDefineProperties => ("defineProperties", 2.0),
 			Self::ObjectToString => ("toString", 0.0),
 			Self::ObjectGetOwnPropertySymbols => ("getOwnPropertySymbols", 1.0),
 			Self::ReflectOwnKeys => ("ownKeys", 1.0),
@@ -544,6 +547,7 @@ fn property_method(
 				Some(Builtin::ObjectGetOwnPropertySymbols)
 			}
 			b"defineProperty" => Some(Builtin::ObjectDefineProperty),
+			b"defineProperties" => Some(Builtin::ObjectDefineProperties),
 			b"preventExtensions" => Some(Builtin::ObjectPreventExtensions),
 			b"isExtensible" => Some(Builtin::ObjectIsExtensible),
 			b"getOwnPropertyDescriptor" => {

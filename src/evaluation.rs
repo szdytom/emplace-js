@@ -3589,6 +3589,48 @@ fn invoke<C>(
 			native::set_builtin_cursor(heap, frame, state);
 			return Ok(work);
 		}
+		Outcome::StartBulkDefinitions { target, source } => {
+			let state = crate::bulk_definitions::start(heap, target, source)?;
+			native::set_builtin_cursor(heap, frame, state);
+			return Ok(work);
+		}
+		Outcome::StepBulkDefinitions(state) => {
+			use crate::bulk_definitions::{self, Step};
+			match bulk_definitions::step(heap, state)? {
+				Step::Pending => return Ok(work),
+				Step::ReadDescriptor { getter, receiver } => {
+					let mut resume = Record::new(Kind::Instruction);
+					resume.data[0] = Op::BulkDescriptorValue as u8;
+					resume.edges[1] = frame;
+					resume.edges[2] = state;
+					call_and_resume(heap, job, resume, getter, receiver, None)?;
+					return Ok(work);
+				}
+				Step::ReadField {
+					definition,
+					getter,
+					receiver,
+				} => {
+					let mut resume = Record::new(Kind::Instruction);
+					resume.data[0] = Op::DescriptorField as u8;
+					resume.edges[1] = frame;
+					resume.edges[2] = definition;
+					call_and_resume(heap, job, resume, getter, receiver, None)?;
+					return Ok(work);
+				}
+				Step::Done(result) => {
+					job.edges[STACK] = native::push_operand(
+						heap,
+						frame,
+						job.edges[STACK],
+						result,
+					);
+					job.edges[ACTIVE] = instruction.edges[0];
+				}
+				Step::Invalid => raise_runtime(heap, job, TYPE),
+				Step::Uninitialized => raise_runtime(heap, job, REFERENCE),
+			}
+		}
 		Outcome::StepPropertyDefinition { state, reflect } => {
 			use crate::property_definition::{self, Step};
 			match property_definition::step(heap, state)? {
@@ -3620,6 +3662,7 @@ fn invoke<C>(
 				}
 				Step::Invalid => raise_runtime(heap, job, TYPE),
 				Step::Uninitialized => raise_runtime(heap, job, REFERENCE),
+				Step::Prepared => unreachable!(),
 			}
 		}
 		Outcome::StepPropertyKeys(cursor) => {
@@ -4523,6 +4566,19 @@ fn execute(
 		Op::DescriptorField => {
 			let value = heap.read(job.edges[STACK]);
 			if !crate::property_definition::receive_field(
+				heap,
+				instruction.edges[2],
+				value,
+			)? {
+				raise_runtime(heap, job, TYPE);
+				return Ok(());
+			}
+			job.edges[STACK] = value.edges[0];
+			job.edges[NATIVE] = instruction.edges[1];
+		}
+		Op::BulkDescriptorValue => {
+			let value = heap.read(job.edges[STACK]);
+			if !crate::bulk_definitions::receive(
 				heap,
 				instruction.edges[2],
 				value,

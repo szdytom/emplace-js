@@ -406,6 +406,11 @@ pub(crate) enum Outcome {
 		arguments: Id,
 		cursor: Id,
 	},
+	StartBulkDefinitions {
+		target: Id,
+		source: Record,
+	},
+	StepBulkDefinitions(Id),
 	StepPropertyDefinition {
 		state: Id,
 		reflect: bool,
@@ -1155,6 +1160,36 @@ pub(crate) fn step<C>(
 					.get(frame.edges[ARGUMENTS])
 					.unwrap_or_else(|| Record::new(Kind::Operand));
 				return (extensibility(heap, operation, input), 1);
+			}
+			Builtin::ObjectDefineProperties => {
+				let state = frame.edges[NAME_CURSOR];
+				if state != Id::NONE {
+					return (Outcome::StepBulkDefinitions(state), 1);
+				}
+				let Some(target) =
+					heap.get(frame.edges[ARGUMENTS]).filter(|target| {
+						object::stores_properties(*target)
+							|| target.data[0] == intrinsic::MODULE_NAMESPACE
+					})
+				else {
+					return (Outcome::NotCallable, 1);
+				};
+				let Some(source) = heap.get(target.edges[0]).filter(|source| {
+					source.data[0] != intrinsic::PRIMITIVE
+						|| !matches!(
+							Value::decode(source),
+							Some(Value::Undefined | Value::Null)
+						)
+				}) else {
+					return (Outcome::NotCallable, 1);
+				};
+				return (
+					Outcome::StartBulkDefinitions {
+						target: target.edges[1],
+						source,
+					},
+					1,
+				);
 			}
 			definition @ (Builtin::ObjectDefineProperty
 			| Builtin::ReflectDefineProperty) => {
@@ -2664,6 +2699,17 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						if matches!(builtin, Some(Builtin::ObjectToString)) =>
 					{
 						optional(record.edges[NAME_CURSOR], Kind::ObjectTag)
+					}
+					INVOKE_BUILTIN
+						if matches!(
+							builtin,
+							Some(Builtin::ObjectDefineProperties)
+						) =>
+					{
+						optional(
+							record.edges[NAME_CURSOR],
+							Kind::BulkDefinitions,
+						)
 					}
 					INVOKE_BUILTIN
 						if matches!(builtin, Some(Builtin::ObjectIs)) =>

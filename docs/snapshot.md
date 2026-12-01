@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 74 |
+| 8 | 4 | Format version, currently 75 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -109,7 +109,7 @@ All payload integers are unsigned unless otherwise specified.
 | 75 | Own-key enumeration | Optional owner, result array, current array item or property, lowest remaining index property, optional key builder | Phase at 0, key mode at 1 (enumerable names, all names, symbols, or all keys), virtual name kind at 2, next index at 4, UTF-16 length of a string input or element count of a typed array at 8 |
 | 76 | JSON serialization | Output text builder, top traversal frame | |
 | 77 | JSON traversal frame | Parent, value operand, ancestor or array cursor, enumeration or property lookup or queued child, string source chunk | Phase at 0, quote offset at 1, index or comma state at 4, remaining UTF-16 units at 8 |
-| 78 | Property definition | Target, key text or symbol, descriptor object or existing property, supplied value operand or accessor, lookup cursor | Phase at 0, supplied fields at 1, enabled attributes at 2, next descriptor field at 3 |
+| 78 | Property definition | Target, key text or symbol, descriptor object or existing property or next prepared definition, supplied value operand or accessor, lookup cursor | Phase at 0, supplied fields at 1, enabled attributes at 2, next descriptor field at 3, collect-only flag at 4 |
 | 79 | Module namespace keys | Root module, active visit or name, visited modules or result array, sorted names, pending insertion, export resolution, or text builder | Phase at 0, check binding initialization flag at 1, include `Symbol.toStringTag` flag at 2 |
 | 80 | Module namespace visit | Parent visit, module, cursor through previous visits, bindings, aliases, or imports, previous completed visit | Phase at 0 |
 | 81 | Module namespace name | Next name, source, insertion predecessor, insertion successor, active comparison | Source offset at 0, byte length at 4 |
@@ -128,6 +128,7 @@ All payload integers are unsigned unless otherwise specified.
 | 94 | Object string tag | Receiver operand, optional `Symbol.toStringTag` key, optional property search, optional output builder, current tag chunk | Phase at 0, chunk offset at 1, remaining UTF-16 units at 4 |
 | 95 | Iterator prototypes | Shared iterator prototype, array iterator prototype, string iterator prototype | |
 | 96 | Iterator protocol | Input operand or iteration result or yielded value, iterator operand, cached `next` operand, optional iterator or cleanup method operand, optional `Symbol.iterator` key | Phase at 0, active loop body flag at 1 |
+| 97 | Bulk property definitions | Target object, descriptor source operand, current enumeration state or key item or ordered descriptor list, collected descriptor list, active lookup or definition | Phase at 0 |
 
 ## Evaluation state
 

@@ -1482,3 +1482,69 @@ fn guest_objects_pass_through_hosts_with_their_identity_intact() {
 	);
 	assert_eq!(context.calls, 1);
 }
+
+#[test]
+fn bulk_property_definitions_collect_live_descriptors_before_applying_them() {
+	let source = r#"
+		const key = Symbol('key');
+		const target = { a: 1 };
+		let log = '';
+		const properties = {
+			get a() {
+				log += 'a;';
+				delete properties.deleted;
+				properties.added = { value: 7 };
+				return {
+					get enumerable() { log += 'enum;'; return true; },
+					get value() { if (target.a !== 1) throw 1; return 40; },
+					writable: true,
+					configurable: true
+				};
+			},
+			deleted: { value: 2 },
+			get [key]() {
+				log += 'symbol;';
+				if (target.a !== 1) throw 2;
+				return { get() { return this.a + 2; }, enumerable: true };
+			}
+		};
+		Object.defineProperty(properties, 'hidden', { get() { throw 3; } });
+		if (Object.defineProperties(target, properties) !== target || target[key] !== 42
+			|| target.a !== 40 || log !== 'a;enum;symbol;' || Object.hasOwn(target, 'deleted')
+			|| Object.hasOwn(target, 'hidden') || Object.hasOwn(target, 'added')) throw 4;
+		try { Object.defineProperties(target, { a: { value: 9 }, b: { get: false } }); throw 5; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		if (target.a !== 40) throw 6;
+		try { Object.defineProperties(target, { a: { value: 9 }, b: 0 }); throw 7; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		if (target.a !== 40) throw 8;
+		if (Object.defineProperties(target, 123) !== target || Object.defineProperties(target, key) !== target) throw 9;
+		try { Object.defineProperties(target, 'x'); throw 10; } catch (error) { if (!(error instanceof TypeError)) throw error; }
+		Object.preventExtensions(target);
+		try { Object.defineProperties(target, { a: { value: 42 }, blocked: { value: 0 } }); throw 11; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		throw target.a;
+	"#;
+	let mut memory = vec![0; 256 * 1024];
+	let mut destination = vec![0; 256 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..700 {
+		let status = interpreter.step(37);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("bulk property definition did not finish");
+}

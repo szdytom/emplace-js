@@ -13,6 +13,7 @@ const CURSOR: usize = 4;
 const PRESENT: usize = 1;
 const ATTRIBUTES: usize = 2;
 const FIELD: usize = 3;
+const COLLECT_ONLY: usize = 4;
 const HAS_VALUE: u8 = 8;
 const HAS_GET: u8 = 16;
 const HAS_SET: u8 = 32;
@@ -31,9 +32,11 @@ const READ: u8 = 0;
 const LOOKUP: u8 = 1;
 const COMPARE: u8 = 2;
 const STRING_INDEX: u8 = 3;
+const PREPARED: u8 = 4;
 
 pub(crate) enum Step {
 	Pending,
+	Prepared,
 	ReadAccessor { getter: Record, receiver: Record },
 	Done(bool),
 	Invalid,
@@ -46,11 +49,62 @@ pub(crate) fn start(
 	key: Id,
 	source: Id,
 ) -> Result<Id, MemoryError> {
+	start_definition(heap, target, key, source, false)
+}
+
+pub(crate) fn collect(
+	heap: &mut Heap<'_>,
+	target: Id,
+	key: Id,
+	source: Id,
+) -> Result<Id, MemoryError> {
+	start_definition(heap, target, key, source, true)
+}
+
+fn start_definition(
+	heap: &mut Heap<'_>,
+	target: Id,
+	key: Id,
+	source: Id,
+	collect_only: bool,
+) -> Result<Id, MemoryError> {
 	let mut state = Record::new(Kind::PropertyDefinition);
 	state.edges[TARGET] = target;
 	state.edges[KEY] = key;
 	state.edges[OWNER] = source;
+	state.data[COLLECT_ONLY] = u8::from(collect_only);
 	heap.allocate(state)
+}
+
+pub(crate) fn link_prepared(heap: &mut Heap<'_>, id: Id, next: Id) -> Id {
+	let mut state = heap.read(id);
+	let old = state.edges[OWNER];
+	state.edges[OWNER] = next;
+	heap.write(id, state);
+	old
+}
+
+pub(crate) fn apply_prepared(heap: &mut Heap<'_>, id: Id) -> Id {
+	let mut state = heap.read(id);
+	let next = state.edges[OWNER];
+	state.edges[OWNER] = Id::NONE;
+	state.data[0] = READ;
+	state.data[COLLECT_ONLY] = 0;
+	heap.write(id, state);
+	next
+}
+
+pub(crate) fn valid_prepared_list(heap: &Heap<'_>, mut next: Id) -> bool {
+	for _ in 0..heap.end() {
+		let Some(entry) = heap.get(next) else {
+			return next == Id::NONE;
+		};
+		if entry.kind != Kind::PropertyDefinition || entry.data[0] != PREPARED {
+			return false;
+		}
+		next = entry.edges[OWNER];
+	}
+	false
 }
 
 pub(crate) fn target(heap: &Heap<'_>, id: Id) -> Record {
@@ -161,6 +215,11 @@ fn read_options(
 	let fields = state.data[PRESENT];
 	if fields & ACCESSOR_FIELDS != 0 && fields & DATA_FIELDS != 0 {
 		return Ok(Step::Invalid);
+	}
+	if state.data[COLLECT_ONLY] != 0 {
+		state.edges[OWNER] = Id::NONE;
+		state.data[0] = PREPARED;
+		return Ok(Step::Prepared);
 	}
 	let target = state.edges[TARGET];
 	if let Some(string) = object::boxed_string(heap, heap.read(target))
@@ -475,6 +534,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		&& (is(record.edges[KEY], Kind::Text)
 			|| is(record.edges[KEY], Kind::Symbol))
 		&& index <= DESCRIPTOR_FIELDS.len()
+		&& record.data[COLLECT_ONLY] <= 1
+		&& (record.data[COLLECT_ONLY] == 0
+			|| matches!(record.data[0], READ | PREPARED))
 		&& fields & !(object::DATA_ATTRIBUTES | HAS_VALUE | HAS_GET | HAS_SET)
 			== 0
 		&& record.data[ATTRIBUTES] & !(object::DATA_ATTRIBUTES & fields) == 0
@@ -487,19 +549,28 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		}
 		&& match record.data[0] {
 			READ => {
-				heap.get(record.edges[OWNER]).is_some_and(|owner| {
-					matches!(
-						owner.kind,
-						Kind::Object
-							| Kind::Array
-							| Kind::Function
-							| Kind::BoundFunction
-					)
-				}) && if index == DESCRIPTOR_FIELDS.len() {
-					record.edges[CURSOR] == Id::NONE
-				} else {
-					optional(record.edges[CURSOR], Kind::PropertySearch)
-				}
+				let complete = index == DESCRIPTOR_FIELDS.len();
+				((complete && record.edges[OWNER] == Id::NONE)
+					|| heap.get(record.edges[OWNER]).is_some_and(|owner| {
+						matches!(
+							owner.kind,
+							Kind::Object
+								| Kind::Array
+								| Kind::Function
+								| Kind::BoundFunction
+						)
+					}))
+					&& if complete {
+						record.edges[CURSOR] == Id::NONE
+					} else {
+						optional(record.edges[CURSOR], Kind::PropertySearch)
+					}
+			}
+			PREPARED => {
+				index == DESCRIPTOR_FIELDS.len()
+					&& record.data[COLLECT_ONLY] == 1
+					&& record.edges[CURSOR] == Id::NONE
+					&& optional(record.edges[OWNER], Kind::PropertyDefinition)
 			}
 			LOOKUP => {
 				record.edges[OWNER] == Id::NONE
