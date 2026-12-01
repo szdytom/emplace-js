@@ -87,6 +87,88 @@ fn typed_array_constructors_expose_names_and_element_sizes() {
 }
 
 #[test]
+fn typed_array_prototypes_keep_shared_accessors_and_constructor_identity() {
+	let mut bytes = [0; 128 * 1024];
+	let mut destination = [0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter.start_module("
+		const TypedArray = Object.getPrototypeOf(Int8Array);
+		const shared = TypedArray.prototype;
+		const prototype = Uint16Array.prototype;
+		const backing = new ArrayBuffer(8, {maxByteLength: 16});
+		const view = new Uint16Array(backing, 2);
+		const tag = Object.getOwnPropertyDescriptor(shared, Symbol.toStringTag).get;
+		const length = Object.getOwnPropertyDescriptor(shared, 'length');
+		const species = Object.getOwnPropertyDescriptor(TypedArray, Symbol.species);
+		if (TypedArray === Function.prototype || typeof TypedArray !== 'function' ||
+		    typeof globalThis.TypedArray !== 'undefined' || TypedArray.name !== 'TypedArray' ||
+		    TypedArray.length !== 0 || Object.getPrototypeOf(TypedArray) !== Function.prototype ||
+		    Object.getPrototypeOf(Uint16Array) !== TypedArray ||
+		    globalThis.Uint16Array !== Uint16Array ||
+		    Object.getPrototypeOf(view) !== prototype ||
+		    Object.getPrototypeOf(prototype) !== shared ||
+		    Object.getPrototypeOf(shared) !== Object.prototype ||
+		    prototype.BYTES_PER_ELEMENT !== 2 || prototype.constructor !== Uint16Array ||
+		    view.constructor !== Uint16Array || shared.constructor !== TypedArray ||
+		    !(view instanceof Uint16Array) || !(view instanceof TypedArray) ||
+		    view instanceof Int16Array) throw 1;
+		if (length.get.name !== 'get length' || length.get.length !== 0 ||
+		    length.set !== undefined || length.enumerable || !length.configurable ||
+		    length.get.call(view) !== 3 || view.byteLength !== 6 ||
+		    view.byteOffset !== 2 || view.buffer !== backing ||
+		    Object.hasOwn(view, 'length') || !('length' in view) ||
+		    tag.call(view) !== 'Uint16Array' || tag.call(prototype) !== undefined ||
+		    Object.prototype.toString.call(view) !== '[object Uint16Array]' ||
+		    shared.values !== shared[Symbol.iterator] || view.values !== shared.values ||
+		    TypedArray[Symbol.species] !== TypedArray || Uint16Array[Symbol.species] !== Uint16Array ||
+		    !species.configurable || species.enumerable || species.set !== undefined) throw 2;
+		try { new TypedArray(); throw 3; }
+		catch (error) { if (error.constructor !== TypeError) throw error; }
+		try { TypedArray(); throw 4; }
+		catch (error) { if (error.constructor !== TypeError) throw error; }
+		try { prototype.length; throw 5; }
+		catch (error) { if (error.constructor !== TypeError) throw error; }
+		view[0] = 40;
+		view.label = 2;
+		const key = Symbol('custom');
+		view[key] = 'present';
+		if (Reflect.ownKeys(view)[4] !== key || view[key] !== 'present') throw 6;
+		view['-1'] = 99;
+		view['-0'] = 99;
+		view['4294967295'] = 99;
+		view.NaN = 99;
+		view['01'] = 5;
+		if ('-1' in view || '-0' in view || '4294967295' in view ||
+		    view.NaN !== undefined || !Object.hasOwn(view, '01') || view['01'] !== 5) throw 9;
+		class Sub extends Uint16Array {}
+		if (Object.getPrototypeOf(Sub) !== Uint16Array ||
+		    Sub[Symbol.species] !== Sub ||
+		    Object.getPrototypeOf(Sub.prototype) !== prototype) throw 7;
+		const answer = view[0] + view.label;
+		backing.transfer();
+		if (view.length !== 0 || view.byteLength !== 0 || view.byteOffset !== 0 ||
+		    view.buffer !== backing || Object.prototype.toString.call(view) !== '[object Uint16Array]') throw 8;
+		throw answer;
+	").unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in 0..1200 {
+		let status = interpreter.step(37);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		let mut restored = Interpreter::restore(&mut destination, &image)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+		assert_eq!(drive(&mut restored, 5), expected);
+	}
+	panic!("typed array prototype checks did not finish");
+}
+
+#[test]
 fn a_buffer_builder_can_be_moved_and_restored_mid_allocation() {
 	let mut small = [0; 64 * 128];
 	let mut medium = [0; 64 * 150];

@@ -168,6 +168,9 @@ pub(crate) enum Builtin {
 	ArrayBufferTransferToFixed,
 	ArrayBufferSlice,
 	ArrayConcat,
+	TypedArrayIntrinsic,
+	Species,
+	TypedArrayGetter,
 }
 
 impl Builtin {
@@ -311,6 +314,9 @@ impl Builtin {
 			136 => Self::ArrayBufferTransferToFixed,
 			137 => Self::ArrayBufferSlice,
 			138 => Self::ArrayConcat,
+			139 => Self::TypedArrayIntrinsic,
+			140 => Self::Species,
+			141 => Self::TypedArrayGetter,
 			_ => return None,
 		})
 	}
@@ -356,6 +362,8 @@ impl Builtin {
 				| Self::ArrayBufferTransferToFixed
 				| Self::ArrayBufferSlice
 				| Self::ArrayConcat
+				| Self::Species
+				| Self::TypedArrayGetter
 		)
 	}
 
@@ -489,6 +497,11 @@ impl Builtin {
 			Self::ArrayBufferTransferToFixed => ("transferToFixedLength", 0.0),
 			Self::ArrayBufferSlice => ("slice", 2.0),
 			Self::ArrayConcat => ("concat", 1.0),
+			Self::TypedArrayIntrinsic => ("TypedArray", 0.0),
+			Self::Species => ("get [Symbol.species]", 0.0),
+			Self::TypedArrayGetter => {
+				(crate::typed_array::getter_name(method)?, 0.0)
+			}
 			Self::ArrayBufferGetter => {
 				(crate::buffer::ACCESSORS.get(method as usize)?.1, 0.0)
 			}
@@ -924,6 +937,7 @@ pub(crate) fn constructable(heap: &Heap<'_>, value: Record) -> bool {
 					| Builtin::ArrayBuffer
 					| Builtin::DataView
 					| Builtin::TypedArray
+					| Builtin::TypedArrayIntrinsic
 					| Builtin::Array
 					| Builtin::Object
 					| Builtin::Number
@@ -955,7 +969,6 @@ pub(crate) fn object_tag(heap: &Heap<'_>, value: Record) -> &'static str {
 		}
 		DATE_OBJECT => "[object Date]",
 		ERROR_OBJECT => "[object Error]",
-		TYPED_ARRAY => crate::buffer::object_tag(heap, value.edges[1]),
 		WEAK_REFERENCE => "[object WeakRef]",
 		REGISTRY => "[object FinalizationRegistry]",
 		MODULE_NAMESPACE => "[object Module]",
@@ -1183,6 +1196,9 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 		BUILTIN_FUNCTION if is_bound(operand) => {
 			Some(crate::heap::Kind::BoundFunction)
 		}
+		BUILTIN_FUNCTION if object::backed_builtin(operand) => {
+			return object::valid_builtin_operand(heap, operand);
+		}
 		BUILTIN_FUNCTION
 			if matches!(
 				Builtin::decode(operand.data[1]),
@@ -1239,7 +1255,9 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 				Some(builtin) if builtin.object_receiver() => {
 					(!matches!(
 						builtin,
-						Builtin::DataViewMethod | Builtin::ArrayBufferGetter
+						Builtin::DataViewMethod
+							| Builtin::ArrayBufferGetter
+							| Builtin::TypedArrayGetter
 					) || builtin.signature(operand.data[3]).is_some())
 						&& (operand.edges[SCRIPT_RECEIVER] == Id::NONE
 							|| heap
@@ -1265,6 +1283,7 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 						&& crate::buffer::Element::decode(operand.data[3])
 							.is_some()
 				}
+				Some(Builtin::TypedArrayIntrinsic) => false,
 				Some(Builtin::MathNumeric) => {
 					operand.edges[2] == Id::NONE
 						&& math::method(operand.data[3]).is_some()

@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 135 |
+| 8 | 4 | Format version, currently 136 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -80,7 +80,7 @@ All payload integers are unsigned unless otherwise specified.
 | 46 | Cleanup queue | First queued registration, last queued registration | |
 | 47 | ArrayBuffer | First buffer page, last buffer page, first own property, optional custom prototype | 32-bit byte length at 0, committed page count at 4, maximum byte length at 8, resizable flag at 12, detached flag at 13, custom-prototype flag at 14, non-extensible flag at 31 |
 | 48 | Buffer page | Next buffer page | 32 bytes at 0 |
-| 49 | Typed array | Backing buffer | 32-bit fixed element count and byte offset at 0 and 4, element kind at 8, length-tracking flag at 9 |
+| 49 | Typed array | Backing buffer, optional own properties, optional prototype | 32-bit fixed element count and byte offset at 0 and 4, element kind at 8, length-tracking flag at 9, null prototype flag at 10, extensibility flag at 31 |
 | 50 | Buffer builder | Partially allocated buffer | 32-bit remaining page count at 0, optional view element kind at 8 |
 | 51 | Buffer access | Current page until completion | While active, 32-bit remaining page count and in-page byte offset at 0 and 4, element kind at 8, big-endian flag at 9. When complete, encoded result at 7 and 8 and completion flag at 16. |
 | 52 | Array | First item, last item, first own property | 32-bit length at 0, shared array prototype flag at 4, read-only length flag at 5, active join flag at 6, 64-bit item-list revision at 8, non-extensible flag at 31 |
@@ -134,7 +134,7 @@ All payload integers are unsigned unless otherwise specified.
 | 100 | Parameter access | Current argument operand, optional array under construction for a rest pattern | Remaining positional offset at 0 |
 | 101 | Array length change | Array, optional original length operand | Conversion or application phase at 0, requested attribute flags at 1, converted 32-bit length at 4 |
 | 102 | Array traversal | Receiver operand, optional argument list, optional pending length, constructor, or element operand, optional reduction accumulator, string comparison, or array output, optional own array item cursor | Built-in at 0, phase at 1, 64-bit offset from the start of traversal at 8, captured length at 16, observed array revision at 24. The built-in selects the direction of traversal. |
-| 103 | Additional intrinsic prototypes | Optional `Array.prototype`, optional `Promise.prototype`, optional `DataView.prototype`, optional `ArrayBuffer.prototype` | |
+| 103 | Additional realm intrinsics | Optional `Array.prototype`, optional `Promise.prototype`, optional `DataView.prototype`, optional `ArrayBuffer.prototype`, optional builtin object list | |
 | 104 | Class metadata | Instance prototype operand, optional superclass constructor or null operand, pending static elements, instance fields | Explicit derived constructor flag at 0 |
 | 105 | Lexical receiver | Optional receiver operand, optional original construction target, optional class whose derived constructor owns the binding, optional home object | |
 | 106 | Super property reference | Previous stack slot, method home object pending a computed key or resolved prototype, optional actual receiver operand, original key operand for a computed compound assignment | Lookup phase at 0, with base lookup (0) and own receiver lookup (1) |
@@ -153,6 +153,7 @@ All payload integers are unsigned unless otherwise specified.
 | 119 | Buffer transfer | Source buffer, optional destination builder, current source and destination pages, optional result buffer | Allocation (0), copying (1), or complete (2) phase at byte 0, 32-bit remaining bytes at 4. Completion clears the source and copy cursors. |
 | 120 | Buffer slice | Source buffer, optional argument cursor, constructor or species operand or result buffer, source page or allocation builder, destination page | Phase at byte 0, 32-bit captured byte length at 4, start index at 8, result length at 12, remaining bytes at 16, and source pages to skip at 20. Source and destination byte offsets are at 24 and 25. Completion clears the source and copy cursors. |
 | 121 | Array concatenation | Current source operand, unprocessed arguments, pending constructor, species or length operand, array output, optional array item cursor | Phase at byte 0, flag for an unspread source at byte 1, 64-bit source index at 8, captured source length at 16, and array revision at 24. |
+| 122 | Builtin object | Optional own properties, optional next builtin object, optional prototype, intrinsic instance prototype | Null prototype flag at byte 0, builtin and subtype discriminants at 4 and 5, extensibility flag at 31 as for ordinary objects. |
 
 ## Evaluation state
 
@@ -558,6 +559,9 @@ elements use little-endian bytes. Element discriminants are defined by
 `Element` in `src/buffer.rs`. Buffer creation and indexed access keep
 their current page and offsets in resumable records. A buffer becomes
 visible to JavaScript after its pages have been allocated.
+Typed-array constructors and their prototypes are shared by all views
+in a realm. Instance accessors read the view and its current backing
+buffer. Named properties use the ordinary property list.
 ArrayBuffer slicing captures the source length before converting the
 range and calling the species constructor. After checking both buffers
 it skips source pages one at a time and copies at most one page span

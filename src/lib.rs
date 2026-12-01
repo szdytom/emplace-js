@@ -58,6 +58,7 @@ mod syntax;
 mod template;
 mod text;
 mod thenable;
+mod typed_array;
 mod weak;
 
 use heap::{Heap, Id, Kind, Record, SLOT_BYTES};
@@ -279,7 +280,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 135;
+const VERSION: u32 = 136;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -598,6 +599,7 @@ impl<'mem> Interpreter<'mem> {
 					Kind::RealmExtras => {
 						object::valid_realm_extras(&heap, record)
 					}
+					Kind::BuiltinObject => object::valid_builtin(&heap, record),
 					Kind::PropertyKeys => property_keys::valid(&heap, record),
 					Kind::Iteration => iteration::valid(&heap, record),
 					Kind::IteratorPrototypes => {

@@ -1863,11 +1863,18 @@ fn index_property(
 			instruction.edges[0],
 		);
 	}
+	let typed_numeric = base.data[0] == intrinsic::TYPED_ARRAY
+		&& (text::index_key(heap, index).is_some()
+			|| index.data[0] == intrinsic::PRIMITIVE
+				&& matches!(Value::decode(&index), Some(Value::Number(_)))
+			|| linking::Name::from_text(heap, index)
+				.is_some_and(|name| text::canonical_numeric_name(heap, name)));
+	let named_properties = object::stores_properties(base) && !typed_numeric;
 	if !matches!(index.data[0], intrinsic::TEXT | intrinsic::SYMBOL)
 		&& (matches!(base.data[0], intrinsic::TEXT | intrinsic::SYMBOL)
 			&& !write
 			|| base.data[0] == intrinsic::MODULE_NAMESPACE
-			|| object::stores_properties(base))
+			|| named_properties)
 		&& rewrite_property_key(heap, index_id, index)?
 	{
 		return Ok(());
@@ -1881,7 +1888,7 @@ fn index_property(
 			return Ok(());
 		}
 		if matches!(base.data[0], intrinsic::TEXT | intrinsic::SYMBOL) && !write
-			|| object::stores_properties(base)
+			|| named_properties
 		{
 			return object_property(
 				heap,
@@ -1894,28 +1901,6 @@ fn index_property(
 		}
 		if base.data[0] == intrinsic::MODULE_NAMESPACE && !write {
 			return namespace_property(heap, job, base, instruction, key);
-		}
-		if !write
-			&& base.data[0] == intrinsic::TYPED_ARRAY
-			&& text::index_key(heap, index).is_none()
-		{
-			let mut result = if key.is_well_known(heap, crate::symbol::ITERATOR)
-			{
-				intrinsic::callable_value(intrinsic::Builtin::TypedArrayValues)
-			} else if let Some(name) = key.name() {
-				let (bytes, length) = intrinsic::read_name(
-					heap,
-					name_instruction(instruction, name),
-				);
-				buffer::property(heap, base, &bytes[..length])
-			} else {
-				Record::new(Kind::Operand)
-			};
-			attach_receiver(heap, &mut result, base)?;
-			result.edges[0] = base.edges[0];
-			heap.write(top, result);
-			job.edges[ACTIVE] = instruction.edges[0];
-			return Ok(());
 		}
 		if !write
 			&& matches!(
@@ -2378,6 +2363,23 @@ fn object_property(
 	let frame = job.edges[NATIVE];
 	let read = matches!(op, Op::GetProperty | Op::GetIndex);
 	let assignment = matches!(op, Op::SetProperty | Op::SetIndex);
+	if target.data[0] == intrinsic::TYPED_ARRAY
+		&& key
+			.name()
+			.is_some_and(|name| text::canonical_numeric_name(heap, name))
+	{
+		let id = job.edges[STACK];
+		if read {
+			write_scalar(heap, id, target.edges[0], Value::Undefined);
+		} else {
+			let mut value = heap.read(id);
+			value.edges[0] = target.edges[0];
+			heap.write(id, value);
+		}
+		job.edges[NATIVE] = Id::NONE;
+		job.edges[ACTIVE] = instruction.edges[0];
+		return Ok(());
+	}
 	let data = heap.read(target.edges[1]);
 	let primitive_string = target.data[0] == intrinsic::TEXT;
 	let string = if primitive_string {
@@ -2494,7 +2496,7 @@ fn object_property(
 				intrinsic::global(heap, name_instruction(instruction, name))
 					.unwrap_or_else(|| Record::new(Kind::Operand));
 			result.data[2] = 0;
-			result
+			crate::typed_array::materialize(heap, result)?
 		} else {
 			Record::new(Kind::Operand)
 		};
@@ -3299,6 +3301,11 @@ fn delete_own_property(
 	{
 		return Ok(Some(index >= buffer::element_count(heap, heap.read(id))));
 	}
+	if owner.data[0] == intrinsic::TYPED_ARRAY
+		&& name.is_some_and(|name| text::canonical_numeric_name(heap, name))
+	{
+		return Ok(Some(true));
+	}
 	if let Some(name) = name
 		&& intrinsic::is_fixed_constant(
 			heap,
@@ -3531,6 +3538,11 @@ pub(crate) fn has_property(
 			Pending
 		});
 	}
+	if owner.data[0] == intrinsic::TYPED_ARRAY
+		&& name.is_some_and(|name| text::canonical_numeric_name(heap, name))
+	{
+		return Ok(Absent);
+	}
 	if is_array && let Some(index) = text::index_key(heap, key) {
 		if *cursor == Id::NONE {
 			*cursor = array::start_search(heap, target, index)?;
@@ -3642,14 +3654,18 @@ pub(crate) fn has_property(
 					} else {
 						object::WRITABLE | object::CONFIGURABLE
 					};
-					intrinsic::global(
+					if let Some(mut value) = intrinsic::global(
 						heap,
 						name_instruction(Record::new(Kind::Instruction), name),
-					)
-					.map_or(Absent, |mut value| {
+					) {
 						value.data[2] = 0;
-						Present(value, flags)
-					})
+						Present(
+							crate::typed_array::materialize(heap, value)?,
+							flags,
+						)
+					} else {
+						Absent
+					}
 				}
 				object::Search::Missing => Absent,
 			}
@@ -3726,30 +3742,6 @@ pub(crate) fn has_property(
 			intrinsic::property(heap, owner, instruction)?
 				.map_or(Absent, |value| Present(value, flags))
 		}
-		intrinsic::TYPED_ARRAY if !own && let Some(name) = name => {
-			let (name, length) = intrinsic::read_name(
-				heap,
-				name_instruction(Record::new(Kind::Instruction), name),
-			);
-			let value = buffer::property(heap, owner, &name[..length]);
-			if value.data[0] != intrinsic::PRIMITIVE
-				|| Value::decode(&value) != Some(Value::Undefined)
-			{
-				Present(value, 0)
-			} else {
-				Absent
-			}
-		}
-		intrinsic::TYPED_ARRAY
-			if !own
-				&& property_key
-					.is_well_known(heap, crate::symbol::ITERATOR) =>
-		{
-			Present(
-				intrinsic::callable_value(intrinsic::Builtin::TypedArrayValues),
-				0,
-			)
-		}
 		_ => Absent,
 	};
 	Ok(found)
@@ -3793,7 +3785,9 @@ fn instance_of(
 	{
 		result
 	} else {
-		let requested = if right.data[0] == intrinsic::BUILTIN_FUNCTION
+		let requested = if object::backed_builtin(right) {
+			object::builtin_instance_prototype(heap, right.edges[1])
+		} else if right.data[0] == intrinsic::BUILTIN_FUNCTION
 			&& right.data[1] == intrinsic::Builtin::Object as u8
 		{
 			object::object_prototype(heap)?
@@ -5656,8 +5650,15 @@ fn invoke<C>(
 			raise_runtime(heap, job, TYPE)
 		}
 		Outcome::Resolved(operand) => {
+			let operand = crate::typed_array::materialize(heap, operand)?;
 			job.edges[STACK] =
 				native::push_operand(heap, frame, job.edges[STACK], operand);
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
+		Outcome::StaticText(value) => {
+			let value = text::operand(text::ascii(heap, value)?);
+			job.edges[STACK] =
+				native::push_operand(heap, frame, job.edges[STACK], value);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
 		Outcome::Return(value) => {
@@ -5775,6 +5776,7 @@ fn global_property(
 	}
 	if op == Op::ResolveName {
 		let operand = value.unwrap_or_else(|| Record::new(Kind::Operand));
+		let operand = crate::typed_array::materialize(heap, operand)?;
 		job.edges[STACK] =
 			native::push_operand(heap, frame, job.edges[STACK], operand);
 	} else if let Some(property) = existing {
@@ -7280,11 +7282,6 @@ fn execute(
 						};
 					Value::Number(arity).encode(&mut property);
 				}
-			} else if matches!(operand.data[0], intrinsic::TYPED_ARRAY) {
-				let (name, length) = intrinsic::read_name(heap, instruction);
-				property = buffer::property(heap, operand, &name[..length]);
-				attach_receiver(heap, &mut property, operand)?;
-				property.edges[0] = operand.edges[0];
 			} else if operand.data[0] == intrinsic::REGISTRY {
 				let (name, length) = intrinsic::read_name(heap, instruction);
 				let method = match &name[..length] {

@@ -649,6 +649,34 @@ pub(crate) fn index_name(
 	(index < u32::MAX).then_some(index)
 }
 
+pub(crate) fn canonical_numeric_name(
+	heap: &Heap<'_>,
+	name: crate::linking::Name,
+) -> bool {
+	let mut input = Ascii::new();
+	let length = name.length as usize;
+	let Some(bytes) = input.bytes.get_mut(..length) else {
+		return false;
+	};
+	let (mut cursor, mut offset) = (name.cursor, name.offset);
+	for byte in bytes {
+		(*byte, cursor, offset) = syntax::read_source(heap, cursor, offset);
+		if !byte.is_ascii() {
+			return false;
+		}
+	}
+	input.length = length;
+	let input = input.as_str();
+	if matches!(input, "0" | "-0" | "NaN" | "Infinity" | "-Infinity") {
+		return true;
+	}
+	input.parse::<f64>().is_ok_and(|number| {
+		number.is_finite()
+			&& number != 0.0
+			&& number_ascii(number).as_str() == input
+	})
+}
+
 pub(crate) enum StringProperty {
 	Length,
 	Index(u32),

@@ -8,7 +8,7 @@ use emplace_js::{
 	NativeResume, NativeStep, ScriptError, StepStatus, Value,
 };
 
-const MEMORY_BYTES: usize = 128 * 1024;
+const MEMORY_BYTES: usize = 160 * 1024;
 const SNAPSHOT_BYTES: usize = MEMORY_BYTES + 16;
 const TICK_LIMIT: usize = 64;
 const BRIDGE: BindingId = BindingId(1);
@@ -129,6 +129,7 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		                             class View extends DataView {}
 		                             const backing = new ArrayBuffer(40, {maxByteLength: 96});
 		                             const view = new View(backing);
+		                             const bytes = new Uint8Array(backing);
 		                             view.setUint32(31, 1);
 		                             view.setUint32(31, {valueOf() {
 		                               const extra = new ArrayBuffer({valueOf() {
@@ -142,7 +143,7 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		                                 })[1];
 		                               }}).byteLength;
 		                               backing.resize(64 + extra);
-		                               return view.byteLength - 65;
+		                               return bytes.byteLength - 65;
 		                             }});
 		                             return new DataView(backing.transfer().slice(31, 35)).getUint32(0);
 		                           } };

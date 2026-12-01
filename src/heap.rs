@@ -147,6 +147,7 @@ pub(crate) enum Kind {
 	BufferTransfer = 119,
 	BufferSlice = 120,
 	ArrayConcat = 121,
+	BuiltinObject = 122,
 }
 
 impl Kind {
@@ -273,6 +274,7 @@ impl Kind {
 			119 => Self::BufferTransfer,
 			120 => Self::BufferSlice,
 			121 => Self::ArrayConcat,
+			122 => Self::BuiltinObject,
 			_ => return None,
 		})
 	}

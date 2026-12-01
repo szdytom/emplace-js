@@ -8,6 +8,9 @@ const ELEMENT: usize = 8;
 const BIG_ENDIAN: usize = 9;
 const ACCESS_DONE: usize = 16;
 const AUTO_LENGTH: usize = 9;
+const VIEW_NULL_PROTOTYPE: usize = 10;
+pub(crate) const VIEW_PROPERTIES: usize = 1;
+const VIEW_PROTOTYPE: usize = 2;
 pub(crate) const PROPERTIES: usize = 2;
 const PROTOTYPE: usize = 3;
 const CUSTOM_PROTOTYPE: usize = 14;
@@ -567,8 +570,12 @@ pub(crate) fn create_view(
 	heap: &mut Heap<'_>,
 	view: View,
 ) -> Result<Record, MemoryError> {
+	let constructor =
+		crate::typed_array::constructor(heap, Some(view.element))?;
 	let mut record = Record::new(Kind::TypedArray);
 	record.edges[0] = view.buffer;
+	record.edges[VIEW_PROTOTYPE] =
+		crate::object::builtin_instance_prototype(heap, constructor);
 	record.set_word(LENGTH, view.length.unwrap_or(0));
 	record.set_word(OFFSET, view.offset);
 	record.data[ELEMENT] = view.element as u8;
@@ -605,6 +612,23 @@ fn view_count_at(view: Record, bytes: u32) -> Option<u32> {
 
 pub(crate) fn element_count(heap: &Heap<'_>, view: Record) -> u32 {
 	view_count(heap, view).unwrap_or(0)
+}
+
+pub(crate) fn element_type(view: Record) -> Element {
+	Element::decode(view.data[ELEMENT]).unwrap()
+}
+
+pub(crate) fn view_offset(heap: &Heap<'_>, view: Record) -> u32 {
+	view_count(heap, view).map_or(0, |_| view.word(OFFSET))
+}
+
+pub(crate) fn view_prototype(view: Record) -> Id {
+	view.edges[VIEW_PROTOTYPE]
+}
+
+pub(crate) fn set_view_prototype(view: &mut Record, prototype: Id) {
+	view.data[VIEW_NULL_PROTOTYPE] = u8::from(prototype == Id::NONE);
+	view.edges[VIEW_PROTOTYPE] = prototype;
 }
 
 pub(crate) fn max_element_count(heap: &Heap<'_>, view: Record) -> u32 {
@@ -656,47 +680,6 @@ pub(crate) fn set_prototype(buffer: &mut Record, prototype: Id) {
 
 pub(crate) fn allocated(buffer: Record) -> bool {
 	buffer.word(4) == byte_length(buffer).div_ceil(PAGE)
-}
-
-pub(crate) fn object_tag(heap: &Heap<'_>, id: Id) -> &'static str {
-	match Element::decode(heap.read(id).data[ELEMENT]).unwrap() {
-		Element::U8 => "[object Uint8Array]",
-		Element::U8Clamped => "[object Uint8ClampedArray]",
-		Element::I8 => "[object Int8Array]",
-		Element::U16 => "[object Uint16Array]",
-		Element::I16 => "[object Int16Array]",
-		Element::U32 => "[object Uint32Array]",
-		Element::I32 => "[object Int32Array]",
-		Element::F32 => "[object Float32Array]",
-		Element::F64 => "[object Float64Array]",
-		Element::F16 => "[object Float16Array]",
-	}
-}
-
-pub(crate) fn property(heap: &Heap<'_>, owner: Record, name: &[u8]) -> Record {
-	let record = heap.read(owner.edges[1]);
-	if record.kind == Kind::TypedArray && name == b"buffer" {
-		return operand(intrinsic::ARRAY_BUFFER, record.edges[0]);
-	}
-	if record.kind == Kind::TypedArray && name == b"values" {
-		return intrinsic::callable_value(intrinsic::Builtin::TypedArrayValues);
-	}
-	let number = match (record.kind, name) {
-		(Kind::TypedArray, b"length") => Some(element_count(heap, record)),
-		(Kind::TypedArray, b"byteOffset") => {
-			Some(view_count(heap, record).map_or(0, |_| record.word(OFFSET)))
-		}
-		(Kind::TypedArray, b"byteLength") => Some(
-			element_count(heap, record)
-				* Element::decode(record.data[ELEMENT]).unwrap().bytes(),
-		),
-		_ => None,
-	};
-	let mut value = Record::new(Kind::Operand);
-	if let Some(number) = number {
-		Value::Number(f64::from(number)).encode(&mut value);
-	}
-	value
 }
 
 pub(crate) fn start_access(
@@ -923,6 +906,18 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			(Some(buffer), Some(element)) => {
 				buffer.kind == Kind::ArrayBuffer
 					&& allocated(buffer)
+					&& match record.data[VIEW_NULL_PROTOTYPE] {
+						0 => crate::object::property_owner(
+							heap,
+							record.edges[VIEW_PROTOTYPE],
+						),
+						1 => record.edges[VIEW_PROTOTYPE] == Id::NONE,
+						_ => false,
+					}
+					&& (record.edges[VIEW_PROPERTIES] == Id::NONE
+						|| is(record.edges[VIEW_PROPERTIES], Kind::Property))
+					&& record.edges[3..].iter().all(|&edge| edge == Id::NONE)
+					&& record.data[crate::object::NON_EXTENSIBLE] <= 1
 					&& record.data[AUTO_LENGTH] <= 1
 					&& (record.data[AUTO_LENGTH] == 0
 						|| resizable(buffer) && record.word(LENGTH) == 0)

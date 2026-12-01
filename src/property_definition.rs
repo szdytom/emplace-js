@@ -276,6 +276,13 @@ fn read_options(
 		export_resolution::start(heap, target, name, Id::NONE)?
 	} else {
 		let kind = heap.read(target).kind;
+		if kind == Kind::TypedArray
+			&& key
+				.name()
+				.is_some_and(|name| text::canonical_numeric_name(heap, name))
+		{
+			return Ok(Step::Done(false));
+		}
 		if kind == Kind::Function
 			&& lexical::is_constructor(heap.read(target))
 			&& key.matches(heap, b"prototype")

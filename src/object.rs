@@ -37,6 +37,11 @@ const ARRAY_PROTOTYPE: usize = 0;
 const PROMISE_PROTOTYPE: usize = 1;
 const DATA_VIEW_PROTOTYPE: usize = 2;
 const ARRAY_BUFFER_PROTOTYPE: usize = 3;
+const BUILTIN_OBJECTS: usize = 4;
+const BUILTIN_NEXT: usize = 1;
+const BUILTIN_INSTANCE: usize = 3;
+const BUILTIN_CODE: usize = 4;
+const BUILTIN_VARIANT: usize = 5;
 const OBJECT_PROTOTYPE_SLOTS: u32 = 14;
 const STRING_PROTOTYPE_SLOTS: u32 = 25;
 const FUNCTION_PROTOTYPE_SLOTS: u32 = 15;
@@ -642,7 +647,7 @@ pub(crate) fn array_buffer_prototype(
 	Ok(prototype)
 }
 
-fn add_intrinsic_getter(
+pub(crate) fn add_intrinsic_getter(
 	heap: &mut Heap<'_>,
 	owner: Id,
 	name: &str,
@@ -653,6 +658,15 @@ fn add_intrinsic_getter(
 		offset: 0,
 		length: name.len() as u32,
 	};
+	add_intrinsic_accessor(heap, owner, key.into(), getter)
+}
+
+pub(crate) fn add_intrinsic_accessor(
+	heap: &mut Heap<'_>,
+	owner: Id,
+	key: PropertyKey,
+	getter: Record,
+) -> Result<(), MemoryError> {
 	define_accessor_method(
 		heap,
 		owner,
@@ -703,6 +717,71 @@ pub(crate) fn add_intrinsic_property(
 		length: name.len() as u32,
 	};
 	set_data_property(heap, owner, Id::NONE, key, value, attributes)
+}
+
+pub(crate) fn backed_builtin(value: Record) -> bool {
+	value.data[0] == intrinsic::BUILTIN_FUNCTION
+		&& value.edges[1] != Id::NONE
+		&& matches!(
+			intrinsic::Builtin::decode(value.data[1]),
+			Some(
+				intrinsic::Builtin::TypedArray
+					| intrinsic::Builtin::TypedArrayIntrinsic
+			)
+		)
+}
+
+pub(crate) fn find_builtin(
+	heap: &Heap<'_>,
+	builtin: intrinsic::Builtin,
+	variant: u8,
+) -> Id {
+	let mut next = extra_intrinsic(heap, BUILTIN_OBJECTS);
+	while let Some(record) = heap.get(next) {
+		if record.data[BUILTIN_CODE] == builtin as u8
+			&& record.data[BUILTIN_VARIANT] == variant
+		{
+			return next;
+		}
+		next = record.edges[BUILTIN_NEXT];
+	}
+	Id::NONE
+}
+
+pub(crate) fn builtin_slots(heap: &Heap<'_>) -> u32 {
+	1 + u32::from(realm_extras(heap) == Id::NONE)
+}
+
+pub(crate) fn allocate_builtin(
+	heap: &mut Heap<'_>,
+	builtin: intrinsic::Builtin,
+	variant: u8,
+	prototype: Id,
+	instance_prototype: Id,
+) -> Result<Id, MemoryError> {
+	let mut record = Record::new(Kind::BuiltinObject);
+	record.data[BUILTIN_CODE] = builtin as u8;
+	record.data[BUILTIN_VARIANT] = variant;
+	record.edges[PROTOTYPE] = prototype;
+	record.edges[BUILTIN_INSTANCE] = instance_prototype;
+	heap.allocate(record)
+}
+
+pub(crate) fn publish_builtin(
+	heap: &mut Heap<'_>,
+	id: Id,
+) -> Result<(), MemoryError> {
+	let mut record = heap.read(id);
+	record.edges[BUILTIN_NEXT] = extra_intrinsic(heap, BUILTIN_OBJECTS);
+	heap.write(id, record);
+	set_extra_intrinsic(heap, BUILTIN_OBJECTS, id)
+}
+
+pub(crate) fn builtin_instance_prototype(
+	heap: &Heap<'_>,
+	constructor: Id,
+) -> Id {
+	heap.read(constructor).edges[BUILTIN_INSTANCE]
 }
 
 pub(crate) fn existing_global(heap: &Heap<'_>) -> Id {
@@ -811,6 +890,9 @@ pub(crate) fn prototype(
 			array_buffer_prototype(heap)
 		};
 	}
+	if object.kind == Kind::TypedArray {
+		return Ok(crate::buffer::view_prototype(object));
+	}
 	if object.kind == Kind::Array {
 		return if object.data[crate::array::ARRAY_INTRINSIC] == 0 {
 			array_prototype(heap)
@@ -874,6 +956,9 @@ pub(crate) fn known_prototype(heap: &Heap<'_>, object: Record) -> Id {
 		return crate::buffer::prototype_override(object)
 			.unwrap_or_else(|| extra_intrinsic(heap, ARRAY_BUFFER_PROTOTYPE));
 	}
+	if object.kind == Kind::TypedArray {
+		return crate::buffer::view_prototype(object);
+	}
 	if matches!(object.kind, Kind::Function | Kind::BoundFunction) {
 		return heap.get(heap.realm()).map_or(Id::NONE, |realm| {
 			if object.data[lexical::FUNCTION_INTRINSIC] == 0 {
@@ -883,7 +968,9 @@ pub(crate) fn known_prototype(heap: &Heap<'_>, object: Record) -> Id {
 			}
 		});
 	}
-	if object.kind != Kind::Object || object.data[NULL_PROTOTYPE] != 0 {
+	if !matches!(object.kind, Kind::Object | Kind::BuiltinObject)
+		|| object.data[NULL_PROTOTYPE] != 0
+	{
 		return Id::NONE;
 	}
 	if object.edges[PROTOTYPE] != Id::NONE {
@@ -921,6 +1008,8 @@ pub(crate) fn set_prototype(heap: &mut Heap<'_>, id: Id, parent: Id) {
 		crate::promise::set_prototype(&mut owner, parent);
 	} else if owner.kind == Kind::ArrayBuffer {
 		crate::buffer::set_prototype(&mut owner, parent);
+	} else if owner.kind == Kind::TypedArray {
+		crate::buffer::set_view_prototype(&mut owner, parent);
 	} else {
 		owner.data[NULL_PROTOTYPE] = u8::from(parent == Id::NONE);
 		owner.edges[PROTOTYPE] = parent;
@@ -938,6 +1027,9 @@ pub(crate) fn has_prototype(
 	}
 	if object.kind == Kind::ArrayBuffer && parent == Id::NONE {
 		return crate::buffer::prototype_override(object) == Some(Id::NONE);
+	}
+	if object.kind == Kind::TypedArray {
+		return crate::buffer::view_prototype(object) == parent;
 	}
 	if parent == Id::NONE {
 		object.data[NULL_PROTOTYPE] != 0
@@ -1008,13 +1100,83 @@ pub(crate) fn valid_realm_extras(heap: &Heap<'_>, extras: Record) -> bool {
 			id == Id::NONE
 				|| heap.get(id).is_some_and(|value| value.kind == Kind::Object)
 		})
-		&& (array != Id::NONE || others.iter().any(|&id| id != Id::NONE))
-		&& extras.edges[4] == Id::NONE
+		&& extras.edges.iter().any(|&id| id != Id::NONE)
+		&& valid_builtin_list(heap, extras.edges[BUILTIN_OBJECTS])
+}
+
+fn builtin_index(record: Record) -> Option<u8> {
+	let variant = record.data[BUILTIN_VARIANT];
+	match intrinsic::Builtin::decode(record.data[BUILTIN_CODE])? {
+		intrinsic::Builtin::TypedArray => {
+			crate::buffer::Element::decode(variant).map(|_| variant)
+		}
+		intrinsic::Builtin::TypedArrayIntrinsic if variant == 0 => Some(0),
+		_ => None,
+	}
+}
+
+fn valid_builtin_list(heap: &Heap<'_>, mut next: Id) -> bool {
+	let mut seen = 0u16;
+	while next != Id::NONE {
+		let Some(record) = heap
+			.get(next)
+			.filter(|record| record.kind == Kind::BuiltinObject)
+		else {
+			return false;
+		};
+		let Some(index) = builtin_index(record) else {
+			return false;
+		};
+		let mask = 1 << index;
+		if seen & mask != 0 {
+			return false;
+		}
+		seen |= mask;
+		next = record.edges[BUILTIN_NEXT];
+	}
+	true
+}
+
+pub(crate) fn valid_builtin(heap: &Heap<'_>, record: Record) -> bool {
+	let kind =
+		|id, expected| heap.get(id).is_some_and(|value| value.kind == expected);
+	let parent = record.edges[PROTOTYPE];
+	builtin_index(record).is_some()
+		&& (record.edges[PROPERTIES] == Id::NONE
+			|| kind(record.edges[PROPERTIES], Kind::Property))
+		&& (record.edges[BUILTIN_NEXT] == Id::NONE
+			|| kind(record.edges[BUILTIN_NEXT], Kind::BuiltinObject))
+		&& if record.data[NULL_PROTOTYPE] == 0 {
+			property_owner(heap, parent)
+		} else {
+			record.data[NULL_PROTOTYPE] == 1 && parent == Id::NONE
+		}
+		&& kind(record.edges[BUILTIN_INSTANCE], Kind::Object)
+		&& record.edges[4] == Id::NONE
+		&& record.data[NON_EXTENSIBLE] <= 1
+}
+
+pub(crate) fn valid_builtin_operand(heap: &Heap<'_>, operand: Record) -> bool {
+	operand.edges[2] == Id::NONE
+		&& heap.get(operand.edges[1]).is_some_and(|record| {
+			record.kind == Kind::BuiltinObject
+				&& record.data[BUILTIN_CODE] == operand.data[1]
+				&& record.data[BUILTIN_VARIANT] == operand.data[3]
+		})
 }
 
 pub(crate) fn from_id(heap: &Heap<'_>, object: Id) -> Option<Record> {
-	let tag = match heap.get(object)?.kind {
+	let backing = heap.get(object)?;
+	let tag = match backing.kind {
 		Kind::BoundFunction => return Some(crate::bound::operand(object)),
+		Kind::BuiltinObject => {
+			let mut operand = intrinsic::callable_value(
+				intrinsic::Builtin::decode(backing.data[BUILTIN_CODE])?,
+			);
+			operand.data[3] = backing.data[BUILTIN_VARIANT];
+			operand.edges[1] = object;
+			return Some(operand);
+		}
 		Kind::Object => intrinsic::ORDINARY_OBJECT,
 		Kind::Function => intrinsic::SCRIPT_FUNCTION,
 		Kind::Promise => intrinsic::PROMISE,
@@ -1036,7 +1198,9 @@ pub(crate) fn from_id(heap: &Heap<'_>, object: Id) -> Option<Record> {
 
 pub(crate) fn operand_id(operand: Record) -> Option<Id> {
 	match operand.data[0] {
-		intrinsic::BUILTIN_FUNCTION if intrinsic::is_bound(operand) => {
+		intrinsic::BUILTIN_FUNCTION
+			if intrinsic::is_bound(operand) || backed_builtin(operand) =>
+		{
 			Some(operand.edges[1])
 		}
 		intrinsic::ORDINARY_OBJECT
@@ -1064,17 +1228,20 @@ pub(crate) fn stores_properties(value: Record) -> bool {
 			| intrinsic::SCRIPT_FUNCTION
 			| intrinsic::PROMISE
 			| intrinsic::ARRAY_BUFFER
+			| intrinsic::TYPED_ARRAY
 	) || intrinsic::is_bound(value)
+		|| backed_builtin(value)
 }
 
 fn property_slot(record: &Record) -> Option<usize> {
 	match record.kind {
-		Kind::Object => Some(PROPERTIES),
+		Kind::Object | Kind::BuiltinObject => Some(PROPERTIES),
 		Kind::Array => Some(crate::array::PROPERTIES),
 		Kind::Function => Some(FUNCTION_PROPERTIES),
 		Kind::BoundFunction => Some(crate::bound::PROPERTIES),
 		Kind::Promise => Some(crate::promise::PROPERTIES),
 		Kind::ArrayBuffer => Some(crate::buffer::PROPERTIES),
+		Kind::TypedArray => Some(crate::buffer::VIEW_PROPERTIES),
 		_ => None,
 	}
 }

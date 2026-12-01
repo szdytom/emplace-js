@@ -325,6 +325,7 @@ pub(crate) enum Outcome {
 		search: Id,
 	},
 	Resolved(Record),
+	StaticText(&'static str),
 	ReserveCompletion,
 	StartGenerated(generated::Input),
 	AdvanceGenerated(Id),
@@ -706,6 +707,7 @@ pub(crate) fn step<C>(
 							Builtin::DateMethod
 								| Builtin::DataViewMethod
 								| Builtin::ArrayBufferGetter
+								| Builtin::TypedArrayGetter
 						)
 					) {
 						frame.edges[GLOBAL] = function.edges[2];
@@ -1857,6 +1859,39 @@ pub(crate) fn step<C>(
 					)),
 					1,
 				);
+			}
+			Builtin::TypedArrayIntrinsic => return (Outcome::NotCallable, 1),
+			Builtin::Species => {
+				let receiver = heap
+					.get(frame.edges[GLOBAL])
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				return (Outcome::Resolved(receiver), 1);
+			}
+			Builtin::TypedArrayGetter => {
+				let view = heap
+					.get(frame.edges[GLOBAL])
+					.filter(|input| input.data[0] == intrinsic::TYPED_ARRAY);
+				let getter = frame.data[BUILTIN_DIRECT];
+				let result = match view {
+					Some(view) if getter == crate::typed_array::TAG => {
+						Outcome::StaticText(
+							buffer::element_type(heap.read(view.edges[1]))
+								.name(),
+						)
+					}
+					Some(view) => {
+						Outcome::Resolved(crate::typed_array::access(
+							heap,
+							heap.read(view.edges[1]),
+							getter,
+						))
+					}
+					None if getter == crate::typed_array::TAG => {
+						Outcome::Return(Value::Undefined)
+					}
+					None => Outcome::NotCallable,
+				};
+				return (result, 1);
 			}
 			Builtin::DataView | Builtin::DataViewMethod => {
 				let cursor = frame.edges[NAME_CURSOR];
@@ -3693,6 +3728,18 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						record.edges[NAME_CURSOR] == Id::NONE
 							&& usize::from(record.data[BUILTIN_DIRECT])
 								< buffer::ACCESSORS.len()
+					}
+					INVOKE_BUILTIN
+						if matches!(
+							builtin,
+							Some(Builtin::TypedArrayGetter)
+						) =>
+					{
+						record.edges[NAME_CURSOR] == Id::NONE
+							&& crate::typed_array::getter_name(
+								record.data[BUILTIN_DIRECT],
+							)
+							.is_some()
 					}
 					INVOKE_BUILTIN
 						if matches!(
