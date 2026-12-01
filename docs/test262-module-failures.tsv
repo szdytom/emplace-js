@@ -1,8 +1,6 @@
 file	harness	expected	actual
 built-ins/Proxy/preventExtensions/trap-is-undefined-target-is-proxy.js	assertions	complete	runtime:ReferenceError
 language/expressions/class/elements/class-name-static-initializer-default-export.js	assertions	complete	runtime:throw
-language/expressions/dynamic-import/catch/nested-async-gen-await-eval-script-code-target.js	assertions-async	complete	parse:SyntaxError
-language/expressions/dynamic-import/catch/nested-async-gen-return-await-eval-script-code-target.js	assertions-async	complete	parse:SyntaxError
 language/expressions/dynamic-import/catch/nested-block-labeled-eval-script-code-target.js	assertions-async	complete	parse:SyntaxError
 language/expressions/dynamic-import/eval-export-dflt-cls-anon.js	assertions-async	complete	async-failure
 language/expressions/dynamic-import/eval-export-dflt-cls-named.js	assertions-async	complete	async-failure
@@ -19,7 +17,6 @@ language/module-code/eval-export-dflt-expr-cls-anon.js	assertions	complete	runti
 language/module-code/eval-export-dflt-expr-cls-named.js	assertions	complete	runtime:throw
 language/module-code/eval-export-dflt-expr-fn-anon.js	assertions	complete	runtime:throw
 language/module-code/eval-export-dflt-expr-gen-anon.js	assertions	complete	runtime:throw
-language/module-code/export-default-asyncgenerator-declaration-binding.js	assertions	complete	parse:SyntaxError
 language/module-code/export-expname-binding-index.js	assertions	complete	runtime:TypeError
 language/module-code/instn-named-bndng-dflt-fun-anon.js	assertions	complete	runtime:throw
 language/module-code/instn-named-bndng-dflt-fun-named.js	assertions	complete	runtime:throw
