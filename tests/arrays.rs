@@ -62,6 +62,62 @@ fn array_length_descriptors_coerce_values_and_preserve_writability() {
 	panic!("array length definition did not finish");
 }
 
+#[test]
+fn array_index_descriptors_control_writes_enumeration_and_shrinking() {
+	let source = r#"
+		const arr = [10, "unchangeable", 24, 18];
+		Object.defineProperty(arr, "1", {writable: false, configurable: false, enumerable: false});
+		const desc = Object.getOwnPropertyDescriptor(arr, "1");
+		if (desc.value !== "unchangeable" || desc.writable || desc.enumerable || desc.configurable) throw 1;
+		if (!Reflect.defineProperty(arr, "1", {value: "un" + "changeable"}) ||
+		    Reflect.defineProperty(arr, "1", {value: "other"})) throw 2;
+		if (Object.keys(arr).join() !== "0,2,3" ||
+		    Object.getOwnPropertyNames(arr).join() !== "0,1,2,3,length" ||
+		    Object.values(arr).join() !== "10,24,18") throw 3;
+		const copied = Object.assign({}, arr);
+		if ("1" in copied || copied[3] !== 18) throw 4;
+		let enumerated = "";
+		for (const key in arr) enumerated += key;
+		if (enumerated !== "023") throw 5;
+		try { arr[1] = "other"; throw 6; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		if (Reflect.deleteProperty(arr, "1")) throw 7;
+		if (Reflect.defineProperty(arr, "length", {value: 0, writable: false})) throw 8;
+		if (arr.length !== 2 || 2 in arr || 3 in arr || Object.getOwnPropertyDescriptor(arr, "length").writable) throw 9;
+		try { arr.pop(); throw 10; }
+		catch (error) { if (!(error instanceof TypeError) || arr[1] !== "unchangeable") throw error; }
+		const fresh = [];
+		Object.defineProperties(fresh, {"2": {value: 32, writable: true}});
+		if (fresh.length !== 3 || Object.keys(fresh).length !== 0 ||
+		    Object.getOwnPropertyDescriptor(fresh, "2").configurable) throw 11;
+		Object.defineProperty(fresh, "length", {writable: false});
+		if (Reflect.defineProperty(fresh, "3", {value: 99})) throw 12;
+		throw arr[0] + fresh[2];
+	"#;
+	let mut memory = vec![0; 192 * 1024];
+	let mut destination = vec![0; 192 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1200 {
+		let status = interpreter.step(31);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("array index definition did not finish");
+}
+
 fn run(interpreter: &mut Interpreter<'_>) -> StepStatus {
 	for _ in 0..20_000 {
 		match interpreter.step(1) {

@@ -757,6 +757,12 @@ pub(crate) fn attributes(property: Record) -> u8 {
 	DATA_ATTRIBUTES ^ property.data[DISABLED_ATTRIBUTES]
 }
 
+pub(crate) fn set_attributes(heap: &mut Heap<'_>, id: Id, flags: u8) {
+	let mut entry = heap.read(id);
+	entry.data[DISABLED_ATTRIBUTES] = DATA_ATTRIBUTES ^ flags;
+	heap.write(id, entry);
+}
+
 pub(crate) fn accessor(property: Record) -> Option<Id> {
 	(property.data[ACCESSOR] != 0).then_some(property.edges[VALUE])
 }
@@ -1019,9 +1025,7 @@ pub(crate) fn set_data_property(
 ) -> Result<(), MemoryError> {
 	set_property(heap, owner, property, key, value)?;
 	let id = property_or_tail(heap, owner, property);
-	let mut entry = heap.read(id);
-	entry.data[DISABLED_ATTRIBUTES] = DATA_ATTRIBUTES ^ flags;
-	heap.write(id, entry);
+	set_attributes(heap, id, flags);
 	Ok(())
 }
 

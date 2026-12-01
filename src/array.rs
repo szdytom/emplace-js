@@ -1,5 +1,5 @@
 use crate::heap::{Heap, Id, Kind, Record};
-use crate::{MemoryError, Value, intrinsic, iterator_protocol, symbol};
+use crate::{MemoryError, Value, intrinsic, iterator_protocol, object, symbol};
 
 const HEAD: usize = 0;
 const TAIL: usize = 1;
@@ -151,7 +151,7 @@ fn insert(
 	after: Id,
 	index: u32,
 	value: Record,
-) -> Result<(), MemoryError> {
+) -> Result<Id, MemoryError> {
 	let mut array = heap.read(id);
 	let mut item = Record::new(Kind::ArrayItem);
 	item.edges[PREVIOUS] = before;
@@ -174,7 +174,7 @@ fn insert(
 	array.set_word(0, array.word(0).max(index + 1));
 	array.set_number(REVISION, revision(array).wrapping_add(1));
 	heap.write(id, array);
-	Ok(())
+	Ok(item)
 }
 
 pub(crate) fn append(
@@ -229,6 +229,9 @@ pub(crate) fn pop(heap: &mut Heap<'_>, id: Id) -> Option<Record> {
 		.get(array.edges[TAIL])
 		.filter(|tail| tail.word(INDEX) == length - 1)
 	{
+		if object::attributes(tail) & object::CONFIGURABLE == 0 {
+			return None;
+		}
 		value = operand(tail);
 		unlink(heap, &mut array, tail);
 	}
@@ -240,19 +243,30 @@ pub(crate) fn pop(heap: &mut Heap<'_>, id: Id) -> Option<Record> {
 	writable.then_some(value)
 }
 
-pub(crate) fn resize_step(heap: &mut Heap<'_>, id: Id, length: u32) -> bool {
+pub(crate) enum Resize {
+	Pending,
+	Done,
+	Blocked,
+}
+
+pub(crate) fn resize_step(heap: &mut Heap<'_>, id: Id, length: u32) -> Resize {
 	let mut array = heap.read(id);
 	if let Some(tail) = heap
 		.get(array.edges[TAIL])
 		.filter(|tail| tail.word(INDEX) >= length)
 	{
+		if object::attributes(tail) & object::CONFIGURABLE == 0 {
+			array.set_word(0, tail.word(INDEX) + 1);
+			heap.write(id, array);
+			return Resize::Blocked;
+		}
 		unlink(heap, &mut array, tail);
 		heap.write(id, array);
-		false
+		Resize::Pending
 	} else {
 		array.set_word(0, length);
 		heap.write(id, array);
-		true
+		Resize::Done
 	}
 }
 
@@ -311,11 +325,11 @@ pub(crate) fn put(
 	frame: Id,
 	result: Search,
 	value: Record,
-) -> Result<(), MemoryError> {
+) -> Result<Id, MemoryError> {
 	match result {
 		Search::Found(id) => {
 			replace_item(heap, id, value);
-			Ok(())
+			Ok(id)
 		}
 		Search::Missing { before, after } => {
 			let index = heap.read(frame).word(0);
@@ -366,6 +380,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			let value = operand(record);
 			optional(record.edges[NEXT], Kind::ArrayItem)
 				&& optional(record.edges[PREVIOUS], Kind::ArrayItem)
+				&& object::attributes(record) & !object::DATA_ATTRIBUTES == 0
 				&& Value::decode(&value).is_some()
 				&& intrinsic::valid_operand(heap, value)
 		}

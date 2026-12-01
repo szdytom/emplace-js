@@ -1854,11 +1854,18 @@ fn array_index(
 		}
 		if write {
 			let receiver = heap.read(base.edges[1]);
-			if matches!(result, array::Search::Missing { .. })
-				&& (!object::is_extensible(receiver)
-					|| !array::length_writable(receiver)
-						&& heap.read(frame).word(0) >= receiver.word(0))
-			{
+			let writable = match result {
+				array::Search::Found(item) => {
+					object::attributes(heap.read(item)) & object::WRITABLE != 0
+				}
+				array::Search::Missing { .. } => {
+					object::is_extensible(receiver)
+						&& (array::length_writable(receiver)
+							|| heap.read(frame).word(0) < receiver.word(0))
+				}
+				array::Search::Pending => unreachable!(),
+			};
+			if !writable {
 				raise_runtime(heap, job, TYPE);
 				return Ok(());
 			}
@@ -2541,8 +2548,13 @@ fn delete_own_property(
 				array::Search::Pending => None,
 				array::Search::Missing { .. } => Some(true),
 				array::Search::Found(item) => {
-					array::remove_item(heap, id, item);
-					Some(true)
+					let configurable = object::attributes(heap.read(item))
+						& object::CONFIGURABLE
+						!= 0;
+					if configurable {
+						array::remove_item(heap, id, item);
+					}
+					Some(configurable)
 				}
 			});
 		}
@@ -2741,10 +2753,10 @@ pub(crate) fn has_property(
 		}
 		return Ok(match array::search(heap, *cursor) {
 			array::Search::Pending => Pending,
-			array::Search::Found(slot) => Present(
-				array::operand(heap.read(slot)),
-				object::DATA_ATTRIBUTES,
-			),
+			array::Search::Found(slot) => {
+				let item = heap.read(slot);
+				Present(array::operand(item), object::attributes(item))
+			}
 			array::Search::Missing { .. } => Absent,
 		});
 	}

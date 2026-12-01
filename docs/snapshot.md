@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 92 |
+| 8 | 4 | Format version, currently 93 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -84,7 +84,7 @@ All payload integers are unsigned unless otherwise specified.
 | 50 | Buffer builder | Partially allocated buffer | 32-bit remaining page count at 0, optional view element kind at 8 |
 | 51 | Buffer access | Current page | 32-bit remaining page count and in-page byte offset at 0 and 4, element kind at 8 |
 | 52 | Array | First item, last item, first own property | 32-bit length at 0, shared array prototype flag at 4, read-only length flag at 5, 64-bit item-list revision at 8, non-extensible flag at 31 |
-| 53 | Array item | Next item, previous item, referenced value | Value payload and 32-bit index at 24 |
+| 53 | Array item | Next item, previous item, referenced value | Value payload, 32-bit index at 24, disabled writable, enumerable, and configurable bits at 29 |
 | 54 | Array index lookup | Next candidate and previous item | 32-bit target index at 0 |
 | 55 | Control-flow handler | Previous stack slot, optional handler instruction for array binding, saved lexical environment, pending abrupt operand or continue target | Handler type at 0, including iterator cleanup (4) and array binding (5), pending completion at 1, saved error payload at 4 |
 | 56 | Error object | Optional message string, errors array for AggregateError | Error phase at 0, explicit error class at 1, source offset at 4 when present |

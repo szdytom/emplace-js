@@ -92,13 +92,18 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Step {
 	{
 		return Step::Done(false);
 	}
-	if length != current && !array::resize_step(heap, array, length) {
+	let resized = if length == current {
+		array::Resize::Done
+	} else {
+		array::resize_step(heap, array, length)
+	};
+	if matches!(resized, array::Resize::Pending) {
 		return Step::Pending;
 	}
 	if attrs & REQUEST_READONLY != 0 {
 		array::make_length_readonly(heap, array);
 	}
-	Step::Done(true)
+	Step::Done(matches!(resized, array::Resize::Done))
 }
 
 pub(crate) fn valid(heap: &Heap<'_>, change: Record) -> bool {

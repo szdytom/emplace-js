@@ -105,6 +105,7 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		                   get [Symbol.toStringTag]() {
 		                     let conversions = 0;
 		                     const parts = [key, 'unused'];
+		                     Object.defineProperty(parts, '1', { enumerable: false });
 		                     const length = { valueOf() {
 		                       if (++conversions === 1) checkpoint();
 		                       return 1;

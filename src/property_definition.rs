@@ -1,7 +1,7 @@
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::{
-	MemoryError, Value, array_length, evaluation, export_resolution, intrinsic,
-	lexical,
+	MemoryError, Value, array, array_length, evaluation, export_resolution,
+	intrinsic, lexical,
 	object::{self, PropertyKey},
 	text,
 };
@@ -35,6 +35,7 @@ const COMPARE: u8 = 2;
 const STRING_INDEX: u8 = 3;
 const PREPARED: u8 = 4;
 const ARRAY_LENGTH: u8 = 5;
+const ARRAY_INDEX: u8 = 6;
 
 pub(crate) enum Step {
 	Pending,
@@ -272,11 +273,13 @@ fn read_options(
 				state.data[0] = ARRAY_LENGTH;
 				return Ok(Step::Pending);
 			}
-			if key
-				.name()
-				.is_some_and(|name| text::index_name(heap, name).is_some())
+			if let Some(index) =
+				key.name().and_then(|name| text::index_name(heap, name))
 			{
-				return Ok(Step::Invalid);
+				state.edges[CURSOR] = array::start_search(heap, target, index)?;
+				state.edges[OWNER] = Id::NONE;
+				state.data[0] = ARRAY_INDEX;
+				return Ok(Step::Pending);
 			}
 		}
 		object::prepare_search(heap, target, false)?
@@ -367,6 +370,11 @@ fn write(
 		.get(state.edges[NEW_VALUE])
 		.or_else(|| old.map(object::operand))
 		.unwrap_or_else(|| Record::new(Kind::Operand));
+	if old.is_some_and(|property| property.kind == Kind::ArrayItem) {
+		array::replace_item(heap, current, value);
+		object::set_attributes(heap, current, attributes);
+		return Ok(Step::Done(true));
+	}
 	object::set_data_property(
 		heap,
 		state.edges[TARGET],
@@ -419,6 +427,49 @@ fn check_ordinary(
 		object::Search::Missing => return write(heap, *state, key, Id::NONE),
 		object::Search::Found(property) => property,
 	};
+	check_current(heap, state, key, property)
+}
+
+fn check_array_index(
+	heap: &mut Heap<'_>,
+	state: &mut Record,
+	key: PropertyKey,
+) -> Result<Step, MemoryError> {
+	if state.data[PRESENT] & ACCESSOR_FIELDS != 0 {
+		return Ok(Step::Invalid);
+	}
+	let cursor = state.edges[CURSOR];
+	let target = state.edges[TARGET];
+	let found = array::search(heap, cursor);
+	match found {
+		array::Search::Pending => Ok(Step::Pending),
+		array::Search::Found(property) => {
+			check_current(heap, state, key, property)
+		}
+		array::Search::Missing { .. } => {
+			let receiver = heap.read(target);
+			if !object::is_extensible(receiver)
+				|| !array::length_writable(receiver)
+					&& heap.read(cursor).word(0) >= receiver.word(0)
+			{
+				return Ok(Step::Done(false));
+			}
+			let value = heap
+				.get(state.edges[NEW_VALUE])
+				.unwrap_or_else(|| Record::new(Kind::Operand));
+			let property = array::put(heap, target, cursor, found, value)?;
+			object::set_attributes(heap, property, state.data[ATTRIBUTES]);
+			Ok(Step::Done(true))
+		}
+	}
+}
+
+fn check_current(
+	heap: &mut Heap<'_>,
+	state: &mut Record,
+	key: PropertyKey,
+	property: Id,
+) -> Result<Step, MemoryError> {
 	let old = heap.read(property);
 	let attributes = object::attributes(old);
 	if attributes & object::CONFIGURABLE == 0 {
@@ -521,6 +572,7 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 		READ => read_options(heap, &mut state, key, namespace)?,
 		LOOKUP if namespace => check_namespace(heap, &mut state)?,
 		LOOKUP => check_ordinary(heap, &mut state, key)?,
+		ARRAY_INDEX => check_array_index(heap, &mut state, key)?,
 		ARRAY_LENGTH => {
 			let cursor = state.edges[CURSOR];
 			match array_length::step(heap, cursor) {
@@ -624,12 +676,19 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					&& record.edges[OWNER] == Id::NONE
 					&& is(record.edges[CURSOR], Kind::ArrayLengthChange)
 			}
+			ARRAY_INDEX => {
+				is(target, Kind::Array)
+					&& record.edges[OWNER] == Id::NONE
+					&& is(record.edges[CURSOR], Kind::ArraySearch)
+			}
 			COMPARE => {
 				is(record.edges[CURSOR], Kind::TextCompare)
 					&& if namespace {
 						record.edges[OWNER] == Id::NONE
 					} else {
 						is(record.edges[OWNER], Kind::Property)
+							|| is(target, Kind::Array)
+								&& is(record.edges[OWNER], Kind::ArrayItem)
 					}
 			}
 			STRING_INDEX => {

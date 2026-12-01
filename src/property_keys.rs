@@ -164,7 +164,11 @@ pub(crate) fn step(
 		ARRAY_INDICES => {
 			if let Some(item) = heap.get(current) {
 				let (next, index, _) = array::indexed_item(item);
-				append_index(heap, result, index)?;
+				if !matches!(mode(state), Mode::Enumerable)
+					|| object::enumerable(item)
+				{
+					append_index(heap, result, index)?;
+				}
 				state.edges[CURSOR] = next;
 			} else {
 				finish_indices(heap, &mut state);
