@@ -778,7 +778,13 @@ fn advance<C>(
 			) {
 				return invoke(heap, job, task, host, instruction, op);
 			}
-			if matches!(op, Op::OpenScope | Op::CloseScope | Op::Initialize) {
+			if matches!(
+				op,
+				Op::OpenScope
+					| Op::CloseScope
+					| Op::Initialize
+					| Op::CloneLoopScope
+			) {
 				scope_step(heap, job, instruction, op)?;
 				return Ok(1);
 			}
@@ -1732,8 +1738,18 @@ fn scope_step(
 			)?;
 			return Ok(());
 		}
-		Op::OpenScope => {
-			let Some(scope) = lexical::scope_step(heap, setup)? else {
+		Op::CloneLoopScope if setup == Id::NONE => {
+			job.edges[NATIVE] =
+				lexical::prepare_clone(heap, current_scope(heap, job))?;
+			return Ok(());
+		}
+		Op::OpenScope | Op::CloneLoopScope => {
+			let scope = if op == Op::CloneLoopScope {
+				lexical::clone_step(heap, setup)?
+			} else {
+				lexical::scope_step(heap, setup)?
+			};
+			let Some(scope) = scope else {
 				return Ok(());
 			};
 			let frame_id = job.edges[ACTIVATION];
@@ -1745,6 +1761,12 @@ fn scope_step(
 				job.edges[ACTIVATION] = heap.allocate(frame)?;
 			} else {
 				heap.write(frame_id, frame);
+			}
+			if op == Op::CloneLoopScope {
+				let id = job.edges[STACK];
+				let mut handler = heap.read(id);
+				handler.edges[2] = scope;
+				heap.write(id, handler);
 			}
 		}
 		Op::CloseScope => {
@@ -2264,9 +2286,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 									| Op::ResolveName
 									| Op::SetName,
 								) => is(record.edges[NATIVE], Kind::Native),
-								Some(Op::OpenScope | Op::Initialize) => {
-									is(record.edges[NATIVE], Kind::ScopeSetup)
-								}
+								Some(
+									Op::OpenScope
+									| Op::Initialize
+									| Op::CloneLoopScope,
+								) => is(record.edges[NATIVE], Kind::ScopeSetup),
 								Some(Op::GetProperty) => {
 									is(record.edges[NATIVE], Kind::ExportSearch)
 										|| is(

@@ -24,6 +24,7 @@ const REMAINING_PARAMETERS: usize = 4;
 
 const OPEN: u8 = 0;
 const INITIALIZE: u8 = 1;
+const CLONE: u8 = 2;
 
 pub(crate) fn closure(
 	heap: &mut Heap<'_>,
@@ -116,6 +117,39 @@ pub(crate) fn prepare_initialization(
 	setup.edges[NEXT] = heap.read(env).edges[BINDINGS];
 	setup.edges[SCOPE] = declaration;
 	heap.allocate(setup)
+}
+
+pub(crate) fn prepare_clone(
+	heap: &mut Heap<'_>,
+	scope: Id,
+) -> Result<Id, MemoryError> {
+	heap.require(2)?;
+	let original = heap.read(scope);
+	let mut environment = Record::new(Kind::Environment);
+	environment.edges[PARENT_SCOPE] = original.edges[PARENT_SCOPE];
+	let mut setup = Record::new(Kind::ScopeSetup);
+	setup.data[0] = CLONE;
+	setup.edges[NEXT] = original.edges[BINDINGS];
+	setup.edges[SCOPE] = heap.allocate(environment)?;
+	heap.allocate(setup)
+}
+
+pub(crate) fn clone_step(
+	heap: &mut Heap<'_>,
+	id: Id,
+) -> Result<Option<Id>, MemoryError> {
+	let mut setup = heap.read(id);
+	let scope = setup.edges[SCOPE];
+	let Some(mut binding) = heap.get(setup.edges[NEXT]) else {
+		return Ok(Some(scope));
+	};
+	let mut environment = heap.read(scope);
+	setup.edges[NEXT] = binding.edges[NEXT];
+	binding.edges[NEXT] = environment.edges[BINDINGS];
+	environment.edges[BINDINGS] = heap.allocate(binding)?;
+	heap.write(scope, environment);
+	heap.write(id, setup);
+	Ok(None)
 }
 
 pub(crate) fn initialize_step(
@@ -230,6 +264,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			INITIALIZE => {
 				is(record.edges[NEXT], Kind::Binding)
 					&& is(record.edges[SCOPE], Kind::Declaration)
+			}
+			CLONE => {
+				optional(record.edges[NEXT], Kind::Binding)
+					&& is(record.edges[SCOPE], Kind::Environment)
 			}
 			_ => false,
 		},

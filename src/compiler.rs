@@ -20,6 +20,8 @@ const FUNCTION_BODY: u8 = 3;
 pub(crate) const OPTIONAL_NAME: usize = 2;
 const ARROW_FUNCTION: usize = 24;
 const DEFAULT_EXPORT: usize = 12;
+const FOR_HEADER: usize = 13;
+const LOOP_CLONES: usize = 24;
 const ENCLOSING_LOOPS: usize = 28;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -86,10 +88,11 @@ pub(crate) enum Op {
 	LeaveLoop,
 	BreakLoop,
 	ContinueLoop,
+	CloneLoopScope,
 }
 
 impl Op {
-	const ALL: [Self; 61] = [
+	const ALL: [Self; 62] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -151,6 +154,7 @@ impl Op {
 		Self::LeaveLoop,
 		Self::BreakLoop,
 		Self::ContinueLoop,
+		Self::CloneLoopScope,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -224,10 +228,12 @@ enum Task {
 	ForUpdate,
 	ForBodyStart,
 	ForBodyEnd,
+	ForLexicalHeader,
+	ForLexicalExit,
 }
 
 impl Task {
-	const ALL: [Self; 63] = [
+	const ALL: [Self; 65] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -291,6 +297,8 @@ impl Task {
 		Self::ForUpdate,
 		Self::ForBodyStart,
 		Self::ForBodyEnd,
+		Self::ForLexicalHeader,
+		Self::ForLexicalExit,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -497,8 +505,12 @@ impl Compiler<'_, '_> {
 		task: &mut Record,
 		reserve: u32,
 	) -> Result<(), MemoryError> {
-		self.heap.require(2 + reserve)?;
+		let clones = task.data[LOOP_CLONES] != 0;
+		self.heap.require(2 + reserve + u32::from(clones))?;
 		task.edges[3] = self.append(Op::EnterLoop)?;
+		if clones {
+			self.append(Op::CloneLoopScope)?;
+		}
 		task.edges[2] = self.append(Op::Nop)?;
 		self.state
 			.set_word(LOOP_DEPTH, self.state.word(LOOP_DEPTH) + 1);
@@ -867,6 +879,8 @@ impl Compiler<'_, '_> {
 			&& task.data[DEFAULT_EXPORT] == 0;
 		if more {
 			self.consume(token);
+		} else if task.data[FOR_HEADER] != 0 {
+			self.expect(Token::Semicolon)?;
 		} else {
 			self.statement_end()?;
 		}
@@ -1215,6 +1229,32 @@ impl Compiler<'_, '_> {
 				self.open_loop(&mut task, 0)?;
 				self.replace(id, task, Task::ForCondition, 0);
 			}
+			Task::ForStart if matches!(symbol, Token::Let | Token::Const) => {
+				self.heap.require(3)?;
+				self.consume(token);
+				task.edges[2] = self.enter_scope(&mut task)?;
+				let mutable = symbol == Token::Let;
+				self.push(Task::ForLexicalHeader, u8::from(mutable))?;
+				self.push(
+					Task::DeclarationName,
+					if mutable { 0 } else { lexical::CONSTANT },
+				)?;
+				let child = self.state.edges[TOP];
+				let mut declaration = self.heap.read(child);
+				declaration.data[FOR_HEADER] = 1;
+				self.heap.write(child, declaration);
+				self.replace(id, task, Task::ForLexicalExit, 0);
+			}
+			Task::ForLexicalHeader => {
+				task.data[LOOP_CLONES] = arg;
+				self.open_loop(&mut task, 0)?;
+				self.replace(id, task, Task::ForCondition, 0);
+			}
+			Task::ForLexicalExit => {
+				self.emit(Op::CloseScope, task.edges[2], Value::Undefined)?;
+				self.set_scope(task.edges[1]);
+				self.pop(task);
+			}
 			Task::ForStart => {
 				self.push(Task::Expression, 0)?;
 				self.replace(id, task, Task::ForInitializer, 0);
@@ -1240,7 +1280,11 @@ impl Compiler<'_, '_> {
 				self.heap.require(3 + u32::from(update))?;
 				task.edges[1] = self.append(Op::JumpFalse)?;
 				task.edges[4] = self.append(Op::Jump)?;
-				let start = self.append(Op::Nop)?;
+				let start = self.append(if task.data[LOOP_CLONES] != 0 {
+					Op::CloneLoopScope
+				} else {
+					Op::Nop
+				})?;
 				self.set_continue_target(task.edges[3], start);
 				if update {
 					self.push(Task::Expression, 0)?;

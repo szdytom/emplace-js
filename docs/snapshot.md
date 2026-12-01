@@ -63,7 +63,7 @@ All payload integers are unsigned unless otherwise specified.
 | 28 | Declaration | Next declaration, name source cursor, import or hoisted function entry, remote name source cursor, linked binding | Declaration state |
 | 29 | Lexical environment | Parent environment, first binding | |
 | 30 | Binding | Next binding, declaration, referenced value | Value payload and initialized flag at 32 |
-| 31 | Scope setup | Next declaration or binding, environment or initializing declaration, argument list, argument lookup cursor | Operation and parameter lookup state |
+| 31 | Scope setup | Next declaration or binding, environment or initializing declaration, argument list, argument lookup cursor | Operation at 0, with scope opening (0), binding initialization (1), and per-iteration cloning (2), followed by parameter lookup state |
 | 32 | JavaScript function | Entry instruction, captured environment, optional generated code owner, first own property | |
 | 33 | Import name | Next import name, declaration | |
 | 34 | Export lookup | Candidate binding, original name source, two comparison cursors, optional import name | Lookup state |
@@ -256,6 +256,9 @@ remaining argument count at byte 4.
 Opening a scope initializes its hoisted function cells with closures
 capturing the new environment. Module scope setup runs before linking
 dependencies, making exported function cells available in cycles.
+Lexical `for` loops with mutable declarations clone the binding cells
+one at a time before the first test and before each update. The loop
+handler points to the current iteration's environment.
 
 An export lookup stores its phase at byte 0 (selecting a candidate or
 comparing bytes), the original chunk offset at byte 1, the comparison
