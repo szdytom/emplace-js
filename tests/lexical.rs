@@ -1121,3 +1121,56 @@ fn destructuring_closes_the_iterator_if_a_member_target_throws() {
 		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
 	);
 }
+
+#[test]
+fn destructuring_loop_targets_write_existing_bindings_and_members() {
+	let source = r#"
+		const target = {};
+		let key;
+		for ([target.value, , ...target.rest] of [[17, 0, 10], [100]]) break;
+		for ({0: key} in {xyz: true}) {}
+		if (key !== "x") throw 1;
+		let log = "";
+		const inner = {[Symbol.iterator]() {
+			return {
+				next() { throw 2; },
+				return() { log += "I"; return {}; }
+			};
+		}};
+		const outer = {[Symbol.iterator]() {
+			return {
+				next() { return {value: inner}; },
+				return() { log += "O"; return {}; }
+			};
+		}};
+		function fail() { throw 15; }
+		try {
+			for ([fail().value] of outer) {}
+		} catch (error) {
+			if (log !== "IO") throw 3;
+			throw target.value + target.rest[0] + error;
+		}
+	"#;
+	let mut memory = vec![0; 192 * 1024];
+	let mut destination = vec![0; 192 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1000 {
+		let status = interpreter.step(29);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("destructuring loop targets did not finish");
+}

@@ -847,7 +847,7 @@ impl Compiler<'_, '_> {
 				&& syntax::matches_text(self.heap, token, b"of")
 	}
 
-	fn iteration_name(&self, first: Record) -> Option<(Id, bool)> {
+	fn iteration_target(&self, first: Record) -> Option<(Id, bool)> {
 		let binding = if matches!(
 			Token::decode(first.data[0]),
 			Some(Token::Let | Token::Const | Token::Var)
@@ -856,11 +856,16 @@ impl Compiler<'_, '_> {
 		} else {
 			self.state.edges[TOKEN]
 		};
-		let name = self.heap.read(binding);
-		let following = self.heap.get(name.edges[0])?;
-		(name.data[0] == Token::Name as u8
-			&& self.iteration_separator(following))
-		.then_some((binding, following.data[0] == Token::In as u8))
+		let target = self.heap.read(binding);
+		let following = match Token::decode(target.data[0]).unwrap() {
+			Token::Name => self.heap.get(target.edges[0]),
+			Token::LeftBrace | Token::LeftBracket => {
+				syntax::after_delimiter(self.heap, target)
+			}
+			_ => None,
+		}?;
+		self.iteration_separator(following)
+			.then_some((binding, following.data[0] == Token::In as u8))
 	}
 
 	fn start_iteration_header(
@@ -881,7 +886,7 @@ impl Compiler<'_, '_> {
 		let pattern = name.data[0] != Token::Name as u8;
 		task.data[FOR_PATTERN] = u8::from(pattern);
 		task.edges[3] = binding;
-		if kind == FOR_ITERATION_EXISTING {
+		if kind == FOR_ITERATION_EXISTING && !pattern {
 			if [b"arguments".as_slice(), b"eval"].iter().any(|name_text| {
 				syntax::matches_text(self.heap, name, name_text)
 			}) || !enumeration
@@ -898,7 +903,9 @@ impl Compiler<'_, '_> {
 			if kind >= FOR_ITERATION_LET {
 				task.edges[2] = self.enter_scope(&mut task)?;
 			}
-			self.consume(first);
+			if kind != FOR_ITERATION_EXISTING {
+				self.consume(first);
+			}
 			let flags = if kind == FOR_ITERATION_CONST {
 				lexical::CONSTANT
 			} else {
@@ -913,6 +920,8 @@ impl Compiler<'_, '_> {
 			let child = self.state.edges[TOP];
 			let mut declaration = self.heap.read(child);
 			declaration.data[FOR_HEADER] = if pattern { 0 } else { 2 };
+			declaration.data[BINDING_ASSIGNMENT] =
+				u8::from(kind == FOR_ITERATION_EXISTING);
 			declaration.data[VAR_STATEMENT] =
 				u8::from(kind == FOR_ITERATION_VAR);
 			self.heap.write(child, declaration);
@@ -3043,7 +3052,7 @@ impl Compiler<'_, '_> {
 			}
 			Task::ForStart
 				if let Some((name, enumeration)) =
-					self.iteration_name(token) =>
+					self.iteration_target(token) =>
 			{
 				self.start_iteration_header(
 					id,
@@ -3082,21 +3091,7 @@ impl Compiler<'_, '_> {
 			Task::ForStart
 				if matches!(symbol, Token::Let | Token::Const | Token::Var) =>
 			{
-				let binding = self.heap.read(token.edges[0]);
-				if let Some(delimiter) =
-					syntax::after_delimiter(self.heap, binding)
-					&& self.iteration_separator(delimiter)
-				{
-					self.start_iteration_header(
-						id,
-						task,
-						token,
-						token.edges[0],
-						delimiter.data[0] == Token::In as u8,
-					)?;
-				} else {
-					self.start_for_declaration(id, task, token)?;
-				}
+				self.start_for_declaration(id, task, token)?;
 			}
 			Task::ForDeclarationHeader => {
 				task.data[LOOP_CLONES] = arg;
@@ -5309,8 +5304,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 									)
 							}
 							1 => {
-								record.data[1] >= FOR_ITERATION_VAR
-									&& is(record.edges[3], Kind::Instruction)
+								is(record.edges[3], Kind::Instruction)
 									&& if task == Task::IterationSource {
 										is(record.edges[4], Kind::Instruction)
 									} else {
