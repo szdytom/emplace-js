@@ -230,6 +230,7 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 			Kind::Object
 				| Kind::Array
 				| Kind::Function
+				| Kind::Promise
 				| Kind::BoundFunction
 				| Kind::Evaluation
 		)

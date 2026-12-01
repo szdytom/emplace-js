@@ -829,7 +829,9 @@ pub(crate) fn builtin_instance(
 		return None;
 	}
 	Some(match Builtin::decode(constructor.data[1])? {
-		Builtin::Object if !matches_tag(ORDINARY_OBJECT) => {
+		Builtin::Object
+			if !matches_tag(ORDINARY_OBJECT) && !matches_tag(PROMISE) =>
+		{
 			!matches_tag(MODULE_NAMESPACE)
 		}
 		Builtin::ArrayBuffer => matches_tag(ARRAY_BUFFER),

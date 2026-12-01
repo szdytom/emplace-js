@@ -637,6 +637,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		|| is(target, Kind::Object)
 		|| is(target, Kind::Array)
 		|| is(target, Kind::Function)
+		|| is(target, Kind::Promise)
 		|| is(target, Kind::BoundFunction))
 		&& (is(record.edges[KEY], Kind::Text)
 			|| is(record.edges[KEY], Kind::Symbol))
@@ -664,6 +665,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							Kind::Object
 								| Kind::Array
 								| Kind::Function
+								| Kind::Promise
 								| Kind::BoundFunction
 						)
 					}))

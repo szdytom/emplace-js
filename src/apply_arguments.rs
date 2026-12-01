@@ -314,6 +314,7 @@ pub(crate) fn valid(heap: &Heap<'_>, list: Record) -> bool {
 			FIND_LENGTH | FIND_INDEX => {
 				(is(source, Kind::Object)
 					|| is(source, Kind::Function)
+					|| is(source, Kind::Promise)
 					|| is(source, Kind::BoundFunction))
 					&& cursor == Id::NONE
 					&& optional(result, Kind::Operand)

@@ -2177,7 +2177,7 @@ fn set_prototype_step(
 				Some(Value::Null | Value::Undefined)
 			));
 		}
-		intrinsic::ORDINARY_OBJECT => {}
+		intrinsic::ORDINARY_OBJECT | intrinsic::PROMISE => {}
 		_ => return Outcome::NotCallable,
 	}
 	if !null && !object::stores_properties(prototype) {
@@ -2896,6 +2896,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					{
 						optional(record.edges[NAME_CURSOR], Kind::Object)
 							|| is(record.edges[NAME_CURSOR], Kind::Array)
+							|| is(record.edges[NAME_CURSOR], Kind::Promise)
 							|| is(record.edges[NAME_CURSOR], Kind::Function)
 							|| is(
 								record.edges[NAME_CURSOR],

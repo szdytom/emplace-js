@@ -1355,9 +1355,7 @@ fn advance<C>(
 					}
 					tag if matches!(
 						tag,
-						intrinsic::TEXT
-							| intrinsic::SYMBOL
-							| intrinsic::PROMISE
+						intrinsic::TEXT | intrinsic::SYMBOL
 					) || object::stores_properties(target) =>
 					{
 						object_property(
@@ -1565,6 +1563,9 @@ fn prepare_awaitable(
 			job.edges[NATIVE] = Id::NONE;
 		}
 		return Ok(true);
+	}
+	if value.data[0] == intrinsic::PROMISE {
+		return Ok(false);
 	}
 	if let Some((receiver, property)) = thenable::probe(heap, value) {
 		job.edges[NATIVE] = thenable::wrap(heap, receiver, property)?;
@@ -1802,10 +1803,8 @@ fn index_property(
 		);
 	}
 	if !matches!(index.data[0], intrinsic::TEXT | intrinsic::SYMBOL)
-		&& (matches!(
-			base.data[0],
-			intrinsic::TEXT | intrinsic::SYMBOL | intrinsic::PROMISE
-		) && !write
+		&& (matches!(base.data[0], intrinsic::TEXT | intrinsic::SYMBOL)
+			&& !write
 			|| base.data[0] == intrinsic::MODULE_NAMESPACE
 			|| object::stores_properties(base))
 		&& rewrite_property_key(heap, index_id, index)?
@@ -1820,10 +1819,7 @@ fn index_property(
 			assign_array_length(heap, job, instruction, base, value)?;
 			return Ok(());
 		}
-		if matches!(
-			base.data[0],
-			intrinsic::TEXT | intrinsic::SYMBOL | intrinsic::PROMISE
-		) && !write
+		if matches!(base.data[0], intrinsic::TEXT | intrinsic::SYMBOL) && !write
 			|| object::stores_properties(base)
 		{
 			return object_property(
@@ -2305,7 +2301,6 @@ fn object_property(
 		let owner = match target.data[0] {
 			intrinsic::TEXT => object::string_prototype(heap)?,
 			intrinsic::SYMBOL => crate::symbol::prototype(heap)?,
-			intrinsic::PROMISE => object::promise_prototype(heap)?,
 			_ => target.edges[1],
 		};
 		job.edges[NATIVE] =
@@ -3138,9 +3133,7 @@ pub(crate) fn has_property(
 		}
 	}
 	let found = match owner.data[0] {
-		_ if object::stores_properties(owner)
-			|| owner.data[0] == intrinsic::PROMISE && !own =>
-		{
+		_ if object::stores_properties(owner) => {
 			if is_array && name_is(heap, b"length") {
 				return Ok(Present(
 					array::length_operand(heap, target),
@@ -3168,12 +3161,7 @@ pub(crate) fn has_property(
 				}
 			}
 			if *cursor == Id::NONE {
-				let owner = if owner.data[0] == intrinsic::PROMISE {
-					object::promise_prototype(heap)?
-				} else {
-					target
-				};
-				*cursor = object::prepare_search(heap, owner, !own)?;
+				*cursor = object::prepare_search(heap, target, !own)?;
 				return Ok(Pending);
 			}
 			match object::search(heap, *cursor, property_key)? {
@@ -3385,10 +3373,7 @@ fn instance_of(
 			raise_runtime(heap, job, TYPE);
 			return Ok(());
 		};
-		if (object::stores_properties(left)
-			|| left.data[0] == intrinsic::PROMISE)
-			&& requested != Id::NONE
-		{
+		if object::stores_properties(left) && requested != Id::NONE {
 			let cursor = job.edges[NATIVE];
 			let owner = heap.read(if cursor == Id::NONE {
 				left.edges[1]
@@ -4630,8 +4615,10 @@ fn invoke<C>(
 			if let Some(target) = promise::unresolved_target(heap, resolver) {
 				if reject {
 					promise::settle_value(heap, target, value, true);
-				} else if let Some((receiver, property)) =
-					thenable::probe(heap, value)
+				} else if (value.data[0] != intrinsic::PROMISE
+					|| value.edges[1] != target)
+					&& let Some((receiver, property)) =
+						thenable::probe(heap, value)
 				{
 					let lookup =
 						thenable::start(heap, target, receiver, property)?;
@@ -6569,6 +6556,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								Some(Op::InstanceOf) => {
 									is(record.edges[NATIVE], Kind::Object)
 										|| is(record.edges[NATIVE], Kind::Array)
+										|| is(
+											record.edges[NATIVE],
+											Kind::Promise,
+										)
 										|| is(
 											record.edges[NATIVE],
 											Kind::Function,

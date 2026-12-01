@@ -630,7 +630,13 @@ pub(crate) fn prototype(
 	object: Record,
 ) -> Result<Id, MemoryError> {
 	if object.kind == Kind::Promise {
-		return promise_prototype(heap);
+		return if let Some(prototype) =
+			crate::promise::prototype_override(object)
+		{
+			Ok(prototype)
+		} else {
+			promise_prototype(heap)
+		};
 	}
 	if object.kind == Kind::Array {
 		return if object.data[crate::array::ARRAY_INTRINSIC] == 0 {
@@ -665,7 +671,6 @@ pub(crate) fn operand_prototype(
 		match value.data[0] {
 			intrinsic::MODULE_NAMESPACE => Id::NONE,
 			intrinsic::NAMESPACE => object_prototype(heap)?,
-			intrinsic::PROMISE => promise_prototype(heap)?,
 			intrinsic::TEXT if box_strings => string_prototype(heap)?,
 			intrinsic::SYMBOL if box_strings => crate::symbol::prototype(heap)?,
 			_ => return Ok(None),
@@ -684,7 +689,8 @@ pub(crate) fn known_prototype(heap: &Heap<'_>, object: Record) -> Id {
 		};
 	}
 	if object.kind == Kind::Promise {
-		return extra_intrinsic(heap, PROMISE_PROTOTYPE);
+		return crate::promise::prototype_override(object)
+			.unwrap_or_else(|| extra_intrinsic(heap, PROMISE_PROTOTYPE));
 	}
 	if matches!(object.kind, Kind::Function | Kind::BoundFunction) {
 		return heap.get(heap.realm()).map_or(Id::NONE, |realm| {
@@ -723,8 +729,12 @@ pub(crate) fn is_object_prototype(heap: &Heap<'_>, id: Id) -> bool {
 
 pub(crate) fn set_prototype(heap: &mut Heap<'_>, id: Id, parent: Id) {
 	let mut owner = heap.read(id);
-	owner.data[NULL_PROTOTYPE] = u8::from(parent == Id::NONE);
-	owner.edges[PROTOTYPE] = parent;
+	if owner.kind == Kind::Promise {
+		crate::promise::set_prototype(&mut owner, parent);
+	} else {
+		owner.data[NULL_PROTOTYPE] = u8::from(parent == Id::NONE);
+		owner.edges[PROTOTYPE] = parent;
+	}
 	heap.write(id, owner);
 }
 
@@ -733,6 +743,9 @@ pub(crate) fn has_prototype(
 	object: Record,
 	parent: Id,
 ) -> bool {
+	if object.kind == Kind::Promise && parent == Id::NONE {
+		return crate::promise::prototype_override(object) == Some(Id::NONE);
+	}
 	if parent == Id::NONE {
 		object.data[NULL_PROTOTYPE] != 0
 	} else {
@@ -743,9 +756,11 @@ pub(crate) fn has_prototype(
 pub(crate) fn is_extensible(object: Record) -> bool {
 	match object.kind {
 		Kind::Evaluation => false,
-		Kind::Object | Kind::Array | Kind::Function | Kind::BoundFunction => {
-			object.data[NON_EXTENSIBLE] == 0
-		}
+		Kind::Object
+		| Kind::Array
+		| Kind::Function
+		| Kind::BoundFunction
+		| Kind::Promise => object.data[NON_EXTENSIBLE] == 0,
 		_ => true,
 	}
 }
@@ -754,7 +769,11 @@ pub(crate) fn prevent_extensions(heap: &mut Heap<'_>, id: Id) -> bool {
 	let mut object = heap.read(id);
 	match object.kind {
 		Kind::Evaluation => true,
-		Kind::Object | Kind::Array | Kind::Function | Kind::BoundFunction => {
+		Kind::Object
+		| Kind::Array
+		| Kind::Function
+		| Kind::BoundFunction
+		| Kind::Promise => {
 			object.data[NON_EXTENSIBLE] = 1;
 			heap.write(id, object);
 			true
@@ -862,6 +881,7 @@ pub(crate) fn stores_properties(value: Record) -> bool {
 		intrinsic::ORDINARY_OBJECT
 			| intrinsic::ARRAY
 			| intrinsic::SCRIPT_FUNCTION
+			| intrinsic::PROMISE
 	) || intrinsic::is_bound(value)
 }
 
@@ -871,6 +891,7 @@ fn property_slot(record: &Record) -> Option<usize> {
 		Kind::Array => Some(crate::array::PROPERTIES),
 		Kind::Function => Some(FUNCTION_PROPERTIES),
 		Kind::BoundFunction => Some(crate::bound::PROPERTIES),
+		Kind::Promise => Some(crate::promise::PROPERTIES),
 		_ => None,
 	}
 }
@@ -973,11 +994,7 @@ pub(crate) fn prepare_search(
 	let mut search = Record::new(Kind::PropertySearch);
 	let record = heap.read(object);
 	search.edges[CANDIDATE] = first_property(record);
-	if inherit
-		&& matches!(
-			record.kind,
-			Kind::Object | Kind::Array | Kind::Function | Kind::BoundFunction
-		) {
+	if inherit && property_slot(&record).is_some() {
 		search_at_owner(&mut search, object, record);
 	}
 	heap.allocate(search)
@@ -1346,6 +1363,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& (optional(record.edges[PROTOTYPE], Kind::Object)
 					|| is(record.edges[PROTOTYPE], Kind::Array)
 					|| is(record.edges[PROTOTYPE], Kind::Function)
+					|| is(record.edges[PROTOTYPE], Kind::Promise)
 					|| is(record.edges[PROTOTYPE], Kind::BoundFunction))
 				&& (record.data[NULL_PROTOTYPE] == 0
 					|| record.edges[PROTOTYPE] == Id::NONE)
@@ -1410,6 +1428,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& (optional(record.edges[PROTOTYPE_OWNER], Kind::Object)
 					|| is(record.edges[PROTOTYPE_OWNER], Kind::Function)
 					|| is(record.edges[PROTOTYPE_OWNER], Kind::Array)
+					|| is(record.edges[PROTOTYPE_OWNER], Kind::Promise)
 					|| is(record.edges[PROTOTYPE_OWNER], Kind::BoundFunction))
 				&& match record.data[0] {
 					0 => {

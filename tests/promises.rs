@@ -69,6 +69,79 @@ fn promise_prototype_is_shared_and_methods_use_the_actual_receiver() {
 }
 
 #[test]
+fn promise_properties_and_prototypes_survive_settlement_and_restoration() {
+	let source = r#"
+		const cap = Promise.withResolvers();
+		const p = cap.promise;
+		const tag = Symbol('tag');
+		const parent = Object.create(Promise.prototype);
+		parent.inherited = 7;
+		if (!Reflect.setPrototypeOf(p, parent) || Object.getPrototypeOf(p) !== parent ||
+				!(p instanceof Promise) || p.inherited !== 7) throw 1;
+		p.own = 6;
+		Object.defineProperty(p, tag, {value: 5, configurable: true});
+		Object.defineProperties(p, {getValue: {get() { return this.own + this.inherited; }}});
+		if (Object.keys(p).join() !== 'own' || p.getValue !== 13 ||
+				Reflect.setPrototypeOf(parent, p)) throw 2;
+		Object.preventExtensions(p);
+		if (Object.isExtensible(p) || Reflect.setPrototypeOf(p, null) ||
+				!Reflect.setPrototypeOf(p, parent)) throw 3;
+		const child = p.then(value => value + p.getValue);
+		cap.resolve(29);
+		if (await child !== 42 || Object.getPrototypeOf(p) !== parent ||
+				Object.isExtensible(p) || p[tag] !== 5 ||
+				Object.getOwnPropertyDescriptor(p, 'own').value !== 6) throw 4;
+		delete p[tag];
+		if (tag in p) throw 5;
+
+		let reads = 0;
+		const custom = Promise.resolve(1);
+		Object.defineProperty(custom, 'then', {get() {
+			if (this !== custom) throw 6;
+			reads++;
+			return resolve => resolve(42);
+		}});
+		const adopt = Promise.withResolvers();
+		adopt.resolve(custom);
+		if (reads !== 1 || await adopt.promise !== 42) throw 7;
+		async function wrap() { return custom; }
+		if (await wrap() !== 42 || reads !== 2) throw 8;
+
+		const bare = Promise.resolve(1);
+		Object.setPrototypeOf(bare, null);
+		if (Object.getPrototypeOf(bare) !== null || bare instanceof Promise ||
+				bare instanceof Object || 'then' in bare) throw 9;
+		const keep = Promise.withResolvers();
+		keep.resolve(bare);
+		if (await keep.promise !== bare) throw 10;
+		const self = Promise.withResolvers();
+		self.resolve(self.promise);
+		try { await self.promise; throw 11; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		throw 42;
+	"#;
+	let mut memory = [0; 192 * 1024];
+	let mut destination = [0; 192 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..900 {
+		let status = interpreter.step(17);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, thrown(42.0));
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter =
+			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}");
+			});
+	}
+	panic!("Promise property test did not finish");
+}
+
+#[test]
 fn all_settled_and_any_keep_input_order_for_results_and_rejections() {
 	for source in [
 		"const a = Promise.withResolvers(); const b = Promise.withResolvers(); const p = Promise.allSettled([a.promise, , b.promise]); b.reject(22); a.resolve(20); const result = await p; if (result[0].status === 'fulfilled' && result[1].value === undefined && result[2].status === 'rejected') throw result[0].value + result[2].reason;",

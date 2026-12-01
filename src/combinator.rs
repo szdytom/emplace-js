@@ -117,7 +117,9 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			}
 		};
 		value = promise::operand(target);
-	} else if let Some((receiver, property)) = thenable::probe(heap, value) {
+	} else if value.data[0] != intrinsic::PROMISE
+		&& let Some((receiver, property)) = thenable::probe(heap, value)
+	{
 		combinator.edges[LOOKUP] = thenable::wrap(heap, receiver, property)?;
 		heap.write(id, combinator);
 		return Ok(Step::Pending);

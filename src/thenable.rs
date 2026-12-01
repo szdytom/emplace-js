@@ -20,16 +20,15 @@ pub(crate) enum Step {
 }
 
 pub(crate) fn probe(heap: &Heap<'_>, value: Record) -> Option<(Id, Id)> {
-	if value.data[0] == intrinsic::PROMISE {
-		return None;
-	}
 	let receiver = object::operand_id(value)?;
 	if value.data[0] == intrinsic::MODULE_NAMESPACE {
 		return Some((receiver, Id::NONE));
 	}
 	let owner = heap.read(receiver);
 	let property = object::first_property(owner);
-	(property != Id::NONE || object::known_prototype(heap, owner) != Id::NONE)
+	(value.data[0] == intrinsic::PROMISE
+		|| property != Id::NONE
+		|| object::known_prototype(heap, owner) != Id::NONE)
 		.then_some((receiver, property))
 }
 
@@ -66,7 +65,9 @@ pub(crate) fn resolve(
 	if *lookup != Id::NONE {
 		return step(heap, *lookup);
 	}
-	if let Some((receiver, property)) = probe(heap, value) {
+	if (value.data[0] != intrinsic::PROMISE || value.edges[1] != target)
+		&& let Some((receiver, property)) = probe(heap, value)
+	{
 		*lookup = start(heap, target, receiver, property)?;
 		return Ok(Step::Pending);
 	}
@@ -110,7 +111,7 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 		}
 		return finish(heap, id, lookup, object::operand(property));
 	} else if let Some(owner) = heap.get(lookup.edges[OWNER]) {
-		let prototype = object::known_prototype(heap, owner);
+		let prototype = object::prototype(heap, owner)?;
 		if let Some(parent) = heap.get(prototype) {
 			lookup.edges[OWNER] = prototype;
 			lookup.edges[PROPERTY] = object::first_property(parent);

@@ -125,6 +125,18 @@ pub(crate) fn publish(heap: &mut Heap<'_>, root_id: Id, id: Id) -> Id {
 
 pub(crate) const FIRST_REACTION: usize = 1;
 pub(crate) const LAST_REACTION: usize = 2;
+pub(crate) const PROPERTIES: usize = 3;
+const PROTOTYPE: usize = 4;
+const CUSTOM_PROTOTYPE: usize = 25;
+
+pub(crate) fn prototype_override(record: Record) -> Option<Id> {
+	(record.data[CUSTOM_PROTOTYPE] != 0).then_some(record.edges[PROTOTYPE])
+}
+
+pub(crate) fn set_prototype(record: &mut Record, prototype: Id) {
+	record.data[CUSTOM_PROTOTYPE] = 1;
+	record.edges[PROTOTYPE] = prototype;
+}
 
 pub(crate) fn operand(id: Id) -> Record {
 	let mut value = Record::new(Kind::Operand);
@@ -227,6 +239,10 @@ fn publish_result(heap: &mut Heap<'_>, id: Id, mut result: Record) {
 	let last = previous.edges[LAST_REACTION];
 	result.edges[FIRST_REACTION] = Id::NONE;
 	result.edges[LAST_REACTION] = Id::NONE;
+	result.edges[PROPERTIES] = previous.edges[PROPERTIES];
+	result.edges[PROTOTYPE] = previous.edges[PROTOTYPE];
+	result.data[CUSTOM_PROTOTYPE] = previous.data[CUSTOM_PROTOTYPE];
+	result.data[object::NON_EXTENSIBLE] = previous.data[object::NON_EXTENSIBLE];
 	heap.write(id, result);
 	if first != Id::NONE {
 		crate::reaction::queue(heap, first, last);
@@ -298,28 +314,37 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& is(record.edges[1], Kind::Promise)
 		}
 		Kind::Promise => {
-			(match record.data[0] {
-				UNSETTLED => {
-					record.edges[0] == Id::NONE
-						&& record.data[RESOLVING] <= 1
-						&& crate::reaction::valid_list(
-							heap,
-							record.edges[FIRST_REACTION],
-							record.edges[LAST_REACTION],
-						)
-				}
-				FULFILLED => valid_value(heap, record),
-				REJECTED if record.data[1] == evaluation::THROW => {
-					valid_value(heap, record)
-				}
-				REJECTED => {
-					evaluation::is_error(record.data[1])
-						&& record.edges[0] == Id::NONE
-				}
-				_ => false,
-			}) && (record.data[0] == UNSETTLED
-				|| record.edges[FIRST_REACTION] == Id::NONE
-					&& record.edges[LAST_REACTION] == Id::NONE)
+			record.data[CUSTOM_PROTOTYPE] <= 1
+				&& record.data[object::NON_EXTENSIBLE] <= 1
+				&& (record.edges[PROPERTIES] == Id::NONE
+					|| is(record.edges[PROPERTIES], Kind::Property))
+				&& (record.edges[PROTOTYPE] == Id::NONE
+					|| record.data[CUSTOM_PROTOTYPE] == 1
+						&& object::from_id(heap, record.edges[PROTOTYPE])
+							.is_some_and(object::stores_properties))
+				&& (match record.data[0] {
+					UNSETTLED => {
+						record.edges[0] == Id::NONE
+							&& record.data[RESOLVING] <= 1
+							&& crate::reaction::valid_list(
+								heap,
+								record.edges[FIRST_REACTION],
+								record.edges[LAST_REACTION],
+							)
+					}
+					FULFILLED => valid_value(heap, record),
+					REJECTED if record.data[1] == evaluation::THROW => {
+						valid_value(heap, record)
+					}
+					REJECTED => {
+						evaluation::is_error(record.data[1])
+							&& record.edges[0] == Id::NONE
+					}
+					_ => false,
+				})
+				&& (record.data[0] == UNSETTLED
+					|| record.edges[FIRST_REACTION] == Id::NONE
+						&& record.edges[LAST_REACTION] == Id::NONE)
 		}
 		_ => unreachable!(),
 	}
