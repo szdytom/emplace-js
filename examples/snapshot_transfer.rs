@@ -86,7 +86,12 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		   constructor(...values) { this.value = values[0]; }
 		 }
 		 class Box extends BaseBox {
-		   constructor(...values) { super(...values); this.isBox = () => new.target === Box; }
+		   constructor(...values) {
+		     const read = () => this;
+		     const initialize = () => super(...values);
+		     initialize();
+		     read().isBox = () => new.target === Box;
+		   }
 		   ['read'](value = this.current + arguments.length - 1) { return value; }
 		 }
 		 const object = new Box(...[JSON.parse('1')]);

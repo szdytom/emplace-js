@@ -824,6 +824,69 @@ fn new_target_follows_the_nearest_non_arrow_function() {
 }
 
 #[test]
+fn derived_receiver_is_shared_with_arrows_and_direct_eval() {
+	let source = r#"
+		let calls = 0;
+		class Base { constructor(value) { calls++; this.value = value; } }
+		class Child extends Base {
+			constructor() {
+				const read = () => this;
+				try { read(); throw 1; }
+				catch (error) { if (!(error instanceof ReferenceError)) throw error; }
+				try { eval('this'); throw 2; }
+				catch (error) { if (!(error instanceof ReferenceError)) throw error; }
+				try { (0, eval)('"use strict";super(0)'); throw 3; }
+				catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+				const initialize = (value) => eval('eval("super(value)")');
+				if (initialize(42) !== this || read() !== this) throw 4;
+				if (eval('this') !== this || eval('new.target') !== Child) throw 5;
+			}
+		}
+		if ((new Child()).value !== 42 || calls !== 1) throw 6;
+		let initializeLater;
+		let readLater;
+		class Deferred extends Base {
+			constructor() {
+				initializeLater = async () => { await 0; return super(42); };
+				readLater = () => this;
+				return {};
+			}
+		}
+		const placeholder = new Deferred();
+		try { readLater(); throw 7; }
+		catch (error) { if (!(error instanceof ReferenceError)) throw error; }
+		const initialized = await initializeLater();
+		if (initialized === placeholder || initialized !== readLater() || !(initialized instanceof Deferred)) throw 8;
+		try { await initializeLater(); throw 9; }
+		catch (error) { if (!(error instanceof ReferenceError)) throw error; }
+		if (calls !== 3) throw 10;
+		throw initialized.value;
+	"#;
+	let mut memory = vec![0; 256 * 1024];
+	let mut destination = vec![0; 256 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1500 {
+		let status = interpreter.step(23);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter =
+			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}");
+			});
+	}
+	panic!("lexical super call did not finish");
+}
+
+#[test]
 fn new_target_requires_a_function_context_and_the_literal_property_name() {
 	for source in [
 		"new.target;",

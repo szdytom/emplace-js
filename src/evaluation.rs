@@ -3556,8 +3556,7 @@ fn invoke<C>(
 			.then(|| current_scope(heap, job));
 		let frame = native::start(heap, instruction, scope)?;
 		if op == Op::Construct && instruction.data[compiler::SUPER_CALL] != 0 {
-			let caller = heap.read(job.edges[ACTIVATION]).edges[3];
-			let target = native::construction_target(heap, caller);
+			let target = current_new_target(heap, job);
 			native::set_construction_target(heap, frame, target);
 		}
 		job.edges[NATIVE] = frame;
@@ -3680,7 +3679,7 @@ fn invoke<C>(
 				input,
 				current_scope(heap, job),
 				referrer,
-				instruction.data[compiler::EVAL_NEW_TARGET] != 0,
+				instruction.data[compiler::EVAL_CONTEXT],
 			)?;
 			return Ok(work);
 		}
@@ -3732,8 +3731,8 @@ fn invoke<C>(
 			start_async_call(heap, job, graph, frame, code, scope)?;
 			return Ok(work);
 		}
-		Outcome::CreateScriptReceiver => {
-			native::create_script_receiver(heap, frame)?;
+		Outcome::CreateScriptReceiver { derived } => {
+			native::create_script_receiver(heap, frame, derived)?;
 			return Ok(work);
 		}
 		Outcome::ConstructFromPrototype(target) => {
@@ -5824,15 +5823,13 @@ fn execute(
 			job.edges[STACK] = heap.allocate(operand)?;
 		}
 		Op::This => {
-			if heap.get(job.edges[ACTIVATION]).is_some_and(|activation| {
-				activation.data[0] == SCRIPT_ACTIVATION
-					&& native::receiver_uninitialized(heap, activation.edges[3])
-			}) {
+			let receiver = current_receiver(heap, job);
+			if lexical::uninitialized_receiver(heap, receiver) {
 				raise_runtime(heap, job, REFERENCE);
 				return Ok(());
 			}
 			let mut operand = heap
-				.get(lexical::receiver_value(heap, current_receiver(heap, job)))
+				.get(lexical::receiver_value(heap, receiver))
 				.unwrap_or_else(|| Record::new(Kind::Operand));
 			operand.edges[0] = job.edges[STACK];
 			job.edges[STACK] = heap.allocate(operand)?;
@@ -5945,15 +5942,15 @@ fn execute(
 			}
 		}
 		Op::ReadSuperConstructor => {
-			let frame = heap.read(job.edges[ACTIVATION]).edges[3];
-			let mut parent = native::superclass(heap, frame);
+			let mut parent =
+				lexical::super_constructor(heap, current_receiver(heap, job));
 			parent.edges[0] = job.edges[STACK];
 			job.edges[STACK] = heap.allocate(parent)?;
 		}
 		Op::BindSuperReceiver => {
-			let frame = heap.read(job.edges[ACTIVATION]).edges[3];
+			let receiver = current_receiver(heap, job);
 			let instance = heap.read(job.edges[STACK]);
-			if !native::initialize_receiver(heap, frame, instance)? {
+			if !lexical::bind_super_receiver(heap, receiver, instance)? {
 				raise_runtime(heap, job, REFERENCE);
 				return Ok(());
 			}

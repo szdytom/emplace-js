@@ -323,7 +323,9 @@ pub(crate) enum Outcome {
 	ReserveCompletion,
 	StartGenerated(generated::Input),
 	AdvanceGenerated(Id),
-	CreateScriptReceiver,
+	CreateScriptReceiver {
+		derived: bool,
+	},
 	ConstructFromPrototype(Id),
 	Date {
 		time: f64,
@@ -1952,9 +1954,10 @@ pub(crate) fn step<C>(
 			let function = heap.read(frame.edges[NAME_CURSOR]);
 			if let Some(heritage) = crate::class::heritage(heap, function) {
 				if crate::class::has_explicit_constructor(heritage) {
-					frame.data[PHASE] = INVOKE_SCRIPT;
-					heap.write(frame_id, frame);
-					return (Outcome::Pending, 1);
+					return (
+						Outcome::CreateScriptReceiver { derived: true },
+						1,
+					);
 				}
 				let parent = crate::class::superclass(heap, heritage);
 				if parent.data[0] == intrinsic::SCRIPT_FUNCTION {
@@ -1974,7 +1977,7 @@ pub(crate) fn step<C>(
 					return (Outcome::NotCallable, 1);
 				}
 			}
-			return (Outcome::CreateScriptReceiver, 1);
+			return (Outcome::CreateScriptReceiver { derived: false }, 1);
 		}
 		CREATE_OBJECT_RECEIVER => {
 			return (Outcome::ConstructFromPrototype(frame.edges[GLOBAL]), 1);
@@ -2387,11 +2390,11 @@ pub(crate) fn begin_generated(
 	input: generated::Input,
 	scope: Id,
 	referrer: Record,
-	new_target: bool,
+	eval_context: u8,
 ) -> Result<(), MemoryError> {
 	let mut native = heap.read(frame);
 	native.edges[NAME_CURSOR] =
-		generated::start(heap, input, scope, referrer, new_target)?;
+		generated::start(heap, input, scope, referrer, eval_context)?;
 	native.data[PHASE] = GENERATING;
 	heap.write(frame, native);
 	Ok(())
@@ -2502,18 +2505,18 @@ pub(crate) fn step_bound_call(
 pub(crate) fn create_script_receiver(
 	heap: &mut Heap<'_>,
 	id: Id,
+	derived: bool,
 ) -> Result<(), MemoryError> {
 	let mut frame = heap.read(id);
 	let target = frame.edges[GLOBAL];
-	let function = heap.read(target);
-	heap.require(
-		2 + if function.edges[lexical::FUNCTION_PROTOTYPE] == Id::NONE {
-			4
-		} else {
-			0
-		},
-	)?;
-	let receiver = construct_receiver(heap, target)?;
+	let receiver = if derived {
+		lexical::lexical_receiver(Id::NONE, target, frame.edges[NAME_CURSOR])
+	} else {
+		let lazy_prototype =
+			heap.read(target).edges[lexical::FUNCTION_PROTOTYPE] == Id::NONE;
+		heap.require(2 + 4 * u32::from(lazy_prototype))?;
+		construct_receiver(heap, target)?
+	};
 	frame.edges[GLOBAL_CURSOR] = heap.allocate(receiver)?;
 	frame.data[PHASE] = INVOKE_SCRIPT;
 	heap.write(id, frame);
@@ -2574,13 +2577,6 @@ pub(crate) fn js_receiver(heap: &Heap<'_>, frame: Id) -> Id {
 	heap.read(frame).edges[GLOBAL_CURSOR]
 }
 
-pub(crate) fn receiver_uninitialized(heap: &Heap<'_>, id: Id) -> bool {
-	let frame = heap.read(id);
-	frame.data[PHASE] == INVOKE_SCRIPT
-		&& frame.data[CONSTRUCT] != 0
-		&& frame.edges[GLOBAL_CURSOR] == Id::NONE
-}
-
 pub(crate) fn construction_target(heap: &Heap<'_>, id: Id) -> Id {
 	heap.read(id).edges[GLOBAL]
 }
@@ -2589,28 +2585,6 @@ pub(crate) fn set_construction_target(heap: &mut Heap<'_>, id: Id, target: Id) {
 	let mut frame = heap.read(id);
 	frame.edges[GLOBAL] = target;
 	heap.write(id, frame);
-}
-
-pub(crate) fn superclass(heap: &Heap<'_>, id: Id) -> Record {
-	let function = heap.read(heap.read(id).edges[NAME_CURSOR]);
-	let heritage = crate::class::heritage(heap, function).unwrap();
-	crate::class::superclass(heap, heritage)
-}
-
-pub(crate) fn initialize_receiver(
-	heap: &mut Heap<'_>,
-	id: Id,
-	mut receiver: Record,
-) -> Result<bool, MemoryError> {
-	let mut frame = heap.read(id);
-	if frame.edges[GLOBAL_CURSOR] != Id::NONE {
-		return Ok(false);
-	}
-	receiver.edges[0] = Id::NONE;
-	intrinsic::detach_receiver(&mut receiver);
-	frame.edges[GLOBAL_CURSOR] = heap.allocate(receiver)?;
-	heap.write(id, frame);
-	Ok(true)
 }
 
 pub(crate) fn set_builtin_cursor(heap: &mut Heap<'_>, frame: Id, cursor: Id) {
@@ -2687,7 +2661,9 @@ pub(crate) fn deliver(
 		Ok(value) if derived && crate::coercion::is_primitive(value) => {
 			let undefined = value.data[0] == intrinsic::PRIMITIVE
 				&& Value::decode(&value) == Some(Value::Undefined);
-			match (undefined, heap.get(frame.edges[GLOBAL_CURSOR])) {
+			let receiver =
+				lexical::receiver_value(heap, frame.edges[GLOBAL_CURSOR]);
+			match (undefined, heap.get(receiver)) {
 				(false, _) => (0, value),
 				(true, None) => (3, value),
 				(true, Some(receiver)) => (1, receiver),

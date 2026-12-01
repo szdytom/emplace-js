@@ -9,7 +9,7 @@ const SCOPE: usize = 2;
 const TOKENS: usize = 3;
 const PARAMETERS: usize = 4;
 const COPYING: usize = 2;
-const NEW_TARGET: usize = 3;
+const EVAL_CONTEXT: usize = 3;
 
 const LEX: u8 = 0;
 const DIRECTIVES: u8 = 1;
@@ -72,7 +72,7 @@ pub(crate) fn start(
 	input: Input,
 	scope: Id,
 	referrer: Record,
-	new_target: bool,
+	eval_context: u8,
 ) -> Result<Id, MemoryError> {
 	heap.require(3)?;
 	let mut code = Record::new(Kind::Code);
@@ -85,7 +85,7 @@ pub(crate) fn start(
 			state.edges[ACTIVE] = heap.allocate(syntax::start(source, true))?;
 			state.data[1] = if direct {
 				state.edges[SCOPE] = scope;
-				state.data[NEW_TARGET] = u8::from(new_target);
+				state.data[EVAL_CONTEXT] = eval_context;
 				Mode::DirectEval as u8
 			} else {
 				Mode::IndirectEval as u8
@@ -186,7 +186,7 @@ fn compile(
 			heap,
 			tokens,
 			state.edges[OWNER],
-			state.data[NEW_TARGET] != 0,
+			state.data[EVAL_CONTEXT],
 		)?
 	} else {
 		compiler::start_mode(heap, tokens, state.edges[OWNER], mode.compiler())?
@@ -286,8 +286,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	let is = |id, kind| heap.get(id).is_some_and(|entry| entry.kind == kind);
 	let optional = |id, kind| id == Id::NONE || is(id, kind);
 	Mode::decode(record.data[1]).is_some()
-		&& record.data[NEW_TARGET]
-			<= u8::from(record.data[1] == Mode::DirectEval as u8)
+		&& record.data[EVAL_CONTEXT]
+			<= compiler::MAX_EVAL_CONTEXT
+				* u8::from(record.data[1] == Mode::DirectEval as u8)
 		&& is(record.edges[OWNER], Kind::Code)
 		&& optional(
 			record.edges[SCOPE],

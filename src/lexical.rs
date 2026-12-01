@@ -98,10 +98,17 @@ pub(crate) fn capture_receiver(
 		return Ok(receiver);
 	}
 	heap.require(remaining_slots + 1)?;
+	heap.allocate(lexical_receiver(receiver, new_target, Id::NONE))
+}
+
+pub(crate) fn lexical_receiver(
+	receiver: Id,
+	new_target: Id,
+	derived_class: Id,
+) -> Record {
 	let mut context = Record::new(Kind::LexicalReceiver);
-	context.edges[0] = receiver;
-	context.edges[1] = new_target;
-	heap.allocate(context)
+	context.edges = [receiver, new_target, derived_class, Id::NONE, Id::NONE];
+	context
 }
 
 pub(crate) fn receiver_value(heap: &Heap<'_>, receiver: Id) -> Id {
@@ -114,6 +121,36 @@ pub(crate) fn captured_new_target(heap: &Heap<'_>, receiver: Id) -> Id {
 	heap.get(receiver)
 		.filter(|entry| entry.kind == Kind::LexicalReceiver)
 		.map_or(Id::NONE, |entry| entry.edges[1])
+}
+
+pub(crate) fn uninitialized_receiver(heap: &Heap<'_>, receiver: Id) -> bool {
+	heap.get(receiver).is_some_and(|entry| {
+		entry.kind == Kind::LexicalReceiver
+			&& entry.edges[2] != Id::NONE
+			&& entry.edges[0] == Id::NONE
+	})
+}
+
+pub(crate) fn super_constructor(heap: &Heap<'_>, receiver: Id) -> Record {
+	let function = heap.read(heap.read(receiver).edges[2]);
+	let heritage = crate::class::heritage(heap, function).unwrap();
+	crate::class::superclass(heap, heritage)
+}
+
+pub(crate) fn bind_super_receiver(
+	heap: &mut Heap<'_>,
+	receiver: Id,
+	mut instance: Record,
+) -> Result<bool, MemoryError> {
+	let mut context = heap.read(receiver);
+	if context.edges[0] != Id::NONE {
+		return Ok(false);
+	}
+	instance.edges[0] = Id::NONE;
+	intrinsic::detach_receiver(&mut instance);
+	context.edges[0] = heap.allocate(instance)?;
+	heap.write(receiver, context);
+	Ok(true)
 }
 
 pub(crate) fn is_receiver(heap: &Heap<'_>, receiver: Id) -> bool {
@@ -131,7 +168,13 @@ pub(crate) fn valid_receiver(heap: &Heap<'_>, record: Record) -> bool {
 		&& heap.get(record.edges[1]).is_some_and(|entry| {
 			entry.kind == Kind::Function && is_constructor(entry)
 		})
-		&& record.edges[2..].iter().all(|&edge| edge == Id::NONE)
+		&& (record.edges[2] == Id::NONE
+			|| heap.get(record.edges[2]).is_some_and(|entry| {
+				entry.kind == Kind::Function
+					&& crate::class::heritage(heap, entry)
+						.is_some_and(crate::class::has_explicit_constructor)
+			}))
+		&& record.edges[3..].iter().all(|&edge| edge == Id::NONE)
 }
 
 pub(crate) fn prepare_scope(

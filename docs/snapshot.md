@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 116 |
+| 8 | 4 | Format version, currently 117 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -40,9 +40,9 @@ All payload integers are unsigned unless otherwise specified.
 | 6 | Source | Next source chunk | Byte count at 0, UTF-8 bytes from 1 |
 | 7 | Lexer | Input cursor, first token, last token, token start cursor, first significant decimal digit cursor | Lexer state |
 | 8 | Token | Next token, source cursor, matching closing delimiter if known, enclosing unmatched delimiter for an opener, current unmatched delimiter on the latest lexer token | Token state. A decoded module name has no next token and its source cursor points into the decoded WTF-8 name or at the opening quote for an empty name. |
-| 9 | Compiler | Current token, first instruction, last instruction, top task, compiler context | 32-bit function, finally, and loop nesting depths at 0, 4, and 8, availability of `new.target` at 15 |
+| 9 | Compiler | Current token, first instruction, last instruction, top task, compiler context | 32-bit function, finally, and loop nesting depths at 0, 4, and 8, function context flags at 15 |
 | 10 | Compiler task | Next task, pending branch, loop start | Task state |
-| 11 | Instruction | Next instruction, opcode-specific target, lexical code owner or export aliases, persistent module environment, compiler block metadata or cached import.meta object | Opcode at 0, value or call metadata, availability of `new.target` for `Call` at 2 |
+| 11 | Instruction | Next instruction, opcode-specific target, lexical code owner or export aliases, persistent module environment, compiler block metadata or cached import.meta object | Opcode at 0, value or call metadata, function context flags for `Call` at 2 |
 | 12 | Evaluation | Code instance, active phase, operand stack, JavaScript activation, native frame or completion operand | Phase at 0, memory recovery phase at 1, async job flag at 2, exception or await state at 3, error offset at 4 or thrown value, dependency task slot at 16, pending dependency and completion flags at 20 and 21, dependency revision at 24 |
 | 13 | Operand | Next operand, referenced value, optional method receiver | Value or callable |
 | 14 | Global name | Next name, name source, optional object | Global binding state |
@@ -71,7 +71,7 @@ All payload integers are unsigned unless otherwise specified.
 | 37 | String | First text chunk | 32-bit UTF-16 unit count at 0 and encoded byte count at 4 |
 | 38 | String builder | Input cursor, output string, last output chunk, second string for concatenation | String builder state |
 | 39 | String comparison | Left and right input cursors | Chunk offsets at 0 and 1, length ordering at 2, 32-bit remaining common prefix length at 4 |
-| 40 | Generated code | Active lexer, token, compiler or first parameter source chunk, code owner, captured scope or last parameter source chunk, first directive token or input source chunk, remaining argument or first parameter token | Phase at 0, generation mode at 1, argument-copy flag at 2, availability of `new.target` in direct eval at 3 |
+| 40 | Generated code | Active lexer, token, compiler or first parameter source chunk, code owner, captured scope or last parameter source chunk, first directive token or input source chunk, remaining argument or first parameter token | Phase at 0, generation mode at 1, argument-copy flag at 2, function context flags for direct eval at 3 |
 | 41 | Date object | | IEEE 754 binary64 milliseconds at 0 |
 | 42 | Kept object | Next kept object, strong reference to kept object | |
 | 43 | Finalization registry | Cleanup callback operand, first registration link, owning code instance | |
@@ -136,7 +136,7 @@ All payload integers are unsigned unless otherwise specified.
 | 102 | Array traversal | Receiver operand, optional argument list, optional pending length or element operand, optional reduction accumulator or string comparison, optional own array item cursor | Built-in at 0, phase at 1, 64-bit offset from the start of traversal at 8, captured length at 16, observed array revision at 24. The built-in selects the direction of traversal. |
 | 103 | Additional intrinsic prototypes | Optional `Array.prototype`, optional `Promise.prototype` | |
 | 104 | Class heritage | Derived instance prototype operand, superclass constructor or null operand | Explicit constructor flag at 0 |
-| 105 | Lexical receiver | Optional receiver operand, original construction target | |
+| 105 | Lexical receiver | Optional receiver operand, original construction target, optional class whose derived constructor owns the binding | |
 
 ## Evaluation state
 
@@ -166,7 +166,9 @@ constructor while it follows inherited default constructors. The
 original constructor supplies the new instance's prototype.
 Payload byte 1 marks a `Construct` instruction that passes its caller's
 construction target to `super()`. `BindSuperReceiver` initializes the
-derived constructor's receiver after the superclass returns.
+derived constructor's receiver after the superclass returns. The constructor,
+its arrows, and strict direct eval calls share that receiver binding. Function
+context flags allow `new.target` (bit 0) and `super()` (bit 1).
 
 `ArrayPopContinue` keeps the native call frame and the source span for
 `length`. Payload byte 1 selects the next phase and the retained index
