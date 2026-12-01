@@ -145,6 +145,7 @@ pub(crate) fn start(
 pub(crate) enum Step {
 	Pending,
 	Request(Request),
+	ConvertNumber { cursor: Id, value: Record },
 	Call,
 	Construct { function: Record, length: u64 },
 	Done(Record),
@@ -320,6 +321,9 @@ fn write_output(
 		index(*state)
 	};
 	match array_output::write(heap, &mut output, position)? {
+		array_output::Write::ConvertNumber { cursor, value } => {
+			return Ok(Step::ConvertNumber { cursor, value });
+		}
 		array_output::Write::Pending => {
 			heap.write(output_id, output);
 			return Ok(Step::Pending);

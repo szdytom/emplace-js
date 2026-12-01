@@ -34,6 +34,7 @@ const INVALID: u8 = 13;
 pub(crate) enum Step {
 	Pending,
 	Request(Request),
+	ConvertNumber { cursor: Id, value: Record },
 	Construct(Record),
 	Done(Record),
 	TypeError,
@@ -165,6 +166,9 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			index,
 		}),
 		WRITE => match array_output::write(heap, &mut output, position)? {
+			array_output::Write::ConvertNumber { cursor, value } => {
+				Step::ConvertNumber { cursor, value }
+			}
 			array_output::Write::Pending => {
 				heap.write(output_id, output);
 				Step::Pending

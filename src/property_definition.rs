@@ -1,7 +1,7 @@
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::{
-	MemoryError, Value, array, array_length, evaluation, export_resolution,
-	intrinsic, lexical,
+	MemoryError, Value, array, array_length, buffer, evaluation,
+	export_resolution, intrinsic, lexical,
 	object::{self, PropertyKey},
 	text,
 };
@@ -15,6 +15,8 @@ const PRESENT: usize = 1;
 const ATTRIBUTES: usize = 2;
 const FIELD: usize = 3;
 const COLLECT_ONLY: usize = 4;
+const NUMERIC_INDEX: usize = 8;
+const NUMERIC_VALUE: usize = 16;
 const HAS_VALUE: u8 = 8;
 const HAS_GET: u8 = 16;
 const HAS_SET: u8 = 32;
@@ -36,12 +38,14 @@ const STRING_INDEX: u8 = 3;
 const PREPARED: u8 = 4;
 const ARRAY_LENGTH: u8 = 5;
 const ARRAY_INDEX: u8 = 6;
+const TYPED_CONVERSION: u8 = 7;
+const TYPED_WRITE: u8 = 8;
 
 pub(crate) enum Step {
 	Pending,
 	Prepared,
 	ReadAccessor { getter: Record, receiver: Record },
-	ConvertLength { cursor: Id, value: Record },
+	ConvertNumber { cursor: Id, value: Record },
 	Done(bool),
 	Invalid,
 	Range,
@@ -281,7 +285,7 @@ fn read_options(
 				.name()
 				.is_some_and(|name| text::canonical_numeric_name(heap, name))
 		{
-			return Ok(Step::Done(false));
+			return Ok(check_typed_index(heap, state, key));
 		}
 		if kind == Kind::Function
 			&& lexical::is_constructor(heap.read(target))
@@ -325,6 +329,66 @@ fn read_options(
 	state.edges[OWNER] = Id::NONE;
 	state.data[0] = LOOKUP;
 	Ok(Step::Pending)
+}
+
+fn check_typed_index(
+	heap: &Heap<'_>,
+	state: &mut Record,
+	key: PropertyKey,
+) -> Step {
+	let target = heap.read(state.edges[TARGET]);
+	let index = key.name().and_then(|name| text::index_name(heap, name));
+	let Some(index) =
+		index.filter(|&index| index < buffer::element_count(heap, target))
+	else {
+		return Step::Done(false);
+	};
+	let fields = state.data[PRESENT];
+	if fields
+		& (ACCESSOR_FIELDS
+			| (!state.data[ATTRIBUTES] & object::DATA_ATTRIBUTES))
+		!= 0
+	{
+		return Step::Done(false);
+	}
+	if fields & HAS_VALUE == 0 {
+		return Step::Done(true);
+	}
+	state.edges[OWNER] = Id::NONE;
+	state.set_word(NUMERIC_INDEX, index);
+	state.data[0] = TYPED_CONVERSION;
+	Step::Pending
+}
+
+pub(crate) fn receive_number(heap: &mut Heap<'_>, id: Id, value: f64) {
+	let mut state = heap.read(id);
+	state.set_number(NUMERIC_VALUE, value.to_bits());
+	state.data[0] = TYPED_WRITE;
+	heap.write(id, state);
+}
+
+fn write_typed_index(
+	heap: &mut Heap<'_>,
+	state: &mut Record,
+) -> Result<Step, MemoryError> {
+	let cursor = state.edges[CURSOR];
+	if cursor == Id::NONE {
+		let mut key = Record::new(Kind::Operand);
+		Value::Number(f64::from(state.word(NUMERIC_INDEX))).encode(&mut key);
+		let access = buffer::start_access(heap, state.edges[TARGET], key)?;
+		state.edges[CURSOR] = access;
+		return Ok(if access == Id::NONE {
+			Step::Done(true)
+		} else {
+			Step::Pending
+		});
+	}
+	let value = f64::from_bits(state.number(NUMERIC_VALUE));
+	Ok(if buffer::access(heap, cursor, Some(value)).is_some() {
+		Step::Done(true)
+	} else {
+		Step::Pending
+	})
 }
 
 fn check_string_property(
@@ -624,12 +688,17 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 		LOOKUP if namespace => check_namespace(heap, &mut state)?,
 		LOOKUP => check_ordinary(heap, &mut state, key)?,
 		ARRAY_INDEX => check_array_index(heap, &mut state, key)?,
+		TYPED_CONVERSION => Step::ConvertNumber {
+			cursor: id,
+			value: heap.read(state.edges[NEW_VALUE]),
+		},
+		TYPED_WRITE => write_typed_index(heap, &mut state)?,
 		ARRAY_LENGTH => {
 			let cursor = state.edges[CURSOR];
 			match array_length::step(heap, cursor) {
 				array_length::Step::Pending => Step::Pending,
 				array_length::Step::Number(value) => {
-					Step::ConvertLength { cursor, value }
+					Step::ConvertNumber { cursor, value }
 				}
 				array_length::Step::Done(ok) => Step::Done(ok),
 				array_length::Step::Range => Step::Range,
@@ -718,6 +787,18 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				is(target, Kind::Array)
 					&& record.edges[OWNER] == Id::NONE
 					&& is(record.edges[CURSOR], Kind::ArraySearch)
+			}
+			TYPED_CONVERSION | TYPED_WRITE => {
+				is(target, Kind::TypedArray)
+					&& fields & HAS_VALUE != 0
+					&& record.edges[OWNER] == Id::NONE
+					&& definition_key(heap, record.edges[KEY])
+						.and_then(PropertyKey::name)
+						.and_then(|name| text::index_name(heap, name))
+						== Some(record.word(NUMERIC_INDEX))
+					&& (record.edges[CURSOR] == Id::NONE
+						|| record.data[0] == TYPED_WRITE
+							&& is(record.edges[CURSOR], Kind::ByteAccess))
 			}
 			COMPARE => {
 				is(record.edges[CURSOR], Kind::TextCompare)

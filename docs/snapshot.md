@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 141 |
+| 8 | 4 | Format version, currently 142 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -109,7 +109,7 @@ All payload integers are unsigned unless otherwise specified.
 | 75 | Own-key enumeration | Optional owner, result array, current array item or property, lowest remaining index property, optional key builder | Phase at 0, key mode at 1 (enumerable names, all names, symbols, or all keys), virtual name kind at 2, next index at 4, UTF-16 length of a string input or element count of a typed array at 8 |
 | 76 | JSON serialization | Output text builder, top traversal frame | |
 | 77 | JSON traversal frame | Parent, value operand, ancestor or array cursor, enumeration or property lookup or queued child, string source chunk | Phase at 0, quote offset at 1, index or comma state at 4, remaining UTF-16 units at 8 |
-| 78 | Property definition | Target, key text or symbol, descriptor object or existing property or next prepared definition, supplied value operand or accessor, lookup cursor | Phase at 0, supplied fields at 1, enabled attributes at 2, next descriptor field at 3, collect-only flag at 4 |
+| 78 | Property definition | Target, key text or symbol, descriptor object or existing property or next prepared definition, supplied value operand or accessor, lookup or byte access cursor | Phase at 0, supplied fields at 1, enabled attributes at 2, next descriptor field at 3, collect-only flag at 4. Typed-array element definition records the 32-bit index at 8 and the converted binary64 value at 16. |
 | 79 | Module namespace keys | Root module, active visit or name, visited modules or optional result array, sorted names, pending insertion, export resolution, or text builder | Phase at 0, binding check mode at 1 (none, enumeration, sealing, or freezing), include `Symbol.toStringTag` flag at 2 |
 | 80 | Module namespace visit | Parent visit, module, cursor through previous visits, bindings, aliases, or imports, previous completed visit | Phase at 0 |
 | 81 | Module namespace name | Next name, source, insertion predecessor, insertion successor, active comparison | Source offset at 0, byte length at 4 |
@@ -364,6 +364,9 @@ operand stack during numeric conversion. The resume instruction
 references the view and records the 32-bit index at payload byte 16.
 The all-ones index denotes an invalid integer index. The buffer bounds
 are checked after the conversion.
+An indexed property definition checks the initial bounds and
+descriptor attributes before starting conversion. Its byte access
+cursor uses the view bounds after conversion.
 
 A DataView constructor or numeric method retains pending arguments and
 the converted position during coercion. A derived DataView construction

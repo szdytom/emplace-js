@@ -27,7 +27,7 @@ pub(crate) enum Step {
 		getter: Record,
 		receiver: Record,
 	},
-	ConvertLength {
+	ConvertNumber {
 		cursor: Id,
 		value: Record,
 	},
@@ -198,8 +198,8 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 		}
 		APPLY => match property_definition::step(heap, state.edges[WORK])? {
 			property_definition::Step::Pending => {}
-			property_definition::Step::ConvertLength { cursor, value } => {
-				result = Step::ConvertLength { cursor, value };
+			property_definition::Step::ConvertNumber { cursor, value } => {
+				result = Step::ConvertNumber { cursor, value };
 			}
 			property_definition::Step::Range => result = Step::Range,
 			property_definition::Step::Done(true) => {
@@ -224,50 +224,43 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 	let keys = state.edges[KEYS];
 	let work = state.edges[WORK];
 	let phase = state.data[0];
-	heap.get(state.edges[TARGET]).is_some_and(|target| {
-		matches!(
-			target.kind,
-			Kind::Object
-				| Kind::Array
-				| Kind::Function
-				| Kind::Promise
-				| Kind::BoundFunction
-				| Kind::ArrayBuffer
-				| Kind::Evaluation
+	(object::property_owner(heap, state.edges[TARGET])
+		|| is(state.edges[TARGET], Kind::Evaluation))
+		&& if phase == APPLY {
+			state.edges[SOURCE] == Id::NONE
+		} else {
+			is(state.edges[SOURCE], Kind::Operand)
+		}
+		&& property_definition::valid_prepared_list(
+			heap,
+			state.edges[DEFINITIONS],
 		)
-	}) && if phase == APPLY {
-		state.edges[SOURCE] == Id::NONE
-	} else {
-		is(state.edges[SOURCE], Kind::Operand)
-	} && property_definition::valid_prepared_list(
-		heap,
-		state.edges[DEFINITIONS],
-	) && match phase {
-		ENUMERATE => {
-			work == Id::NONE
-				&& state.edges[DEFINITIONS] == Id::NONE
-				&& (is(keys, Kind::PropertyKeys)
-					|| is(keys, Kind::NamespaceKeys))
+		&& match phase {
+			ENUMERATE => {
+				work == Id::NONE
+					&& state.edges[DEFINITIONS] == Id::NONE
+					&& (is(keys, Kind::PropertyKeys)
+						|| is(keys, Kind::NamespaceKeys))
+			}
+			FIND => {
+				optional(keys, Kind::ArrayItem)
+					&& (work == Id::NONE
+						|| keys != Id::NONE
+							&& (evaluation::valid_property_cursor(heap, work)
+								|| is(work, Kind::TextAccess)))
+			}
+			COLLECT => {
+				is(keys, Kind::ArrayItem) && is(work, Kind::PropertyDefinition)
+			}
+			REVERSE => {
+				work == Id::NONE
+					&& property_definition::valid_prepared_list(heap, keys)
+			}
+			APPLY => {
+				state.edges[DEFINITIONS] == Id::NONE
+					&& optional(work, Kind::PropertyDefinition)
+					&& property_definition::valid_prepared_list(heap, keys)
+			}
+			_ => false,
 		}
-		FIND => {
-			optional(keys, Kind::ArrayItem)
-				&& (work == Id::NONE
-					|| keys != Id::NONE
-						&& (evaluation::valid_property_cursor(heap, work)
-							|| is(work, Kind::TextAccess)))
-		}
-		COLLECT => {
-			is(keys, Kind::ArrayItem) && is(work, Kind::PropertyDefinition)
-		}
-		REVERSE => {
-			work == Id::NONE
-				&& property_definition::valid_prepared_list(heap, keys)
-		}
-		APPLY => {
-			state.edges[DEFINITIONS] == Id::NONE
-				&& optional(work, Kind::PropertyDefinition)
-				&& property_definition::valid_prepared_list(heap, keys)
-		}
-		_ => false,
-	}
 }

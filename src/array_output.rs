@@ -23,6 +23,7 @@ pub(crate) fn initialize(
 
 pub(crate) enum Write {
 	Pending,
+	ConvertNumber { cursor: Id, value: Record },
 	Done,
 	TypeError,
 }
@@ -54,6 +55,9 @@ pub(crate) fn write(
 	} else {
 		match property_definition::step(heap, output.edges[DEFINITION])? {
 			Step::Pending => return Ok(Write::Pending),
+			Step::ConvertNumber { cursor, value } => {
+				return Ok(Write::ConvertNumber { cursor, value });
+			}
 			Step::Done(true) => {}
 			Step::Done(false) | Step::Invalid => return Ok(Write::TypeError),
 			_ => unreachable!(),

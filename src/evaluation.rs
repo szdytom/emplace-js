@@ -2054,7 +2054,7 @@ fn assign_array_length(
 	match array_length::step(heap, state) {
 		array_length::Step::Pending => {}
 		array_length::Step::Number(value) => {
-			request_length_number(heap, job, state, state, value)?
+			request_property_number(heap, job, state, state, value)?
 		}
 		array_length::Step::Done(true) => {
 			rhs.edges[0] = array.edges[0];
@@ -2069,7 +2069,7 @@ fn assign_array_length(
 	Ok(())
 }
 
-fn request_length_number(
+fn request_property_number(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
 	resume_native: Id,
@@ -2077,7 +2077,11 @@ fn request_length_number(
 	value: Record,
 ) -> Result<(), MemoryError> {
 	let mut resume = Record::new(Kind::Instruction);
-	resume.data[0] = Op::ArrayLengthValue as u8;
+	resume.data[0] = if heap.read(state).kind == Kind::PropertyDefinition {
+		Op::TypedArrayDefinitionValue
+	} else {
+		Op::ArrayLengthValue
+	} as u8;
 	resume.edges[1] = resume_native;
 	resume.edges[2] = state;
 	request_conversion(heap, job, resume, Op::Positive, value)
@@ -3210,8 +3214,10 @@ fn initialize_class_elements(
 		match property_definition::step(heap, definition)? {
 			Step::Pending => return Ok(()),
 			Step::Done(true) => {}
-			Step::ConvertLength { cursor, value } => {
-				return request_length_number(heap, job, frame, cursor, value);
+			Step::ConvertNumber { cursor, value } => {
+				return request_property_number(
+					heap, job, frame, cursor, value,
+				);
 			}
 			Step::ReadAccessor { .. } | Step::Prepared => unreachable!(),
 			error => {
@@ -4717,8 +4723,8 @@ fn invoke<C>(
 					call_and_resume(heap, job, resume, getter, receiver, None)?;
 					return Ok(work);
 				}
-				Step::ConvertLength { cursor, value } => {
-					request_length_number(heap, job, frame, cursor, value)?;
+				Step::ConvertNumber { cursor, value } => {
+					request_property_number(heap, job, frame, cursor, value)?;
 					return Ok(work);
 				}
 				Step::Done(result) => {
@@ -4747,8 +4753,8 @@ fn invoke<C>(
 					call_and_resume(heap, job, resume, getter, receiver, None)?;
 					return Ok(work);
 				}
-				Step::ConvertLength { cursor, value } => {
-					request_length_number(heap, job, frame, cursor, value)?;
+				Step::ConvertNumber { cursor, value } => {
+					request_property_number(heap, job, frame, cursor, value)?;
 					return Ok(work);
 				}
 				Step::Done(false) if !reflect => raise_runtime(heap, job, TYPE),
@@ -4974,6 +4980,10 @@ fn invoke<C>(
 			use crate::array_concat::{self, Step};
 			match array_concat::step(heap, cursor)? {
 				Step::Pending => return Ok(work),
+				Step::ConvertNumber { cursor, value } => {
+					request_property_number(heap, job, frame, cursor, value)?;
+					return Ok(work);
+				}
 				Step::Request(request) => {
 					request_array_like(
 						heap,
@@ -5155,6 +5165,10 @@ fn invoke<C>(
 			use crate::array_traversal::{self, Step};
 			match array_traversal::step(heap, cursor)? {
 				Step::Pending => return Ok(work),
+				Step::ConvertNumber { cursor, value } => {
+					request_property_number(heap, job, frame, cursor, value)?;
+					return Ok(work);
+				}
 				Step::Request(request) => {
 					request_array_like(
 						heap,
@@ -6301,6 +6315,17 @@ fn execute(
 			let value = heap.read(job.edges[STACK]);
 			let number = Value::decode(&value).unwrap().numeric();
 			array_length::receive_number(heap, instruction.edges[2], number);
+			job.edges[STACK] = value.edges[0];
+			job.edges[NATIVE] = instruction.edges[1];
+		}
+		Op::TypedArrayDefinitionValue => {
+			let value = heap.read(job.edges[STACK]);
+			let number = Value::decode(&value).unwrap().numeric();
+			crate::property_definition::receive_number(
+				heap,
+				instruction.edges[2],
+				number,
+			);
 			job.edges[STACK] = value.edges[0];
 			job.edges[NATIVE] = instruction.edges[1];
 		}

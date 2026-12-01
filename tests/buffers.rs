@@ -448,6 +448,70 @@ fn typed_array_index_assignment_converts_the_value_once_and_rechecks_bounds() {
 }
 
 #[test]
+fn typed_array_index_definitions_validate_descriptors_and_resume_value_conversion()
+ {
+	let mut bytes = [0; 128 * 1024];
+	let mut destination = [0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter.start_module("
+		const backing = new ArrayBuffer(80, {maxByteLength: 100});
+		const view = new Uint16Array(backing);
+		let calls = 0;
+		const value = {valueOf() { calls++; return '40'; }};
+		for (const key of ['-1', '-0', '40', '1.5', 'Infinity']) {
+			if (Reflect.defineProperty(view, key, {value}) !== false) throw 1;
+		}
+		for (const descriptor of [
+			{configurable: false, value},
+			{enumerable: false, value},
+			{writable: false, value},
+			{get() { throw 2; }}
+		]) {
+			if (Reflect.defineProperty(view, '33', descriptor)) throw 3;
+		}
+		if (calls !== 0 || !Reflect.defineProperty(view, '33', {})) throw 4;
+		if (Object.defineProperty(view, '33', {value}) !== view || calls !== 1) throw 5;
+		const descriptor = Object.getOwnPropertyDescriptor(view, '33');
+		if (descriptor.value !== 40 || !descriptor.configurable ||
+		    !descriptor.enumerable || !descriptor.writable) throw 6;
+		Object.defineProperties(view, {
+			34: {value: {valueOf() { calls++; return 2.5; }}},
+			tag: {value: 'named'}
+		});
+		const answer = view[33] + view[34];
+		if (view.tag !== 'named' || calls !== 2) throw 7;
+		if (!Reflect.defineProperty(view, '33', {
+			value: {valueOf() { calls++; backing.resize(60); return 9; }}
+		}) || view[33] !== undefined || calls !== 3) throw 8;
+		try { Object.defineProperty(view, '30', {value}); throw 9; }
+		catch (e) { if (e.constructor !== TypeError || calls !== 3) throw e; }
+		const array = [answer];
+		Object.defineProperty(array, 'constructor', {value: {
+			[Symbol.species]: function(length) { return new Uint8Array(length); }
+		}});
+		const mapped = array.map(number => ({valueOf() { calls++; return number; }}));
+		if (!(mapped instanceof Uint8Array) || calls !== 4) throw 10;
+		throw mapped[0];
+	").unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in 0..1200 {
+		let status = interpreter.step(37);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		let mut restored = Interpreter::restore(&mut destination, &image)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+		assert_eq!(drive(&mut restored, 5), expected);
+	}
+	panic!("typed array property definition did not finish");
+}
+
+#[test]
 fn a_buffer_builder_can_be_moved_and_restored_mid_allocation() {
 	let mut small = [0; 64 * 128];
 	let mut medium = [0; 64 * 150];
