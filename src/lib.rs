@@ -6,6 +6,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 mod compiler;
 mod evaluation;
+mod generated;
 mod heap;
 mod intrinsic;
 mod lexical;
@@ -553,6 +554,7 @@ impl<'mem> Interpreter<'mem> {
 					Kind::Text | Kind::TextBuilder | Kind::TextCompare => {
 						text::valid(&heap, record)
 					}
+					Kind::Generated => generated::valid(&heap, record),
 					Kind::Evaluation
 					| Kind::Operand
 					| Kind::Code

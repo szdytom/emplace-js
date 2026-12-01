@@ -50,10 +50,12 @@ pub(crate) enum Op {
 	DefineProperty,
 	SetProperty,
 	PushText,
+	EvalValue,
+	ReturnEval,
 }
 
 impl Op {
-	const ALL: [Self; 36] = [
+	const ALL: [Self; 38] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -90,6 +92,8 @@ impl Op {
 		Self::DefineProperty,
 		Self::SetProperty,
 		Self::PushText,
+		Self::EvalValue,
+		Self::ReturnEval,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -190,10 +194,38 @@ impl From<MemoryError> for CompileError {
 	}
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+#[repr(u8)]
+pub(crate) enum Mode {
+	Module,
+	Eval,
+	Function,
+}
+
+impl Mode {
+	fn decode(byte: u8) -> Option<Self> {
+		Some(match byte {
+			0 => Self::Module,
+			1 => Self::Eval,
+			2 => Self::Function,
+			_ => return None,
+		})
+	}
+}
+
 pub(crate) fn start(
 	heap: &mut Heap<'_>,
 	tokens: Id,
 	owner: Id,
+) -> Result<Id, MemoryError> {
+	start_mode(heap, tokens, owner, Mode::Module)
+}
+
+pub(crate) fn start_mode(
+	heap: &mut Heap<'_>,
+	tokens: Id,
+	owner: Id,
+	mode: Mode,
 ) -> Result<Id, MemoryError> {
 	heap.require(4)?;
 	let mut compiler = Record::new(Kind::Compiler);
@@ -202,6 +234,8 @@ pub(crate) fn start(
 	open.data[0] = Op::OpenScope as u8;
 	let scope = heap.allocate(open)?;
 	context.edges[OWNER] = owner;
+	context.data[0] = mode as u8;
+	compiler.set_word(FUNCTION_DEPTH, u32::from(mode == Mode::Function));
 	context.edges[SCOPE] = scope;
 	compiler.edges[TOKEN] = tokens;
 	compiler.edges[FIRST] = scope;
@@ -306,6 +340,10 @@ impl Compiler<'_, '_> {
 
 	fn scope_context(&self) -> Record {
 		self.heap.read(self.state.edges[CONTEXT])
+	}
+
+	fn mode(&self) -> Mode {
+		Mode::decode(self.scope_context().data[0]).unwrap()
 	}
 
 	fn current_scope(&self) -> Id {
@@ -513,7 +551,16 @@ impl Compiler<'_, '_> {
 
 		match Task::decode(task.data[0]).unwrap() {
 			Task::Statements if arg == 0 && symbol == Token::End => {
-				self.pop(task)
+				match self.mode() {
+					Mode::Module => {}
+					Mode::Eval => {
+						self.append(Op::ReturnEval)?;
+					}
+					Mode::Function => {
+						self.append(Op::ReturnUndefined)?;
+					}
+				}
+				self.pop(task);
 			}
 			Task::Statements if arg != 0 && symbol == Token::RightBrace => {
 				self.emit(
@@ -529,13 +576,14 @@ impl Compiler<'_, '_> {
 			Task::Statement => match symbol {
 				Token::Import
 					if arg == 0
+						&& self.mode() == Mode::Module
 						&& self.heap.read(token.edges[0]).data[0]
 							!= Token::LeftParen as u8 =>
 				{
 					self.consume(token);
 					self.replace(id, task, Task::ModuleImport, 0);
 				}
-				Token::Export if arg == 0 => {
+				Token::Export if arg == 0 && self.mode() == Mode::Module => {
 					self.consume(token);
 					self.replace(id, task, Task::ModuleExport, 0);
 				}
@@ -602,6 +650,11 @@ impl Compiler<'_, '_> {
 					let op = match symbol {
 						Token::Return => Op::Return,
 						Token::Throw => Op::Throw,
+						_ if self.mode() == Mode::Eval
+							&& self.state.word(FUNCTION_DEPTH) == 0 =>
+						{
+							Op::EvalValue
+						}
 						_ => Op::Drop,
 					};
 					self.push(Task::Expression, 0)?;
@@ -810,7 +863,10 @@ impl Compiler<'_, '_> {
 					Token::Import => {
 						self.replace(id, task, Task::DynamicImport, arg);
 					}
-					Token::Await if self.state.word(FUNCTION_DEPTH) == 0 => {
+					Token::Await
+						if self.mode() == Mode::Module
+							&& self.state.word(FUNCTION_DEPTH) == 0 =>
+					{
 						self.push(Task::Expression, 9)?;
 						task.data[2] = Op::Await as u8;
 						self.replace(id, task, Task::Emit, arg);
@@ -1060,6 +1116,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		Kind::CompilerContext => {
 			is(record.edges[OWNER], Kind::Code)
 				&& is(record.edges[SCOPE], Kind::Instruction)
+				&& Mode::decode(record.data[0]).is_some()
 		}
 		Kind::Task => {
 			let Some(task) = Task::decode(record.data[0]) else {
@@ -1072,7 +1129,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				Task::Terminator
 					if !matches!(
 						Op::decode(record.data[1]),
-						Some(Op::Drop | Op::Throw | Op::Return)
+						Some(Op::Drop | Op::Throw | Op::Return | Op::EvalValue)
 					) =>
 				{
 					return false;

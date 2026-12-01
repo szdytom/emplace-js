@@ -21,6 +21,8 @@ pub(crate) enum Builtin {
 	Now,
 	Max,
 	Min,
+	Eval,
+	Function,
 }
 
 impl Builtin {
@@ -30,6 +32,8 @@ impl Builtin {
 			2 => Self::Now,
 			3 => Self::Max,
 			4 => Self::Min,
+			5 => Self::Eval,
+			6 => Self::Function,
 			_ => return None,
 		})
 	}
@@ -58,6 +62,15 @@ pub(crate) fn global(heap: &Heap<'_>, instruction: Record) -> Option<Record> {
 		b"Date\0\0\0\0\0" => {
 			operand.data[0] = NAMESPACE;
 			operand.data[1] = DATE;
+		}
+		b"eval\0\0\0\0\0" => {
+			operand.data[0] = BUILTIN_FUNCTION;
+			operand.data[1] = Builtin::Eval as u8;
+			operand.data[2] = 1;
+		}
+		b"Function\0" => {
+			operand.data[0] = BUILTIN_FUNCTION;
+			operand.data[1] = Builtin::Function as u8;
 		}
 		b"undefined" => Value::Undefined.encode(&mut operand),
 		b"Infinity\0" => Value::Number(f64::INFINITY).encode(&mut operand),

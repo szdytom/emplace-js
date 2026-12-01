@@ -1,5 +1,6 @@
 use core::num::NonZeroU64;
 
+use crate::generated;
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::intrinsic::{self, Builtin};
 use crate::lexical;
@@ -23,6 +24,7 @@ const LEFT: usize = 4;
 const BINDING: usize = 8;
 const STATE: usize = 16;
 const BUILTIN: usize = 32;
+const BUILTIN_DIRECT: usize = 33;
 const LOOKUP_GLOBALS: usize = 34;
 
 const GATHER: u8 = 0;
@@ -34,6 +36,7 @@ const INVOKE_BUILTIN: u8 = 5;
 const INVOKE_SCRIPT: u8 = 6;
 const SCRIPT_RETURNED: u8 = 7;
 const RESERVE_COMPLETION: u8 = 8;
+const GENERATING: u8 = 9;
 
 /// Stable identifier of a native implementation.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -274,6 +277,9 @@ pub(crate) enum Outcome {
 	Pending,
 	Resolved(Record),
 	ReserveCompletion,
+	StartGenerated { source: Id, mode: generated::Mode },
+	AdvanceGenerated(Id),
+	GeneratedSyntax(u32),
 	Binding(Id),
 	Call { code: Id, scope: Id },
 	Return(Value),
@@ -339,6 +345,7 @@ pub(crate) fn step<C>(
 				intrinsic::BUILTIN_FUNCTION => {
 					let method = function.data[1];
 					frame.data[BUILTIN] = method;
+					frame.data[BUILTIN_DIRECT] = function.data[2];
 					frame.data[PHASE] = INVOKE_BUILTIN;
 					if matches!(
 						Builtin::decode(method),
@@ -469,6 +476,33 @@ pub(crate) fn step<C>(
 					1,
 				);
 			}
+			Builtin::Eval | Builtin::Function => {
+				let method = Builtin::decode(frame.data[BUILTIN]).unwrap();
+				let mut argument = heap
+					.get(frame.edges[ARGUMENTS])
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				if matches!(method, Builtin::Eval)
+					&& argument.data[0] != intrinsic::TEXT
+				{
+					argument.data[2] = 0;
+					return (Outcome::Resolved(argument), 1);
+				}
+				if argument.data[0] != intrinsic::TEXT
+					|| (matches!(method, Builtin::Function)
+						&& argument.edges[0] != Id::NONE)
+				{
+					return (Outcome::GeneratedSyntax(0), 1);
+				}
+				let mode = if matches!(method, Builtin::Function) {
+					generated::Mode::Function
+				} else if frame.data[BUILTIN_DIRECT] != 0 {
+					generated::Mode::DirectEval
+				} else {
+					generated::Mode::IndirectEval
+				};
+				let source = heap.read(argument.edges[1]).edges[0];
+				return (Outcome::StartGenerated { source, mode }, 1);
+			}
 			builtin @ (Builtin::Max | Builtin::Min) => {
 				let previous = f64::from_bits(frame.number(STATE));
 				let (next, value, work) = intrinsic::extremum_chunk(
@@ -486,6 +520,9 @@ pub(crate) fn step<C>(
 				return (Outcome::Pending, work);
 			}
 		},
+		GENERATING => {
+			return (Outcome::AdvanceGenerated(frame.edges[NAME_CURSOR]), 1);
+		}
 		INVOKE_SCRIPT => {
 			let function = heap.read(frame.edges[NAME_CURSOR]);
 			return (
@@ -594,6 +631,42 @@ pub(crate) fn reserve_completion(
 	Ok(())
 }
 
+pub(crate) fn begin_generated(
+	heap: &mut Heap<'_>,
+	frame: Id,
+	source: Id,
+	scope: Id,
+	mode: generated::Mode,
+) -> Result<(), MemoryError> {
+	let mut native = heap.read(frame);
+	native.edges[NAME_CURSOR] = generated::start(heap, source, mode, scope)?;
+	native.data[PHASE] = GENERATING;
+	heap.write(frame, native);
+	Ok(())
+}
+
+pub(crate) fn invoke_generated(heap: &mut Heap<'_>, frame: Id, function: Id) {
+	let mut native = heap.read(frame);
+	native.edges[NAME_CURSOR] = function;
+	native.data[PHASE] = INVOKE_SCRIPT;
+	heap.write(frame, native);
+}
+
+pub(crate) fn set_eval_result(
+	heap: &mut Heap<'_>,
+	frame: Id,
+	mut value: Record,
+) {
+	value.edges[0] = Id::NONE;
+	value.data[2] = 0;
+	let result = heap.read(frame).edges[RESULT];
+	heap.write(result, value);
+}
+
+pub(crate) fn eval_result(heap: &Heap<'_>, frame: Id) -> Record {
+	heap.read(heap.read(frame).edges[RESULT])
+}
+
 pub(crate) fn deliver(
 	heap: &mut Heap<'_>,
 	id: Id,
@@ -605,6 +678,7 @@ pub(crate) fn deliver(
 		Err(value) => (2, value),
 	};
 	value.edges[0] = Id::NONE;
+	value.data[2] = 0;
 	heap.write(frame.edges[RESULT], value);
 	frame.data[RESUME] = resume;
 	frame.data[PHASE] = if frame.data[PHASE] == INVOKE_SCRIPT {
@@ -654,7 +728,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		Kind::Native => {
 			let phase = record.data[PHASE];
 			let resolving = matches!(phase, FIND | COMPARE);
-			record.data[PHASE] <= RESERVE_COMPLETION
+			record.data[PHASE] <= GENERATING
 				&& record.data[RESUME] <= 3
 				&& if resolving {
 					optional(record.edges[ARGUMENTS], Kind::Environment)
@@ -678,6 +752,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								record.edges[NAME_CURSOR],
 								Kind::Operand,
 							)
+					}
+					GENERATING => {
+						is(record.edges[NAME_CURSOR], Kind::Generated)
 					}
 					INVOKE_SCRIPT => {
 						is(record.edges[NAME_CURSOR], Kind::Function)

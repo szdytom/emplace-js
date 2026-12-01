@@ -118,6 +118,7 @@ pub(crate) fn operand(property: Record) -> Record {
 fn record_value(property: &mut Record, value: Record) {
 	property.edges[VALUE] = value.edges[1];
 	property.data[..LENGTH].copy_from_slice(&value.data[..LENGTH]);
+	property.data[2] = 0;
 }
 
 pub(crate) fn set_property(

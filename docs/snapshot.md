@@ -59,12 +59,12 @@ All payload integers are unsigned unless otherwise specified.
 | 24 | Promise | Fulfilled module evaluation | State at 0, rejection phase at 1, scalar value or error payload |
 | 25 | Module task | Current evaluation, static dependency stack, dynamic import awaiting completion, next parked task | |
 | 26 | Host completion | Next completion, pending promise | 64-bit completion ID at 0 |
-| 27 | Compiler context | Code instance, current lexical scope instruction | |
+| 27 | Compiler context | Code instance, current lexical scope instruction | Compilation mode at 0 |
 | 28 | Declaration | Next declaration, name source cursor, import, remote name source cursor, linked binding | Declaration state |
 | 29 | Lexical environment | Parent environment, first binding | |
 | 30 | Binding | Next binding, declaration, referenced value | Value payload and initialized flag at 32 |
 | 31 | Scope setup | Next declaration or binding, environment or initializing declaration | Operation at 0 (0 opens a scope, 1 initializes a binding) |
-| 32 | JavaScript function | Entry instruction, captured environment | |
+| 32 | JavaScript function | Entry instruction, captured environment, optional generated code owner | |
 | 33 | Import name | Next import name, declaration | |
 | 34 | Export lookup | Candidate binding, original name source, two comparison cursors, optional import name | Lookup state |
 | 35 | Own property | Next property, name source, referenced value | Value payload, 32-bit name length at 24, chunk offset at 28 |
@@ -72,6 +72,7 @@ All payload integers are unsigned unless otherwise specified.
 | 37 | String | First text chunk | 32-bit UTF-16 unit count at 0 and encoded byte count at 4 |
 | 38 | String builder | Input cursor, output string, last output chunk, second string for concatenation | String builder state |
 | 39 | String comparison | Left and right input cursors | Chunk offsets at 0 and 1, 32-bit remaining byte count at 4 |
+| 40 | Generated code | Active lexer, token or compiler, code owner, captured scope, first directive token | Phase at 0 and generation mode at 1 |
 
 ## Evaluation state
 
@@ -139,12 +140,12 @@ namespace or function uses byte 1 for its discriminant, defined in
 `src/intrinsic.rs`. The call opcode stores a 32-bit argument count at
 byte 20.
 
-Native frame phases 0 through 8 represent gathering arguments, finding a
+Native frame phases 0 through 9 represent gathering arguments, finding a
 candidate name, comparing the names, running the bound implementation,
 finding the JavaScript function selected for a callback, stepping a
 built-in, entering a JavaScript function, returning from that function,
-and reserving a host completion and promise before invoking the host
-binding. The phase occupies
+reserving a host completion and promise before invoking the host binding,
+and processing generated code. The phase occupies
 byte 0. Bytes 1 and 2 hold source chunk offsets. Byte 3 records callback
 completion, where tags 0 through 3 represent no result, return, throw and
 an invalid callback argument. Byte 4 holds a 32-bit argument index or
@@ -204,6 +205,16 @@ The string builder stores its scanner phase at byte 0, the input chunk
 offset at 1, the hex digit state at 2, and a raw-copy flag at 3. The
 remaining byte count and partial code point are 32-bit words at 4 and 8.
 The output is a string and a chain of ordinary source chunks.
+
+## Generated code
+
+Generation modes 0, 1, and 2 mean direct eval, indirect eval, and a
+function constructor. A generation record progresses through lexing
+(0), scanning the directive prologue (1), and compilation (2).
+The compiler context selects module (0), eval script (1), or function
+body (2) semantics. When a live function was compiled at runtime, its
+code owner retains the source and instruction graph. An eval activation
+stores its current completion value in the parent frame's result operand.
 
 ## Restoration
 

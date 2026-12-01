@@ -1,4 +1,5 @@
 use crate::compiler::{self, CompileStep, Op};
+use crate::generated;
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::intrinsic;
 use crate::lexical;
@@ -804,6 +805,46 @@ fn invoke<C>(
 			native::reserve_completion(heap, frame, host.root)?;
 			return Ok(work);
 		}
+		Outcome::StartGenerated { source, mode } => {
+			native::begin_generated(
+				heap,
+				frame,
+				source,
+				current_scope(heap, job),
+				mode,
+			)?;
+			return Ok(work);
+		}
+		Outcome::AdvanceGenerated(state) => {
+			match generated::step(heap, state)? {
+				generated::Step::Pending => return Ok(work),
+				generated::Step::Invalid(offset) => {
+					stop(job, SYNTAX);
+					job.set_word(4, offset);
+				}
+				generated::Step::Ready { function, run } => {
+					let function = heap.allocate(function)?;
+					if run {
+						native::invoke_generated(heap, frame, function);
+						return Ok(work);
+					}
+					let mut result = Record::new(Kind::Operand);
+					result.data[0] = intrinsic::SCRIPT_FUNCTION;
+					result.edges[1] = function;
+					job.edges[STACK] = native::push_operand(
+						heap,
+						frame,
+						job.edges[STACK],
+						result,
+					);
+					job.edges[ACTIVE] = instruction.edges[0];
+				}
+			}
+		}
+		Outcome::GeneratedSyntax(offset) => {
+			stop(job, SYNTAX);
+			job.set_word(4, offset);
+		}
 		Outcome::Call { code, scope } => {
 			let mut activation = Record::new(Kind::Activation);
 			activation.data[0] = 1;
@@ -1049,6 +1090,18 @@ fn execute(
 			}
 			heap.write(id, property);
 		}
+		Op::ReturnEval => {
+			let activation = heap.read(job.edges[ACTIVATION]);
+			let result = native::eval_result(heap, activation.edges[3]);
+			return_from_call(heap, job, Ok(result));
+			return Ok(());
+		}
+		Op::EvalValue => {
+			let activation = heap.read(job.edges[ACTIVATION]);
+			let operand = heap.read(job.edges[STACK]);
+			native::set_eval_result(heap, activation.edges[3], operand);
+			job.edges[STACK] = operand.edges[0];
+		}
 		Op::ReturnUndefined => {
 			return_from_call(heap, job, Ok(Record::new(Kind::Operand)));
 			return Ok(());
@@ -1260,6 +1313,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		Kind::Function => {
 			is(record.edges[0], Kind::Instruction)
 				&& optional(record.edges[1], Kind::Environment)
+				&& optional(record.edges[2], Kind::Code)
 		}
 		_ => unreachable!(),
 	}
