@@ -138,7 +138,7 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 		UNITS => {
 			let cursor = state.edges[CURSOR];
 			if cursor == Id::NONE
-				|| array::length(heap, output) == state.word(LIMIT)
+				|| array::length(heap, output) >= state.word(LIMIT)
 			{
 				return Ok(array_result(heap, output));
 			}
@@ -165,7 +165,7 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 				text_match::Step::Pending => return Ok(Step::Pending),
 				text_match::Step::Found(found) => found.index,
 				text_match::Step::Done if position == 0 => {
-					array::append(heap, output, Some(text::operand(source)))?;
+					append_piece(heap, state, text::operand(source))?;
 					return Ok(array_result(heap, output));
 				}
 				text_match::Step::Done => {
@@ -200,11 +200,9 @@ fn copy(
 		set_position(&mut state, position + 1, chunk, offset);
 	} else {
 		let output = state.edges[OUTPUT];
-		array::append(heap, output, Some(text::output(heap, writer)))?;
+		let room = append_piece(heap, state, text::output(heap, writer))?;
 		let matcher = state.edges[MATCHER];
-		if matcher == Id::NONE
-			|| array::length(heap, output) == state.word(LIMIT)
-		{
+		if matcher == Id::NONE || !room {
 			return Ok(array_result(heap, output));
 		}
 		let found = text_match::matched(heap.read(matcher)).unwrap();
@@ -224,6 +222,21 @@ fn copy(
 	}
 	heap.write(id, state);
 	Ok(Step::Pending)
+}
+
+fn append_piece(
+	heap: &mut Heap<'_>,
+	state: Record,
+	value: Record,
+) -> Result<bool, MemoryError> {
+	let output = state.edges[OUTPUT];
+	let length = array::length(heap, output);
+	let limit = state.word(LIMIT);
+	if length >= limit {
+		return Ok(false);
+	}
+	array::append(heap, output, Some(value))?;
+	Ok(length + 1 < limit)
 }
 
 fn set_position(state: &mut Record, index: u32, chunk: Id, offset: u8) {
@@ -347,7 +360,6 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 						))
 			};
 			is(output, Kind::Array)
-				&& array::length(heap, output) <= state.word(LIMIT)
 				&& position <= source.word(0)
 				&& (cursor == Id::NONE) == (position == source.word(0))
 				&& syntax::valid_cursor(heap, cursor, state.data[OFFSET])

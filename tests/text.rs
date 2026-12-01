@@ -792,6 +792,8 @@ fn string_split_resumes_search_and_ordered_conversion() {
 		const limit = { valueOf() { trace += 'l'; return 4294967298; } };
 		const pieces = String.prototype.split.call(receiver, separator, limit);
 		if (pieces.length !== 2 || pieces[0] !== prefix || pieces[1] !== prefix || trace !== 'grls') throw 1;
+		pieces.push('tail');
+		if (pieces.length !== 3 || pieces[2] !== 'tail') throw 12;
 		if (String.prototype.split.call(receiver, separator, 0).length !== 0 || trace !== 'grlsgrs') throw 2;
 		const undefinedSeparator = 'undefined'.split(undefined);
 		if (undefinedSeparator.length !== 1 || undefinedSeparator[0] !== 'undefined' ||
