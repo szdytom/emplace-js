@@ -1,13 +1,113 @@
 use crate::heap::{Heap, Id, Kind, Record};
-use crate::{MemoryError, Value, intrinsic, lexical, object};
+use crate::{
+	MemoryError, Value, compiler::Op, intrinsic, lexical, linking, object,
+};
 
 const PROTOTYPE: usize = 0;
 const SUPERCLASS: usize = 1;
+const STATIC_FIELDS: usize = 2;
+const FIELD_NEXT: usize = 0;
+const FIELD_KEY: usize = 1;
+const FIELD_INITIALIZER: usize = 2;
+const FIELD_TAIL: usize = 3;
 const EXPLICIT_CONSTRUCTOR: usize = 0;
 
-pub(crate) fn heritage(heap: &Heap<'_>, function: Record) -> Option<Record> {
+fn metadata(heap: &Heap<'_>, function: Record) -> Option<Record> {
 	heap.get(function.edges[lexical::FUNCTION_PROTOTYPE])
 		.filter(|record| record.kind == Kind::ClassHeritage)
+}
+
+pub(crate) fn heritage(heap: &Heap<'_>, function: Record) -> Option<Record> {
+	metadata(heap, function)
+		.filter(|record| record.edges[SUPERCLASS] != Id::NONE)
+}
+
+fn ensure_metadata(heap: &mut Heap<'_>, id: Id) -> Result<Id, MemoryError> {
+	let function = heap.read(id);
+	if metadata(heap, function).is_some() {
+		return Ok(function.edges[lexical::FUNCTION_PROTOTYPE]);
+	}
+	object::function_prototype(heap, id)?;
+	let mut function = heap.read(id);
+	let mut record = Record::new(Kind::ClassHeritage);
+	record.edges[PROTOTYPE] = function.edges[lexical::FUNCTION_PROTOTYPE];
+	let metadata = heap.allocate(record)?;
+	function.edges[lexical::FUNCTION_PROTOTYPE] = metadata;
+	heap.write(id, function);
+	Ok(metadata)
+}
+
+pub(crate) fn add_static_field(
+	heap: &mut Heap<'_>,
+	class: Id,
+	key: Id,
+	initializer: Id,
+) -> Result<(), MemoryError> {
+	let metadata = ensure_metadata(heap, class)?;
+	let key_record = heap.read(key);
+	let key = if key_record.kind == Kind::Instruction {
+		key
+	} else {
+		heap.require(2)?;
+		let mut key = key_record;
+		key.edges[0] = Id::NONE;
+		intrinsic::detach_receiver(&mut key);
+		heap.allocate(key)?
+	};
+	let mut field = Record::new(Kind::ClassField);
+	field.edges[FIELD_KEY] = key;
+	field.edges[FIELD_INITIALIZER] = initializer;
+	let field = heap.allocate(field)?;
+	let mut record = heap.read(metadata);
+	if let Some(mut first) = heap.get(record.edges[STATIC_FIELDS]) {
+		let head = record.edges[STATIC_FIELDS];
+		let tail = first.edges[FIELD_TAIL];
+		if let Some(mut last) = heap.get(tail) {
+			last.edges[FIELD_NEXT] = field;
+			heap.write(tail, last);
+		} else {
+			first.edges[FIELD_NEXT] = field;
+		}
+		first.edges[FIELD_TAIL] = field;
+		heap.write(head, first);
+	} else {
+		record.edges[STATIC_FIELDS] = field;
+		heap.write(metadata, record);
+	}
+	Ok(())
+}
+
+pub(crate) fn static_fields(heap: &Heap<'_>, class: Id) -> Id {
+	metadata(heap, heap.read(class))
+		.map_or(Id::NONE, |record| record.edges[STATIC_FIELDS])
+}
+
+pub(crate) fn clear_static_fields(heap: &mut Heap<'_>, class: Id) {
+	let metadata = heap.read(class).edges[lexical::FUNCTION_PROTOTYPE];
+	let mut record = heap.read(metadata);
+	record.edges[STATIC_FIELDS] = Id::NONE;
+	heap.write(metadata, record);
+}
+
+pub(crate) fn field_parts(field: Record) -> (Id, Id, Id) {
+	(
+		field.edges[FIELD_NEXT],
+		field.edges[FIELD_KEY],
+		field.edges[FIELD_INITIALIZER],
+	)
+}
+
+pub(crate) fn field_key(
+	heap: &Heap<'_>,
+	key: Record,
+) -> Option<object::PropertyKey> {
+	match key.kind {
+		Kind::Instruction if key.data[0] == Op::AddClassField as u8 => {
+			Some(linking::Name::from_instruction(key).into())
+		}
+		Kind::Operand => object::PropertyKey::from_operand(heap, key),
+		_ => None,
+	}
 }
 
 pub(crate) fn instance_prototype(heap: &Heap<'_>, heritage: Record) -> Record {
@@ -69,14 +169,29 @@ pub(crate) fn attach(
 }
 
 pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
+	let optional = |id, kind| {
+		id == Id::NONE || heap.get(id).is_some_and(|entry| entry.kind == kind)
+	};
+	if record.kind == Kind::ClassField {
+		return optional(record.edges[FIELD_NEXT], Kind::ClassField)
+			&& optional(record.edges[FIELD_INITIALIZER], Kind::Function)
+			&& optional(record.edges[FIELD_TAIL], Kind::ClassField)
+			&& heap
+				.get(record.edges[FIELD_KEY])
+				.is_some_and(|key| field_key(heap, key).is_some())
+			&& record.edges[4] == Id::NONE;
+	}
 	record.data[EXPLICIT_CONSTRUCTOR] <= 1
 		&& heap.get(record.edges[PROTOTYPE]).is_some_and(|operand| {
 			operand.kind == Kind::Operand
 				&& operand.data[0] == intrinsic::ORDINARY_OBJECT
 		})
-		&& heap.get(record.edges[SUPERCLASS]).is_some_and(|operand| {
-			operand.kind == Kind::Operand
-				&& (is_null(operand) || intrinsic::constructable(heap, operand))
-		})
-		&& record.edges[2..].iter().all(|&id| id == Id::NONE)
+		&& (record.edges[SUPERCLASS] == Id::NONE
+			|| heap.get(record.edges[SUPERCLASS]).is_some_and(|operand| {
+				operand.kind == Kind::Operand
+					&& (is_null(operand)
+						|| intrinsic::constructable(heap, operand))
+			}))
+		&& optional(record.edges[STATIC_FIELDS], Kind::ClassField)
+		&& record.edges[3..].iter().all(|&id| id == Id::NONE)
 }

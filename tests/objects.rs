@@ -1025,6 +1025,73 @@ fn super_property_writes_use_base_descriptors_and_the_actual_receiver() {
 }
 
 #[test]
+fn static_fields_run_in_source_order_after_keys_and_methods_are_installed() {
+	let source = r#"
+		let order = '';
+		const key = Symbol();
+		class Base { static offset(value) { return this.bias + value; } }
+		class Model extends Base {
+			static bias = (order += 'a', 40);
+			static [(order += 'k', await Promise.resolve(key))] = (order += 'b', super.offset(2));
+			static nameCheck = (order += 'c', Model === this && new.target === undefined);
+			static get later() { throw 1; }
+			static fromMethod = this.getValue();
+			static later = 42;
+			static getValue() { return this[key]; }
+			static empty
+			static 'quoted' = this.later;
+			static 10 = this.quoted;
+		}
+		if (order !== 'kabc' || Model[key] !== 42 || !Model.nameCheck) throw 2;
+		if (!Object.hasOwn(Model, 'empty') || Model.empty !== undefined || Model[10] !== 42) throw 3;
+		if (Model.fromMethod !== 42 || Model.later !== 42 || Object.hasOwn(Base, 'later')) throw 4;
+		const descriptor = Object.getOwnPropertyDescriptor(Model, 'later');
+		if (!descriptor.enumerable || !descriptor.configurable || !descriptor.writable) throw 5;
+		const Dynamic = class Inner {
+			static read = eval('Inner');
+			static caught = (() => { try { eval('arguments'); } catch (error) { return error instanceof SyntaxError; } })();
+		};
+		if (Dynamic.read !== Dynamic || !Dynamic.caught) throw 6;
+		try { class Invalid { static ['prototype'] = (order += 'x'); } throw 7; }
+		catch (error) { if (!(error instanceof TypeError) || order !== 'kabc') throw error; }
+		let partial;
+		function fail() { throw 12; }
+		try {
+			class Aborted {
+				static first = (partial = this, 42);
+				static broken = fail();
+				static never = (order += 'x');
+			}
+			throw 8;
+		} catch (error) { if (error !== 12) throw error; }
+		if (partial.first !== 42 || Object.hasOwn(partial, 'broken') || order !== 'kabc') throw 9;
+		throw Model.later;
+	"#;
+	let mut memory = vec![0; 256 * 1024];
+	let mut destination = vec![0; 256 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1500 {
+		let status = interpreter.step(23);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter =
+			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}");
+			});
+	}
+	panic!("static field evaluation did not finish");
+}
+
+#[test]
 fn new_target_requires_a_function_context_and_the_literal_property_name() {
 	for source in [
 		"new.target;",
@@ -1079,6 +1146,13 @@ fn base_classes_construct_instances_with_hidden_methods_and_private_name_binding
 		"class C { async 'constructor'() {} }",
 		"class C { static prototype() {} }",
 		"class C { static 'proto\\u0074ype'() {} }",
+		"class C { static prototype = 1; }",
+		"class C { static constructor; }",
+		"class C { static 'construc\\u0074or' = 1; }",
+		"class C { static value = arguments; }",
+		"class C { static value = {arguments}; }",
+		"class C { static value = await 0; }",
+		"class C { static value = 1 static another = 2; }",
 		"class C { constructor() { super(); } }",
 		"class C extends Object { constructor() { function f() { super(); } } }",
 		"class C extends Object { static f() { super(); } }",

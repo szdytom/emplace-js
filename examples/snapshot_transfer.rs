@@ -87,6 +87,7 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		   readValue(value) { return value; }
 		 }
 		 class Box extends BaseBox {
+		   static initial = 1;
 		   constructor(...values) {
 		     const read = () => this;
 		     const initialize = () => super(...values);
@@ -98,7 +99,7 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		     return super.readValue(value);
 		   }
 		 }
-		 const object = new Box(...[JSON.parse('1')]);
+		 const object = new Box(...[JSON.parse('1') + Box.initial - 1]);
 		 globalThis.saved = object;
 		 Math.random();
 		 throw 100 + bridge(function () {

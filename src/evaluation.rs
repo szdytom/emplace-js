@@ -2947,6 +2947,110 @@ fn drive_iterator_protocol(
 	Ok(None)
 }
 
+fn add_class_field(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	computed: bool,
+) -> Result<(), MemoryError> {
+	let initializer = heap.read(job.edges[STACK]);
+	let (key, class) = if computed {
+		let key = initializer.edges[0];
+		(key, heap.read(key).edges[0])
+	} else {
+		(job.edges[ACTIVE], initializer.edges[0])
+	};
+	let key_value = crate::class::field_key(heap, heap.read(key)).unwrap();
+	if key_value.matches(heap, b"prototype") {
+		raise_runtime(heap, job, TYPE);
+		return Ok(());
+	}
+	let class_object = heap.read(class).edges[1];
+	crate::class::add_static_field(
+		heap,
+		class_object,
+		key,
+		initializer.edges[1],
+	)?;
+	lexical::assign_method_home(heap, initializer, class_object);
+	job.edges[STACK] = class;
+	Ok(())
+}
+
+fn initialize_static_fields(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	instruction: Record,
+) -> Result<(), MemoryError> {
+	let class = heap.read(job.edges[STACK]);
+	let class_id = class.edges[1];
+	let frame = job.edges[NATIVE];
+	if frame == Id::NONE {
+		let first = crate::class::static_fields(heap, class_id);
+		if first == Id::NONE {
+			job.edges[ACTIVE] = instruction.edges[0];
+		} else {
+			let mut state = Record::new(Kind::StaticFieldState);
+			state.edges[0] = first;
+			job.edges[NATIVE] = heap.allocate(state)?;
+			crate::class::clear_static_fields(heap, class_id);
+		}
+		return Ok(());
+	}
+	let mut state = heap.read(frame);
+	let Some(field) = heap.get(state.edges[0]) else {
+		job.edges[NATIVE] = Id::NONE;
+		job.edges[ACTIVE] = instruction.edges[0];
+		return Ok(());
+	};
+	let (next, key, initializer) = crate::class::field_parts(field);
+	if initializer != Id::NONE && state.edges[1] == Id::NONE {
+		let mut resume = Record::new(Kind::Instruction);
+		resume.data[0] = Op::StaticFieldResult as u8;
+		resume.edges[1] = frame;
+		let initializer = object::from_id(heap, initializer).unwrap();
+		return call_and_resume(heap, job, resume, initializer, class, None);
+	}
+	let key = crate::class::field_key(heap, heap.read(key)).unwrap();
+	let cursor = state.edges[2];
+	if cursor == Id::NONE {
+		state.edges[2] = object::prepare_search(heap, class_id, false)?;
+		heap.write(frame, state);
+		return Ok(());
+	}
+	let property = match object::search(heap, cursor, key)? {
+		object::Search::Pending => return Ok(()),
+		object::Search::Missing
+			if object::is_extensible(heap.read(class_id)) =>
+		{
+			Id::NONE
+		}
+		object::Search::Found(id)
+			if object::attributes(heap.read(id)) & object::CONFIGURABLE
+				!= 0 =>
+		{
+			id
+		}
+		_ => {
+			raise_runtime(heap, job, TYPE);
+			return Ok(());
+		}
+	};
+	let value = heap
+		.get(state.edges[1])
+		.unwrap_or_else(|| Record::new(Kind::Operand));
+	object::set_data_property(
+		heap,
+		class_id,
+		property,
+		key,
+		value,
+		object::DATA_ATTRIBUTES,
+	)?;
+	state.edges = [next, Id::NONE, Id::NONE, Id::NONE, Id::NONE];
+	heap.write(frame, state);
+	Ok(())
+}
+
 fn define_class_method(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
@@ -6216,6 +6320,23 @@ fn execute(
 				object::prototype(heap, heap.read(reference.edges[1]))?;
 			heap.write(id, reference);
 		}
+		Op::AddClassField | Op::AddClassFieldIndex => {
+			add_class_field(heap, job, op == Op::AddClassFieldIndex)?;
+			if job.data[0] == UNWIND {
+				return Ok(());
+			}
+		}
+		Op::InitializeStaticFields => {
+			return initialize_static_fields(heap, job, instruction);
+		}
+		Op::StaticFieldResult => {
+			let frame = instruction.edges[1];
+			let mut state = heap.read(frame);
+			state.edges[1] = job.edges[STACK];
+			job.edges[STACK] = heap.read(state.edges[1]).edges[0];
+			job.edges[NATIVE] = frame;
+			heap.write(frame, state);
+		}
 		Op::BindSuperReceiver => {
 			let receiver = current_receiver(heap, job);
 			let instance = heap.read(job.edges[STACK]);
@@ -6800,6 +6921,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	let optional = |id, kind| id == Id::NONE || is(id, kind);
 	let stack = |id| valid_stack_slot(heap, id);
 	match record.kind {
+		Kind::StaticFieldState => {
+			optional(record.edges[0], Kind::ClassField)
+				&& optional(record.edges[1], Kind::Operand)
+				&& optional(record.edges[2], Kind::PropertySearch)
+				&& record.edges[3..].iter().all(|&edge| edge == Id::NONE)
+		}
 		Kind::SuperReference => {
 			stack(record.edges[0])
 				&& (record.edges[1] == Id::NONE
@@ -6928,6 +7055,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 										Kind::PropertySearch,
 									)
 								}
+								Some(Op::InitializeStaticFields) => is(
+									record.edges[NATIVE],
+									Kind::StaticFieldState,
+								),
 								Some(
 									Op::DefineProperty
 									| Op::SetProperty
