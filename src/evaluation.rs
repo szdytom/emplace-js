@@ -1120,7 +1120,7 @@ fn advance<C>(
 				property_membership(heap, job, instruction)?;
 				return Ok(1);
 			}
-			if op == Op::DefineClassMethod {
+			if matches!(op, Op::DefineClassMethod | Op::DefineClassIndex) {
 				define_class_method(heap, job, instruction)?;
 				return Ok(1);
 			}
@@ -1950,8 +1950,33 @@ fn define_class_method(
 	instruction: Record,
 ) -> Result<(), MemoryError> {
 	let method = heap.read(job.edges[STACK]);
-	let class = heap.read(method.edges[0]);
-	let target = if instruction.data[compiler::STATIC_METHOD] != 0 {
+	let computed = instruction.data[0] == Op::DefineClassIndex as u8;
+	let class_id = if computed {
+		heap.read(method.edges[0]).edges[0]
+	} else {
+		method.edges[0]
+	};
+	let class = heap.read(class_id);
+	let name = if computed {
+		let key = heap.read(method.edges[0]);
+		let Some(name) = linking::Name::from_text(heap, key) else {
+			if !rewrite_property_key(heap, method.edges[0], key)? {
+				raise_runtime(heap, job, TYPE);
+			}
+			return Ok(());
+		};
+		name
+	} else {
+		linking::Name::from_instruction(instruction)
+	};
+	let static_method = instruction.data[compiler::STATIC_METHOD] != 0;
+	if static_method
+		&& named(heap, name_instruction(instruction, name), b"prototype")
+	{
+		raise_runtime(heap, job, TYPE);
+		return Ok(());
+	}
+	let target = if static_method {
 		class.edges[1]
 	} else {
 		object::function_prototype(heap, class.edges[1])?.edges[1]
@@ -1961,14 +1986,13 @@ fn define_class_method(
 		job.edges[NATIVE] = object::prepare_search(heap, target, false)?;
 		return Ok(());
 	}
-	let name = linking::Name::from_instruction(instruction);
 	let property = match object::search(heap, search, name)? {
 		object::Search::Pending => return Ok(()),
 		object::Search::Found(property) => property,
 		object::Search::Missing => Id::NONE,
 	};
 	object::set_hidden_property(heap, target, property, name, method)?;
-	job.edges[STACK] = method.edges[0];
+	job.edges[STACK] = class_id;
 	job.edges[NATIVE] = Id::NONE;
 	job.edges[ACTIVE] = instruction.edges[0];
 	Ok(())
@@ -4280,7 +4304,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								Some(
 									Op::DefineProperty
 									| Op::SetProperty
-									| Op::DefineClassMethod,
+									| Op::DefineClassMethod
+									| Op::DefineClassIndex,
 								) => is(
 									record.edges[NATIVE],
 									Kind::PropertySearch,

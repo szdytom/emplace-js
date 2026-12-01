@@ -46,6 +46,8 @@ const CLASS_DECLARATION: usize = 33;
 const CLASS_HAS_CONSTRUCTOR: usize = 2;
 const CLASS_STATIC: usize = 3;
 const CLASS_CONSTRUCTOR_METHOD: usize = 4;
+const CLASS_COMPUTED: usize = 5;
+const CLASS_METHOD_ASYNC: usize = 6;
 const PARAMETER_NAME: u8 = 0;
 const PARAMETER_SEPARATOR: u8 = 1;
 const REST_NAME: u8 = 2;
@@ -140,10 +142,11 @@ pub(crate) enum Op {
 	DeleteProperty,
 	DeleteIndex,
 	DeleteValue,
+	DefineClassIndex,
 }
 
 impl Op {
-	const ALL: [Self; 86] = [
+	const ALL: [Self; 87] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -230,6 +233,7 @@ impl Op {
 		Self::DeleteProperty,
 		Self::DeleteIndex,
 		Self::DeleteValue,
+		Self::DefineClassIndex,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -334,10 +338,11 @@ enum Task {
 	ClassBody,
 	ClassMethod,
 	Delete,
+	ClassComputed,
 }
 
 impl Task {
-	const ALL: [Self; 94] = [
+	const ALL: [Self; 95] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -432,6 +437,7 @@ impl Task {
 		Self::ClassBody,
 		Self::ClassMethod,
 		Self::Delete,
+		Self::ClassComputed,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -790,7 +796,7 @@ impl Compiler<'_, '_> {
 		name: Option<crate::linking::Name>,
 	) -> Result<(), CompileError> {
 		self.expect(Token::LeftBrace)?;
-		self.heap.require(if name.is_some() { 7 } else { 4 })?;
+		self.heap.require(4 + u32::from(name.is_some()))?;
 		let mut exit = Record::new(Kind::Instruction);
 		exit.data[0] = Op::ReturnUndefined as u8;
 		let exit = self.heap.allocate(exit)?;
@@ -812,8 +818,7 @@ impl Compiler<'_, '_> {
 			let mut open = self.heap.read(scope);
 			open.edges[1] = declaration;
 			self.heap.write(scope, open);
-			self.append(Op::Duplicate)?;
-			self.emit(Op::Initialize, declaration, Value::Undefined)?;
+			task.edges[4] = declaration;
 		}
 		task.data[CLASS_HAS_CONSTRUCTOR] = 0;
 		self.replace(id, task, Task::ClassBody, arg);
@@ -841,7 +846,18 @@ impl Compiler<'_, '_> {
 		if asynchronous {
 			name = self.heap.read(name_id);
 		}
-		if !Token::decode(name.data[0]).unwrap().identifier_name() {
+		let symbol = Token::decode(name.data[0]).unwrap();
+		task.data[CLASS_STATIC] = u8::from(static_method);
+		task.data[CLASS_METHOD_ASYNC] = u8::from(asynchronous);
+		task.data[CLASS_CONSTRUCTOR_METHOD] = 0;
+		task.data[CLASS_COMPUTED] = u8::from(symbol == Token::LeftBracket);
+		if symbol == Token::LeftBracket {
+			self.push(Task::Expression, 0)?;
+			self.consume(name);
+			self.replace(id, task, Task::ClassComputed, arg);
+			return Ok(());
+		}
+		if !symbol.identifier_name() {
 			return Err(CompileError::Syntax(name.word(4)));
 		}
 		let constructor = !static_method
@@ -853,17 +869,26 @@ impl Compiler<'_, '_> {
 		{
 			return Err(CompileError::Syntax(name.word(4)));
 		}
-		self.push(Task::FunctionStart, CONSTRUCTOR_HEAD)?;
-		let function = self.state.edges[TOP];
-		let mut method = self.heap.read(function);
-		method.data[FUNCTION_ASYNC] = u8::from(asynchronous);
-		method.data[FUNCTION_METHOD] = 1;
-		self.heap.write(function, method);
-		self.consume(name);
 		task.edges[3] = name_id;
-		task.data[CLASS_STATIC] = u8::from(static_method);
 		task.data[CLASS_CONSTRUCTOR_METHOD] = u8::from(constructor);
 		task.data[CLASS_HAS_CONSTRUCTOR] |= u8::from(constructor);
+		self.start_class_method(id, task, arg)?;
+		self.consume(name);
+		Ok(())
+	}
+
+	fn start_class_method(
+		&mut self,
+		id: Id,
+		task: Record,
+		arg: u8,
+	) -> Result<(), MemoryError> {
+		self.push(Task::FunctionStart, 0)?;
+		let function = self.state.edges[TOP];
+		let mut method = self.heap.read(function);
+		method.data[FUNCTION_ASYNC] = task.data[CLASS_METHOD_ASYNC];
+		method.data[FUNCTION_METHOD] = 1;
+		self.heap.write(function, method);
 		self.replace(id, task, Task::ClassMethod, arg);
 		Ok(())
 	}
@@ -2851,9 +2876,13 @@ impl Compiler<'_, '_> {
 					entry.data[METHOD] = task.data[FUNCTION_METHOD];
 					self.heap.write(function, entry);
 					self.patch(task.edges[1], function);
-					task.edges[1] = Id::NONE;
-					task.edges[2] = Id::NONE;
-					self.replace(id, task, Task::Infix, arg);
+					if task.data[FUNCTION_METHOD] != 0 {
+						self.pop(task);
+					} else {
+						task.edges[1] = Id::NONE;
+						task.edges[2] = Id::NONE;
+						self.replace(id, task, Task::Infix, arg);
+					}
 				}
 			}
 			Task::ClassStart => {
@@ -2876,8 +2905,19 @@ impl Compiler<'_, '_> {
 			}
 			Task::ClassBody => match symbol {
 				Token::RightBrace => {
-					self.heap
-						.require(1 + u32::from(task.edges[1] != Id::NONE))?;
+					self.heap.require(
+						1 + u32::from(task.edges[1] != Id::NONE)
+							+ 2 * u32::from(task.edges[4] != Id::NONE),
+					)?;
+					if task.edges[4] != Id::NONE {
+						self.append(Op::Duplicate)?;
+						self.emit(
+							Op::Initialize,
+							task.edges[4],
+							Value::Undefined,
+						)?;
+						task.edges[4] = Id::NONE;
+					}
 					self.emit(
 						Op::CloseScope,
 						self.current_scope(),
@@ -2898,19 +2938,30 @@ impl Compiler<'_, '_> {
 					}
 				}
 				Token::Semicolon => self.consume(token),
-				symbol if symbol.identifier_name() => {
+				symbol
+					if symbol.identifier_name()
+						|| symbol == Token::LeftBracket =>
+				{
 					self.class_method(id, task, arg, token)?
 				}
 				_ => return Err(CompileError::Syntax(token.word(4))),
 			},
+			Task::ClassComputed => {
+				self.expect(Token::RightBracket)?;
+				self.start_class_method(id, task, arg)?;
+			}
 			Task::ClassMethod => {
 				if task.data[CLASS_CONSTRUCTOR_METHOD] != 0 {
 					self.append(Op::SetClassConstructor)?;
 				} else {
-					self.emit_name(
-						Op::DefineClassMethod,
-						self.heap.read(task.edges[3]),
-					)?;
+					if task.data[CLASS_COMPUTED] != 0 {
+						self.append(Op::DefineClassIndex)?;
+					} else {
+						self.emit_name(
+							Op::DefineClassMethod,
+							self.heap.read(task.edges[3]),
+						)?;
+					}
 					let id = self.state.edges[LAST];
 					let mut method = self.heap.read(id);
 					method.data[STATIC_METHOD] = task.data[CLASS_STATIC];
@@ -3462,10 +3513,15 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						&& optional(record.edges[2], Kind::Instruction)
 						&& optional(record.edges[4], Kind::Declaration)
 				}
-				Task::ClassBody | Task::ClassMethod => {
+				Task::ClassBody | Task::ClassMethod | Task::ClassComputed => {
 					optional(record.edges[1], Kind::Declaration)
 						&& is(record.edges[2], Kind::Instruction)
-						&& if task == Task::ClassMethod {
+						&& optional(record.edges[4], Kind::Declaration)
+						&& record.data[CLASS_COMPUTED] <= 1
+						&& record.data[CLASS_METHOD_ASYNC] <= 1
+						&& if task == Task::ClassMethod
+							&& record.data[CLASS_COMPUTED] == 0
+						{
 							is(record.edges[3], Kind::Token)
 						} else {
 							record.edges[3] == Id::NONE
@@ -3516,7 +3572,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::CreateClass) => {
 						is(record.edges[1], Kind::Instruction)
 					}
-					Some(Op::DefineClassMethod) => {
+					Some(Op::DefineClassMethod | Op::DefineClassIndex) => {
 						record.data[STATIC_METHOD] <= 1
 					}
 					_ => true,

@@ -116,6 +116,11 @@ fn base_classes_construct_instances_with_hidden_methods_and_private_name_binding
 		"let Class = class Inner { owner() { return Inner; } }; const saved = Class; Class = 0; if ((new saved()).owner() === saved && typeof Inner === 'undefined') throw 42;",
 		"class Empty {} const obj = new Empty(); if (obj instanceof Empty && Object.getPrototypeOf(obj) === Empty.prototype) throw 42;",
 		"class Base { async read() { await 0; return 42; } } throw await (new Base()).read();",
+		"class Base { async [await Promise.resolve('read')]() { return 42; } } throw await (new Base()).read();",
+		"let order = 0; function key(index) { order = order * 10 + index; return index; } class C { [key(1)]() { return this[2](); } [key(2)]() { return 42; } static [key(3)]() {} } if (order === 123 && typeof C[3] === 'function') throw (new C())[1]();",
+		"class C { ['constructor']() { return 42; } } const obj = new C(); if (obj instanceof C) throw obj.constructor();",
+		"try { const C = class Inner { [Inner]() {} }; } catch (err) { if (err instanceof ReferenceError) throw 42; }",
+		"try { class C { static ['prototype']() {} } } catch (err) { if (err instanceof TypeError) throw 42; }",
 		"class C {} try { C(); } catch (first) { try { C.call(null); } catch (second) { if (first instanceof TypeError && second instanceof TypeError) throw 42; } }",
 		"class C {} try { C.prototype = {}; } catch (err) { if (err instanceof TypeError) throw 42; }",
 	] {
@@ -153,7 +158,7 @@ fn class_methods_and_constructor_can_be_restored_mid_definition() {
 	let mut memory = [0; 64 * 1024];
 	let mut destination = [0; 64 * 1024];
 	let mut interpreter = Interpreter::new(&mut memory).unwrap();
-	interpreter.start_module("export class Model { read() { return this.value; }
+	interpreter.start_module("export class Model { [await Promise.resolve('read')]() { return this.value; }
 		constructor(value) { this.value = value; } static make(value) { return new Model(value); } }
 		throw Model.make(42).read();").unwrap();
 	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));

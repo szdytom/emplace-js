@@ -69,14 +69,15 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		"const root = globalThis.Object.prototype;
 		 class Box {
 		   constructor(...values) { this.value = values[0]; }
-		   read() { return this.value; }
+		   ['read']() { return this.value; }
 		 }
 		 const object = new Box(...[JSON.parse('1')]);
 		 globalThis.saved = object;
 		 Math.random();
 		 throw 100 + bridge(function () {
 		   checkpoint();
-		   if (!(saved instanceof Box) || !('value' in object) || Object.getPrototypeOf(Box.prototype) !== root) throw 0;
+		   if (!(saved instanceof Box) || !('value' in object) || Object.getPrototypeOf(Box.prototype) !== root
+		       || Object.getOwnPropertyNames(Box.prototype)[1] !== 'read') throw 0;
 		   return object.read();
 		 }) + Math.random();"
 	};
@@ -99,9 +100,14 @@ fn verify(throws: bool, snapshot: &[u8]) {
 	} else {
 		142.0 + f64::from_bits(0x3fc0_9930_b59a_ab28)
 	};
+	let result = (0..8)
+		.map(|_| interpreter.step_with(1000, &mut calls, &BINDINGS))
+		.find(|&status| status != StepStatus::BudgetExhausted);
 	assert_eq!(
-		interpreter.step_with(1000, &mut calls, &BINDINGS),
-		StepStatus::Failed(ScriptError::Thrown(Value::Number(expected)))
+		result,
+		Some(StepStatus::Failed(ScriptError::Thrown(Value::Number(
+			expected
+		))))
 	);
 	assert_eq!(calls, 1);
 }
