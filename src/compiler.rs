@@ -216,10 +216,18 @@ enum Task {
 	ObjectComputedValue,
 	ImportSpecifier,
 	DynamicImportEnd,
+	DoWhileTest,
+	DoWhileEnd,
+	ForStart,
+	ForInitializer,
+	ForCondition,
+	ForUpdate,
+	ForBodyStart,
+	ForBodyEnd,
 }
 
 impl Task {
-	const ALL: [Self; 55] = [
+	const ALL: [Self; 63] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -275,6 +283,14 @@ impl Task {
 		Self::ObjectComputedValue,
 		Self::ImportSpecifier,
 		Self::DynamicImportEnd,
+		Self::DoWhileTest,
+		Self::DoWhileEnd,
+		Self::ForStart,
+		Self::ForInitializer,
+		Self::ForCondition,
+		Self::ForUpdate,
+		Self::ForBodyStart,
+		Self::ForBodyEnd,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -474,6 +490,42 @@ impl Compiler<'_, '_> {
 		instruction.data[0] = Op::Nop as u8;
 		instruction.edges[1] = Id::NONE;
 		self.heap.write(slot, instruction);
+	}
+
+	fn open_loop(
+		&mut self,
+		task: &mut Record,
+		reserve: u32,
+	) -> Result<(), MemoryError> {
+		self.heap.require(2 + reserve)?;
+		task.edges[3] = self.append(Op::EnterLoop)?;
+		task.edges[2] = self.append(Op::Nop)?;
+		self.state
+			.set_word(LOOP_DEPTH, self.state.word(LOOP_DEPTH) + 1);
+		Ok(())
+	}
+
+	fn set_continue_target(&mut self, enter: Id, target: Id) {
+		let mut instruction = self.heap.read(enter);
+		instruction.edges[2] = target;
+		self.heap.write(enter, instruction);
+	}
+
+	fn close_loop(
+		&mut self,
+		task: Record,
+		back: Id,
+	) -> Result<(), MemoryError> {
+		self.heap.require(3)?;
+		self.emit(Op::Jump, back, Value::Undefined)?;
+		let leave = self.append(Op::LeaveLoop)?;
+		let end = self.append(Op::Nop)?;
+		self.patch(task.edges[1], leave);
+		self.patch(task.edges[3], end);
+		self.state
+			.set_word(LOOP_DEPTH, self.state.word(LOOP_DEPTH) - 1);
+		self.pop(task);
+		Ok(())
 	}
 
 	fn start_finally(
@@ -974,19 +1026,22 @@ impl Compiler<'_, '_> {
 				}
 				Token::While | Token::If => {
 					if symbol == Token::While {
-						self.heap.require(2)?;
-						task.edges[3] = self.append(Op::EnterLoop)?;
-						task.edges[2] = self.append(Op::Nop)?;
-						let mut entry = self.heap.read(task.edges[3]);
-						entry.edges[2] = task.edges[2];
-						self.heap.write(task.edges[3], entry);
-						self.state.set_word(
-							LOOP_DEPTH,
-							self.state.word(LOOP_DEPTH) + 1,
-						);
+						self.open_loop(&mut task, 0)?;
+						self.set_continue_target(task.edges[3], task.edges[2]);
 					}
 					self.consume(token);
 					self.replace(id, task, Task::ControlStart, 0);
+				}
+				Token::Do => {
+					self.consume(token);
+					self.open_loop(&mut task, 1)?;
+					self.push(Task::Statement, 2)?;
+					self.replace(id, task, Task::DoWhileTest, 0);
+				}
+				Token::For => {
+					self.consume(token);
+					self.expect(Token::LeftParen)?;
+					self.replace(id, task, Task::ForStart, 0);
 				}
 				Token::Break | Token::Continue => {
 					if self.state.word(LOOP_DEPTH) == 0 {
@@ -1120,15 +1175,7 @@ impl Compiler<'_, '_> {
 				self.replace(id, task, Task::ControlBody, 0);
 			}
 			Task::ControlBody if task.edges[2] != Id::NONE => {
-				self.heap.require(3)?;
-				self.emit(Op::Jump, task.edges[2], Value::Undefined)?;
-				let leave = self.append(Op::LeaveLoop)?;
-				let end = self.append(Op::Nop)?;
-				self.patch(task.edges[1], leave);
-				self.patch(task.edges[3], end);
-				self.state
-					.set_word(LOOP_DEPTH, self.state.word(LOOP_DEPTH) - 1);
-				self.pop(task);
+				self.close_loop(task, task.edges[2])?;
 			}
 			Task::ControlBody if symbol == Token::Else => {
 				self.heap.require(3)?;
@@ -1144,6 +1191,77 @@ impl Compiler<'_, '_> {
 				let end = self.append(Op::Nop)?;
 				self.patch(task.edges[1], end);
 				self.pop(task);
+			}
+			Task::DoWhileTest => {
+				self.expect(Token::While)?;
+				self.expect(Token::LeftParen)?;
+				self.heap.require(2)?;
+				let test = self.append(Op::Nop)?;
+				self.set_continue_target(task.edges[3], test);
+				self.push(Task::Expression, 0)?;
+				self.replace(id, task, Task::DoWhileEnd, 0);
+			}
+			Task::DoWhileEnd => {
+				self.expect(Token::RightParen)?;
+				if self.token().data[0] == Token::Semicolon as u8 {
+					self.consume(self.token());
+				}
+				self.heap.require(4)?;
+				task.edges[1] = self.append(Op::JumpFalse)?;
+				self.close_loop(task, task.edges[2])?;
+			}
+			Task::ForStart if symbol == Token::Semicolon => {
+				self.consume(token);
+				self.open_loop(&mut task, 0)?;
+				self.replace(id, task, Task::ForCondition, 0);
+			}
+			Task::ForStart => {
+				self.push(Task::Expression, 0)?;
+				self.replace(id, task, Task::ForInitializer, 0);
+			}
+			Task::ForInitializer => {
+				self.expect(Token::Semicolon)?;
+				self.heap.require(3)?;
+				self.append(Op::Drop)?;
+				self.open_loop(&mut task, 0)?;
+				self.replace(id, task, Task::ForCondition, 0);
+			}
+			Task::ForCondition => {
+				if symbol == Token::Semicolon {
+					self.emit(Op::Push, Id::NONE, Value::Boolean(true))?;
+				} else {
+					self.push(Task::Expression, 0)?;
+				}
+				self.replace(id, task, Task::ForUpdate, 0);
+			}
+			Task::ForUpdate => {
+				self.expect(Token::Semicolon)?;
+				let update = self.token().data[0] != Token::RightParen as u8;
+				self.heap.require(3 + u32::from(update))?;
+				task.edges[1] = self.append(Op::JumpFalse)?;
+				task.edges[4] = self.append(Op::Jump)?;
+				let start = self.append(Op::Nop)?;
+				self.set_continue_target(task.edges[3], start);
+				if update {
+					self.push(Task::Expression, 0)?;
+				}
+				self.replace(id, task, Task::ForBodyStart, u8::from(update));
+			}
+			Task::ForBodyStart => {
+				self.expect(Token::RightParen)?;
+				self.heap.require(3 + u32::from(arg != 0))?;
+				if arg != 0 {
+					self.append(Op::Drop)?;
+				}
+				self.emit(Op::Jump, task.edges[2], Value::Undefined)?;
+				let body = self.append(Op::Nop)?;
+				self.patch(task.edges[4], body);
+				self.push(Task::Statement, 2)?;
+				self.replace(id, task, Task::ForBodyEnd, 0);
+			}
+			Task::ForBodyEnd => {
+				let update = self.heap.read(task.edges[3]).edges[2];
+				self.close_loop(task, update)?;
 			}
 			Task::ModuleImport if symbol == Token::Name => {
 				self.heap.require(5)?;
@@ -1964,7 +2082,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					}
 					Some(Op::ResolveName) => record.data[OPTIONAL_NAME] <= 1,
 					Some(Op::EnterLoop) => {
-						is(record.edges[2], Kind::Instruction)
+						optional(record.edges[2], Kind::Instruction)
 					}
 					_ => true,
 				}

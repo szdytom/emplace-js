@@ -80,6 +80,26 @@ fn break_and_continue_restore_the_loop_scope_and_run_finally() {
 	}
 }
 
+#[test]
+fn do_while_and_for_place_continue_at_the_test_or_update() {
+	for source in [
+		"let n = 0; do { n = n + 14; continue; } while (n < 42) throw n;",
+		"let n = 0; do { n = 42; } while (false); throw n;",
+		"let i = 100; let n = 0; for (i = 0; i < 4; i = i + 1) { if (i < 1) continue; n = n + 14; } throw n;",
+		"let n = 42; for (; false;) n = 800; for (;;) { break; } throw n;",
+		"let n = 0; let i = 0; for (; i < 3;) { i = i + 1; n = n + 14; } throw n;",
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert_eq!(
+			run(&mut interpreter, 1),
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
+			"{source}",
+		);
+	}
+}
+
 fn run(interpreter: &mut Interpreter<'_>, budget: u64) -> StepStatus {
 	for _ in 0..20_000 {
 		let outcome = interpreter.step(budget);

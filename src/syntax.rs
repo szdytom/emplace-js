@@ -115,10 +115,12 @@ pub(crate) enum Token {
 	Reserved,
 	Break,
 	Continue,
+	Do,
+	For,
 }
 
 impl Token {
-	const ALL: [Self; 58] = [
+	const ALL: [Self; 60] = [
 		Self::End,
 		Self::Name,
 		Self::Number,
@@ -177,6 +179,8 @@ impl Token {
 		Self::Reserved,
 		Self::Break,
 		Self::Continue,
+		Self::Do,
+		Self::For,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -211,6 +215,8 @@ impl Token {
 				| Self::Reserved
 				| Self::Break
 				| Self::Continue
+				| Self::Do
+				| Self::For
 		)
 	}
 
@@ -239,8 +245,10 @@ impl Token {
 			b"default" => Self::Default,
 			b"break" => Self::Break,
 			b"continue" => Self::Continue,
-			b"case" | b"class" | b"debugger" | b"delete" | b"do" | b"enum"
-			| b"extends" | b"for" | b"implements" | b"in" | b"instanceof"
+			b"do" => Self::Do,
+			b"for" => Self::For,
+			b"case" | b"class" | b"debugger" | b"delete" | b"enum"
+			| b"extends" | b"implements" | b"in" | b"instanceof"
 			| b"interface" | b"package" | b"private" | b"protected"
 			| b"public" | b"static" | b"super" | b"switch" | b"this"
 			| b"var" | b"with" | b"yield" => Self::Reserved,
