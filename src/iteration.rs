@@ -11,6 +11,48 @@ const OFFSET: usize = 0;
 const INDEX: usize = 4;
 const REVISION: usize = 8;
 
+pub(crate) fn index(entry: Record) -> u32 {
+	entry.word(INDEX)
+}
+
+pub(crate) fn step_index(heap: &mut Heap<'_>, cursor: Id) -> Option<Record> {
+	let mut entry = heap.read(cursor);
+	let source = heap.read(entry.edges[SOURCE]);
+	let length = if source.kind == Kind::TypedArray {
+		buffer::element_count(source)
+	} else {
+		source.word(0)
+	};
+	let index = entry.word(INDEX);
+	if index >= length {
+		return None;
+	}
+	entry.set_word(INDEX, index + 1);
+	heap.write(cursor, entry);
+	let mut key = Record::new(Kind::Operand);
+	Value::Number(f64::from(index)).encode(&mut key);
+	Some(key)
+}
+
+pub(crate) fn valid_object_cursor(
+	heap: &Heap<'_>,
+	id: Id,
+	string: bool,
+) -> bool {
+	heap.get(id).is_some_and(|entry| {
+		entry.kind == Kind::Iteration
+			&& entry.edges[REST] == Id::NONE
+			&& entry.data[crate::for_in::MODE] == 0
+			&& heap.get(entry.edges[SOURCE]).is_some_and(|input| {
+				if string {
+					input.kind == Kind::Text
+				} else {
+					matches!(input.kind, Kind::Array | Kind::TypedArray)
+				}
+			})
+	})
+}
+
 pub(crate) enum Step {
 	Pending,
 	Done,

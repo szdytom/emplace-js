@@ -33,9 +33,9 @@ const STRING_PROTOTYPE: usize = 2;
 const FUNCTION_PROTOTYPE_INTRINSIC: usize = 3;
 const ARRAY_PROTOTYPE: usize = 4;
 const OBJECT_PROTOTYPE_SLOTS: u32 = 14;
-const STRING_PROTOTYPE_SLOTS: u32 = 8;
+const STRING_PROTOTYPE_SLOTS: u32 = 9;
 const FUNCTION_PROTOTYPE_SLOTS: u32 = 15;
-const ARRAY_PROTOTYPE_SLOTS: u32 = 9;
+const ARRAY_PROTOTYPE_SLOTS: u32 = 16;
 pub(crate) const NON_EXTENSIBLE: usize = 31;
 
 pub(crate) const WRITABLE: u8 = 1;
@@ -266,10 +266,14 @@ pub(crate) fn object_prototype(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 }
 
 fn string_prototype_slots(heap: &Heap<'_>) -> u32 {
+	let iterator_slots =
+		crate::symbol::well_known_slots(heap, crate::symbol::ITERATOR);
 	match heap.get(heap.realm()) {
-		None => OBJECT_PROTOTYPE_SLOTS + STRING_PROTOTYPE_SLOTS,
+		None => {
+			OBJECT_PROTOTYPE_SLOTS + STRING_PROTOTYPE_SLOTS + iterator_slots
+		}
 		Some(realm) if realm.edges[STRING_PROTOTYPE] == Id::NONE => {
-			STRING_PROTOTYPE_SLOTS
+			STRING_PROTOTYPE_SLOTS + iterator_slots
 		}
 		Some(_) => 0,
 	}
@@ -304,6 +308,15 @@ pub(crate) fn string_prototype(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 			WRITABLE | CONFIGURABLE,
 		)?;
 	}
+	let key = crate::symbol::well_known(heap, crate::symbol::ITERATOR)?;
+	set_data_property(
+		heap,
+		prototype,
+		Id::NONE,
+		PropertyKey::Symbol(key),
+		intrinsic::callable_value(intrinsic::Builtin::StringIterator),
+		WRITABLE | CONFIGURABLE,
+	)?;
 	let realm_id = heap.realm();
 	let mut realm = heap.read(realm_id);
 	realm.edges[STRING_PROTOTYPE] = prototype;
@@ -366,6 +379,7 @@ pub(crate) fn array_prototype(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 	}
 	heap.require(
 		ARRAY_PROTOTYPE_SLOTS
+			+ crate::symbol::well_known_slots(heap, crate::symbol::ITERATOR)
 			+ OBJECT_PROTOTYPE_SLOTS * u32::from(heap.realm() == Id::NONE),
 	)?;
 	object_prototype(heap)?;
@@ -378,6 +392,9 @@ pub(crate) fn array_prototype(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 		("join", intrinsic::Builtin::ArrayJoin),
 		("pop", intrinsic::Builtin::ArrayPop),
 		("push", intrinsic::Builtin::ArrayPush),
+		("entries", intrinsic::Builtin::ArrayEntries),
+		("keys", intrinsic::Builtin::ArrayKeys),
+		("values", intrinsic::Builtin::ArrayValues),
 	] {
 		add_intrinsic_property(
 			heap,
@@ -387,6 +404,15 @@ pub(crate) fn array_prototype(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 			WRITABLE | CONFIGURABLE,
 		)?;
 	}
+	let key = crate::symbol::well_known(heap, crate::symbol::ITERATOR)?;
+	set_data_property(
+		heap,
+		prototype,
+		Id::NONE,
+		PropertyKey::Symbol(key),
+		intrinsic::callable_value(intrinsic::Builtin::ArrayValues),
+		WRITABLE | CONFIGURABLE,
+	)?;
 	let realm_id = heap.realm();
 	let mut realm = heap.read(realm_id);
 	realm.edges[ARRAY_PROTOTYPE] = prototype;
@@ -1102,6 +1128,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	match record.kind {
 		Kind::Object => {
 			record.data[NULL_PROTOTYPE] <= 1
+				&& crate::iterator_object::valid_object(heap, record)
 				&& (record.data[ARGUMENTS] == 0
 					|| is_arguments(record) && record.data[BOXED] == 0)
 				&& record.data[NON_EXTENSIBLE] <= 1

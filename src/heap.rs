@@ -120,6 +120,7 @@ pub(crate) enum Kind {
 	SymbolIntern = 92,
 	SymbolString = 93,
 	ObjectTag = 94,
+	IteratorPrototypes = 95,
 }
 
 impl Kind {
@@ -219,6 +220,7 @@ impl Kind {
 			92 => Self::SymbolIntern,
 			93 => Self::SymbolString,
 			94 => Self::ObjectTag,
+			95 => Self::IteratorPrototypes,
 			_ => return None,
 		})
 	}

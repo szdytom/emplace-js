@@ -10,6 +10,7 @@ const WELL_KNOWN: usize = 1;
 const REGISTRY_HEAD: usize = 0;
 const PROTOTYPE: usize = 1;
 const WELL_KNOWN_HEAD: usize = 2;
+const ITERATOR_PROTOTYPES: usize = 3;
 
 const KEY: usize = 0;
 const CANDIDATE: usize = 1;
@@ -39,6 +40,7 @@ pub(crate) const WELL_KNOWN_DESCRIPTIONS: [&str; 13] = [
 
 pub(crate) const TO_PRIMITIVE: usize = 10;
 pub(crate) const TO_STRING_TAG: usize = 11;
+pub(crate) const ITERATOR: usize = 3;
 
 pub(crate) fn well_known_index(name: &[u8]) -> Option<usize> {
 	WELL_KNOWN_DESCRIPTIONS
@@ -66,6 +68,26 @@ pub(crate) fn existing_well_known(heap: &Heap<'_>, index: usize) -> Id {
 		next = symbol.edges[NEXT_SYMBOL];
 	}
 	Id::NONE
+}
+
+pub(crate) fn well_known_slots(heap: &Heap<'_>, index: usize) -> u32 {
+	if existing_well_known(heap, index) == Id::NONE {
+		3 + u32::from(heap.symbol_registry() == Id::NONE)
+	} else {
+		0
+	}
+}
+
+pub(crate) fn iterator_prototypes(heap: &Heap<'_>) -> Id {
+	heap.get(heap.symbol_registry())
+		.map_or(Id::NONE, |registry| registry.edges[ITERATOR_PROTOTYPES])
+}
+
+pub(crate) fn set_iterator_prototypes(heap: &mut Heap<'_>, id: Id) {
+	let root = heap.symbol_registry();
+	let mut registry = heap.read(root);
+	registry.edges[ITERATOR_PROTOTYPES] = id;
+	heap.write(root, registry);
 }
 
 pub(crate) fn well_known(
@@ -362,7 +384,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& optional(record.edges[PROTOTYPE], Kind::Object)
 				&& (record.edges[WELL_KNOWN_HEAD] == Id::NONE
 					|| well_known(record.edges[WELL_KNOWN_HEAD]))
-				&& record.edges[3..].iter().all(|&id| id == Id::NONE)
+				&& optional(
+					record.edges[ITERATOR_PROTOTYPES],
+					Kind::IteratorPrototypes,
+				)
+				&& record.edges[4] == Id::NONE
 		}
 		Kind::SymbolIntern => {
 			is(record.edges[KEY], Kind::Text)

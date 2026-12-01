@@ -2,6 +2,7 @@ use core::num::NonZeroU64;
 
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::intrinsic::{self, Builtin};
+use crate::iterator_object;
 use crate::lexical;
 use crate::{
 	HostCompletionId, HostValue, Interpreter, MemoryError, ObjectHandle, Value,
@@ -382,6 +383,14 @@ pub(crate) enum Outcome {
 		entries: bool,
 	},
 	StepPropertyValues(Id),
+	StartBuiltinIterator {
+		mode: iterator_object::Mode,
+		input: Record,
+	},
+	AdvanceBuiltinIterator {
+		input: Record,
+		string: bool,
+	},
 	ObjectTag {
 		input: Record,
 		cursor: Id,
@@ -1097,6 +1106,35 @@ pub(crate) fn step<C>(
 					.filter(|value| value.data[0] == intrinsic::TEXT)
 					.map_or(Outcome::NotCallable, Outcome::Resolved);
 				return (outcome, 1);
+			}
+			builtin @ (Builtin::ArrayValues
+			| Builtin::ArrayKeys
+			| Builtin::ArrayEntries
+			| Builtin::StringIterator) => {
+				let mode = match builtin {
+					Builtin::ArrayValues => iterator_object::Mode::Values,
+					Builtin::ArrayKeys => iterator_object::Mode::Keys,
+					Builtin::ArrayEntries => iterator_object::Mode::Entries,
+					_ => iterator_object::Mode::String,
+				};
+				let input = heap
+					.get(frame.edges[GLOBAL])
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				return (Outcome::StartBuiltinIterator { mode, input }, 1);
+			}
+			builtin @ (Builtin::ArrayIteratorNext
+			| Builtin::StringIteratorNext) => {
+				let input = heap
+					.get(frame.edges[GLOBAL])
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				let string = matches!(builtin, Builtin::StringIteratorNext);
+				return (Outcome::AdvanceBuiltinIterator { input, string }, 1);
+			}
+			Builtin::IteratorIdentity => {
+				let input = heap
+					.get(frame.edges[GLOBAL])
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				return (Outcome::Resolved(input), 1);
 			}
 			Builtin::ObjectSetPrototypeOf | Builtin::ReflectSetPrototypeOf => {
 				return (set_prototype_step(heap, frame_id, frame), 1);

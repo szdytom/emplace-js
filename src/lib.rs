@@ -23,6 +23,7 @@ mod heap;
 mod import_options;
 mod intrinsic;
 mod iteration;
+mod iterator_object;
 mod json_stringify;
 mod lexical;
 mod linking;
@@ -262,7 +263,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 70;
+const VERSION: u32 = 71;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -571,6 +572,9 @@ impl<'mem> Interpreter<'mem> {
 					Kind::Realm => object::valid_realm(&heap, record),
 					Kind::PropertyKeys => property_keys::valid(&heap, record),
 					Kind::Iteration => iteration::valid(&heap, record),
+					Kind::IteratorPrototypes => {
+						iterator_object::valid_prototypes(&heap, record)
+					}
 					Kind::ArrayJoin => array_join::valid(&heap, record),
 					Kind::Coercion => coercion::valid(&heap, record),
 					Kind::OwnValues => own_values::valid(&heap, record),

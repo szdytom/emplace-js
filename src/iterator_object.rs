@@ -1,0 +1,227 @@
+use crate::heap::{Heap, Id, Kind, Record};
+use crate::intrinsic::{self, Builtin};
+use crate::{MemoryError, Value, array, iteration, object, symbol, text};
+
+const ITERATOR_MODE: usize = 3;
+const CURSOR: usize = 3;
+const ITERATOR_PROTOTYPE: usize = 0;
+const ARRAY_PROTOTYPE: usize = 1;
+const STRING_PROTOTYPE: usize = 2;
+
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub(crate) enum Mode {
+	String = 1,
+	Values,
+	Keys,
+	Entries,
+}
+
+impl Mode {
+	fn decode(tag: u8) -> Option<Self> {
+		Some(match tag {
+			1 => Self::String,
+			2 => Self::Values,
+			3 => Self::Keys,
+			4 => Self::Entries,
+			_ => return None,
+		})
+	}
+
+	fn string(self) -> bool {
+		matches!(self, Self::String)
+	}
+}
+
+pub(crate) enum Step {
+	Pending,
+	Done(Record),
+	Invalid,
+}
+
+fn prototypes(heap: &mut Heap<'_>) -> Result<Record, MemoryError> {
+	if let Some(prototypes) = heap.get(symbol::iterator_prototypes(heap)) {
+		return Ok(prototypes);
+	}
+	let parent = object::object_prototype(heap)?;
+	let iterator = symbol::well_known(heap, symbol::ITERATOR)?;
+	let tag = symbol::well_known(heap, symbol::TO_STRING_TAG)?;
+	heap.require(15)?;
+	let base = object::with_prototype(heap, parent)?;
+	object::set_data_property(
+		heap,
+		base,
+		Id::NONE,
+		object::PropertyKey::Symbol(iterator),
+		intrinsic::callable_value(Builtin::IteratorIdentity),
+		object::WRITABLE | object::CONFIGURABLE,
+	)?;
+	let mut prototypes = Record::new(Kind::IteratorPrototypes);
+	prototypes.edges[ITERATOR_PROTOTYPE] = base;
+	for (slot, builtin, name) in [
+		(
+			ARRAY_PROTOTYPE,
+			Builtin::ArrayIteratorNext,
+			"Array Iterator",
+		),
+		(
+			STRING_PROTOTYPE,
+			Builtin::StringIteratorNext,
+			"String Iterator",
+		),
+	] {
+		let prototype = object::with_prototype(heap, base)?;
+		object::add_intrinsic_property(
+			heap,
+			prototype,
+			"next",
+			intrinsic::callable_value(builtin),
+			object::WRITABLE | object::CONFIGURABLE,
+		)?;
+		let name = text::operand(text::ascii(heap, name)?);
+		object::set_data_property(
+			heap,
+			prototype,
+			Id::NONE,
+			object::PropertyKey::Symbol(tag),
+			name,
+			object::CONFIGURABLE,
+		)?;
+		prototypes.edges[slot] = prototype;
+	}
+	let id = heap.allocate(prototypes)?;
+	symbol::set_iterator_prototypes(heap, id);
+	Ok(prototypes)
+}
+
+pub(crate) fn create(
+	heap: &mut Heap<'_>,
+	input: Record,
+	mode: Mode,
+) -> Result<Option<Record>, MemoryError> {
+	let mut value = object::boxed_value(heap, input).unwrap_or(input);
+	let valid = if mode.string() {
+		value.data[0] == intrinsic::TEXT
+	} else {
+		matches!(value.data[0], intrinsic::ARRAY | intrinsic::TYPED_ARRAY)
+	};
+	if !valid {
+		return Ok(None);
+	}
+	let prototypes = prototypes(heap)?;
+	let slot = if mode.string() {
+		STRING_PROTOTYPE
+	} else {
+		ARRAY_PROTOTYPE
+	};
+	heap.require(2)?;
+	value.edges[0] = Id::NONE;
+	let cursor = iteration::start(heap, value)?.unwrap();
+	let object = object::with_prototype(heap, prototypes.edges[slot])?;
+	let mut record = heap.read(object);
+	record.data[ITERATOR_MODE] = mode as u8;
+	record.edges[CURSOR] = cursor;
+	heap.write(object, record);
+	Ok(Some(object::ordinary(object)))
+}
+
+pub(crate) fn next(
+	heap: &mut Heap<'_>,
+	receiver: Record,
+	string: bool,
+) -> Result<Step, MemoryError> {
+	if receiver.data[0] != intrinsic::ORDINARY_OBJECT {
+		return Ok(Step::Invalid);
+	}
+	let object = receiver.edges[1];
+	let mut record = heap.read(object);
+	let Some(mode) = Mode::decode(record.data[ITERATOR_MODE]) else {
+		return Ok(Step::Invalid);
+	};
+	if mode.string() != string {
+		return Ok(Step::Invalid);
+	}
+	let cursor = record.edges[CURSOR];
+	if cursor == Id::NONE {
+		return iterator_result(heap, None).map(Step::Done);
+	}
+	if matches!(mode, Mode::Keys) {
+		heap.require(5)?;
+		let key = iteration::step_index(heap, cursor);
+		if key.is_none() {
+			record.edges[CURSOR] = Id::NONE;
+			heap.write(object, record);
+		}
+		return iterator_result(heap, key).map(Step::Done);
+	}
+	let state = heap.read(cursor);
+	let index = iteration::index(state);
+	let reserve = if matches!(mode, Mode::Entries) { 11 } else { 8 };
+	heap.require(reserve)?;
+	let next = match iteration::step(heap, cursor, Id::NONE)? {
+		iteration::Step::Pending => return Ok(Step::Pending),
+		iteration::Step::Done => {
+			record.edges[CURSOR] = Id::NONE;
+			heap.write(object, record);
+			None
+		}
+		iteration::Step::Value(slot) => {
+			let value = heap.read(slot);
+			let mut key = Record::new(Kind::Operand);
+			Value::Number(f64::from(index)).encode(&mut key);
+			Some(match mode {
+				Mode::Keys => unreachable!(),
+				Mode::Entries => {
+					let pair = array::allocate(heap, 0)?;
+					array::append(heap, pair, Some(key))?;
+					array::append(heap, pair, Some(value))?;
+					object::from_id(heap, pair).unwrap()
+				}
+				Mode::Values | Mode::String => value,
+			})
+		}
+		iteration::Step::Uninitialized => unreachable!(),
+	};
+	iterator_result(heap, next).map(Step::Done)
+}
+
+fn iterator_result(
+	heap: &mut Heap<'_>,
+	value: Option<Record>,
+) -> Result<Record, MemoryError> {
+	heap.require(5)?;
+	let result = object::wrap(heap, None)?;
+	let mut done = Record::new(Kind::Operand);
+	Value::Boolean(value.is_none()).encode(&mut done);
+	for (key, value) in [
+		("value", value.unwrap_or_else(|| Record::new(Kind::Operand))),
+		("done", done),
+	] {
+		object::add_intrinsic_property(
+			heap,
+			result.edges[1],
+			key,
+			value,
+			object::DATA_ATTRIBUTES,
+		)?;
+	}
+	Ok(result)
+}
+
+pub(crate) fn valid_prototypes(heap: &Heap<'_>, record: Record) -> bool {
+	record.edges[..3].iter().all(|&edge| {
+		heap.get(edge)
+			.is_some_and(|record| record.kind == Kind::Object)
+	}) && record.edges[3..].iter().all(|&edge| edge == Id::NONE)
+}
+
+pub(crate) fn valid_object(heap: &Heap<'_>, record: Record) -> bool {
+	let cursor = record.edges[CURSOR];
+	if record.data[ITERATOR_MODE] == 0 {
+		return cursor == Id::NONE;
+	}
+	Mode::decode(record.data[ITERATOR_MODE]).is_some_and(|mode| {
+		cursor == Id::NONE
+			|| iteration::valid_object_cursor(heap, cursor, mode.string())
+	})
+}

@@ -71,6 +71,7 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		 const arrayPrototype = Array.prototype;
 		 const ready = Symbol.for('ready');
 		 const marker = { [ready]: 42, [Symbol.iterator]: ready };
+		 const iterator = [0, 42].values();
 		 class Box {
 		   constructor(...values) { this.value = values[0]; }
 		   ['read'](value = this.current + arguments.length - 1) { return value; }
@@ -81,6 +82,7 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		 throw 100 + bridge(function () {
 		   for (const value of [object]) {
 		     const read = value?.['read']?.bind(value, undefined);
+		     if (iterator.next().value !== 0) throw 0;
 		     const descriptor = {
 		       get() { return this.value; },
 		       get configurable() {
@@ -103,7 +105,8 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		     if (!(saved instanceof Box) || !('value' in object) || Object.getPrototypeOf(Box.prototype) !== root
 		         || functionPrototype !== Function.prototype || Object.getPrototypeOf([]) !== arrayPrototype
 		         || Object.getOwnPropertyNames(Box.prototype)[1] !== 'read' || value !== object
-		         || marker[Symbol.for('ready')] !== 42 || marker[Symbol.iterator] !== ready) throw 0;
+		         || marker[Symbol.for('ready')] !== 42 || marker[Symbol.iterator] !== ready
+		         || iterator.next().value !== 42 || !iterator.next().done) throw 0;
 		     return Math.imul({ valueOf() { return '0xffffffff'; } }, -read());
 		   }
 		 }) + Math.random();"

@@ -119,6 +119,13 @@ pub(crate) enum Builtin {
 	ObjectGetOwnPropertySymbols,
 	ReflectOwnKeys,
 	SymbolToPrimitive,
+	ArrayValues,
+	ArrayKeys,
+	ArrayEntries,
+	StringIterator,
+	ArrayIteratorNext,
+	StringIteratorNext,
+	IteratorIdentity,
 }
 
 impl Builtin {
@@ -213,6 +220,13 @@ impl Builtin {
 			87 => Self::ObjectGetOwnPropertySymbols,
 			88 => Self::ReflectOwnKeys,
 			89 => Self::SymbolToPrimitive,
+			90 => Self::ArrayValues,
+			91 => Self::ArrayKeys,
+			92 => Self::ArrayEntries,
+			93 => Self::StringIterator,
+			94 => Self::ArrayIteratorNext,
+			95 => Self::StringIteratorNext,
+			96 => Self::IteratorIdentity,
 			_ => return None,
 		})
 	}
@@ -232,6 +246,13 @@ impl Builtin {
 				| Self::SymbolToPrimitive
 				| Self::StringToString
 				| Self::StringValueOf
+				| Self::ArrayValues
+				| Self::ArrayKeys
+				| Self::ArrayEntries
+				| Self::StringIterator
+				| Self::ArrayIteratorNext
+				| Self::StringIteratorNext
+				| Self::IteratorIdentity
 		)
 	}
 
@@ -272,6 +293,13 @@ impl Builtin {
 			Self::SymbolValueOf => ("valueOf", 0.0),
 			Self::SymbolDescription => ("get description", 0.0),
 			Self::SymbolToPrimitive => ("[Symbol.toPrimitive]", 1.0),
+			Self::ArrayValues => ("values", 0.0),
+			Self::ArrayKeys => ("keys", 0.0),
+			Self::ArrayEntries => ("entries", 0.0),
+			Self::StringIterator | Self::IteratorIdentity => {
+				("[Symbol.iterator]", 0.0)
+			}
+			Self::ArrayIteratorNext | Self::StringIteratorNext => ("next", 0.0),
 			_ => return None,
 		})
 	}

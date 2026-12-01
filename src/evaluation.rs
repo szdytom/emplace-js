@@ -3108,6 +3108,33 @@ fn invoke<C>(
 				native::push_operand(heap, frame, job.edges[STACK], value);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
+		Outcome::StartBuiltinIterator { mode, input } => {
+			let Some(result) =
+				crate::iterator_object::create(heap, input, mode)?
+			else {
+				raise_runtime(heap, job, TYPE);
+				return Ok(work);
+			};
+			job.edges[STACK] =
+				native::push_operand(heap, frame, job.edges[STACK], result);
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
+		Outcome::AdvanceBuiltinIterator { input, string } => {
+			use crate::iterator_object::{self, Step};
+			match iterator_object::next(heap, input, string)? {
+				Step::Pending => return Ok(work),
+				Step::Invalid => raise_runtime(heap, job, TYPE),
+				Step::Done(result) => {
+					job.edges[STACK] = native::push_operand(
+						heap,
+						frame,
+						job.edges[STACK],
+						result,
+					);
+					job.edges[ACTIVE] = instruction.edges[0];
+				}
+			}
+		}
 		Outcome::CreateWithPrototype(prototype) => {
 			let object = object::with_prototype(heap, prototype)?;
 			job.edges[STACK] = native::push_operand(
