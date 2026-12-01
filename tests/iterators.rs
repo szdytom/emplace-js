@@ -1,5 +1,30 @@
 use emplace_js::{Interpreter, ScriptError, StepStatus, Value};
 
+fn assert_snapshot_result(source: &str) {
+	let mut memory = vec![0; 256 * 1024];
+	let mut destination = vec![0; 256 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..800 {
+		let status = interpreter.step(43);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("iterator evaluation did not finish");
+}
+
 #[test]
 fn array_and_string_iterator_objects_resume_with_live_positions() {
 	let source = r#"
@@ -38,26 +63,61 @@ fn array_and_string_iterator_objects_resume_with_live_positions() {
 		if (typed.next().value !== 0 || typed.next().value !== 42 || !typed.next().done) throw 13;
 		throw 42;
 	"#;
-	let mut memory = vec![0; 256 * 1024];
-	let mut destination = vec![0; 256 * 1024];
-	let mut interpreter = Interpreter::new(&mut memory).unwrap();
-	interpreter.start_module(source).unwrap();
-	for boundary in 0..800 {
-		let status = interpreter.step(43);
-		if status != StepStatus::BudgetExhausted {
-			assert_eq!(
-				status,
-				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
-			);
-			return;
+	assert_snapshot_result(source);
+}
+
+#[test]
+fn for_of_reads_iterator_methods_and_result_getters_across_snapshots() {
+	let source = r#"
+		const method = Symbol.iterator;
+		let log = '';
+		let index = 0;
+		const input = Object.create({
+			get [method]() {
+				if (this !== input) throw 1;
+				log += 'get;';
+				return function () {
+					if (this !== input) throw 2;
+					log += 'iterator;';
+					return iterator;
+				};
+			}
+		});
+		const iterator = {
+			get next() {
+				if (this !== iterator) throw 3;
+				log += 'next;';
+				return function () {
+					if (this !== iterator) throw 4;
+					const item = index++;
+					return {
+						get done() { log += 'done;'; return item > 1 ? {} : 0; },
+						get value() { if (item > 1) throw 5; log += 'value;'; return item + 20; }
+					};
+				};
+			}
+		};
+		let sum = 0;
+		for (const value of input) {
+			Object.defineProperty(iterator, 'next', { value() { throw 6; }, configurable: true });
+			sum += value;
 		}
-		let mut snapshot = vec![0; interpreter.snapshot_size()];
-		interpreter.capture(&mut snapshot).unwrap();
-		core::mem::swap(&mut memory, &mut destination);
-		interpreter = Interpreter::restore(&mut memory, &snapshot)
-			.unwrap_or_else(|error| {
-				panic!("restore at boundary {boundary}: {error:?}")
-			});
-	}
-	panic!("iterator evaluation did not finish");
+		if (sum !== 41 || log !== 'get;iterator;next;done;value;done;value;done;') throw 7;
+		let redirected = 0;
+		const array = [100];
+		array[method] = function() { return [21, 21].values(); };
+		for (const x of array) redirected += x;
+		if (redirected !== 42) throw 8;
+		try { for (const x of { [method]() { return 0; } }) {} throw 9; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		try { for (const x of { [method]() { return { next: false }; } }) {} throw 10; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		try { for (const x of { [method]() { return { next() { return false; } }; } }) {} throw 11; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		delete Array.prototype[method];
+		try { for (const x of []) {} throw 12; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		throw 42;
+	"#;
+	assert_snapshot_result(source);
 }

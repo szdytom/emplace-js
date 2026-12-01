@@ -24,6 +24,7 @@ mod import_options;
 mod intrinsic;
 mod iteration;
 mod iterator_object;
+mod iterator_protocol;
 mod json_stringify;
 mod lexical;
 mod linking;
@@ -263,7 +264,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 71;
+const VERSION: u32 = 72;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -574,6 +575,9 @@ impl<'mem> Interpreter<'mem> {
 					Kind::Iteration => iteration::valid(&heap, record),
 					Kind::IteratorPrototypes => {
 						iterator_object::valid_prototypes(&heap, record)
+					}
+					Kind::IteratorProtocol => {
+						iterator_protocol::valid(&heap, record)
 					}
 					Kind::ArrayJoin => array_join::valid(&heap, record),
 					Kind::Coercion => coercion::valid(&heap, record),

@@ -10,6 +10,23 @@ const LOOKUP: usize = 3;
 const OFFSET: usize = 0;
 const INDEX: usize = 4;
 const REVISION: usize = 8;
+const PROTOCOL: u8 = 2;
+
+pub(crate) fn attach_protocol(
+	heap: &mut Heap<'_>,
+	state: Id,
+	rest: Id,
+) -> Result<Id, MemoryError> {
+	let mut entry = Record::new(Kind::Iteration);
+	entry.edges[REST] = rest;
+	entry.edges[SOURCE] = state;
+	entry.data[crate::for_in::MODE] = PROTOCOL;
+	heap.allocate(entry)
+}
+
+pub(crate) fn protocol(entry: Record) -> Option<Id> {
+	(entry.data[crate::for_in::MODE] == PROTOCOL).then_some(entry.edges[SOURCE])
+}
 
 pub(crate) fn index(entry: Record) -> u32 {
 	entry.word(INDEX)
@@ -186,35 +203,42 @@ pub(crate) fn valid(heap: &Heap<'_>, entry: Record) -> bool {
 				Kind::Operand | Kind::Handler | Kind::Iteration
 			)
 		}))
-		&& if entry.data[crate::for_in::MODE] != 0 {
-			crate::for_in::valid(heap, entry)
-		} else {
-			entry.edges[4] == Id::NONE
-				&& heap.get(entry.edges[SOURCE]).is_some_and(|source| {
-					match source.kind {
-						Kind::Array => {
-							optional(cursor, Kind::ArrayItem)
-								&& optional(lookup, Kind::ArraySearch)
+		&& match entry.data[crate::for_in::MODE] {
+			1 => crate::for_in::valid(heap, entry),
+			PROTOCOL => {
+				heap.get(entry.edges[SOURCE])
+					.is_some_and(|state| state.kind == Kind::IteratorProtocol)
+					&& entry.edges[2..].iter().all(|&edge| edge == Id::NONE)
+			}
+			0 => {
+				entry.edges[4] == Id::NONE
+					&& heap.get(entry.edges[SOURCE]).is_some_and(|source| {
+						match source.kind {
+							Kind::Array => {
+								optional(cursor, Kind::ArrayItem)
+									&& optional(lookup, Kind::ArraySearch)
+							}
+							Kind::TypedArray => {
+								cursor == Id::NONE
+									&& entry.word(INDEX)
+										<= buffer::element_count(source)
+									&& optional(lookup, Kind::ByteAccess)
+							}
+							Kind::Text => {
+								lookup == Id::NONE
+									&& entry.word(INDEX) <= source.word(0)
+									&& (entry.word(INDEX) == source.word(0))
+										== (cursor == Id::NONE)
+									&& syntax::valid_cursor(
+										heap,
+										cursor,
+										entry.data[OFFSET],
+									)
+							}
+							_ => false,
 						}
-						Kind::TypedArray => {
-							cursor == Id::NONE
-								&& entry.word(INDEX)
-									<= buffer::element_count(source)
-								&& optional(lookup, Kind::ByteAccess)
-						}
-						Kind::Text => {
-							lookup == Id::NONE
-								&& entry.word(INDEX) <= source.word(0)
-								&& (entry.word(INDEX) == source.word(0))
-									== (cursor == Id::NONE)
-								&& syntax::valid_cursor(
-									heap,
-									cursor,
-									entry.data[OFFSET],
-								)
-						}
-						_ => false,
-					}
-				})
+					})
+			}
+			_ => false,
 		}
 }

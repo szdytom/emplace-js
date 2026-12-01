@@ -2123,6 +2123,56 @@ fn call_and_resume(
 	install_accessor_call(heap, job, stack, resume, argc)
 }
 
+fn drive_iterator_protocol(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	state: Id,
+	acquiring: bool,
+) -> Result<Option<crate::iterator_protocol::Step>, MemoryError> {
+	use crate::iterator_protocol::{self, Key, Step};
+	let action = iterator_protocol::step(heap, state, acquiring);
+	let mut resume = Record::new(Kind::Instruction);
+	resume.data[0] = Op::IteratorProtocolResult as u8;
+	resume.edges[1] = if acquiring { state } else { Id::NONE };
+	resume.edges[2] = state;
+	match action {
+		Step::Call { method, receiver } => {
+			call_and_resume(heap, job, resume, method, receiver, None)?;
+		}
+		Step::Get { mut receiver, key } => {
+			heap.require(4)?;
+			resume.edges[0] = job.edges[ACTIVE];
+			let mut get = Record::new(Kind::Instruction);
+			get.edges[0] = heap.allocate(resume)?;
+			intrinsic::detach_receiver(&mut receiver);
+			receiver.edges[0] = job.edges[STACK];
+			let mut stack = heap.allocate(receiver)?;
+			match key {
+				Key::Name(name) => {
+					let name = linking::Name {
+						cursor: syntax::store_source(heap, name, 0)?,
+						offset: 0,
+						length: name.len() as u32,
+					};
+					get = name_instruction(get, name);
+					get.data[0] = Op::GetProperty as u8;
+				}
+				Key::Symbol(symbol) => {
+					let mut key = crate::symbol::operand(symbol);
+					key.edges[0] = stack;
+					stack = heap.allocate(key)?;
+					get.data[0] = Op::GetIndex as u8;
+				}
+			}
+			job.edges[ACTIVE] = heap.allocate(get)?;
+			job.edges[STACK] = stack;
+			job.edges[NATIVE] = Id::NONE;
+		}
+		other => return Ok(Some(other)),
+	}
+	Ok(None)
+}
+
 fn define_class_method(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
@@ -4408,6 +4458,14 @@ fn execute(
 			job.edges[STACK] = value.edges[0];
 			job.edges[NATIVE] = instruction.edges[1];
 		}
+		Op::IteratorProtocolResult => {
+			job.edges[STACK] = crate::iterator_protocol::receive(
+				heap,
+				instruction.edges[2],
+				job.edges[STACK],
+			);
+			job.edges[NATIVE] = instruction.edges[1];
+		}
 		Op::ToPropertyKey => {
 			let slot = job.edges[STACK];
 			let key = heap.read(slot);
@@ -4438,31 +4496,70 @@ fn execute(
 			job.edges[STACK] = heap.read(job.edges[STACK]).edges[0]
 		}
 		Op::StartIteration => {
+			use crate::iterator_protocol::Step;
+			let input = job.edges[STACK];
+			let source = heap.read(input);
 			let iterator = if instruction.data[compiler::ENUMERATE_KEYS] != 0 {
 				crate::for_in::start(heap, job.edges[STACK])?
+			} else if source.data[0] == intrinsic::TYPED_ARRAY {
+				crate::iteration::start(heap, source)?.unwrap()
 			} else {
-				let source = heap.read(job.edges[STACK]);
-				let Some(iterator) = crate::iteration::start(heap, source)?
-				else {
-					raise_runtime(heap, job, TYPE);
+				let state = job.edges[NATIVE];
+				if state == Id::NONE {
+					job.edges[NATIVE] =
+						crate::iterator_protocol::start(heap, input)?;
 					return Ok(());
-				};
-				iterator
+				}
+				match drive_iterator_protocol(heap, job, state, true)? {
+					None => return Ok(()),
+					Some(Step::Invalid) => {
+						raise_runtime(heap, job, TYPE);
+						return Ok(());
+					}
+					Some(Step::Ready) => {
+						let iterator = crate::iteration::attach_protocol(
+							heap,
+							state,
+							source.edges[0],
+						)?;
+						job.edges[NATIVE] = Id::NONE;
+						iterator
+					}
+					_ => unreachable!(),
+				}
 			};
 			job.edges[STACK] = iterator;
 		}
 		Op::NextIteration => {
+			use crate::iterator_protocol::{self, Step};
 			let handler = job.edges[STACK];
 			let iterator = heap.read(handler).edges[0];
-			match crate::iteration::step(heap, iterator, handler)? {
-				crate::iteration::Step::Pending => return Ok(()),
-				crate::iteration::Step::Done => next = instruction.edges[1],
-				crate::iteration::Step::Uninitialized => {
-					raise_runtime(heap, job, REFERENCE);
-					return Ok(());
+			if let Some(state) = crate::iteration::protocol(heap.read(iterator))
+			{
+				match drive_iterator_protocol(heap, job, state, false)? {
+					None => return Ok(()),
+					Some(Step::Done) => next = instruction.edges[1],
+					Some(Step::Value) => {
+						job.edges[STACK] =
+							iterator_protocol::take_value(heap, state, handler);
+					}
+					Some(Step::Invalid) => {
+						raise_runtime(heap, job, TYPE);
+						return Ok(());
+					}
+					_ => unreachable!(),
 				}
-				crate::iteration::Step::Value(value) => {
-					job.edges[STACK] = value
+			} else {
+				match crate::iteration::step(heap, iterator, handler)? {
+					crate::iteration::Step::Pending => return Ok(()),
+					crate::iteration::Step::Done => next = instruction.edges[1],
+					crate::iteration::Step::Uninitialized => {
+						raise_runtime(heap, job, REFERENCE);
+						return Ok(());
+					}
+					crate::iteration::Step::Value(value) => {
+						job.edges[STACK] = value
+					}
 				}
 			}
 		}
@@ -5109,6 +5206,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								Some(Op::SpreadArray | Op::SpreadArgument) => {
 									is(record.edges[NATIVE], Kind::ArraySpread)
 								}
+								Some(Op::StartIteration) => is(
+									record.edges[NATIVE],
+									Kind::IteratorProtocol,
+								),
 								Some(
 									Op::HasProperty
 									| Op::DeleteProperty

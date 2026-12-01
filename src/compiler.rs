@@ -178,10 +178,11 @@ pub(crate) enum Op {
 	ToPropertyKey,
 	OwnValueResult,
 	ObjectTagResult,
+	IteratorProtocolResult,
 }
 
 impl Op {
-	const ALL: [Self; 99] = [
+	const ALL: [Self; 100] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -281,6 +282,7 @@ impl Op {
 		Self::ToPropertyKey,
 		Self::OwnValueResult,
 		Self::ObjectTagResult,
+		Self::IteratorProtocolResult,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -4527,6 +4529,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::ObjectTagResult) => {
 						is(record.edges[2], Kind::ObjectTag)
 					}
+					Some(Op::IteratorProtocolResult) => {
+						is(record.edges[2], Kind::IteratorProtocol)
+					}
 					Some(Op::CoercionResult) => {
 						record.data[1] <= 1
 							&& is(record.edges[2], Kind::Coercion)
@@ -4601,6 +4606,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					is(record.edges[1], Kind::Native)
 				} else if record.data[0] == Op::CoercionResult as u8 {
 					is(record.edges[1], Kind::Native)
+						|| record.edges[1] == record.edges[2]
+				} else if record.data[0] == Op::IteratorProtocolResult as u8 {
+					record.edges[1] == Id::NONE
 						|| record.edges[1] == record.edges[2]
 				} else if record.data[0] == Op::PushText as u8 {
 					is(record.edges[1], Kind::Text)
