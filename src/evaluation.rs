@@ -6305,6 +6305,41 @@ fn execute(
 			operand.edges[0] = job.edges[STACK];
 			job.edges[STACK] = heap.allocate(operand)?;
 		}
+		Op::StartTemplate => {
+			heap.require(3)?;
+			let mut frame = Record::new(Kind::TemplateFrame);
+			frame.edges[0] = job.edges[STACK];
+			frame.edges[1] = text::start_output(heap)?;
+			job.edges[STACK] = heap.allocate(frame)?;
+		}
+		Op::AppendTemplate => {
+			let input = heap.read(job.edges[STACK]);
+			let id = input.edges[0];
+			let mut frame = heap.read(id);
+			let writer = frame.edges[1];
+			if frame.data[0] == 0 {
+				text::append_text(heap, writer, input.edges[1]);
+				frame.data[0] = 1;
+				heap.write(id, frame);
+				return Ok(());
+			}
+			match text::step(heap, writer)? {
+				text::Build::Running => return Ok(()),
+				text::Build::Invalid => unreachable!(),
+				text::Build::Done(_) => {
+					frame.data[0] = 0;
+					heap.write(id, frame);
+					job.edges[STACK] = id;
+				}
+			}
+		}
+		Op::FinishTemplate => {
+			let id = job.edges[STACK];
+			let frame = heap.read(id);
+			let mut value = text::output(heap, frame.edges[1]);
+			value.edges[0] = frame.edges[0];
+			heap.write(id, value);
+		}
 		Op::This => {
 			let receiver = current_receiver(heap, job);
 			if lexical::uninitialized_receiver(heap, receiver) {
@@ -7068,6 +7103,7 @@ pub(crate) fn valid_stack_slot(heap: &Heap<'_>, id: Id) -> bool {
 					| Kind::Iteration
 					| Kind::BindingObject
 					| Kind::SuperReference
+					| Kind::TemplateFrame
 			)
 		})
 }
@@ -7077,6 +7113,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	let optional = |id, kind| id == Id::NONE || is(id, kind);
 	let stack = |id| valid_stack_slot(heap, id);
 	match record.kind {
+		Kind::TemplateFrame => {
+			stack(record.edges[0])
+				&& is(record.edges[1], Kind::TextBuilder)
+				&& record.edges[2..].iter().all(|&edge| edge == Id::NONE)
+				&& record.data[0] <= 1
+		}
 		Kind::ClassElementState => {
 			optional(record.edges[0], Kind::ClassElement)
 				&& optional(record.edges[1], Kind::Operand)

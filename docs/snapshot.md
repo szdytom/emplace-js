@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 125 |
+| 8 | 4 | Format version, currently 126 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -142,6 +142,7 @@ All payload integers are unsigned unless otherwise specified.
 | 108 | Class element initialization | Current element, optional completed initializer value, optional property definition | |
 | 109 | String indexing | Original receiver operand or converted string, optional index operand, optional UTF-16 access cursor | Built-in at 0, phase at 1, binary64 converted position at 8 |
 | 110 | Array output | Optional result operand, optional pending data property value, optional property definition | Default allocation flag at 0, 64-bit next `filter` output index at 8 |
+| 111 | Template frame | Previous stack slot, text builder | Active fragment copy flag at 0 |
 
 ## Evaluation state
 
@@ -188,6 +189,12 @@ constructor that runs its own initializers forwards the saved argument list
 through `Construct`, using its payload byte 2 flag. Its instance initializer
 retains the receiver as the result of the superclass call. The base constructor
 prelude clears its temporary receiver operand before entering the body.
+
+Template expressions use one builder through all literal and converted
+substitution fragments. Lexing records the interpolation opener alongside
+ordinary delimiters. Lexer payload byte 34 identifies a template fragment
+that follows an interpolation. Text builder byte 13 enables template line
+ending normalization.
 
 String indexing converts the receiver and position in separate steps.
 The access cursor advances by one UTF-16 code unit per step. `codePointAt`

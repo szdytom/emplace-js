@@ -15,6 +15,7 @@ const RAW: usize = 3;
 const REMAINING: usize = 4;
 const POINT: usize = 8;
 const JSON_STRING: usize = 12;
+const TEMPLATE: usize = 13;
 const LENGTH_ORDER: usize = 2;
 
 const NORMAL: u8 = 0;
@@ -43,6 +44,26 @@ pub(crate) fn identifier(
 	token: Record,
 ) -> Result<Id, MemoryError> {
 	build_span(heap, token.edges[1], token.data[2], token.word(8), true)
+}
+
+pub(crate) fn template_segment(
+	heap: &mut Heap<'_>,
+	token: Record,
+	substitution: bool,
+) -> Result<Id, MemoryError> {
+	let (_, cursor, offset) =
+		syntax::read_source(heap, token.edges[1], token.data[2]);
+	let id = build_span(
+		heap,
+		cursor,
+		offset,
+		token.word(8) - 2 - u32::from(substitution),
+		false,
+	)?;
+	let mut builder = heap.read(id);
+	builder.data[TEMPLATE] = 1;
+	heap.write(id, builder);
+	Ok(id)
 }
 
 pub(crate) fn json_literal(
@@ -344,6 +365,16 @@ pub(crate) fn output(heap: &Heap<'_>, writer: Id) -> Record {
 	operand(heap.read(writer).edges[OUTPUT])
 }
 
+pub(crate) fn append_text(heap: &mut Heap<'_>, writer: Id, string: Id) {
+	let mut builder = heap.read(writer);
+	let string = heap.read(string);
+	builder.edges[INPUT] = string.edges[0];
+	builder.set_word(REMAINING, string.word(4));
+	builder.data[OFFSET] = 0;
+	builder.data[RAW] = 1;
+	heap.write(writer, builder);
+}
+
 pub(crate) fn write_ascii(
 	heap: &mut Heap<'_>,
 	writer: Id,
@@ -402,6 +433,12 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Build, MemoryError> {
 	match mode {
 		NORMAL if builder.data[RAW] == 0 && byte == b'\\' => {
 			builder.data[MODE] = ESCAPE
+		}
+		NORMAL if builder.data[TEMPLATE] != 0 && byte == b'\r' => {
+			if peek(heap, &builder) == Some(b'\n') {
+				read(heap, &mut builder);
+			}
+			point = Some(u32::from(b'\n'));
 		}
 		NORMAL => {
 			point = raw_point(heap, &mut builder, byte);
@@ -774,6 +811,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		Kind::TextBuilder => {
 			record.data[MODE] <= CODE_POINT
 				&& record.data[JSON_STRING] <= 1
+				&& record.data[TEMPLATE] <= 1
 				&& syntax::valid_cursor(
 					heap,
 					record.edges[INPUT],

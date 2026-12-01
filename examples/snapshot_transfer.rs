@@ -130,7 +130,7 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		                               return 0;
 		                             }}, 0);
 		                           } };
-		                           return Number('1'.at(position));
+		                           return Number(`${'1'.at(position)}`);
 		                         } };
 		                         Object.defineProperty(parts, 'length', { value: length });
 		                         return key;

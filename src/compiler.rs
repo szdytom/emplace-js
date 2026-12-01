@@ -253,10 +253,13 @@ pub(crate) enum Op {
 	AddClassStaticBlock,
 	InitializeInstanceElements,
 	StringIndexValue,
+	StartTemplate,
+	AppendTemplate,
+	FinishTemplate,
 }
 
 impl Op {
-	const ALL: [Self; 143] = [
+	const ALL: [Self; 146] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -400,6 +403,9 @@ impl Op {
 		Self::AddClassStaticBlock,
 		Self::InitializeInstanceElements,
 		Self::StringIndexValue,
+		Self::StartTemplate,
+		Self::AppendTemplate,
+		Self::FinishTemplate,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -535,10 +541,12 @@ enum Task {
 	ClassInitializer,
 	ClassField,
 	ClassStaticBlock,
+	TemplateSegment,
+	TemplateSubstitution,
 }
 
 impl Task {
-	const ALL: [Self; 125] = [
+	const ALL: [Self; 127] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -664,6 +672,8 @@ impl Task {
 		Self::ClassInitializer,
 		Self::ClassField,
 		Self::ClassStaticBlock,
+		Self::TemplateSegment,
+		Self::TemplateSubstitution,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -1948,6 +1958,28 @@ impl Compiler<'_, '_> {
 			text::Build::Invalid => Err(CompileError::Syntax(offset)),
 			text::Build::Done(value) => Ok(Some(value)),
 		}
+	}
+
+	fn start_template_segment(
+		&mut self,
+		id: Id,
+		mut task: Record,
+		arg: u8,
+		token: Record,
+		continued: bool,
+	) -> Result<(), MemoryError> {
+		let kind = Token::decode(token.data[0]).unwrap();
+		task.edges[4] = text::template_segment(
+			self.heap,
+			token,
+			kind.template_substitution(),
+		)?;
+		task.data[2] = kind as u8;
+		task.data[3] = u8::from(continued);
+		task.set_word(4, token.word(4));
+		self.consume(token);
+		self.replace(id, task, Task::TemplateSegment, arg);
+		Ok(())
 	}
 
 	fn object_property_value(
@@ -4309,6 +4341,12 @@ impl Compiler<'_, '_> {
 						task.set_word(4, token.word(4));
 						self.replace(id, task, Task::StringLiteral, arg);
 					}
+					Token::TemplateLiteral | Token::TemplateHead => {
+						self.start_template_segment(
+							id, task, arg, token, false,
+						)?;
+						return Ok(());
+					}
 					Token::This => {
 						self.append(Op::This)?;
 						self.replace(id, task, Task::Infix, arg);
@@ -4454,6 +4492,57 @@ impl Compiler<'_, '_> {
 					}
 				}
 			}
+			Task::TemplateSegment => {
+				let Some(segment) =
+					self.decode_text_step(task.edges[4], task.word(4))?
+				else {
+					return Ok(());
+				};
+				let more = Token::decode(task.data[2])
+					.unwrap()
+					.template_substitution();
+				let continued = task.data[3] != 0;
+				self.heap.require(if continued {
+					5
+				} else if more {
+					4
+				} else {
+					1
+				})?;
+				if continued {
+					self.append(Op::ToString)?;
+					self.append(Op::AppendTemplate)?;
+				} else if more {
+					self.append(Op::StartTemplate)?;
+				}
+				self.emit(Op::PushText, segment, Value::Undefined)?;
+				if continued || more {
+					self.append(Op::AppendTemplate)?;
+				}
+				task.edges[4] = Id::NONE;
+				task.data[3] = 0;
+				if more {
+					self.push(Task::Expression, 0)?;
+					self.replace(id, task, Task::TemplateSubstitution, arg);
+				} else {
+					if continued {
+						self.append(Op::FinishTemplate)?;
+					}
+					self.replace(id, task, Task::Infix, arg);
+				}
+			}
+			Task::TemplateSubstitution => match symbol {
+				Token::TemplateMiddle | Token::TemplateTail => {
+					self.start_template_segment(id, task, arg, token, true)?
+				}
+				Token::Comma => {
+					self.heap.require(2)?;
+					self.append(Op::Drop)?;
+					self.consume(token);
+					self.push(Task::Expression, 0)?;
+				}
+				_ => return Err(CompileError::Syntax(token.word(4))),
+			},
 			Task::ArrowLookahead | Task::AsyncArrowLookahead => {
 				self.arrow_lookahead(id, task)?
 			}
@@ -5683,6 +5772,26 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				| Task::ObjectStringKey
 				| Task::JsonString
 				| Task::JsonObjectString => is(record.edges[4], Kind::TextBuilder),
+				Task::TemplateSegment => {
+					is(record.edges[4], Kind::TextBuilder)
+						&& record.data[3] <= 1
+						&& if record.data[3] == 0 {
+							matches!(
+								Token::decode(record.data[2]),
+								Some(
+									Token::TemplateLiteral
+										| Token::TemplateHead
+								)
+							)
+						} else {
+							matches!(
+								Token::decode(record.data[2]),
+								Some(
+									Token::TemplateMiddle | Token::TemplateTail
+								)
+							)
+						}
+				}
 				Task::JsonModuleEnd => is(record.edges[1], Kind::Declaration),
 				Task::JsonParseEnd => record.edges[1] == Id::NONE,
 				Task::CheckFunctionDirectives => {

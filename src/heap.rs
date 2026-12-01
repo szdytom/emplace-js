@@ -136,6 +136,7 @@ pub(crate) enum Kind {
 	ClassElementState = 108,
 	StringIndex = 109,
 	ArrayOutput = 110,
+	TemplateFrame = 111,
 }
 
 impl Kind {
@@ -251,6 +252,7 @@ impl Kind {
 			108 => Self::ClassElementState,
 			109 => Self::StringIndex,
 			110 => Self::ArrayOutput,
+			111 => Self::TemplateFrame,
 			_ => return None,
 		})
 	}

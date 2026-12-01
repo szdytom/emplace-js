@@ -23,6 +23,7 @@ const NUMBER: usize = 24;
 const WORD_BYTES: usize = NUMBER - WORD;
 const HASHBANG: usize = 32;
 const JSON_LEXER: usize = 33;
+const TEMPLATE_CONTINUATION: usize = 34;
 
 const SCAN: u8 = 0;
 const IDENTIFIER: u8 = 1;
@@ -60,6 +61,8 @@ const EXPONENT_LIMIT: u64 = u32::MAX as u64 + 1000;
 const MANTISSA_DIGIT: u8 = 32;
 const NUMERIC_TRAILING: u8 = 13;
 const NUMERIC_INFINITY: u8 = 14;
+const TEMPLATE: u8 = 15;
+const TEMPLATE_ESCAPE: u8 = 16;
 const NUMERIC_SIGN: usize = 32;
 const INFINITY_TEXT: &[u8] = b"Infinity";
 
@@ -161,10 +164,14 @@ pub(crate) enum Token {
 	LogicalOrAssign,
 	CoalesceAssign,
 	OptionalChain,
+	TemplateLiteral,
+	TemplateHead,
+	TemplateMiddle,
+	TemplateTail,
 }
 
 impl Token {
-	const ALL: [Self; 95] = [
+	const ALL: [Self; 99] = [
 		Self::End,
 		Self::Name,
 		Self::Number,
@@ -260,6 +267,10 @@ impl Token {
 		Self::LogicalOrAssign,
 		Self::CoalesceAssign,
 		Self::OptionalChain,
+		Self::TemplateLiteral,
+		Self::TemplateHead,
+		Self::TemplateMiddle,
+		Self::TemplateTail,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -273,6 +284,20 @@ impl Token {
 			Self::LeftBracket => Self::RightBracket,
 			_ => return None,
 		})
+	}
+
+	pub(crate) fn template_substitution(self) -> bool {
+		matches!(self, Self::TemplateHead | Self::TemplateMiddle)
+	}
+
+	fn opens_delimiter(self) -> bool {
+		self.closing_delimiter().is_some() || self.template_substitution()
+	}
+
+	fn closed_by(self, token: Self) -> bool {
+		self.closing_delimiter() == Some(token)
+			|| self.template_substitution()
+				&& matches!(token, Self::TemplateMiddle | Self::TemplateTail)
 	}
 
 	fn compound_assignment(first: u8, size: u32) -> Option<Self> {
@@ -903,6 +928,16 @@ fn finish_numeric(state: &mut Record, magnitude: f64) {
 	state.edges[START] = Id::NONE;
 }
 
+fn active_delimiter(last: Id, token: Option<Record>) -> Id {
+	token.map_or(Id::NONE, |token| {
+		if Token::decode(token.data[0]).unwrap().opens_delimiter() {
+			last
+		} else {
+			token.edges[ACTIVE_DELIMITER]
+		}
+	})
+}
+
 fn finish_token(
 	heap: &mut Heap<'_>,
 	state: &mut Record,
@@ -910,33 +945,18 @@ fn finish_token(
 ) -> Result<(), MemoryError> {
 	let last_id = state.edges[LAST];
 	let last = heap.get(last_id);
-	let opening = last.map_or(Id::NONE, |last| {
-		if Token::decode(last.data[0])
-			.unwrap()
-			.closing_delimiter()
-			.is_some()
-		{
-			last_id
-		} else {
-			last.edges[ACTIVE_DELIMITER]
-		}
-	});
-	let matched = match token {
-		Token::RightParen | Token::RightBrace | Token::RightBracket => {
-			heap.get(opening).filter(|open| {
-				Token::decode(open.data[0]).unwrap().closing_delimiter()
-					== Some(token)
-			})
-		}
-		_ => None,
-	};
+	let opening = active_delimiter(last_id, last);
+	let matched = heap
+		.get(opening)
+		.filter(|open| Token::decode(open.data[0]).unwrap().closed_by(token));
+	let enclosing =
+		matched.map_or(opening, |open| open.edges[ENCLOSING_DELIMITER]);
 	let mut record = Record::new(Kind::Token);
 	record.edges[1] = state.edges[START];
-	if token.closing_delimiter().is_some() {
-		record.edges[ENCLOSING_DELIMITER] = opening;
+	if token.opens_delimiter() {
+		record.edges[ENCLOSING_DELIMITER] = enclosing;
 	} else if token != Token::End {
-		record.edges[ACTIVE_DELIMITER] =
-			matched.map_or(opening, |open| open.edges[ENCLOSING_DELIMITER]);
+		record.edges[ACTIVE_DELIMITER] = enclosing;
 	}
 	record.data[0] = token as u8;
 	record.data[1] = state.data[LINE_BREAK];
@@ -961,6 +981,7 @@ fn finish_token(
 	state.edges[LAST] = id;
 	state.data[MODE] = SCAN;
 	state.data[LINE_BREAK] = 0;
+	state.data[TEMPLATE_CONTINUATION] = 0;
 	state.edges[START] = Id::NONE;
 	state.edges[DECIMAL_FIRST] = Id::NONE;
 	Ok(())
@@ -1047,6 +1068,26 @@ pub(crate) fn step(
 						DOUBLE_QUOTE
 					},
 				);
+				advance(heap, &mut state);
+			}
+			b'`' if !json => {
+				begin(&mut state, TEMPLATE);
+				advance(heap, &mut state);
+			}
+			b'}' if !json
+				&& heap
+					.get(active_delimiter(
+						state.edges[LAST],
+						heap.get(state.edges[LAST]),
+					))
+					.is_some_and(|open| {
+						Token::decode(open.data[0])
+							.unwrap()
+							.template_substitution()
+					}) =>
+			{
+				begin(&mut state, TEMPLATE);
+				state.data[TEMPLATE_CONTINUATION] = 1;
 				advance(heap, &mut state);
 			}
 			_ => {
@@ -1263,6 +1304,39 @@ pub(crate) fn step(
 				DOUBLE_QUOTE
 			};
 		}
+		(TEMPLATE, Some(byte)) => {
+			advance(heap, &mut state);
+			let continuation = state.data[TEMPLATE_CONTINUATION] != 0;
+			match byte {
+				b'`' => finish_token(
+					heap,
+					&mut state,
+					if continuation {
+						Token::TemplateTail
+					} else {
+						Token::TemplateLiteral
+					},
+				)?,
+				b'$' if peek(heap, &state) == Some(b'{') => {
+					advance(heap, &mut state);
+					finish_token(
+						heap,
+						&mut state,
+						if continuation {
+							Token::TemplateMiddle
+						} else {
+							Token::TemplateHead
+						},
+					)?;
+				}
+				b'\\' => state.data[MODE] = TEMPLATE_ESCAPE,
+				_ => {}
+			}
+		}
+		(TEMPLATE_ESCAPE, Some(_)) => {
+			advance(heap, &mut state);
+			state.data[MODE] = TEMPLATE;
+		}
 		(LINE_COMMENT, Some(_)) => advance(heap, &mut state),
 		_ => {
 			return Ok(LexStep::Syntax(state.word(TOKEN_POSITION)));
@@ -1286,9 +1360,13 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			let literal = record.kind == Kind::Lexer;
 			let mode = record.data[MODE];
 			(if literal {
-				mode <= RADIX_INTEGER
+				(mode <= RADIX_INTEGER
+					|| matches!(mode, TEMPLATE | TEMPLATE_ESCAPE)
+						&& record.data[JSON_LEXER] == 0)
 					&& record.data[HASHBANG] <= 1
 					&& record.data[JSON_LEXER] <= 1
+					&& record.data[TEMPLATE_CONTINUATION]
+						<= u8::from(matches!(mode, TEMPLATE | TEMPLATE_ESCAPE))
 					&& optional(record.edges[FIRST], Kind::Token)
 					&& optional(record.edges[LAST], Kind::Token)
 			} else {
@@ -1333,7 +1411,14 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				Some(Token::End) => {
 					record.word(8) == 0 && record.edges[1] == Id::NONE
 				}
-				Some(Token::String) => record.word(8) >= 2,
+				Some(
+					Token::String
+					| Token::TemplateLiteral
+					| Token::TemplateTail,
+				) => record.word(8) >= 2,
+				Some(Token::TemplateHead | Token::TemplateMiddle) => {
+					record.word(8) >= 3
+				}
 				Some(Token::QuotedModuleName) => {
 					record.edges[0] == Id::NONE && record.edges[1] != Id::NONE
 				}
@@ -1345,15 +1430,14 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					|| heap.get(id).is_some_and(|open| {
 						open.kind == Kind::Token
 							&& Token::decode(open.data[0])
-								.and_then(Token::closing_delimiter)
-								.is_some()
+								.is_some_and(Token::opens_delimiter)
 					})
 			};
 			let matching = record.edges[MATCHING_DELIMITER];
 			length_valid
 				&& optional(record.edges[0], Kind::Token)
-				&& if let Some(closer) =
-					token.and_then(Token::closing_delimiter)
+				&& if let Some(opener) =
+					token.filter(|token| token.opens_delimiter())
 				{
 					record.edges[ACTIVE_DELIMITER] == Id::NONE
 						&& if matching == Id::NONE {
@@ -1362,7 +1446,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							record.edges[ENCLOSING_DELIMITER] == Id::NONE
 								&& heap.get(matching).is_some_and(|close| {
 									close.kind == Kind::Token
-										&& close.data[0] == closer as u8
+										&& Token::decode(close.data[0])
+											.is_some_and(|close| {
+												opener.closed_by(close)
+											})
 								})
 						}
 				} else {

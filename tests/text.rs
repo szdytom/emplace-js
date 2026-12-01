@@ -104,6 +104,65 @@ fn string_index_coercions_resume_without_replaying_receiver_or_index() {
 }
 
 #[test]
+fn template_literals_resume_lexing_coercion_and_unicode_output() {
+	let source = r#"
+		let order = '';
+		const value = { [Symbol.toPrimitive](hint) { order += hint; return 'x'; } };
+		const first = `before${order += 'a', value}after${(order += 'b', 42)}!`;
+		if (first !== 'beforexafter42!' || order !== 'astringb') throw 1;
+		const nested = `outer ${`inner ${{number: await Promise.resolve(42)}.number}`} ${{toString() { return '🦀'; }}}`;
+		if (nested !== 'outer inner 42 🦀') throw 2;
+		if (`${''}` !== '' || `x\${42}\`y` !== 'x${42}`y' || `\u{1F600}` !== '😀') throw 3;
+		if (`left<CRLF>middle<CR>right` !== 'left\nmiddle\nright') throw 4;
+		if (`join\<CRLF>ed` !== 'joined') throw 5;
+		if (eval('`eval ${21 * 2}`') !== 'eval 42') throw 6;
+		try { `bad ${Symbol()} ${(order += 'c')}`; throw 7; }
+		catch (error) { if (!(error instanceof TypeError) || order !== 'astringb') throw error; }
+		throw 42;
+	"#
+	.replace("<CRLF>", "\r\n")
+	.replace("<CR>", "\r");
+	let mut memory = [0; 128 * 1024];
+	let mut destination = [0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(&source).unwrap();
+	for boundary in 0..2500 {
+		let status = interpreter.step(11);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}");
+			});
+	}
+	panic!("template evaluation did not finish");
+}
+
+#[test]
+fn template_literals_reject_invalid_escapes_and_unterminated_substitutions() {
+	for source in [r"`\8`", r"`${1}\xZZ`", "`", "`${}`", "`${42", "`${42}"] {
+		let mut memory = [0; 32 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert!(
+			matches!(
+				drive(&mut interpreter),
+				StepStatus::Failed(ScriptError::Syntax { .. })
+			),
+			"{source}"
+		);
+	}
+}
+
+#[test]
 fn suspended_string_conversion_preserves_lookup_order_and_callback_results() {
 	let source = r#"
 		let count = 0;
