@@ -1,6 +1,6 @@
 # Snapshot format
 
-Version 2 is an implementation format for this development version of Emplace
+Version 3 is an implementation format for this development version of Emplace
 JS. A snapshot contains an explicit little-endian encoding of state. All
 offsets below are byte offsets. Reserved bytes must be zero.
 
@@ -9,7 +9,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 2 |
+| 8 | 4 | Format version, currently 3 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -39,7 +39,7 @@ All payload integers are unsigned unless otherwise specified.
 | 4 | Object | First own property | |
 | 5 | Weak edge | Target (weak) | |
 | 6 | Source | Next source chunk | Byte count at 0, UTF-8 bytes from 1 |
-| 7 | Lexer | Input cursor, first token, last token, token start cursor | Lexer state |
+| 7 | Lexer | Input cursor, first token, last token, token start cursor, first significant decimal digit cursor | Lexer state |
 | 8 | Token | Next token, source cursor | Token state |
 | 9 | Compiler | Current token, first instruction, last instruction, top task, compiler context | 32-bit function and finally nesting depths at 0 and 4 |
 | 10 | Compiler task | Next task, pending branch, loop start | Task state |
@@ -98,7 +98,7 @@ The lexer stores its mode at payload byte 0, current and starting chunk
 offsets at 1 and 2, the preceding line break flag at 3, a 32-bit current
 source position at 4, and a 32-bit token starting position at 8. Bytes
 12 through 23 hold the current identifier prefix or punctuator. Bytes
-24 through 31 hold the binary64 numeric accumulator. Byte 32 enables the
+24 through 31 hold scanner-specific numeric data. Byte 32 enables the
 initial hashbang lexical goal for modules and eval source. The lexer mode
 discriminants are defined in `src/syntax.rs`.
 
@@ -106,6 +106,12 @@ During nondecimal integer scanning, bytes 12 through 15 store the radix,
 digit and separator state, and the sticky bit. An unsigned count of
 significant bits occupies bytes 16 through 19. Bytes 24 through 31
 retain the leading 54 bits until the lexer rounds the integer to binary64.
+
+During decimal scanning, bytes 12 through 14 store the decimal phase,
+flags, and first significant digit offset. The counts of significant
+and fractional digits occupy bytes 16 through 23. Bytes 24 through 31
+store the explicit exponent magnitude. The first significant decimal
+digit stays referenced until conversion to binary64.
 
 Tokens store their discriminant at byte 0, preceding line break flag at 1,
 chunk offset at 2, source position at 4 (32 bits), source length at 8

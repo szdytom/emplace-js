@@ -8,6 +8,7 @@ const INPUT: usize = 0;
 const FIRST: usize = 1;
 const LAST: usize = 2;
 const START: usize = 3;
+const DECIMAL_FIRST: usize = 4;
 const MODE: usize = 0;
 const OFFSET: usize = 1;
 const START_OFFSET: usize = 2;
@@ -21,7 +22,7 @@ const HASHBANG: usize = 32;
 
 const SCAN: u8 = 0;
 const IDENTIFIER: u8 = 1;
-const INTEGER: u8 = 2;
+const DECIMAL: u8 = 2;
 const PUNCTUATOR: u8 = 3;
 const LINE_COMMENT: u8 = 4;
 const BLOCK_COMMENT: u8 = 5;
@@ -36,6 +37,22 @@ const RADIX_DIGIT: usize = WORD + 1;
 const RADIX_SEPARATOR: usize = WORD + 2;
 const RADIX_STICKY: usize = WORD + 3;
 const RADIX_BITS: usize = WORD + 4;
+const DECIMAL_PHASE: usize = WORD;
+const DECIMAL_FLAGS: usize = WORD + 1;
+const DECIMAL_OFFSET: usize = WORD + 2;
+const DECIMAL_SIGNIFICANT: usize = WORD + 4;
+const DECIMAL_FRACTION: usize = WORD + 8;
+const WHOLE: u8 = 0;
+const FRACTION: u8 = 1;
+const EXPONENT_SIGN: u8 = 2;
+const EXPONENT_VALUE: u8 = 3;
+const LEADING_ZERO: u8 = 1;
+const LAST_DIGIT: u8 = 2;
+const PENDING_SEPARATOR: u8 = 4;
+const NEGATIVE_EXPONENT: u8 = 8;
+const STICKY_DECIMAL: u8 = 16;
+const DECIMAL_PREFIX: u32 = 768;
+const EXPONENT_LIMIT: u64 = u32::MAX as u64 + 1000;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[repr(u8)]
@@ -453,6 +470,169 @@ fn radix_value(state: &Record) -> f64 {
 	f64::from_bits((exponent << 52) | (significand & ((1 << 52) - 1)))
 }
 
+fn decimal_digit(state: &mut Record, digit: u8) {
+	if state.data[DECIMAL_PHASE] == FRACTION {
+		state.set_word(DECIMAL_FRACTION, state.word(DECIMAL_FRACTION) + 1);
+	}
+	if digit != b'0' && state.edges[DECIMAL_FIRST] == Id::NONE {
+		state.edges[DECIMAL_FIRST] = state.edges[INPUT];
+		state.data[DECIMAL_OFFSET] = state.data[OFFSET];
+	}
+	if state.edges[DECIMAL_FIRST] != Id::NONE {
+		let significant = state.word(DECIMAL_SIGNIFICANT) + 1;
+		state.set_word(DECIMAL_SIGNIFICANT, significant);
+		if significant > DECIMAL_PREFIX && digit != b'0' {
+			state.data[DECIMAL_FLAGS] |= STICKY_DECIMAL;
+		}
+	}
+}
+
+fn decimal_value(heap: &Heap<'_>, state: &Record) -> Option<f64> {
+	let significant = state.word(DECIMAL_SIGNIFICANT);
+	if significant == 0 {
+		return Some(0.0);
+	}
+	let mut exponent = state.number(NUMBER) as i64;
+	if state.data[DECIMAL_FLAGS] & NEGATIVE_EXPONENT != 0 {
+		exponent = -exponent;
+	}
+	let exponent = exponent - i64::from(state.word(DECIMAL_FRACTION))
+		+ i64::from(significant)
+		- 1;
+	if exponent > 308 {
+		return Some(f64::INFINITY);
+	}
+	if exponent < -324 {
+		return Some(0.0);
+	}
+
+	// A binary64 rounding midpoint has at most 768 significant decimal digits.
+	let mut digits = [0; DECIMAL_PREFIX as usize + 8];
+	let mut id = state.edges[DECIMAL_FIRST];
+	let mut offset = state.data[DECIMAL_OFFSET];
+	let mut size = 0;
+	let limit = significant.min(DECIMAL_PREFIX) as usize;
+	for _ in 0..2 * limit + 1 {
+		if !valid_cursor(heap, id, offset) || id == Id::NONE {
+			return None;
+		}
+		let (byte, next, next_offset) = read_source(heap, id, offset);
+		id = next;
+		offset = next_offset;
+		if byte.is_ascii_digit() {
+			digits[size] = byte;
+			size += 1;
+			if size == limit {
+				break;
+			}
+		} else if !matches!(byte, b'.' | b'_') {
+			return None;
+		}
+	}
+	if size != limit {
+		return None;
+	}
+	if state.data[DECIMAL_FLAGS] & STICKY_DECIMAL != 0 {
+		digits[size] = b'1';
+		size += 1;
+	}
+	let adjusted = exponent - (size as i64 - 1);
+	digits[size] = b'e';
+	digits[size + 1] = if adjusted < 0 { b'-' } else { b'+' };
+	let mut magnitude = adjusted.unsigned_abs();
+	let mut suffix = [b'0'; 4];
+	let mut start = suffix.len();
+	loop {
+		start -= 1;
+		suffix[start] = b'0' + (magnitude % 10) as u8;
+		magnitude /= 10;
+		if magnitude == 0 {
+			break;
+		}
+	}
+	digits[size + 2..size + 2 + suffix.len() - start]
+		.copy_from_slice(&suffix[start..]);
+	let length = size + 2 + suffix.len() - start;
+	core::str::from_utf8(&digits[..length]).ok()?.parse().ok()
+}
+
+fn decimal_step(
+	heap: &mut Heap<'_>,
+	state: &mut Record,
+	input: Option<u8>,
+) -> Result<bool, MemoryError> {
+	let phase = state.data[DECIMAL_PHASE];
+	let flags = state.data[DECIMAL_FLAGS];
+	let separator = flags & PENDING_SEPARATOR != 0;
+	match (phase, input) {
+		(WHOLE, Some(ch))
+			if flags & LEADING_ZERO != 0
+				&& length(state) == 1
+				&& let Some(radix) = base_prefix(ch) =>
+		{
+			state.data[MODE] = RADIX_INTEGER;
+			state.data[WORD] = radix;
+			state.data[RADIX_DIGIT] = 0;
+		}
+		(WHOLE | FRACTION, Some(ch @ b'0'..=b'9')) => {
+			if phase == WHOLE && flags & LEADING_ZERO != 0 {
+				return Ok(false);
+			}
+			if phase == WHOLE && ch == b'0' && length(state) == 0 {
+				state.data[DECIMAL_FLAGS] |= LEADING_ZERO;
+			}
+			decimal_digit(state, ch);
+			state.data[DECIMAL_FLAGS] =
+				(state.data[DECIMAL_FLAGS] | LAST_DIGIT) & !PENDING_SEPARATOR;
+		}
+		(WHOLE, Some(b'.')) if !separator => {
+			state.data[DECIMAL_PHASE] = FRACTION;
+			state.data[DECIMAL_FLAGS] &= !LAST_DIGIT;
+		}
+		(WHOLE | FRACTION, Some(b'e' | b'E')) if !separator => {
+			state.data[DECIMAL_PHASE] = EXPONENT_SIGN;
+			state.data[DECIMAL_FLAGS] &= !LAST_DIGIT;
+		}
+		(EXPONENT_SIGN, Some(ch @ (b'+' | b'-'))) => {
+			state.data[DECIMAL_PHASE] = EXPONENT_VALUE;
+			if ch == b'-' {
+				state.data[DECIMAL_FLAGS] |= NEGATIVE_EXPONENT;
+			}
+		}
+		(EXPONENT_SIGN | EXPONENT_VALUE, Some(ch @ b'0'..=b'9')) => {
+			state.data[DECIMAL_PHASE] = EXPONENT_VALUE;
+			let value = state.number(NUMBER) * 10 + u64::from(ch - b'0');
+			state.set_number(NUMBER, value.min(EXPONENT_LIMIT));
+			state.data[DECIMAL_FLAGS] =
+				(flags | LAST_DIGIT) & !PENDING_SEPARATOR;
+		}
+		(_, Some(b'_'))
+			if flags & LAST_DIGIT != 0
+				&& (phase != WHOLE || flags & LEADING_ZERO == 0) =>
+		{
+			state.data[DECIMAL_FLAGS] =
+				(flags | PENDING_SEPARATOR) & !LAST_DIGIT;
+		}
+		(_, next) => {
+			if separator
+				|| (phase >= EXPONENT_SIGN && flags & LAST_DIGIT == 0)
+				|| next.is_some_and(|byte| {
+					byte.is_ascii_alphanumeric() || matches!(byte, b'$' | b'_')
+				}) {
+				return Ok(false);
+			}
+			let Some(value) = decimal_value(heap, state) else {
+				return Ok(false);
+			};
+			state.set_number(NUMBER, value.to_bits());
+			finish_token(heap, state, Token::Number)?;
+			return Ok(true);
+		}
+	}
+	advance(heap, state);
+	Ok(true)
+}
+
 fn finish_token(
 	heap: &mut Heap<'_>,
 	state: &mut Record,
@@ -478,6 +658,7 @@ fn finish_token(
 	state.data[MODE] = SCAN;
 	state.data[LINE_BREAK] = 0;
 	state.edges[START] = Id::NONE;
+	state.edges[DECIMAL_FIRST] = Id::NONE;
 	Ok(())
 }
 
@@ -509,7 +690,18 @@ pub(crate) fn step(
 				advance(heap, &mut state);
 				state.data[MODE] = LINE_COMMENT;
 			}
-			b'0'..=b'9' => begin(&mut state, INTEGER),
+			b'0'..=b'9' => begin(&mut state, DECIMAL),
+			b'.' if {
+				let (_, next, offset) =
+					read_source(heap, state.edges[INPUT], state.data[OFFSET]);
+				next != Id::NONE
+					&& read_source(heap, next, offset).0.is_ascii_digit()
+			} =>
+			{
+				begin(&mut state, DECIMAL);
+				state.data[DECIMAL_PHASE] = FRACTION;
+				advance(heap, &mut state);
+			}
 			b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'$' => {
 				begin(&mut state, IDENTIFIER)
 			}
@@ -572,26 +764,11 @@ pub(crate) fn step(
 			};
 			finish_token(heap, &mut state, token)?;
 		}
-		(INTEGER, Some(ch))
-			if length(&state) == 1
-				&& state.data[WORD] == b'0'
-				&& let Some(radix) = base_prefix(ch) =>
-		{
-			state.data[MODE] = RADIX_INTEGER;
-			state.data[WORD] = radix;
-			advance(heap, &mut state);
-		}
-		(INTEGER, Some(ch @ b'0'..=b'9')) => {
-			if length(&state) == 1 && state.data[WORD] == b'0' {
+		(DECIMAL, _) => {
+			if !decimal_step(heap, &mut state, input)? {
 				return Ok(LexStep::Syntax(state.word(TOKEN_POSITION)));
 			}
-			state.data[WORD] = ch;
-			let value = f64::from_bits(state.number(NUMBER)) * 10.0
-				+ f64::from(ch - b'0');
-			state.set_number(NUMBER, value.to_bits());
-			advance(heap, &mut state);
 		}
-		(INTEGER, _) => finish_token(heap, &mut state, Token::Number)?,
 		(RADIX_INTEGER, Some(ch))
 			if let Some(digit) = radix_digit(ch, state.data[WORD]) =>
 		{
@@ -739,6 +916,19 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		}
 		Kind::Lexer => {
 			record.data[MODE] <= RADIX_INTEGER
+				&& record.word(TOKEN_POSITION) <= record.word(POSITION)
+				&& (record.data[MODE] != DECIMAL
+					|| (record.data[DECIMAL_PHASE] <= EXPONENT_VALUE
+						&& record.data[DECIMAL_FLAGS] < 32
+						&& record.number(NUMBER) <= EXPONENT_LIMIT
+						&& record.word(DECIMAL_SIGNIFICANT) <= length(&record)
+						&& record.word(DECIMAL_FRACTION) <= length(&record)
+						&& (record.word(DECIMAL_SIGNIFICANT) == 0)
+							== (record.edges[DECIMAL_FIRST] == Id::NONE)
+						&& cursor(
+							record.edges[DECIMAL_FIRST],
+							record.data[DECIMAL_OFFSET],
+						)))
 				&& (record.data[MODE] != RADIX_INTEGER
 					|| (matches!(record.data[WORD], 2 | 8 | 16)
 						&& record.data[RADIX_DIGIT] <= 1
@@ -746,7 +936,6 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						&& record.data[RADIX_STICKY] <= 1
 						&& record.word(RADIX_BITS) <= 1025))
 				&& record.data[HASHBANG] <= 1
-				&& record.word(TOKEN_POSITION) <= record.word(POSITION)
 				&& cursor(record.edges[INPUT], record.data[OFFSET])
 				&& (record.edges[START] == Id::NONE
 					|| cursor(record.edges[START], record.data[START_OFFSET]))

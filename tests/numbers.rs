@@ -75,3 +75,65 @@ fn invalid_radix_digits_and_separators_are_early_errors() {
 		);
 	}
 }
+
+#[test]
+fn decimal_literals_match_binary64_rounding() {
+	let mut bytes = [0; 64 * 1024];
+	for (literal, value) in [
+		("12_345.6_7e-1_0", 0.000001234567),
+		("42.", 42.0),
+		("0.e9999999999", 0.0),
+		(".44e2", 44.0),
+		("12.5e-2", 0.125),
+		("1e-999999999999999999999999999", 0.0),
+		("1e999999999999999999999999999", f64::INFINITY),
+		("1.7976931348623157e308", f64::MAX),
+		("1.7976931348623159e308", f64::INFINITY),
+		("2.2250738585072014e-308", f64::MIN_POSITIVE),
+		("4.9406564584124654e-324", f64::from_bits(1)),
+		("2.4703282292062327e-324", 0.0),
+	] {
+		let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+		interpreter
+			.start_module(&format!("throw {literal};"))
+			.unwrap();
+		assert_eq!(drive(&mut interpreter), number(value), "{literal}");
+	}
+
+	let midpoint = "1.00000000000000011102230246251565404236316680908203125";
+	let just_above = format!("{midpoint}{}1", "0".repeat(800));
+	for (literal, value) in [
+		(midpoint, 1.0),
+		(&just_above, f64::from_bits(1.0f64.to_bits() + 1)),
+	] {
+		let mut other = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+		interpreter
+			.start_module(&format!("throw {literal};"))
+			.unwrap();
+		assert_eq!(interpreter.step(41), StepStatus::BudgetExhausted);
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		let mut restored = Interpreter::restore(&mut other, &image).unwrap();
+		assert_eq!(drive(&mut restored), number(value), "{literal}");
+	}
+}
+
+#[test]
+fn decimal_exponents_and_separators_enforce_strict_syntax() {
+	let mut bytes = [0; 32 * 1024];
+	for literal in [
+		"00.3", "01e2", "0_3", "1_.0", "1._0", "1e_0", ".1_", "1e", "1e-",
+		"42x",
+	] {
+		let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+		interpreter
+			.start_module(&format!("throw 42; {literal};"))
+			.unwrap();
+		assert_eq!(
+			drive(&mut interpreter),
+			StepStatus::Failed(ScriptError::Syntax { offset: 10 }),
+			"{literal}"
+		);
+	}
+}
