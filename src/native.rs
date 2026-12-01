@@ -372,6 +372,11 @@ pub(crate) enum Outcome {
 		slice: bool,
 	},
 	StepTypedArrayRange(Id),
+	StartTypedArrayCopyWithin {
+		view: Id,
+		arguments: Id,
+	},
+	StepTypedArrayCopyWithin(Id),
 	StartBufferResize {
 		target: Id,
 		length: u32,
@@ -1914,10 +1919,17 @@ pub(crate) fn step<C>(
 					1,
 				);
 			}
-			Builtin::TypedArrayFill => {
+			Builtin::TypedArrayFill | Builtin::TypedArrayCopyWithin => {
 				let cursor = frame.edges[NAME_CURSOR];
+				let copy =
+					frame.data[BUILTIN] == Builtin::TypedArrayCopyWithin as u8;
 				if cursor != Id::NONE {
-					return (Outcome::StepTypedArrayFill(cursor), 1);
+					let outcome = if copy {
+						Outcome::StepTypedArrayCopyWithin(cursor)
+					} else {
+						Outcome::StepTypedArrayFill(cursor)
+					};
+					return (outcome, 1);
 				}
 				let Some(target) =
 					heap.get(frame.edges[GLOBAL]).filter(|value| {
@@ -1926,13 +1938,19 @@ pub(crate) fn step<C>(
 				else {
 					return (Outcome::NotCallable, 1);
 				};
-				return (
+				let arguments = frame.edges[ARGUMENTS];
+				let outcome = if copy {
+					Outcome::StartTypedArrayCopyWithin {
+						view: target.edges[1],
+						arguments,
+					}
+				} else {
 					Outcome::StartTypedArrayFill {
 						target: target.edges[1],
-						arguments: frame.edges[ARGUMENTS],
-					},
-					1,
-				);
+						arguments,
+					}
+				};
+				return (outcome, 1);
 			}
 			Builtin::TypedArraySubarray | Builtin::TypedArraySlice => {
 				let cursor = frame.edges[NAME_CURSOR];
@@ -3954,6 +3972,17 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						optional(
 							record.edges[NAME_CURSOR],
 							Kind::TypedArrayFill,
+						)
+					}
+					INVOKE_BUILTIN
+						if matches!(
+							builtin,
+							Some(Builtin::TypedArrayCopyWithin)
+						) =>
+					{
+						optional(
+							record.edges[NAME_CURSOR],
+							Kind::TypedArrayCopyWithin,
 						)
 					}
 					INVOKE_BUILTIN

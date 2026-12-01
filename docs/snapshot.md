@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 149 |
+| 8 | 4 | Format version, currently 150 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -79,7 +79,7 @@ All payload integers are unsigned unless otherwise specified.
 | 45 | Registration link | Previous link, next link, registration | |
 | 46 | Cleanup queue | First queued registration, last queued registration | |
 | 47 | ArrayBuffer | First buffer page, last buffer page, first own property, optional custom prototype | 32-bit byte length at 0, committed page count at 4, maximum byte length at 8, resizable flag at 12, detached flag at 13, custom-prototype flag at 14, non-extensible flag at 31 |
-| 48 | Buffer page | Next buffer page | 32 bytes at 0 |
+| 48 | Buffer page | Next and previous buffer pages | 32 bytes at 0 |
 | 49 | Typed array | Backing buffer, optional own properties, optional prototype | 32-bit fixed element count and byte offset at 0 and 4, element kind at 8, length-tracking flag at 9, null prototype flag at 10, extensibility flag at 31 |
 | 50 | Buffer builder | Partially allocated buffer, optional typed array instance prototype | 32-bit remaining page count at 0, optional view element kind at 8 |
 | 51 | Buffer access | Current page until completion | While active, 32-bit remaining page count and in-page byte offset at 0 and 4, element kind at 8, big-endian flag at 9. When complete, encoded result at 7 and 8 and completion flag at 16. |
@@ -158,6 +158,7 @@ All payload integers are unsigned unless otherwise specified.
 | 124 | Typed array set | Target view, optional source operand, optional pending value or source clone, optional source and target pages | Phase at byte 0, source and target page offsets at 1 and 2, element kinds at 3 and 4. The 64-bit target index at 8 becomes two 32-bit page skip counts in the copy phase. Captured target length, element count, and element position are 32-bit words at 16, 20, and 24. |
 | 125 | Typed array fill | Target view, optional unprocessed arguments, optional destination page | Phase at byte 0, destination page offset at 1, captured 32-bit length, start and end at 4, 8, and 12, converted binary64 value at 16, 32-bit remaining elements and pages to skip at 24 and 28. |
 | 126 | Typed array range | Source view, optional unprocessed arguments, constructor operand or result view, optional source and destination pages | Phase at byte 0, length-tracking flag at 1, slice flag at 2, forward overlap flag at 3. The 32-bit captured length, start index, element count and copy position are at 4, 8, 12, and 16. The 32-bit source and destination pages to skip are at 20 and 24 and their offsets at 28 and 29. Completion retains the result view. |
+| 127 | Typed array copy within | View, optional unprocessed arguments, optional source and destination pages | Phase at 0, backward copy flag at 1, source and destination byte offsets at 2 and 3. The 32-bit captured element count, target, start and end indices, and remaining bytes are at 4, 8, 12, 16 and 20. The 32-bit source and destination pages to skip are at 24 and 28. Completion retains the view. |
 
 ## Evaluation state
 

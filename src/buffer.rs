@@ -317,7 +317,9 @@ fn append_zero_page(
 	first: Id,
 	last: Id,
 ) -> Result<(Id, Id), MemoryError> {
-	let page = heap.allocate(Record::new(Kind::Bytes))?;
+	let mut page = Record::new(Kind::Bytes);
+	page.edges[1] = last;
+	let page = heap.allocate(page)?;
 	if let Some(mut previous) = heap.get(last) {
 		previous.edges[0] = page;
 		heap.write(last, previous);
@@ -374,6 +376,9 @@ pub(crate) fn resize_step(
 				if let Some(mut previous) = heap.get(buffer.edges[1]) {
 					previous.edges[0] = first;
 					heap.write(buffer.edges[1], previous);
+					let mut new_head = heap.read(first);
+					new_head.edges[1] = buffer.edges[1];
+					heap.write(first, new_head);
 				} else {
 					buffer.edges[0] = first;
 				}
@@ -392,6 +397,10 @@ pub(crate) fn resize_step(
 				let remainder = (length % PAGE) as usize;
 				if remainder != 0 {
 					page.data[remainder..PAGE as usize].fill(0);
+				}
+				if let Some(mut discarded) = heap.get(page.edges[0]) {
+					discarded.edges[1] = Id::NONE;
+					heap.write(page.edges[0], discarded);
 				}
 				page.edges[0] = Id::NONE;
 				heap.write(first, page);
@@ -610,6 +619,22 @@ impl PagePosition {
 		let start = usize::from(self.offset);
 		start..start + length as usize
 	}
+
+	fn retreat(
+		&mut self,
+		length: u32,
+		previous: Id,
+	) -> core::ops::Range<usize> {
+		let end = u32::from(self.offset);
+		let start = end - length;
+		self.offset = if start == 0 {
+			self.page = previous;
+			PAGE as u8
+		} else {
+			start as u8
+		};
+		start as usize..end as usize
+	}
 }
 
 pub(crate) fn copy_span(
@@ -628,6 +653,23 @@ pub(crate) fn copy_span(
 	heap.write(to.page, target);
 	from.advance(count, source.edges[0]);
 	to.advance(count, target.edges[0]);
+	count
+}
+
+pub(crate) fn copy_span_backward(
+	heap: &mut Heap<'_>,
+	from: &mut PagePosition,
+	to: &mut PagePosition,
+	length: u32,
+) -> u32 {
+	let source = heap.read(from.page);
+	let target_id = to.page;
+	let mut target = heap.read(target_id);
+	let count = length.min(u32::from(from.offset)).min(u32::from(to.offset));
+	let source_range = from.retreat(count, source.edges[1]);
+	let target_range = to.retreat(count, target.edges[1]);
+	target.data[target_range].copy_from_slice(&source.data[source_range]);
+	heap.write(target_id, target);
 	count
 }
 
@@ -860,6 +902,9 @@ fn valid_pages(heap: &Heap<'_>, mut next: Id, tail: Id, count: u32) -> bool {
 		else {
 			return false;
 		};
+		if page.edges[1] != last {
+			return false;
+		}
 		last = next;
 		next = page.edges[0];
 	}
@@ -894,7 +939,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& record.edges[4] == Id::NONE
 				&& record.data[crate::object::NON_EXTENSIBLE] <= 1
 		}
-		Kind::Bytes => optional(record.edges[0], Kind::Bytes),
+		Kind::Bytes => {
+			optional(record.edges[0], Kind::Bytes)
+				&& optional(record.edges[1], Kind::Bytes)
+				&& record.edges[2..].iter().all(|&edge| edge == Id::NONE)
+		}
 		Kind::BufferBuilder => {
 			is(record.edges[0], Kind::ArrayBuffer)
 				&& if record.data[ELEMENT] == 0 {

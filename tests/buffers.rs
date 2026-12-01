@@ -1015,6 +1015,70 @@ fn typed_array_slice_copies_bits_and_rechecks_bounds_after_species_construction(
 }
 
 #[test]
+fn typed_array_copy_within_moves_raw_bytes_in_both_directions() {
+	let mut bytes = [0; 128 * 1024];
+	let mut destination = [0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter.start_module("
+		const buffer = new ArrayBuffer(96, {maxByteLength: 320});
+		const words = new DataView(buffer);
+		const view = new Float32Array(buffer, 4);
+		words.setUint32(12, 0x7f800123, true);
+		view[10] = 38;
+		buffer.resize(320);
+		view[41] = 4;
+		view[50] = 99;
+		let trace = '';
+		const result = view.copyWithin(
+			{valueOf() { trace += 't'; return 10.9; }},
+			{valueOf() { trace += 's'; return 2; }},
+			{valueOf() { trace += 'e'; return 42; }}
+		);
+		if (result !== view || trace !== 'tse' || view.copyWithin.length !== 2 ||
+		    words.getUint32(44, true) !== 0x7f800123 ||
+		    view[18] !== 38 || view[49] !== 4 || view[50] !== 99) throw 1;
+		buffer.resize(204);
+		view.copyWithin(-Infinity, -40, undefined);
+		if (words.getUint32(4, true) !== 0x7f800123 || view[8] !== 38 ||
+		    view[39] !== 4 || view[40] !== 0) throw 2;
+		const short = new ArrayBuffer(8, {maxByteLength: 10});
+		const tracked = new Uint8Array(short);
+		tracked.set([1, 2, 3, 4, 5, 6, 7, 8]);
+		tracked.copyWithin(2, 0, {valueOf() { short.resize(6); return 8; }});
+		if (tracked[2] !== 3 || tracked[5] !== 6) throw 3;
+		tracked.copyWithin(0, 2, {valueOf() { short.resize(4); return 6; }});
+		if (tracked[0] !== 3 || tracked[1] !== 4 || tracked[2] !== 3) throw 4;
+		const empty = new Uint8Array(2);
+		if (empty.copyWithin({valueOf() { empty.buffer.transfer(); return Infinity; }}, 0) !== empty)
+		    throw 5;
+		const detached = new Uint8Array(2);
+		try {
+			detached.copyWithin(0, {valueOf() { detached.buffer.transfer(); return 0; }});
+			throw 6;
+		} catch (e) { if (e.constructor !== TypeError) throw e; }
+		try { view.copyWithin.call({}, {valueOf() { throw 7; }}); throw 8; }
+		catch (e) { if (e.constructor !== TypeError) throw e; }
+		throw view[8] + view[39];
+	").unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in 0..1500 {
+		let status = interpreter.step(43);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		let mut restored = Interpreter::restore(&mut destination, &image)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+		assert_eq!(drive(&mut restored, 5), expected);
+	}
+	panic!("typed array copyWithin did not finish");
+}
+
+#[test]
 fn a_buffer_builder_can_be_moved_and_restored_mid_allocation() {
 	let mut small = [0; 64 * 220];
 	let mut medium = [0; 64 * 244];

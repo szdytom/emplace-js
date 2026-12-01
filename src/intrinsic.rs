@@ -179,6 +179,7 @@ pub(crate) enum Builtin {
 	TypedArrayFill,
 	TypedArraySubarray,
 	TypedArraySlice,
+	TypedArrayCopyWithin,
 }
 
 impl Builtin {
@@ -333,6 +334,7 @@ impl Builtin {
 			147 => Self::TypedArrayFill,
 			148 => Self::TypedArraySubarray,
 			149 => Self::TypedArraySlice,
+			150 => Self::TypedArrayCopyWithin,
 			_ => return None,
 		})
 	}
@@ -388,6 +390,7 @@ impl Builtin {
 				| Self::TypedArrayFill
 				| Self::TypedArraySubarray
 				| Self::TypedArraySlice
+				| Self::TypedArrayCopyWithin
 		)
 	}
 
@@ -501,6 +504,7 @@ impl Builtin {
 			Self::TypedArrayFill => ("fill", 1.0),
 			Self::TypedArraySubarray => ("subarray", 2.0),
 			Self::TypedArraySlice => ("slice", 2.0),
+			Self::TypedArrayCopyWithin => ("copyWithin", 2.0),
 			Self::StringIterator | Self::IteratorIdentity => {
 				("[Symbol.iterator]", 0.0)
 			}

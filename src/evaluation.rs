@@ -5766,6 +5766,39 @@ fn invoke<C>(
 				Step::TypeError => raise_runtime(heap, job, TYPE),
 			}
 		}
+		Outcome::StartTypedArrayCopyWithin { view, arguments } => {
+			let state =
+				crate::typed_array_copy_within::start(heap, view, arguments)?;
+			native::set_builtin_cursor(heap, frame, state);
+			return Ok(work);
+		}
+		Outcome::StepTypedArrayCopyWithin(state) => {
+			use crate::typed_array_copy_within::{self, Step};
+			match typed_array_copy_within::step(heap, state) {
+				Step::Pending => return Ok(work),
+				Step::Request(request) => {
+					request_array_like(
+						heap,
+						job,
+						frame,
+						state,
+						Op::TypedArrayCopyWithinValue,
+						request,
+					)?;
+					return Ok(work);
+				}
+				Step::Done(result) => {
+					job.edges[STACK] = native::push_operand(
+						heap,
+						frame,
+						job.edges[STACK],
+						result,
+					);
+					job.edges[ACTIVE] = instruction.edges[0];
+				}
+				Step::TypeError => raise_runtime(heap, job, TYPE),
+			}
+		}
 		Outcome::StartTypedArrayRange {
 			target,
 			arguments,
@@ -6611,6 +6644,14 @@ fn execute(
 		}
 		Op::TypedArrayRangeValue => {
 			job.edges[STACK] = crate::typed_array_range::receive(
+				heap,
+				instruction.edges[2],
+				job.edges[STACK],
+			);
+			job.edges[NATIVE] = instruction.edges[1];
+		}
+		Op::TypedArrayCopyWithinValue => {
+			job.edges[STACK] = crate::typed_array_copy_within::receive(
 				heap,
 				instruction.edges[2],
 				job.edges[STACK],
