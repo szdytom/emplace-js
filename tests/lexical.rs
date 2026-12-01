@@ -540,3 +540,68 @@ fn for_let_closures_capture_their_own_iteration_and_initializer() {
 		assert!(reached, "evaluation did not finish");
 	}
 }
+
+#[test]
+fn object_binding_patterns_initialize_in_order_across_compiler_and_runtime_pauses()
+ {
+	let source = r#"
+		let log = '';
+		const key = { toString() { log += 'key;'; return 'selected'; } };
+		function source() {
+			log += 'source;';
+			return {
+				get present() { log += 'get;'; return 10; },
+				selected: { inner: 20, '5': 7 },
+				1: 4,
+				nullish: null
+			};
+		}
+		function fail() { throw 1; }
+		function fallback(value) { log += 'default;'; return value + 1; }
+		const {
+			present,
+			'literal': alias = fallback(present),
+			[key]: { inner, '5': innerNumeric },
+			1: numeric,
+			nullish = fail(),
+		} = source(), last = alias;
+		if (present !== 10 || alias !== 11 || last !== 11 || inner !== 20
+			|| innerNumeric !== 7 || numeric !== 4 || nullish !== null
+			|| log !== 'source;get;default;key;') throw 2;
+		function f() {
+			{ var { a: repeated, b: repeated } = { a: 1, b: 42 }; }
+			return repeated;
+		}
+		if (f() !== 42) throw 3;
+		const {} = 1;
+		try { let {} = undefined; throw 4; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		try { const { [fail()]: rejected } = null; throw 5; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		try { const { first = second, second } = {}; throw 6; }
+		catch (error) { if (!(error instanceof ReferenceError)) throw error; }
+		throw f();
+	"#;
+	let mut memory = vec![0; 192 * 1024];
+	let mut destination = vec![0; 192 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..800 {
+		let status = interpreter.step(29);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("object binding evaluation did not finish");
+}

@@ -2139,3 +2139,24 @@ fn cyclic_modules_link_live_cells_before_bodies_run() {
 		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
 	);
 }
+
+#[test]
+fn object_binding_declarations_export_each_name() {
+	let mut memory = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter
+		.start_module("import { x, y } from './values.js'; throw x + y;")
+		.unwrap();
+	let request = waiting(run(&mut interpreter, &mut Vec::new(), 1));
+	interpreter
+		.provide_module(
+			request,
+			ModuleId(2),
+			"export const { left: x, right: { y } } = { left: 20, right: { y: 22 } };",
+		)
+		.unwrap();
+	assert_eq!(
+		run(&mut interpreter, &mut Vec::new(), 1),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}

@@ -95,7 +95,8 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		       get() { return this.value; },
 		       get configurable() {
 		         for (const key in { enabled: true }) {
-		           const entries = Object.entries({ get text() {
+		           const { text: label } = { get text() {
+		             const entries = Object.entries({ get text() {
 		             return String({ toString() {
 		               return '' + { [Symbol.toPrimitive](hint) {
 		                 const tag = Object.prototype.toString.call({
@@ -104,8 +105,10 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		                 return hint === 'default' && tag === '[object enabled]' ? key : '';
 		               } };
 		             } });
-		           } });
-		           return entries[0][1] === 'enabled';
+		             } });
+		             return entries[0][1];
+		           } };
+		           return label === 'enabled';
 		         }
 		       }
 		     };

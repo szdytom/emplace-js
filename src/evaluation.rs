@@ -4971,6 +4971,27 @@ fn execute(
 			}
 		}
 		Op::Jump => next = instruction.edges[1],
+		Op::RequireBindingObject => {
+			let value = heap.read(job.edges[STACK]);
+			if value.data[0] == intrinsic::PRIMITIVE
+				&& matches!(
+					Value::decode(&value),
+					Some(Value::Null | Value::Undefined)
+				) {
+				raise_runtime(heap, job, TYPE);
+				return Ok(());
+			}
+		}
+		Op::BindingDefault => {
+			let value = heap.read(job.edges[STACK]);
+			if value.data[0] == intrinsic::PRIMITIVE
+				&& Value::decode(&value) == Some(Value::Undefined)
+			{
+				job.edges[STACK] = value.edges[0];
+			} else {
+				next = instruction.edges[1];
+			}
+		}
 		Op::TypeOf => {
 			let top = job.edges[STACK];
 			let operand = heap.read(top);
