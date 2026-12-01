@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 186 |
+| 8 | 4 | Format version, currently 187 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -183,6 +183,8 @@ All payload integers are unsigned unless otherwise specified.
 | 149 | Iterator helper state | Optional direct iterator protocol, optional callback, optional pending element or output, optional wide remaining count, optional inner iterator protocol | Kind at 0, phase at 1, unlimited flag at 2, 64-bit callback index at 8, and 64-bit remaining count at 16. Completion clears the references. |
 | 150 | Iterator limit limbs | Optional chunk of more significant limbs | Nine little-endian 32-bit limbs beginning at 0. At most four records hold a finite binary64 integer limit. |
 | 151 | Grouping state | Optional iterator protocol, callback or result object, group Map operand, optional current element, optional Map lookup or entry cursor | Phase and property-key flag at 0 and 1, 64-bit input index at 8. |
+| 152 | Set operation | Source Set operand, set-like operand state, optional traversal state, optional lookup cursor | Method and phase at 0 and 1. |
+| 153 | Set-like operand state | Operand, optional `has` and `keys` methods | Converted binary64 size at 8. |
 
 ## Evaluation state
 
@@ -214,6 +216,11 @@ Grouping retains the iterator and current element while the callback and
 property-key conversion run. Groups accumulate in insertion order. For
 `Object.groupBy`, the cursor publishes one own property per step on the
 null-prototype result.
+
+Set predicates retain the other operand's converted size and cached
+methods. The traversal uses either a live cursor over the source Set or
+an iterator protocol for the other operand's keys. The latter can retain
+a pending membership lookup or a short-circuit close.
 
 JSON parsing converts its input before lexing. With a reviver, a
 post-order traversal reads each property, calls the reviver, and applies

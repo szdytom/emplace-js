@@ -109,6 +109,28 @@ fn new_cursor(
 	cursor
 }
 
+pub(super) fn start_values(
+	heap: &mut Heap<'_>,
+	receiver: Id,
+	backing: Id,
+) -> Result<Id, MemoryError> {
+	let state = new_cursor(
+		heap,
+		receiver,
+		backing,
+		Flavor::Set,
+		Projection::Values as u8,
+	);
+	heap.allocate(state)
+}
+
+pub(super) fn set_values_cursor(state: Record, receiver: Id) -> bool {
+	state.kind == Kind::CollectionCursor
+		&& state.data[FLAVOR] == Flavor::Set as u8
+		&& state.data[PROJECTION] == Projection::Values as u8
+		&& state.edges[SOURCE] == receiver
+}
+
 pub(crate) fn start_for_each(
 	heap: &mut Heap<'_>,
 	receiver: Id,

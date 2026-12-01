@@ -2154,6 +2154,20 @@ fn request_conversion(
 	Ok(())
 }
 
+fn convert_top_and_resume(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	resume: Record,
+	op: Op,
+) -> Result<(), MemoryError> {
+	heap.require(2)?;
+	let mut convert = Record::new(Kind::Instruction);
+	convert.data[0] = op as u8;
+	convert.edges[0] = heap.allocate(resume)?;
+	job.edges[ACTIVE] = heap.allocate(convert)?;
+	Ok(())
+}
+
 fn construct_with_length(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
@@ -3196,6 +3210,60 @@ fn drive_group_by(
 			)?;
 		}
 		Step::Read(_) => unreachable!(),
+	}
+	Ok(None)
+}
+
+fn drive_set_operation(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	frame: Id,
+	state: Id,
+) -> Result<Option<bool>, MemoryError> {
+	use crate::collection::set_operation::{self, Step};
+	use crate::iterator_protocol::{Mode, Step as Protocol};
+	let mut resume = Record::new(Kind::Instruction);
+	resume.data[0] = Op::SetOperationValue as u8;
+	resume.edges[1] = frame;
+	resume.edges[2] = state;
+	match set_operation::step(heap, state)? {
+		Step::Get { other, name } => {
+			heap.require(4)?;
+			resume.edges[0] = job.edges[ACTIVE];
+			let resume = heap.allocate(resume)?;
+			schedule_named_read(heap, job, resume, heap.read(other), name)?;
+		}
+		Step::CallHas {
+			other,
+			function,
+			key,
+		} => {
+			call_with_arguments(
+				heap,
+				job,
+				resume,
+				heap.read(function),
+				heap.read(other),
+				&[heap.read(key)],
+			)?;
+		}
+		Step::Iterate { protocol, closing } => {
+			match drive_iterator_protocol(
+				heap,
+				job,
+				protocol,
+				frame,
+				Mode::Read,
+			)? {
+				Some(Protocol::Done) => return Ok(Some(!closing)),
+				Some(Protocol::Value) => set_operation::yielded(heap, state)?,
+				Some(Protocol::Invalid) => raise_runtime(heap, job, TYPE),
+				None => {}
+				_ => unreachable!(),
+			}
+		}
+		Step::Done(value) => return Ok(Some(value)),
+		Step::Pending => {}
 	}
 	Ok(None)
 }
@@ -5536,6 +5604,30 @@ fn invoke<C>(
 			};
 			job.edges[STACK] =
 				native::push_operand(heap, frame, job.edges[STACK], value);
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
+		Outcome::StartSetOperation {
+			method,
+			source,
+			other,
+		} => {
+			let state = crate::collection::set_operation::start(
+				heap, method, source, other,
+			)?;
+			native::set_builtin_cursor(heap, frame, state);
+			return Ok(work);
+		}
+		Outcome::StepSetOperation(state) => {
+			let Some(value) = drive_set_operation(heap, job, frame, state)?
+			else {
+				return Ok(work);
+			};
+			job.edges[STACK] = native::push_result(
+				heap,
+				frame,
+				job.edges[STACK],
+				Value::Boolean(value),
+			);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
 		Outcome::StepIteratorConsumer(state) => {
@@ -8565,20 +8657,48 @@ fn execute(
 			let state = instruction.edges[2];
 			if instruction.data[1] == 0 && group_by::property_keys(heap, state)
 			{
-				heap.require(2)?;
 				let mut resume = instruction;
 				resume.data[1] = 1;
-				let mut convert = Record::new(Kind::Instruction);
-				convert.data[0] = Op::ToPropertyKey as u8;
-				convert.edges[0] = heap.allocate(resume)?;
-				job.edges[ACTIVE] = heap.allocate(convert)?;
-				return Ok(());
+				return convert_top_and_resume(
+					heap,
+					job,
+					resume,
+					Op::ToPropertyKey,
+				);
 			}
 			let guard = heap.read(slot).edges[0];
 			let iterator = group_by::receive(heap, state, slot)?;
 			job.edges[STACK] = guard;
 			leave_iterator_body(heap, job, iterator);
 			job.edges[NATIVE] = instruction.edges[1];
+		}
+		Op::SetOperationValue => {
+			use crate::collection::set_operation::{self, Error};
+			let state = instruction.edges[2];
+			if instruction.data[1] == 0
+				&& set_operation::reading_size(heap, state)
+			{
+				let mut resume = instruction;
+				resume.data[1] = 1;
+				return convert_top_and_resume(heap, job, resume, Op::Positive);
+			}
+			match set_operation::receive(heap, state, job.edges[STACK]) {
+				Ok(stack) => {
+					job.edges[STACK] = stack;
+					job.edges[NATIVE] = instruction.edges[1];
+				}
+				Err(error) => {
+					raise_runtime(
+						heap,
+						job,
+						match error {
+							Error::Type => TYPE,
+							Error::Range => RANGE,
+						},
+					);
+					return Ok(());
+				}
+			}
 		}
 		Op::JsonReviveValue => {
 			job.edges[STACK] = crate::json_revive::receive(

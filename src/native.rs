@@ -572,6 +572,12 @@ pub(crate) enum Outcome {
 		object_keys: bool,
 	},
 	StepGroupBy(Id),
+	StartSetOperation {
+		method: crate::collection::set_operation::Method,
+		source: Id,
+		other: Id,
+	},
+	StepSetOperation(Id),
 	StepCollectionInput(Id),
 	StartCollectionMethod {
 		method: crate::collection::Method,
@@ -862,6 +868,7 @@ pub(crate) fn step<C>(
 								| Builtin::TypedArrayGetter
 								| Builtin::TypedArrayTraversal
 								| Builtin::CollectionMethod
+								| Builtin::SetOperation
 								| Builtin::CollectionNext
 						)
 					) {
@@ -1679,6 +1686,39 @@ pub(crate) fn step<C>(
 						receiver,
 						collection,
 						arguments: frame.edges[ARGUMENTS],
+					},
+					1,
+				);
+			}
+			Builtin::SetOperation => {
+				let cursor = frame.edges[NAME_CURSOR];
+				if cursor != Id::NONE {
+					return (Outcome::StepSetOperation(cursor), 1);
+				}
+				let source = frame.edges[GLOBAL];
+				let other = frame.edges[ARGUMENTS];
+				if !heap.get(source).is_some_and(|source| {
+					crate::collection::backing(
+						heap,
+						source,
+						crate::collection::Flavor::Set,
+					)
+					.is_some()
+				}) || heap
+					.get(other)
+					.is_none_or(crate::coercion::is_primitive)
+				{
+					return (Outcome::NotCallable, 1);
+				}
+				let method = crate::collection::set_operation::Method::decode(
+					frame.data[BUILTIN_DIRECT],
+				)
+				.unwrap();
+				return (
+					Outcome::StartSetOperation {
+						method,
+						source,
+						other,
 					},
 					1,
 				);
@@ -4465,6 +4505,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						if matches!(builtin, Some(Builtin::ObjectGroupBy | Builtin::MapGroupBy)) =>
 					{
 						optional(record.edges[NAME_CURSOR], Kind::GroupBy)
+					}
+					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::SetOperation)) => {
+						crate::collection::set_operation::Method::decode(record.data[BUILTIN_DIRECT]).is_some()
+							&& optional(record.edges[NAME_CURSOR], Kind::SetOperation)
 					}
 					INVOKE_BUILTIN
 						if matches!(

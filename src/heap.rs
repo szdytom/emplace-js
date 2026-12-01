@@ -177,6 +177,8 @@ pub(crate) enum Kind {
 	IteratorHelper = 149,
 	IteratorLimit = 150,
 	GroupBy = 151,
+	SetOperation = 152,
+	SetLike = 153,
 }
 
 impl Kind {
@@ -333,6 +335,8 @@ impl Kind {
 			149 => Self::IteratorHelper,
 			150 => Self::IteratorLimit,
 			151 => Self::GroupBy,
+			152 => Self::SetOperation,
+			153 => Self::SetLike,
 			_ => return None,
 		})
 	}

@@ -226,6 +226,7 @@ pub(crate) enum Builtin {
 	IteratorHelperReturn,
 	ObjectGroupBy,
 	MapGroupBy,
+	SetOperation,
 }
 
 impl Builtin {
@@ -429,6 +430,7 @@ impl Builtin {
 			196 => Self::IteratorHelperReturn,
 			197 => Self::ObjectGroupBy,
 			198 => Self::MapGroupBy,
+			199 => Self::SetOperation,
 			_ => return None,
 		})
 	}
@@ -475,6 +477,7 @@ impl Builtin {
 				| Self::StringValueOf
 				| Self::StringSplit
 				| Self::CollectionMethod
+				| Self::SetOperation
 				| Self::CollectionNext
 				| Self::DateMethod
 				| Self::DatePrimitive
@@ -626,6 +629,9 @@ impl Builtin {
 			Self::Set => ("Set", 0.0),
 			Self::CollectionMethod => {
 				crate::collection::Method::decode(method)?.signature()
+			}
+			Self::SetOperation => {
+				crate::collection::set_operation::signature(method)?
 			}
 			Self::Date => ("Date", 7.0),
 			Self::Now => ("now", 0.0),
@@ -1505,6 +1511,7 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 							| Builtin::TypedArrayGetter
 							| Builtin::TypedArrayTraversal
 							| Builtin::CollectionMethod
+							| Builtin::SetOperation
 							| Builtin::CollectionNext
 							| Builtin::DateMethod
 							| Builtin::DateSetter

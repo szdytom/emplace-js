@@ -1,5 +1,6 @@
 pub(crate) mod group_by;
 pub(crate) mod iterator;
+pub(crate) mod set_operation;
 
 use core::cmp::Ordering;
 
@@ -185,7 +186,12 @@ pub(crate) fn constructor(
 	let slots = object::builtin_slots(heap)
 		+ 20
 		+ 2 * methods.clone().count() as u32
-		+ 2;
+		+ 2
+		+ if flavor == Flavor::Set {
+			2 * set_operation::METHODS.len() as u32
+		} else {
+			0
+		};
 	heap.require(slots + species + tag + iterator)?;
 	let prototype = object::with_prototype(heap, parent)?;
 	let constructor = object::allocate_builtin(
@@ -247,6 +253,17 @@ pub(crate) fn constructor(
 			iterating,
 			object::WRITABLE | object::CONFIGURABLE,
 		)?;
+		for &(name, method) in set_operation::METHODS {
+			let mut value = intrinsic::callable_value(Builtin::SetOperation);
+			value.data[3] = method as u8;
+			object::add_intrinsic_property(
+				heap,
+				prototype,
+				name,
+				value,
+				object::WRITABLE | object::CONFIGURABLE,
+			)?;
+		}
 	} else {
 		object::add_intrinsic_property(
 			heap,

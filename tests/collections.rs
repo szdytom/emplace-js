@@ -279,3 +279,60 @@ fn grouping_resumes_callbacks_key_conversion_and_iterator_cleanup() {
 	"#,
 	);
 }
+
+#[test]
+fn set_predicates_suspend_during_set_like_reads_and_cleanup() {
+	check_snapshots(
+		r#"
+		const left = new Set([1, 2]);
+		let trace = '';
+		let own = {
+			get size() { trace += 'size;'; return { valueOf() { trace += 'convert;'; return 2.5; } }; },
+			get has() {
+				trace += 'has;';
+				return function (key) {
+					if (this !== own) throw 1;
+					trace += key + ';';
+					if (key === 1) { left.delete(2); left.add(3); }
+					return true;
+				};
+			},
+			get keys() { trace += 'keys;'; return () => { throw 2; }; }
+		};
+		if (!left.isSubsetOf(own) || trace !== 'size;convert;has;keys;1;3;') throw 3;
+		trace = '';
+		const external = {
+			get size() { trace += 'size;'; return 0; },
+			get has() { trace += 'has;'; return () => { throw 4; }; },
+			get keys() {
+				trace += 'keys;';
+				return function () {
+					if (this !== external) throw 5;
+					trace += 'call;';
+					return {
+						next() { trace += 'next;'; return { value: 3, done: false }; },
+						return() { trace += 'return;'; return {}; }
+					};
+				};
+			}
+		};
+		if (left.isDisjointFrom(external) || trace !== 'size;has;keys;call;next;return;') throw 6;
+		trace = '';
+		if (left.isSubsetOf(external) || trace !== 'size;has;keys;') throw 7;
+		if (!left.isSupersetOf(new Set([3])) || left.isSupersetOf(new Set([42])) ||
+		    !left.isDisjointFrom(new Map([[2, 9]])) || left.isDisjointFrom(new Set([3]))) throw 8;
+		const error = {};
+		const missing = { size: 1, has() {}, keys() {
+			return { next() { return { value: 42 }; }, get return() { throw error; } };
+		} };
+		try { left.isSupersetOf(missing); throw 9; }
+		catch (caught) { if (caught !== error) throw caught; }
+		try { left.isSubsetOf({ size: -1 }); throw 10; }
+		catch (caught) { if (!(caught instanceof RangeError)) throw caught; }
+		try { left.isSubsetOf({ size: NaN }); throw 11; }
+		catch (caught) { if (!(caught instanceof TypeError)) throw caught; }
+		if (!new Set().isSubsetOf({ size: -0.5, has() {}, keys() {} })) throw 12;
+		throw 42;
+	"#,
+	);
+}

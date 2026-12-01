@@ -312,10 +312,11 @@ pub(crate) enum Op {
 	IteratorHelperValue,
 	IteratorLimitValue,
 	GroupByKey,
+	SetOperationValue,
 }
 
 impl Op {
-	const ALL: [Self; 188] = [
+	const ALL: [Self; 189] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -504,6 +505,7 @@ impl Op {
 		Self::IteratorHelperValue,
 		Self::IteratorLimitValue,
 		Self::GroupByKey,
+		Self::SetOperationValue,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -6695,6 +6697,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						record.data[1] <= 1
 							&& is(record.edges[2], Kind::GroupBy)
 					}
+					Some(Op::SetOperationValue) => {
+						record.data[1] <= 1
+							&& is(record.edges[2], Kind::SetOperation)
+					}
 					Some(Op::IteratorConsumerValue) => {
 						is(record.edges[2], Kind::IteratorConsumer)
 					}
@@ -7005,6 +7011,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							| Op::IteratorHelperValue
 							| Op::IteratorLimitValue
 							| Op::GroupByKey
+							| Op::SetOperationValue
 							| Op::BuiltinInputValue
 							| Op::StringRawValue
 							| Op::StringAssemblyValue
