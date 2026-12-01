@@ -171,6 +171,9 @@ pub(crate) fn next(
 	if cursor == Id::NONE {
 		return iterator_result(heap, None).map(Step::Done);
 	}
+	if iteration::typed_out_of_bounds(heap, cursor) {
+		return Ok(Step::Invalid);
+	}
 	if let Some((receiver, _)) = iteration::array_like(heap, cursor) {
 		heap.require(6)?;
 		record.data[RUNNING] = 1;

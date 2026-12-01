@@ -51,7 +51,7 @@ pub(crate) fn start_sequence(
 			list.edges[SOURCE] = id;
 			list.set_number(
 				LENGTH,
-				u64::from(buffer::element_count(heap.read(id))),
+				u64::from(buffer::element_count(heap, heap.read(id))),
 			);
 		}
 		_ if primitive.data[0] == intrinsic::TEXT => {
@@ -321,7 +321,10 @@ pub(crate) fn valid(heap: &Heap<'_>, list: Record) -> bool {
 			TYPED => {
 				is(source, Kind::TypedArray)
 					&& list.number(LENGTH)
-						== u64::from(buffer::element_count(heap.read(source)))
+						<= u64::from(buffer::max_element_count(
+							heap,
+							heap.read(source),
+						))
 					&& optional(cursor, Kind::ByteAccess)
 					&& result == Id::NONE
 			}

@@ -54,6 +54,8 @@ const CREATE_OBJECT_RECEIVER: u8 = 18;
 
 const INTEGRITY_INDICES: u8 = 1;
 const INTEGRITY_PROPERTIES: u8 = 2;
+const READ_BUFFER_MAXIMUM: u8 = 1;
+const CONVERT_BUFFER_MAXIMUM: u8 = 2;
 
 /// Stable identifier of a native implementation.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -348,6 +350,12 @@ pub(crate) enum Outcome {
 	},
 	Buffer(buffer::Request),
 	BufferStep(Id),
+	StartBufferResize {
+		target: Id,
+		length: u32,
+	},
+	StepBufferResize(Id),
+	ReadBufferMaximum(Record),
 	StartDataView {
 		target: Id,
 		arguments: Id,
@@ -1299,8 +1307,11 @@ pub(crate) fn step<C>(
 					.get(frame.edges[GLOBAL])
 					.unwrap_or_else(|| Record::new(Kind::Operand));
 				if matches!(builtin, Builtin::TypedArrayValues)
-					&& input.data[0] != intrinsic::TYPED_ARRAY
-				{
+					&& (input.data[0] != intrinsic::TYPED_ARRAY
+						|| !buffer::view_in_bounds(
+							heap,
+							heap.read(input.edges[1]),
+						)) {
 					return (Outcome::NotCallable, 1);
 				}
 				return (Outcome::StartBuiltinIterator { mode, input }, 1);
@@ -1790,32 +1801,7 @@ pub(crate) fn step<C>(
 				return (Outcome::Return(Value::Number(result)), 1);
 			}
 			Builtin::ArrayBuffer => {
-				if frame.data[CONSTRUCT] == 0 {
-					return (Outcome::NotCallable, 1);
-				}
-				let cursor = frame.edges[NAME_CURSOR];
-				if heap
-					.get(cursor)
-					.is_some_and(|state| state.kind == Kind::BufferBuilder)
-				{
-					return (Outcome::BufferStep(cursor), 1);
-				}
-				let argument = heap
-					.get(frame.edges[ARGUMENTS])
-					.unwrap_or_else(|| Record::new(Kind::Operand));
-				let number = match to_number(heap, cursor, argument) {
-					Ok(value) => value,
-					Err(outcome) => return (outcome, 1),
-				};
-				let request = crate::coercion::to_index(number)
-					.and_then(|index| u32::try_from(index).ok())
-					.map_or(buffer::Request::Range, |length| {
-						buffer::Request::Allocate {
-							length,
-							element: None,
-						}
-					});
-				return (Outcome::Buffer(request), 1);
+				return (array_buffer_step(heap, frame_id, frame), 1);
 			}
 			Builtin::TypedArray => {
 				if frame.data[CONSTRUCT] == 0 {
@@ -1887,11 +1873,47 @@ pub(crate) fn step<C>(
 				else {
 					return (Outcome::NotCallable, 1);
 				};
-				let value = buffer::fixed_property(
+				let value = buffer::accessor(
 					heap.read(input.edges[1]),
 					frame.data[BUILTIN_DIRECT],
 				);
 				return (Outcome::Return(value), 1);
+			}
+			Builtin::ArrayBufferResize => {
+				let cursor = frame.edges[NAME_CURSOR];
+				if heap
+					.get(cursor)
+					.is_some_and(|state| state.kind == Kind::BufferResize)
+				{
+					return (Outcome::StepBufferResize(cursor), 1);
+				}
+				let Some(target) = heap
+					.get(frame.edges[GLOBAL])
+					.filter(|input| input.data[0] == intrinsic::ARRAY_BUFFER)
+					.map(|input| input.edges[1])
+					.filter(|id| buffer::resizable(heap.read(*id)))
+				else {
+					return (Outcome::NotCallable, 1);
+				};
+				let argument = heap
+					.get(frame.edges[ARGUMENTS])
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				let length = match to_number(heap, cursor, argument) {
+					Ok(value) => crate::coercion::to_index(value),
+					Err(outcome) => return (outcome, 1),
+				};
+				let Some(length) = length.filter(|&len| {
+					len <= u64::from(buffer::maximum(heap.read(target)))
+				}) else {
+					return (Outcome::ArrayRange, 1);
+				};
+				return (
+					Outcome::StartBufferResize {
+						target,
+						length: length as u32,
+					},
+					1,
+				);
 			}
 			Builtin::FinalizationRegistry => {
 				let Some(callback) = heap
@@ -2380,6 +2402,77 @@ fn to_number(
 		return Ok(Value::decode(&value).unwrap_or(Value::Undefined).numeric());
 	}
 	Err(Outcome::StartNumberConversion(value.edges[1]))
+}
+
+fn array_buffer_step(
+	heap: &mut Heap<'_>,
+	frame_id: Id,
+	mut frame: Record,
+) -> Outcome {
+	if frame.data[CONSTRUCT] == 0 {
+		return Outcome::NotCallable;
+	}
+	let cursor = frame.edges[NAME_CURSOR];
+	if heap
+		.get(cursor)
+		.is_some_and(|state| state.kind == Kind::BufferBuilder)
+	{
+		return Outcome::BufferStep(cursor);
+	}
+	let initial = heap.get(frame.edges[ARGUMENTS]);
+	let options = initial.and_then(|argument| heap.get(argument.edges[0]));
+	match frame.data[LOOKUP_GLOBALS] {
+		0 => {
+			let argument =
+				initial.unwrap_or_else(|| Record::new(Kind::Operand));
+			let length = match to_number(heap, cursor, argument) {
+				Ok(value) => crate::coercion::to_index(value),
+				Err(outcome) => return outcome,
+			};
+			let Some(length) = length else {
+				return Outcome::ArrayRange;
+			};
+			if options.is_none_or(crate::coercion::is_primitive) {
+				return allocate_buffer(length, None);
+			}
+			frame.set_number(STATE, length);
+			frame.data[LOOKUP_GLOBALS] = READ_BUFFER_MAXIMUM;
+			frame.edges[NAME_CURSOR] = Id::NONE;
+			heap.write(frame_id, frame);
+			Outcome::Pending
+		}
+		READ_BUFFER_MAXIMUM => Outcome::ReadBufferMaximum(options.unwrap()),
+		CONVERT_BUFFER_MAXIMUM => {
+			let input = heap.read(frame.edges[GLOBAL_CURSOR]);
+			let length = frame.number(STATE);
+			if input.data[0] == intrinsic::PRIMITIVE
+				&& Value::decode(&input) == Some(Value::Undefined)
+			{
+				return allocate_buffer(length, None);
+			}
+			let maximum = match to_number(heap, cursor, input) {
+				Ok(value) => crate::coercion::to_index(value),
+				Err(outcome) => return outcome,
+			};
+			maximum.map_or(Outcome::ArrayRange, |max| {
+				allocate_buffer(length, Some(max))
+			})
+		}
+		_ => unreachable!(),
+	}
+}
+
+fn allocate_buffer(length: u64, maximum: Option<u64>) -> Outcome {
+	let limit = u64::from(u32::MAX);
+	if length > limit || maximum.is_some_and(|max| max < length || max > limit)
+	{
+		return Outcome::ArrayRange;
+	}
+	Outcome::Buffer(buffer::Request::Allocate {
+		length: length as u32,
+		element: None,
+		maximum: maximum.map(|max| max as u32),
+	})
 }
 
 fn prepare_script_call(
@@ -2872,6 +2965,23 @@ pub(crate) fn store_buffer_builder(
 	heap.write(frame, record);
 }
 
+pub(crate) fn receive_buffer_maximum(
+	heap: &mut Heap<'_>,
+	frame: Id,
+	value: Id,
+) -> Id {
+	let mut result = heap.read(value);
+	let rest = result.edges[0];
+	result.edges[0] = Id::NONE;
+	intrinsic::detach_receiver(&mut result);
+	heap.write(value, result);
+	let mut record = heap.read(frame);
+	record.edges[GLOBAL_CURSOR] = value;
+	record.data[LOOKUP_GLOBALS] = CONVERT_BUFFER_MAXIMUM;
+	heap.write(frame, record);
+	rest
+}
+
 pub(crate) fn js_arguments(heap: &Heap<'_>, frame: Id) -> Id {
 	heap.get(frame)
 		.filter(|record| record.data[PHASE] == INVOKE_SCRIPT)
@@ -3083,6 +3193,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					builtin,
 					Some(Builtin::WeakRef | Builtin::WeakDeref)
 				);
+			let buffer_constructor = phase == INVOKE_BUILTIN
+				&& matches!(builtin, Some(Builtin::ArrayBuffer));
 			record.data[PHASE] <= CREATE_OBJECT_RECEIVER
 				&& record.data[RESUME] <= 3
 				&& if resolving {
@@ -3446,8 +3558,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					INVOKE_BUILTIN
 						if matches!(builtin, Some(Builtin::ArrayBuffer)) =>
 					{
-						is(record.edges[NAME_CURSOR], Kind::BufferBuilder)
-							|| number_cursor(record.edges[NAME_CURSOR])
+						record.data[LOOKUP_GLOBALS] <= CONVERT_BUFFER_MAXIMUM
+							&& (is(
+								record.edges[NAME_CURSOR],
+								Kind::BufferBuilder,
+							) || number_cursor(record.edges[NAME_CURSOR]))
 					}
 					INVOKE_BUILTIN
 						if matches!(
@@ -3458,6 +3573,15 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						record.edges[NAME_CURSOR] == Id::NONE
 							&& usize::from(record.data[BUILTIN_DIRECT])
 								< buffer::ACCESSORS.len()
+					}
+					INVOKE_BUILTIN
+						if matches!(
+							builtin,
+							Some(Builtin::ArrayBufferResize)
+						) =>
+					{
+						is(record.edges[NAME_CURSOR], Kind::BufferResize)
+							|| number_cursor(record.edges[NAME_CURSOR])
 					}
 					INVOKE_BUILTIN => {
 						builtin.is_some()
@@ -3547,6 +3671,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					record.edges[GLOBAL_CURSOR] == Id::NONE
 						|| is(record.edges[NAME_CURSOR], Kind::Operand)
 							&& number_cursor(record.edges[GLOBAL_CURSOR])
+				} else if buffer_constructor {
+					if record.data[LOOKUP_GLOBALS] == CONVERT_BUFFER_MAXIMUM {
+						is(record.edges[GLOBAL_CURSOR], Kind::Operand)
+					} else {
+						record.edges[GLOBAL_CURSOR] == Id::NONE
+					}
 				} else {
 					weak_reference
 						|| phase == INVOKE_SCRIPT

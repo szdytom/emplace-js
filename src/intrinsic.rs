@@ -163,6 +163,7 @@ pub(crate) enum Builtin {
 	DataViewMethod,
 	ArrayBufferIsView,
 	ArrayBufferGetter,
+	ArrayBufferResize,
 }
 
 impl Builtin {
@@ -301,6 +302,7 @@ impl Builtin {
 			131 => Self::DataViewMethod,
 			132 => Self::ArrayBufferIsView,
 			133 => Self::ArrayBufferGetter,
+			134 => Self::ArrayBufferResize,
 			_ => return None,
 		})
 	}
@@ -341,6 +343,7 @@ impl Builtin {
 				| Self::TypedArrayValues
 				| Self::DataViewMethod
 				| Self::ArrayBufferGetter
+				| Self::ArrayBufferResize
 		)
 	}
 
@@ -466,6 +469,7 @@ impl Builtin {
 			Self::DataViewMethod => return crate::data_view::signature(method),
 			Self::ArrayBuffer => ("ArrayBuffer", 1.0),
 			Self::ArrayBufferIsView => ("isView", 1.0),
+			Self::ArrayBufferResize => ("resize", 1.0),
 			Self::ArrayBufferGetter => {
 				(crate::buffer::ACCESSORS.get(method as usize)?.1, 0.0)
 			}

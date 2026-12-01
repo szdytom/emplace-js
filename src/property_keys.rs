@@ -103,7 +103,7 @@ pub(crate) fn start(
 		state.data[0] = DENSE_INDICES;
 		state.set_word(
 			DENSE_LENGTH,
-			buffer::element_count(heap.read(input.edges[1])),
+			buffer::element_count(heap, heap.read(input.edges[1])),
 		);
 	} else if primitive.data[0] == intrinsic::TEXT {
 		state.data[0] = DENSE_INDICES;

@@ -6,9 +6,21 @@ const LENGTH: usize = 0;
 const OFFSET: usize = 4;
 const ELEMENT: usize = 8;
 const BIG_ENDIAN: usize = 9;
+const ACCESS_DONE: usize = 16;
+const AUTO_LENGTH: usize = 9;
 pub(crate) const PROPERTIES: usize = 2;
 const PROTOTYPE: usize = 3;
 const CUSTOM_PROTOTYPE: usize = 14;
+const MAXIMUM: usize = 8;
+const RESIZABLE: usize = 12;
+const RESIZE_BUFFER: usize = 0;
+const RESIZE_FIRST: usize = 1;
+const RESIZE_LAST: usize = 2;
+const RESIZE_LENGTH: usize = 4;
+const RESIZE_REMAINING: usize = 8;
+const GROW: u8 = 0;
+const SHRINK: u8 = 1;
+const RESIZE_DONE: u8 = 2;
 
 pub(crate) const ACCESSORS: &[(&str, &str)] = &[
 	("byteLength", "get byteLength"),
@@ -184,13 +196,14 @@ pub(crate) struct View {
 	pub buffer: Id,
 	pub element: Element,
 	pub offset: u32,
-	pub length: u32,
+	pub length: Option<u32>,
 }
 
 pub(crate) enum Request {
 	Allocate {
 		length: u32,
 		element: Option<Element>,
+		maximum: Option<u32>,
 	},
 	View(View),
 	Range,
@@ -203,7 +216,8 @@ pub(crate) fn request(heap: &Heap<'_>, args: Id, element: Element) -> Request {
 		&& first.data[0] == intrinsic::ARRAY_BUFFER
 	{
 		let buffer = first.edges[1];
-		let bytes = heap.read(buffer).word(LENGTH);
+		let backing = heap.read(buffer);
+		let bytes = byte_length(backing);
 		let offset = heap.get(first.edges[0]);
 		let Some(byte_offset) = to_index(offset) else {
 			return Request::Range;
@@ -218,10 +232,13 @@ pub(crate) fn request(heap: &Heap<'_>, args: Id, element: Element) -> Request {
 			value.data[0] == intrinsic::PRIMITIVE
 				&& Value::decode(&value) == Some(Value::Undefined)
 		}) {
-			if !available.is_multiple_of(size) {
+			if resizable(backing) {
+				None
+			} else if !available.is_multiple_of(size) {
 				return Request::Range;
+			} else {
+				Some(available / size)
 			}
-			available / size
 		} else {
 			let Some(count) = to_index(length) else {
 				return Request::Range;
@@ -229,7 +246,7 @@ pub(crate) fn request(heap: &Heap<'_>, args: Id, element: Element) -> Request {
 			if count > available / size {
 				return Request::Range;
 			}
-			count
+			Some(count)
 		};
 		return Request::View(View {
 			buffer,
@@ -248,6 +265,7 @@ pub(crate) fn request(heap: &Heap<'_>, args: Id, element: Element) -> Request {
 		Some(length) => Request::Allocate {
 			length,
 			element: Some(element),
+			maximum: None,
 		},
 		None => Request::Range,
 	}
@@ -258,10 +276,13 @@ pub(crate) fn start(
 	length: u32,
 	element: Option<Element>,
 	prototype: Option<Id>,
+	maximum: Option<u32>,
 ) -> Result<Id, MemoryError> {
 	heap.require(2)?;
 	let mut buffer = Record::new(Kind::ArrayBuffer);
 	buffer.set_word(LENGTH, length);
+	buffer.set_word(MAXIMUM, maximum.unwrap_or(length));
+	buffer.data[RESIZABLE] = u8::from(maximum.is_some());
 	if let Some(prototype) = prototype {
 		set_prototype(&mut buffer, prototype);
 	}
@@ -289,7 +310,7 @@ pub(crate) fn step(
 						buffer: buffer_id,
 						element,
 						offset: 0,
-						length: buffer.word(LENGTH) / element.bytes(),
+						length: Some(buffer.word(LENGTH) / element.bytes()),
 					},
 				)?
 			} else {
@@ -297,19 +318,118 @@ pub(crate) fn step(
 			};
 		return Ok(Some(result));
 	}
-	let page = heap.allocate(Record::new(Kind::Bytes))?;
-	if let Some(mut previous) = heap.get(buffer.edges[1]) {
-		previous.edges[0] = page;
-		heap.write(buffer.edges[1], previous);
-	} else {
-		buffer.edges[0] = page;
-	}
-	buffer.edges[1] = page;
+	(buffer.edges[0], buffer.edges[1]) =
+		append_zero_page(heap, buffer.edges[0], buffer.edges[1])?;
 	buffer.set_word(4, buffer.word(4) + 1);
 	heap.write(buffer_id, buffer);
 	builder.set_word(LENGTH, remaining - 1);
 	heap.write(id, builder);
 	Ok(None)
+}
+
+fn append_zero_page(
+	heap: &mut Heap<'_>,
+	first: Id,
+	last: Id,
+) -> Result<(Id, Id), MemoryError> {
+	let page = heap.allocate(Record::new(Kind::Bytes))?;
+	if let Some(mut previous) = heap.get(last) {
+		previous.edges[0] = page;
+		heap.write(last, previous);
+		Ok((first, page))
+	} else {
+		Ok((page, page))
+	}
+}
+
+pub(crate) fn start_resize(
+	heap: &mut Heap<'_>,
+	id: Id,
+	length: u32,
+) -> Result<Id, MemoryError> {
+	let target = heap.read(id);
+	let pages = length.div_ceil(PAGE);
+	let old_pages = target.word(4);
+	let mut resize = Record::new(Kind::BufferResize);
+	resize.edges[RESIZE_BUFFER] = id;
+	resize.set_word(RESIZE_LENGTH, length);
+	if length >= byte_length(target) {
+		resize.set_word(RESIZE_REMAINING, pages - old_pages);
+	} else {
+		resize.data[0] = SHRINK;
+		if pages != 0 {
+			if pages == old_pages {
+				resize.edges[RESIZE_FIRST] = target.edges[1];
+			} else {
+				resize.edges[RESIZE_FIRST] = target.edges[0];
+				resize.set_word(RESIZE_REMAINING, pages - 1);
+			}
+		}
+	}
+	heap.allocate(resize)
+}
+
+pub(crate) fn resize_step(
+	heap: &mut Heap<'_>,
+	id: Id,
+) -> Result<bool, MemoryError> {
+	let mut resize = heap.read(id);
+	if resize.data[0] == RESIZE_DONE {
+		return Ok(true);
+	}
+	let target = resize.edges[RESIZE_BUFFER];
+	let mut buffer = heap.read(target);
+	let length = resize.word(RESIZE_LENGTH);
+	let remaining = resize.word(RESIZE_REMAINING);
+	let first = resize.edges[RESIZE_FIRST];
+	let last = resize.edges[RESIZE_LAST];
+	match (resize.data[0], remaining) {
+		(GROW, 0) => {
+			if first != Id::NONE {
+				if let Some(mut previous) = heap.get(buffer.edges[1]) {
+					previous.edges[0] = first;
+					heap.write(buffer.edges[1], previous);
+				} else {
+					buffer.edges[0] = first;
+				}
+				buffer.edges[1] = last;
+			}
+		}
+		(GROW, _) => {
+			(resize.edges[RESIZE_FIRST], resize.edges[RESIZE_LAST]) =
+				append_zero_page(heap, first, last)?;
+			resize.set_word(RESIZE_REMAINING, remaining - 1);
+			heap.write(id, resize);
+			return Ok(false);
+		}
+		(SHRINK, 0) => {
+			if let Some(mut page) = heap.get(first) {
+				let remainder = (length % PAGE) as usize;
+				if remainder != 0 {
+					page.data[remainder..PAGE as usize].fill(0);
+				}
+				page.edges[0] = Id::NONE;
+				heap.write(first, page);
+			} else {
+				buffer.edges[0] = Id::NONE;
+			}
+			buffer.edges[1] = first;
+		}
+		(SHRINK, _) => {
+			resize.edges[RESIZE_FIRST] = heap.read(first).edges[0];
+			resize.set_word(RESIZE_REMAINING, remaining - 1);
+			heap.write(id, resize);
+			return Ok(false);
+		}
+		_ => unreachable!(),
+	}
+	buffer.set_word(LENGTH, length);
+	buffer.set_word(4, length.div_ceil(PAGE));
+	heap.write(target, buffer);
+	let mut finished = Record::new(Kind::BufferResize);
+	finished.data[0] = RESIZE_DONE;
+	heap.write(id, finished);
+	Ok(true)
 }
 
 pub(crate) fn create_view(
@@ -318,9 +438,10 @@ pub(crate) fn create_view(
 ) -> Result<Record, MemoryError> {
 	let mut record = Record::new(Kind::TypedArray);
 	record.edges[0] = view.buffer;
-	record.set_word(LENGTH, view.length);
+	record.set_word(LENGTH, view.length.unwrap_or(0));
 	record.set_word(OFFSET, view.offset);
 	record.data[ELEMENT] = view.element as u8;
+	record.data[AUTO_LENGTH] = u8::from(view.length.is_none());
 	heap.allocate(record)
 		.map(|id| operand(intrinsic::TYPED_ARRAY, id))
 }
@@ -332,20 +453,53 @@ pub(crate) fn operand(tag: u8, id: Id) -> Record {
 	value
 }
 
-pub(crate) fn element_count(view: Record) -> u32 {
-	view.word(LENGTH)
+fn view_count(heap: &Heap<'_>, view: Record) -> Option<u32> {
+	view_count_at(view, byte_length(heap.read(view.edges[0])))
+}
+
+fn view_count_at(view: Record, bytes: u32) -> Option<u32> {
+	let element = Element::decode(view.data[ELEMENT]).unwrap();
+	let available = bytes.checked_sub(view.word(OFFSET))? / element.bytes();
+	if view.data[AUTO_LENGTH] != 0 {
+		Some(available)
+	} else {
+		let count = view.word(LENGTH);
+		(count <= available).then_some(count)
+	}
+}
+
+pub(crate) fn element_count(heap: &Heap<'_>, view: Record) -> u32 {
+	view_count(heap, view).unwrap_or(0)
+}
+
+pub(crate) fn max_element_count(heap: &Heap<'_>, view: Record) -> u32 {
+	view_count_at(view, maximum(heap.read(view.edges[0]))).unwrap_or(0)
+}
+
+pub(crate) fn view_in_bounds(heap: &Heap<'_>, view: Record) -> bool {
+	view_count(heap, view).is_some()
 }
 
 pub(crate) fn byte_length(buffer: Record) -> u32 {
 	buffer.word(LENGTH)
 }
 
-pub(crate) fn fixed_property(buffer: Record, accessor: u8) -> Value {
+pub(crate) fn accessor(buffer: Record, accessor: u8) -> Value {
 	match accessor {
-		0 | 2 => Value::Number(f64::from(byte_length(buffer))),
-		1 | 3 => Value::Boolean(false),
+		0 => Value::Number(f64::from(byte_length(buffer))),
+		1 => Value::Boolean(false),
+		2 => Value::Number(f64::from(maximum(buffer))),
+		3 => Value::Boolean(resizable(buffer)),
 		_ => unreachable!(),
 	}
+}
+
+pub(crate) fn maximum(buffer: Record) -> u32 {
+	buffer.word(MAXIMUM)
+}
+
+pub(crate) fn resizable(buffer: Record) -> bool {
+	buffer.data[RESIZABLE] != 0
 }
 
 pub(crate) fn prototype_override(buffer: Record) -> Option<Id> {
@@ -385,10 +539,12 @@ pub(crate) fn property(heap: &Heap<'_>, owner: Record, name: &[u8]) -> Record {
 		return intrinsic::callable_value(intrinsic::Builtin::TypedArrayValues);
 	}
 	let number = match (record.kind, name) {
-		(Kind::TypedArray, b"length") => Some(record.word(LENGTH)),
-		(Kind::TypedArray, b"byteOffset") => Some(record.word(OFFSET)),
+		(Kind::TypedArray, b"length") => Some(element_count(heap, record)),
+		(Kind::TypedArray, b"byteOffset") => {
+			Some(view_count(heap, record).map_or(0, |_| record.word(OFFSET)))
+		}
 		(Kind::TypedArray, b"byteLength") => Some(
-			record.word(LENGTH)
+			element_count(heap, record)
 				* Element::decode(record.data[ELEMENT]).unwrap().bytes(),
 		),
 		_ => None,
@@ -407,7 +563,7 @@ pub(crate) fn start_access(
 ) -> Result<Id, MemoryError> {
 	let view = heap.read(object);
 	let Some(index) = crate::text::index_key(heap, index)
-		.filter(|&index| index < view.word(LENGTH))
+		.filter(|&index| index < element_count(heap, view))
 	else {
 		return Ok(Id::NONE);
 	};
@@ -439,6 +595,9 @@ pub(crate) fn access(
 	write: Option<f64>,
 ) -> Option<Value> {
 	let mut access = heap.read(id);
+	if access.data[ACCESS_DONE] != 0 {
+		return Value::decode(&access);
+	}
 	let page_id = access.edges[0];
 	let mut page = heap.read(page_id);
 	let remaining = access.word(0);
@@ -455,7 +614,7 @@ pub(crate) fn access(
 	let first = bytes.len().min(PAGE as usize - offset);
 	let (head, tail) = bytes.split_at_mut(first);
 	let second = (!tail.is_empty()).then(|| heap.read(page.edges[0]));
-	if let Some(write) = write {
+	let result = if let Some(write) = write {
 		element.write(bytes, write);
 		if access.data[BIG_ENDIAN] != 0 {
 			bytes.reverse();
@@ -467,7 +626,7 @@ pub(crate) fn access(
 			second.data[..tail.len()].copy_from_slice(tail);
 			heap.write(page.edges[0], second);
 		}
-		Some(Value::Undefined)
+		Value::Undefined
 	} else {
 		head.copy_from_slice(&page.data[offset..offset + first]);
 		if let Some(second) = second {
@@ -476,8 +635,29 @@ pub(crate) fn access(
 		if access.data[BIG_ENDIAN] != 0 {
 			bytes.reverse();
 		}
-		Some(Value::Number(element.read(bytes)))
+		Value::Number(element.read(bytes))
+	};
+	let mut finished = Record::new(Kind::ByteAccess);
+	result.encode(&mut finished);
+	finished.data[ACCESS_DONE] = 1;
+	heap.write(id, finished);
+	Some(result)
+}
+
+fn valid_pages(heap: &Heap<'_>, mut next: Id, tail: Id, count: u32) -> bool {
+	if count > heap.end() {
+		return false;
 	}
+	let mut last = Id::NONE;
+	for _ in 0..count {
+		let Some(page) = heap.get(next).filter(|page| page.kind == Kind::Bytes)
+		else {
+			return false;
+		};
+		last = next;
+		next = page.edges[0];
+	}
+	next == Id::NONE && last == tail
 }
 
 pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
@@ -486,23 +666,14 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	match record.kind {
 		Kind::ArrayBuffer => {
 			let count = record.word(4);
-			if count > record.word(LENGTH).div_ceil(PAGE) || count > heap.end()
-			{
-				return false;
-			}
-			let mut next = record.edges[0];
-			let mut last = Id::NONE;
-			for _ in 0..count {
-				let Some(page) =
-					heap.get(next).filter(|page| page.kind == Kind::Bytes)
-				else {
-					return false;
-				};
-				last = next;
-				next = page.edges[0];
-			}
-			next == Id::NONE
-				&& last == record.edges[1]
+			count <= byte_length(record).div_ceil(PAGE)
+				&& valid_pages(heap, record.edges[0], record.edges[1], count)
+				&& record.data[RESIZABLE] <= 1
+				&& if resizable(record) {
+					byte_length(record) <= maximum(record)
+				} else {
+					byte_length(record) == maximum(record)
+				}
 				&& optional(record.edges[PROPERTIES], Kind::Property)
 				&& record.data[CUSTOM_PROTOTYPE] <= 1
 				&& (record.edges[PROTOTYPE] == Id::NONE
@@ -520,6 +691,46 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& (record.data[ELEMENT] == 0
 					|| Element::decode(record.data[ELEMENT]).is_some())
 		}
+		Kind::BufferResize => {
+			if record.data[0] == RESIZE_DONE {
+				return record.edges.iter().all(|&edge| edge == Id::NONE);
+			}
+			let Some(buffer) = heap.get(record.edges[RESIZE_BUFFER]) else {
+				return false;
+			};
+			let length = record.word(RESIZE_LENGTH);
+			let pages = length.div_ceil(PAGE);
+			let old_pages = buffer.word(4);
+			let first = record.edges[RESIZE_FIRST];
+			let last = record.edges[RESIZE_LAST];
+			let remaining = record.word(RESIZE_REMAINING);
+			buffer.kind == Kind::ArrayBuffer
+				&& resizable(buffer)
+				&& allocated(buffer)
+				&& length <= maximum(buffer)
+				&& record.edges[3..].iter().all(|&edge| edge == Id::NONE)
+				&& match record.data[0] {
+					GROW => {
+						length >= byte_length(buffer)
+							&& pages
+								.checked_sub(old_pages)
+								.and_then(|count| count.checked_sub(remaining))
+								.is_some_and(|count| {
+									valid_pages(heap, first, last, count)
+								})
+					}
+					SHRINK => {
+						length < byte_length(buffer)
+							&& last == Id::NONE
+							&& if pages == 0 {
+								first == Id::NONE && remaining == 0
+							} else {
+								is(first, Kind::Bytes) && remaining < pages
+							}
+					}
+					_ => false,
+				}
+		}
 		Kind::TypedArray => match (
 			heap.get(record.edges[0]),
 			Element::decode(record.data[ELEMENT]),
@@ -527,6 +738,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			(Some(buffer), Some(element)) => {
 				buffer.kind == Kind::ArrayBuffer
 					&& allocated(buffer)
+					&& record.data[AUTO_LENGTH] <= 1
+					&& (record.data[AUTO_LENGTH] == 0
+						|| resizable(buffer) && record.word(LENGTH) == 0)
 					&& record.word(OFFSET).is_multiple_of(element.bytes())
 					&& record
 						.word(LENGTH)
@@ -534,12 +748,20 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						.and_then(|bytes| {
 							bytes.checked_add(record.word(OFFSET))
 						})
-						.is_some_and(|end| end <= buffer.word(LENGTH))
+						.is_some_and(|end| end <= maximum(buffer))
 			}
 			_ => false,
 		},
 		Kind::ByteAccess => {
+			if record.data[ACCESS_DONE] == 1 && record.edges[0] == Id::NONE {
+				return record.edges[1..].iter().all(|&edge| edge == Id::NONE)
+					&& matches!(
+						Value::decode(&record),
+						Some(Value::Undefined | Value::Number(_))
+					);
+			}
 			is(record.edges[0], Kind::Bytes)
+				&& record.data[ACCESS_DONE] == 0
 				&& record.data[BIG_ENDIAN] <= 1
 				&& record.word(4) < PAGE
 				&& Element::decode(record.data[ELEMENT]).is_some_and(

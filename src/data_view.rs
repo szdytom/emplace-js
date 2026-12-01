@@ -6,12 +6,14 @@ use crate::{MemoryError, Value, evaluation, object};
 pub(crate) const INTERNAL: usize = 4;
 const LENGTH: usize = 0;
 const OFFSET: usize = 4;
+const AUTO_LENGTH: usize = 8;
 const CONSTRUCTOR: u8 = u8::MAX;
 
 const TARGET: usize = 0;
 const ARGUMENT: usize = 1;
 const ACCESS: usize = 2;
 const PHASE: usize = 1;
+const TRACK_LENGTH: usize = 2;
 const CONVERT_OFFSET: u8 = 0;
 const CHECK_OFFSET: u8 = 1;
 const CONVERT_SECOND: u8 = 2;
@@ -19,6 +21,7 @@ const PREPARE: u8 = 3;
 const TRANSFER: u8 = 4;
 const POSITION: usize = 8;
 const SECOND: usize = 16;
+const CAPTURED_LENGTH: usize = 24;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Operation {
@@ -76,6 +79,7 @@ pub(crate) enum Step {
 	Pending,
 	Done(Record),
 	RangeError,
+	TypeError,
 }
 
 pub(crate) fn view(heap: &Heap<'_>, receiver: Record) -> Option<Id> {
@@ -109,6 +113,18 @@ fn scalar(value: Value) -> Record {
 	let mut result = Record::new(Kind::Operand);
 	value.encode(&mut result);
 	result
+}
+
+fn view_length(heap: &Heap<'_>, view: Record) -> Option<u32> {
+	let buffer = heap.read(view.edges[0]);
+	let available =
+		buffer::byte_length(buffer).checked_sub(view.word(OFFSET))?;
+	if view.data[AUTO_LENGTH] != 0 {
+		Some(available)
+	} else {
+		let length = view.word(LENGTH);
+		(length <= available).then_some(length)
+	}
 }
 
 pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, value: Record) {
@@ -145,15 +161,16 @@ pub(crate) fn step(
 				target.edges[0],
 			)));
 		}
-		Operation::Length => {
-			return Ok(Step::Done(scalar(Value::Number(f64::from(
-				target.word(LENGTH),
-			)))));
-		}
-		Operation::Offset => {
-			return Ok(Step::Done(scalar(Value::Number(f64::from(
-				target.word(OFFSET),
-			)))));
+		Operation::Length | Operation::Offset => {
+			let Some(length) = view_length(heap, target) else {
+				return Ok(Step::TypeError);
+			};
+			let value = if matches!(operation, Operation::Length) {
+				length
+			} else {
+				target.word(OFFSET)
+			};
+			return Ok(Step::Done(scalar(Value::Number(f64::from(value)))));
 		}
 		_ => {}
 	}
@@ -168,7 +185,9 @@ pub(crate) fn step(
 			state.set_number(POSITION, position);
 			match operation {
 				Operation::Construct => {
-					let length = u64::from(buffer::byte_length(target));
+					let length = buffer::byte_length(target);
+					state.set_word(CAPTURED_LENGTH, length);
+					let length = u64::from(length);
 					if position > length {
 						return Ok(Step::RangeError);
 					}
@@ -177,10 +196,14 @@ pub(crate) fn step(
 							&& Value::decode(&argument)
 								== Some(Value::Undefined)
 					}) {
-						state.set_number(
-							SECOND,
-							((length - position) as f64).to_bits(),
-						);
+						let track = buffer::resizable(target);
+						state.data[TRACK_LENGTH] = u8::from(track);
+						let length = if track {
+							0.0
+						} else {
+							(length - position) as f64
+						};
+						state.set_number(SECOND, length.to_bits());
 						state.data[PHASE] = PREPARE;
 						state.edges[ARGUMENT] = Id::NONE;
 					} else {
@@ -202,7 +225,10 @@ pub(crate) fn step(
 				)) else {
 					return Ok(Step::RangeError);
 				};
-				if position + length > u64::from(buffer::byte_length(target)) {
+				if position + length > u64::from(state.word(CAPTURED_LENGTH))
+					|| position + length
+						> u64::from(buffer::byte_length(target))
+				{
 					return Ok(Step::RangeError);
 				}
 				let inherited = if new_target == Id::NONE {
@@ -225,6 +251,7 @@ pub(crate) fn step(
 				view.edges[0] = state.edges[TARGET];
 				view.set_word(LENGTH, length as u32);
 				view.set_word(OFFSET, position as u32);
+				view.data[AUTO_LENGTH] = state.data[TRACK_LENGTH];
 				let backing = heap.allocate(view)?;
 				let object = object::with_prototype(heap, prototype)?;
 				let mut record = heap.read(object);
@@ -236,9 +263,10 @@ pub(crate) fn step(
 			else {
 				unreachable!()
 			};
-			if position + u64::from(element.bytes())
-				> u64::from(target.word(LENGTH))
-			{
+			let Some(length) = view_length(heap, target) else {
+				return Ok(Step::TypeError);
+			};
+			if position + u64::from(element.bytes()) > u64::from(length) {
 				return Ok(Step::RangeError);
 			}
 			let big_endian =
@@ -273,12 +301,14 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& heap.get(record.edges[0]).is_some_and(|buffer| {
 					buffer.kind == Kind::ArrayBuffer
 						&& buffer::allocated(buffer)
+						&& record.data[AUTO_LENGTH] <= 1
+						&& (record.data[AUTO_LENGTH] == 0
+							|| buffer::resizable(buffer)
+								&& record.word(LENGTH) == 0)
 						&& record
 							.word(OFFSET)
 							.checked_add(record.word(LENGTH))
-							.is_some_and(|end| {
-								end <= buffer::byte_length(buffer)
-							})
+							.is_some_and(|end| end <= buffer::maximum(buffer))
 				})
 		}
 		Kind::DataViewOperation => {
@@ -296,6 +326,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					},
 				)
 				&& (!construct || !transfer)
+				&& record.data[TRACK_LENGTH]
+					<= u8::from(construct && phase == PREPARE)
 				&& phase <= TRANSFER
 				&& (phase != CONVERT_SECOND
 					|| matches!(

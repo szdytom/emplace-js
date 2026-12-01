@@ -1,4 +1,9 @@
-use emplace_js::{Interpreter, ScriptError, StepStatus, Value};
+use core::num::NonZeroU64;
+
+use emplace_js::{
+	BindingId, Interpreter, NativeAction, NativeBinding, NativeStep,
+	ScriptError, StepStatus, Value,
+};
 
 fn drive(interpreter: &mut Interpreter<'_>, budget: u64) -> StepStatus {
 	for _ in 0..50_000 {
@@ -137,6 +142,127 @@ fn array_buffers_coerce_size_and_expose_their_ordinary_prototype() {
 		assert_eq!(drive(&mut restored, 2), expected);
 	}
 	panic!("array buffer construction did not finish");
+}
+
+#[test]
+fn resizing_buffers_preserves_bytes_and_updates_views_after_restoration() {
+	let mut bytes = [0; 128 * 1024];
+	let mut destination = [0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter.start_module("
+		let order = '';
+		const size = {valueOf() { order += 's'; return 61; }};
+		const options = {get maxByteLength() {
+			order += 'g';
+			return {valueOf() { order += 'm'; return 200.5; }};
+		}};
+		const buffer = new ArrayBuffer(size, options);
+		if (order !== 'sgm' || !buffer.resizable || buffer.maxByteLength !== 200) throw 1;
+		const raw = new Uint8Array(buffer);
+		const tracking = new DataView(buffer, 31);
+		const typed = new Uint16Array(buffer, 30);
+		const fixed = new DataView(buffer, 30, 16);
+		const fixedTyped = new Uint8Array(buffer, 30, 16);
+		const iterator = fixedTyped.values();
+		if (typed.length !== 15 || fixed.byteLength !== 16 || raw.length !== 61) throw 2;
+		raw[31] = 5; raw[32] = 9; raw[60] = 99;
+		if (buffer.resize({valueOf() { order += 'r'; return 32; }}) !== undefined ||
+		    buffer.byteLength !== 32 || tracking.byteLength !== 1 || tracking.getUint8(0) !== 5 ||
+		    typed.length !== 1 || fixedTyped.length !== 0 || fixedTyped.byteOffset !== 0 ||
+		    fixedTyped[0] !== undefined || fixed.buffer !== buffer) throw 3;
+		try { fixed.byteOffset; throw 4; }
+		catch (e) { if (e.constructor !== TypeError) throw e; }
+		try { iterator.next(); throw 5; }
+		catch (e) { if (e.constructor !== TypeError) throw e; }
+		buffer.resize(70);
+		if (fixed.byteLength !== 16 || fixedTyped.byteOffset !== 30 || raw[60] !== 0 ||
+		    raw[32] !== 0 || raw[31] !== 5 || iterator.next().done) throw 6;
+		buffer.resize(31);
+		buffer.resize(65);
+		if (raw[31] !== 0 || raw[64] !== 0 || tracking.byteLength !== 34 ||
+		    typed.length !== 17 || typed.byteLength !== 34) throw 7;
+		try { fixed.setUint8(0, {valueOf() { buffer.resize(30); return 42; }}); throw 8; }
+		catch (e) { if (e.constructor !== TypeError) throw e; }
+		try { buffer.resize(201); throw 9; }
+		catch (e) { if (e.constructor !== RangeError) throw e; }
+		try { new ArrayBuffer(2, {maxByteLength: 1}); throw 10; }
+		catch (e) { if (e.constructor !== RangeError) throw e; }
+		try { new ArrayBuffer(1).resize({valueOf() { order += '?'; return 2; }}); throw 11; }
+		catch (e) { if (e.constructor !== TypeError) throw e; }
+		if (order === 'sgmr' && buffer.byteLength === 30) throw 42;
+	").unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in 0..1800 {
+		let status = interpreter.step(43);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		let mut restored = Interpreter::restore(&mut destination, &image)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+		assert_eq!(drive(&mut restored, 3), expected);
+	}
+	panic!("array buffer resize did not finish");
+}
+
+#[test]
+fn buffer_growth_resumes_with_new_memory_without_replaying_coercion() {
+	let binding = BindingId(1);
+	let bindings = [NativeBinding {
+		id: binding,
+		max_step_work: NonZeroU64::MIN,
+		step: |calls: &mut usize, _| {
+			*calls += 1;
+			NativeStep {
+				action: NativeAction::Return(Value::Undefined),
+				work: NonZeroU64::MIN,
+			}
+		},
+	}];
+	let drive_with = |interpreter: &mut Interpreter<'_>, calls: &mut usize| {
+		for _ in 0..13_000 {
+			let status = interpreter.step_with(7, calls, &bindings);
+			if status != StepStatus::BudgetExhausted {
+				return status;
+			}
+		}
+		panic!("buffer growth did not finish");
+	};
+	let mut calls = 0;
+	let mut small = [0; 24 * 1024];
+	let mut destination = [0; 96 * 1024];
+	let mut interpreter = Interpreter::new(&mut small).unwrap();
+	interpreter.define_native("mark", binding).unwrap();
+	interpreter
+		.start_module(
+			"
+		let calls = 0;
+		const buffer = new ArrayBuffer(1, {maxByteLength: 24576});
+		const view = new Uint8Array(buffer);
+		view[0] = 41;
+		buffer.resize({valueOf() { mark(); calls++; return 24576; }});
+		if (view.length === 24576 && view[24575] === 0)
+			throw view[0] + calls;
+	",
+		)
+		.unwrap();
+	assert_eq!(
+		drive_with(&mut interpreter, &mut calls),
+		StepStatus::MemoryExhausted
+	);
+	assert_eq!(calls, 1);
+	let mut image = vec![0; interpreter.snapshot_size()];
+	interpreter.capture(&mut image).unwrap();
+	let mut restored = Interpreter::restore(&mut destination, &image).unwrap();
+	assert_eq!(
+		drive_with(&mut restored, &mut calls),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+	assert_eq!(calls, 1);
 }
 
 #[test]

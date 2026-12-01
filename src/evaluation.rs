@@ -3261,7 +3261,7 @@ fn delete_own_property(
 	if owner.data[0] == intrinsic::TYPED_ARRAY
 		&& let Some(index) = name.and_then(|name| text::index_name(heap, name))
 	{
-		return Ok(Some(index >= buffer::element_count(heap.read(id))));
+		return Ok(Some(index >= buffer::element_count(heap, heap.read(id))));
 	}
 	if let Some(name) = name
 		&& intrinsic::is_fixed_constant(
@@ -3477,7 +3477,7 @@ pub(crate) fn has_property(
 	if owner.data[0] == intrinsic::TYPED_ARRAY
 		&& let Some(index) = text::index_key(heap, key)
 	{
-		if index >= buffer::element_count(heap.read(target)) {
+		if index >= buffer::element_count(heap, heap.read(target)) {
 			return Ok(Absent);
 		}
 		if !describe {
@@ -4946,6 +4946,7 @@ fn invoke<C>(
 					job.edges[ACTIVE] = instruction.edges[0];
 				}
 				Step::RangeError => raise_runtime(heap, job, RANGE),
+				Step::TypeError => raise_runtime(heap, job, TYPE),
 			}
 		}
 		Outcome::StartStringRaw(arguments) => {
@@ -5333,7 +5334,11 @@ fn invoke<C>(
 			return Ok(work);
 		}
 		Outcome::Buffer(request) => match request {
-			buffer::Request::Allocate { length, element } => {
+			buffer::Request::Allocate {
+				length,
+				element,
+				maximum,
+			} => {
 				let target = native::construction_target(heap, frame);
 				let prototype = if element.is_none() && target != Id::NONE {
 					let value = object::function_prototype(heap, target)?;
@@ -5341,7 +5346,8 @@ fn invoke<C>(
 				} else {
 					None
 				};
-				let builder = buffer::start(heap, length, element, prototype)?;
+				let builder =
+					buffer::start(heap, length, element, prototype, maximum)?;
 				native::store_buffer_builder(heap, frame, builder);
 				return Ok(work);
 			}
@@ -5358,6 +5364,37 @@ fn invoke<C>(
 			buffer::Request::Range => raise_runtime(heap, job, RANGE),
 			buffer::Request::Type => raise_runtime(heap, job, TYPE),
 		},
+		Outcome::ReadBufferMaximum(options) => {
+			request_array_like(
+				heap,
+				job,
+				frame,
+				frame,
+				Op::BufferMaximumValue,
+				crate::apply_arguments::Request::Named {
+					receiver: options,
+					name: "maxByteLength",
+				},
+			)?;
+			return Ok(work);
+		}
+		Outcome::StartBufferResize { target, length } => {
+			let state = buffer::start_resize(heap, target, length)?;
+			native::set_builtin_cursor(heap, frame, state);
+			return Ok(work);
+		}
+		Outcome::StepBufferResize(state) => {
+			if !buffer::resize_step(heap, state)? {
+				return Ok(work);
+			}
+			job.edges[STACK] = native::push_result(
+				heap,
+				frame,
+				job.edges[STACK],
+				Value::Undefined,
+			);
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
 		Outcome::BufferStep(builder) => {
 			let Some(operand) = buffer::step(heap, builder)? else {
 				return Ok(work);
@@ -6119,6 +6156,12 @@ fn execute(
 			crate::data_view::receive(heap, instruction.edges[2], result);
 			job.edges[STACK] = result.edges[0];
 			job.edges[NATIVE] = instruction.edges[1];
+		}
+		Op::BufferMaximumValue => {
+			let frame = instruction.edges[1];
+			job.edges[STACK] =
+				native::receive_buffer_maximum(heap, frame, job.edges[STACK]);
+			job.edges[NATIVE] = frame;
 		}
 		Op::StringRawValue => {
 			job.edges[STACK] = crate::string_raw::receive(

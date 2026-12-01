@@ -35,11 +35,18 @@ pub(crate) fn index(entry: Record) -> u32 {
 	entry.word(INDEX)
 }
 
+pub(crate) fn typed_out_of_bounds(heap: &Heap<'_>, iterator: Id) -> bool {
+	let source = heap.read(iterator).edges[SOURCE];
+	heap.get(source).is_some_and(|source| {
+		source.kind == Kind::TypedArray && !buffer::view_in_bounds(heap, source)
+	})
+}
+
 pub(crate) fn step_index(heap: &mut Heap<'_>, cursor: Id) -> Option<Record> {
 	let mut entry = heap.read(cursor);
 	let source = heap.read(entry.edges[SOURCE]);
 	let length = if source.kind == Kind::TypedArray {
-		buffer::element_count(source)
+		buffer::element_count(heap, source)
 	} else {
 		source.word(0)
 	};
@@ -154,7 +161,7 @@ pub(crate) fn step(
 	let source = heap.read(source_id);
 	let index = entry.word(INDEX);
 	let length = if source.kind == Kind::TypedArray {
-		buffer::element_count(source)
+		buffer::element_count(heap, source)
 	} else {
 		source.word(0)
 	};
@@ -295,7 +302,9 @@ pub(crate) fn valid(heap: &Heap<'_>, entry: Record) -> bool {
 							Kind::TypedArray => {
 								cursor == Id::NONE
 									&& entry.word(INDEX)
-										<= buffer::element_count(source)
+										<= buffer::max_element_count(
+											heap, source,
+										)
 									&& optional(lookup, Kind::ByteAccess)
 							}
 							Kind::Text => {
