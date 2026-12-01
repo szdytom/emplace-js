@@ -316,10 +316,11 @@ pub(crate) enum Op {
 	ParseIntRadix,
 	ArrayBuildValue,
 	ArrayMutationValue,
+	BigIntLiteral,
 }
 
 impl Op {
-	const ALL: [Self; 192] = [
+	const ALL: [Self; 193] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -512,6 +513,7 @@ impl Op {
 		Self::ParseIntRadix,
 		Self::ArrayBuildValue,
 		Self::ArrayMutationValue,
+		Self::BigIntLiteral,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -4901,6 +4903,12 @@ impl Compiler<'_, '_> {
 						task.data[2] = op as u8;
 						self.replace(id, task, Task::Emit, arg);
 					}
+					Token::BigInt => {
+						let mut literal = token;
+						literal.set_word(8, token.word(8) - 1);
+						self.emit_name(Op::BigIntLiteral, literal)?;
+						self.replace(id, task, Task::Infix, arg);
+					}
 					_ => {
 						let value = match symbol {
 							Token::Number => {
@@ -6964,6 +6972,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							| Op::AddClassField
 							| Op::DeleteProperty
 							| Op::SetProperty
+							| Op::BigIntLiteral
 					)
 				) {
 					record.word(16) != 0

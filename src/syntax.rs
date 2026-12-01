@@ -179,10 +179,11 @@ pub(crate) enum Token {
 	Case,
 	Yield,
 	EscapedReserved,
+	BigInt,
 }
 
 impl Token {
-	const ALL: [Self; 103] = [
+	const ALL: [Self; 104] = [
 		Self::End,
 		Self::Name,
 		Self::Number,
@@ -286,6 +287,7 @@ impl Token {
 		Self::Case,
 		Self::Yield,
 		Self::EscapedReserved,
+		Self::BigInt,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -656,8 +658,14 @@ fn push_radix_digit(state: &mut Record, digit: u8) {
 }
 
 fn radix_value(state: &Record) -> f64 {
-	let bits = state.word(RADIX_BITS);
-	let top = state.number(NUMBER);
+	integer_binary64(
+		state.number(NUMBER),
+		state.word(RADIX_BITS),
+		state.data[RADIX_STICKY] != 0,
+	)
+}
+
+pub(crate) fn integer_binary64(top: u64, bits: u32, sticky: bool) -> f64 {
 	if bits <= 53 {
 		return top as f64;
 	}
@@ -666,7 +674,7 @@ fn radix_value(state: &Record) -> f64 {
 	}
 	let mut exponent = u64::from(bits + 1022);
 	let mut significand = top >> 1;
-	if top & 1 != 0 && (significand & 1 != 0 || state.data[RADIX_STICKY] != 0) {
+	if top & 1 != 0 && (significand & 1 != 0 || sticky) {
 		significand += 1;
 	}
 	if significand == 1 << 53 {
@@ -1244,6 +1252,23 @@ pub(crate) fn step(
 				return Ok(result);
 			}
 		}
+		(mode @ (DECIMAL | RADIX_INTEGER), Some(b'n'))
+			if !json
+				&& (mode == DECIMAL
+					&& state.data[DECIMAL_PHASE] == WHOLE
+					&& state.data[DECIMAL_FLAGS] & LAST_DIGIT != 0
+					|| mode == RADIX_INTEGER
+						&& state.data[RADIX_DIGIT] != 0
+						&& state.data[RADIX_SEPARATOR] == 0) =>
+		{
+			advance(heap, &mut state);
+			if peek(heap, &state).is_some_and(|byte| {
+				byte.is_ascii_digit() || identifier::starts(heap, &state, byte)
+			}) {
+				return Ok(LexStep::Syntax(state.word(TOKEN_POSITION)));
+			}
+			finish_token(heap, &mut state, Token::BigInt)?;
+		}
 		(DECIMAL, _) => match decimal_step(heap, &mut state, input) {
 			NumericStep::Running => {}
 			NumericStep::Done(value) => {
@@ -1549,6 +1574,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				Some(Token::End) => {
 					record.word(8) == 0 && record.edges[1] == Id::NONE
 				}
+				Some(Token::BigInt) => record.word(8) >= 2,
 				Some(
 					Token::String
 					| Token::TemplateLiteral

@@ -50,7 +50,10 @@ pub(crate) enum Step {
 pub(crate) fn is_primitive(value: Record) -> bool {
 	matches!(
 		value.data[0],
-		intrinsic::PRIMITIVE | intrinsic::TEXT | intrinsic::SYMBOL
+		intrinsic::PRIMITIVE
+			| intrinsic::TEXT
+			| intrinsic::SYMBOL
+			| intrinsic::BIGINT
 	)
 }
 

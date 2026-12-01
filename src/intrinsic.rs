@@ -19,6 +19,7 @@ pub(crate) const ARRAY: u8 = 14;
 pub(crate) const SPREAD_ARGUMENT: usize = 6;
 pub(crate) const ERROR_OBJECT: u8 = 15;
 pub(crate) const SYMBOL: u8 = 16;
+pub(crate) const BIGINT: u8 = 17;
 
 const MATH: u8 = 1;
 pub(crate) const PROMISE_CONSTRUCTOR: u8 = 3;
@@ -1496,6 +1497,11 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 		return false;
 	}
 	let target_kind = match operand.data[0] {
+		BIGINT => {
+			return heap
+				.get(operand.edges[1])
+				.is_some_and(crate::bigint::ready);
+		}
 		SCRIPT_FUNCTION => Some(crate::heap::Kind::Function),
 		PROMISE => Some(crate::heap::Kind::Promise),
 		MODULE_NAMESPACE => Some(crate::heap::Kind::Evaluation),

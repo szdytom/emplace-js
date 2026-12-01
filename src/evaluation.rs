@@ -1442,6 +1442,9 @@ fn advance<C>(
 			if coerce_operator_operands(heap, job, op)? {
 				return Ok(1);
 			}
+			if bigint_operator(heap, job, instruction, op)? {
+				return Ok(1);
+			}
 			if op == Op::Add || is_equality(op) || is_relational(op) {
 				let right = heap.read(job.edges[STACK]);
 				let left = heap.read(right.edges[0]);
@@ -1508,12 +1511,14 @@ fn coerce_operator_operands(
 	let top = job.edges[STACK];
 	let right = heap.read(top);
 	let primitive_peer = |operand: Record| {
-		matches!(operand.data[0], intrinsic::TEXT | intrinsic::SYMBOL)
-			|| operand.data[0] == intrinsic::PRIMITIVE
-				&& matches!(
-					Value::decode(&operand),
-					Some(Value::Number(_) | Value::Boolean(_))
-				)
+		matches!(
+			operand.data[0],
+			intrinsic::TEXT | intrinsic::SYMBOL | intrinsic::BIGINT
+		) || operand.data[0] == intrinsic::PRIMITIVE
+			&& matches!(
+				Value::decode(&operand),
+				Some(Value::Number(_) | Value::Boolean(_))
+			)
 	};
 	let loose_equality = is_loose_equality(op);
 	let hint = if loose_equality || op == Op::Add {
@@ -2512,13 +2517,28 @@ fn compare_text(
 	} else {
 		return Ok(());
 	};
+	finish_comparison(heap, job, instruction, op, left, right, Some(order));
+	Ok(())
+}
+
+fn finish_comparison(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	instruction: Record,
+	op: Op,
+	left: Record,
+	right: Record,
+	order: Option<Ordering>,
+) {
 	let result = match op {
-		Op::Less => order.is_lt(),
-		Op::LessEqual => order.is_le(),
-		Op::Greater => order.is_gt(),
-		Op::GreaterEqual => order.is_ge(),
-		Op::StrictEqual | Op::LooseEqual => order.is_eq(),
-		Op::StrictNotEqual | Op::LooseNotEqual => order.is_ne(),
+		Op::Less => order.is_some_and(Ordering::is_lt),
+		Op::LessEqual => order.is_some_and(Ordering::is_le),
+		Op::Greater => order.is_some_and(Ordering::is_gt),
+		Op::GreaterEqual => order.is_some_and(Ordering::is_ge),
+		Op::StrictEqual | Op::LooseEqual => order == Some(Ordering::Equal),
+		Op::StrictNotEqual | Op::LooseNotEqual => {
+			order != Some(Ordering::Equal)
+		}
 		_ => unreachable!(),
 	};
 	let id = right.edges[0];
@@ -2526,7 +2546,108 @@ fn compare_text(
 	job.edges[STACK] = id;
 	job.edges[ACTIVE] = instruction.edges[0];
 	job.edges[NATIVE] = Id::NONE;
-	Ok(())
+}
+
+fn bigint_operator(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	instruction: Record,
+	op: Op,
+) -> Result<bool, MemoryError> {
+	use crate::bigint;
+	let unary = match numeric_operator(op) {
+		Some(unary) => unary,
+		None if op == Op::Add || is_equality(op) => false,
+		_ => return Ok(false),
+	};
+	let top = job.edges[STACK];
+	let right = heap.read(top);
+	let right_bigint = right.data[0] == intrinsic::BIGINT;
+	if unary {
+		if !right_bigint {
+			return Ok(false);
+		}
+		if op == Op::Negative {
+			let magnitude = bigint::negate(heap, right.edges[1])?;
+			let mut result = bigint::operand(magnitude);
+			result.edges[0] = right.edges[0];
+			heap.write(top, result);
+			job.edges[ACTIVE] = instruction.edges[0];
+		} else {
+			raise_runtime(heap, job, TYPE);
+		}
+		return Ok(true);
+	}
+	let left = heap.read(right.edges[0]);
+	let left_bigint = left.data[0] == intrinsic::BIGINT;
+	if !left_bigint && !right_bigint {
+		return Ok(false);
+	}
+	if left_bigint && right_bigint && matches!(op, Op::Add | Op::Subtract) {
+		let cursor = job.edges[NATIVE];
+		if cursor == Id::NONE {
+			job.edges[NATIVE] = bigint::start_sum(
+				heap,
+				left.edges[1],
+				right.edges[1],
+				op == Op::Subtract,
+			)?;
+		} else if let Some(value) = bigint::sum_step(heap, cursor)? {
+			let id = right.edges[0];
+			let mut result = bigint::operand(value);
+			result.edges[0] = left.edges[0];
+			heap.write(id, result);
+			job.edges[STACK] = id;
+			job.edges[ACTIVE] = instruction.edges[0];
+			job.edges[NATIVE] = Id::NONE;
+		}
+		return Ok(true);
+	}
+	if is_relational(op) || is_equality(op) {
+		let order = if left_bigint && right_bigint {
+			let a = heap.read(left.edges[1]);
+			let b = heap.read(right.edges[1]);
+			if let Some(order) = bigint::simple_order(a, b) {
+				Some(order)
+			} else if job.edges[NATIVE] == Id::NONE {
+				job.edges[NATIVE] = bigint::compare_start(heap, a, b)?;
+				return Ok(true);
+			} else if let Some(order) =
+				bigint::compare_step(heap, job.edges[NATIVE])
+			{
+				Some(order)
+			} else {
+				return Ok(true);
+			}
+		} else if is_relational(op) || is_loose_equality(op) {
+			let (integer, other) = if left_bigint {
+				(left, right)
+			} else {
+				(right, left)
+			};
+			let number = (other.data[0] == intrinsic::PRIMITIVE)
+				.then(|| Value::decode(&other).unwrap())
+				.filter(|other| {
+					is_relational(op)
+						|| matches!(other, Value::Number(_) | Value::Boolean(_))
+				});
+			number
+				.and_then(|value| {
+					bigint::compare_number(
+						heap,
+						heap.read(integer.edges[1]),
+						value.numeric(),
+					)
+				})
+				.map(|order| if left_bigint { order } else { order.reverse() })
+		} else {
+			None
+		};
+		finish_comparison(heap, job, instruction, op, left, right, order);
+	} else {
+		raise_runtime(heap, job, TYPE);
+	}
+	Ok(true)
 }
 
 fn object_property(
@@ -6839,6 +6960,15 @@ fn invoke<C>(
 			native::set_builtin_cursor(heap, frame, comparison);
 			return Ok(work);
 		}
+		Outcome::StartBigIntComparison { left, right } => {
+			let cursor = crate::bigint::compare_start(
+				heap,
+				heap.read(left),
+				heap.read(right),
+			)?;
+			native::set_builtin_cursor(heap, frame, cursor);
+			return Ok(work);
+		}
 		Outcome::PromiseResult { value, reject } => {
 			if !reject
 				&& let Some((receiver, property)) = thenable::probe(heap, value)
@@ -9557,6 +9687,28 @@ fn execute(
 				return Ok(());
 			}
 		}
+		Op::BigIntLiteral => {
+			let cursor = job.edges[NATIVE];
+			if cursor == Id::NONE {
+				let name = linking::Name::from_instruction(instruction);
+				job.edges[NATIVE] = crate::bigint::start_literal(heap, name)?;
+				return Ok(());
+			}
+			match crate::bigint::parse_step(heap, cursor)? {
+				crate::bigint::Parse::Pending => return Ok(()),
+				crate::bigint::Parse::Done(value) => {
+					let mut operand = crate::bigint::operand(value);
+					operand.edges[0] = job.edges[STACK];
+					job.edges[STACK] = heap.allocate(operand)?;
+					crate::bigint::finish(heap, value);
+					job.edges[NATIVE] = Id::NONE;
+				}
+				crate::bigint::Parse::Invalid => {
+					syntax_error(job, instruction.word(24));
+					return Ok(());
+				}
+			}
+		}
 		Op::PushText => {
 			let mut operand = text::operand(instruction.edges[1]);
 			operand.edges[0] = job.edges[STACK];
@@ -10023,6 +10175,7 @@ fn execute(
 				}
 				intrinsic::TEXT => "string",
 				intrinsic::SYMBOL => "symbol",
+				intrinsic::BIGINT => "bigint",
 				_ if intrinsic::callable(operand) => "function",
 				_ => "object",
 			};
@@ -10292,6 +10445,9 @@ pub(crate) fn truthy(heap: &Heap<'_>, operand: &Record) -> bool {
 	match operand.data[0] {
 		intrinsic::PRIMITIVE => Value::decode(operand).unwrap().truthy(),
 		intrinsic::TEXT => heap.read(operand.edges[1]).word(0) != 0,
+		intrinsic::BIGINT => {
+			!crate::bigint::is_zero(heap.read(operand.edges[1]))
+		}
 		_ => true,
 	}
 }
@@ -10353,6 +10509,7 @@ pub(crate) fn equal(left: &Record, right: &Record) -> bool {
 		| intrinsic::TYPED_ARRAY
 		| intrinsic::ARRAY
 		| intrinsic::ERROR_OBJECT
+		| intrinsic::BIGINT
 		| intrinsic::SYMBOL => left.edges[1] == right.edges[1],
 		_ => unreachable!(),
 	}
@@ -10623,10 +10780,17 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 									heap,
 									record.edges[NATIVE],
 								),
+								Some(Op::BigIntLiteral) => {
+									is(record.edges[NATIVE], Kind::BigIntParse)
+								}
 								Some(op)
 									if is_equality(op) || is_relational(op) =>
 								{
 									is(record.edges[NATIVE], Kind::TextCompare)
+										|| is(
+											record.edges[NATIVE],
+											Kind::BigIntCompare,
+										)
 										|| (numeric_operator(op).is_some()
 											&& (is(
 												record.edges[NATIVE],
@@ -10638,6 +10802,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								}
 								Some(Op::Add) => {
 									is(record.edges[NATIVE], Kind::TextBuilder)
+										|| is(
+											record.edges[NATIVE],
+											Kind::BigIntSum,
+										)
 										|| is(
 											record.edges[NATIVE],
 											Kind::Coercion,
@@ -10665,13 +10833,19 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 									Kind::ThenableLookup,
 								),
 								Some(op) if numeric_operator(op).is_some() => {
-									is(
-										record.edges[NATIVE],
-										Kind::NumericString,
-									) || is(
-										record.edges[NATIVE],
-										Kind::Coercion,
-									)
+									(op == Op::Subtract
+										&& is(
+											record.edges[NATIVE],
+											Kind::BigIntSum,
+										))
+										|| is(
+											record.edges[NATIVE],
+											Kind::NumericString,
+										)
+										|| is(
+											record.edges[NATIVE],
+											Kind::Coercion,
+										)
 								}
 								Some(
 									Op::GetIndex

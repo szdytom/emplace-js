@@ -182,6 +182,11 @@ pub(crate) enum Kind {
 	UriConversion = 154,
 	ArrayBuild = 155,
 	ArrayMutation = 156,
+	BigInt = 157,
+	BigIntLimbs = 158,
+	BigIntParse = 159,
+	BigIntCompare = 160,
+	BigIntSum = 161,
 }
 
 impl Kind {
@@ -343,6 +348,11 @@ impl Kind {
 			154 => Self::UriConversion,
 			155 => Self::ArrayBuild,
 			156 => Self::ArrayMutation,
+			157 => Self::BigInt,
+			158 => Self::BigIntLimbs,
+			159 => Self::BigIntParse,
+			160 => Self::BigIntCompare,
+			161 => Self::BigIntSum,
 			_ => return None,
 		})
 	}

@@ -676,6 +676,10 @@ pub(crate) enum Outcome {
 		left: Id,
 		right: Id,
 	},
+	StartBigIntComparison {
+		left: Id,
+		right: Id,
+	},
 	ArrayRange,
 	ArrayBegin {
 		length: u32,
@@ -2001,7 +2005,30 @@ pub(crate) fn step<C>(
 				let right = heap
 					.get(left.edges[0])
 					.unwrap_or_else(|| Record::new(Kind::Operand));
-				let result = if left.data[0] == intrinsic::TEXT
+				let result = if left.data[0] == intrinsic::BIGINT
+					&& right.data[0] == intrinsic::BIGINT
+				{
+					let a = heap.read(left.edges[1]);
+					let b = heap.read(right.edges[1]);
+					let cursor = frame.edges[NAME_CURSOR];
+					if let Some(order) = crate::bigint::simple_order(a, b) {
+						order.is_eq()
+					} else if cursor == Id::NONE {
+						return (
+							Outcome::StartBigIntComparison {
+								left: left.edges[1],
+								right: right.edges[1],
+							},
+							1,
+						);
+					} else if let Some(order) =
+						crate::bigint::compare_step(heap, cursor)
+					{
+						order.is_eq()
+					} else {
+						return (Outcome::Pending, 1);
+					}
+				} else if left.data[0] == intrinsic::TEXT
 					&& right.data[0] == intrinsic::TEXT
 					&& left.edges[1] != right.edges[1]
 					&& heap.read(left.edges[1]).word(4)
@@ -2032,7 +2059,12 @@ pub(crate) fn step<C>(
 				let number = match heap.get(frame.edges[ARGUMENTS]) {
 					None => 0.0,
 					Some(value) => {
-						match to_number(heap, frame.edges[NAME_CURSOR], value) {
+						match convert_number(
+							heap,
+							frame.edges[NAME_CURSOR],
+							value,
+							true,
+						) {
 							Ok(number) => number,
 							Err(outcome) => return (outcome, 1),
 						}
@@ -3546,6 +3578,15 @@ fn to_number(
 	cursor: Id,
 	value: Record,
 ) -> Result<f64, Outcome> {
+	convert_number(heap, cursor, value, false)
+}
+
+fn convert_number(
+	heap: &mut Heap<'_>,
+	cursor: Id,
+	value: Record,
+	allow_bigint: bool,
+) -> Result<f64, Outcome> {
 	let value = match heap.get(cursor) {
 		Some(state) if state.kind == Kind::Coercion => {
 			crate::coercion::result(heap, state)
@@ -3565,6 +3606,13 @@ fn to_number(
 	}
 	if value.data[0] == intrinsic::SYMBOL {
 		return Err(Outcome::NotCallable);
+	}
+	if value.data[0] == intrinsic::BIGINT {
+		return if allow_bigint {
+			Ok(crate::bigint::to_number(heap, heap.read(value.edges[1])))
+		} else {
+			Err(Outcome::NotCallable)
+		};
 	}
 	if value.data[0] != intrinsic::TEXT {
 		return Ok(Value::decode(&value).unwrap_or(Value::Undefined).numeric());
@@ -4862,6 +4910,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						if matches!(builtin, Some(Builtin::ObjectIs)) =>
 					{
 						optional(record.edges[NAME_CURSOR], Kind::TextCompare)
+							|| is(record.edges[NAME_CURSOR], Kind::BigIntCompare)
 					}
 					INVOKE_BUILTIN
 						if matches!(

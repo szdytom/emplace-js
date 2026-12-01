@@ -308,3 +308,65 @@ fn numeric_globals_resume_conversions_and_scan_only_the_numeric_prefix() {
 	}
 	panic!("numeric prefix parsing did not finish");
 }
+
+#[test]
+fn bigint_literals_parse_compare_and_add_across_snapshots() {
+	let source = r#"
+		if (typeof 0n !== 'bigint' || !1n || !!0n || !!-0n ||
+		    -0n !== 0n || 0b1010n !== 0o12n || 1_000n !== 0x3_e8n) throw 1;
+		const boundary = 0x100000000000000000000000000000000000000000000000000000000000000000000000000000000n;
+		const lower = 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffn;
+		if (boundary - 1n !== lower || lower + 1n !== boundary ||
+		    boundary + (-lower) !== 1n || lower - boundary !== -1n || !Object.is(1n - 1n, 0n)) throw 2;
+		if (!(boundary > lower) || !(-boundary < -lower) ||
+		    boundary !== 0x100000000000000000000000000000000000000000000000000000000000000000000000000000000n) throw 3;
+		if (9007199254740993n == 9007199254740992 || 9007199254740992n != 9007199254740992 ||
+		    9007199254740993n <= 9007199254740992 || Number(9007199254740993n) !== 9007199254740992 ||
+		    !Object.is(5n, 0b101n) || Object.is(5n, 5)) throw 4;
+		if (!(3n < 3.5) || !(-3n > -3.5) || 1n == null || 1n < NaN ||
+		    !(boundary < Infinity) || !(boundary > -Infinity) || 0n != false || 1n !== 1n) throw 5;
+		try { +1n; throw 6; } catch (error) { if (!(error instanceof TypeError)) throw error; }
+		try { 1n + 1; throw 7; } catch (error) { if (!(error instanceof TypeError)) throw error; }
+		try { Math.abs(1n); throw 8; } catch (error) { if (!(error instanceof TypeError)) throw error; }
+		try { throw boundary; } catch (value) { if (value !== boundary) throw 9; }
+		throw Number(boundary - lower) + 41;
+	"#;
+	let mut memory = vec![0; 256 * 1024];
+	let mut other = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1000 {
+		let status = interpreter.step(31);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, number(42.0));
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut other);
+		interpreter =
+			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("BigInt evaluation did not finish");
+}
+
+#[test]
+fn bigint_literals_reject_invalid_suffixes_and_radix_digits() {
+	let mut memory = vec![0; 64 * 1024];
+	for invalid in [
+		"03n", "0xn", "0o8n", "2n3", "2nα", "2_n", "0x_2n", "2.0n", "2e1n",
+		"2N",
+	] {
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(invalid).unwrap();
+		assert!(
+			matches!(
+				drive(&mut interpreter),
+				StepStatus::Failed(ScriptError::Syntax { .. })
+			),
+			"{invalid}"
+		);
+	}
+}
