@@ -2051,6 +2051,25 @@ fn request_conversion(
 	Ok(())
 }
 
+fn construct_with_length(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	mut resume: Record,
+	mut function: Record,
+	length: u64,
+) -> Result<(), MemoryError> {
+	heap.require(4)?;
+	resume.edges[0] = job.edges[ACTIVE];
+	let resume = heap.allocate(resume)?;
+	intrinsic::detach_receiver(&mut function);
+	function.edges[0] = job.edges[STACK];
+	let mut argument = Record::new(Kind::Operand);
+	Value::Number(length as f64).encode(&mut argument);
+	argument.edges[0] = heap.allocate(function)?;
+	let stack = heap.allocate(argument)?;
+	install_call(heap, job, stack, resume, 1, Op::Construct)
+}
+
 fn request_array_like(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
@@ -5022,24 +5041,12 @@ fn invoke<C>(
 					)?;
 					return Ok(work);
 				}
-				Step::Construct {
-					mut function,
-					length,
-				} => {
-					heap.require(4)?;
+				Step::Construct { function, length } => {
 					let mut resume = Record::new(Kind::Instruction);
 					resume.data[0] = Op::ArrayTraversalResult as u8;
-					resume.edges[0] = job.edges[ACTIVE];
 					resume.edges[1] = frame;
 					resume.edges[2] = cursor;
-					let resume = heap.allocate(resume)?;
-					intrinsic::detach_receiver(&mut function);
-					function.edges[0] = job.edges[STACK];
-					let mut argument = Record::new(Kind::Operand);
-					Value::Number(length as f64).encode(&mut argument);
-					argument.edges[0] = heap.allocate(function)?;
-					let stack = heap.allocate(argument)?;
-					install_call(heap, job, stack, resume, 1, Op::Construct)?;
+					construct_with_length(heap, job, resume, function, length)?;
 					return Ok(work);
 				}
 				Step::Done(value) => {
@@ -5411,6 +5418,52 @@ fn invoke<C>(
 			job.edges[STACK] =
 				native::push_operand(heap, frame, job.edges[STACK], result);
 			job.edges[ACTIVE] = instruction.edges[0];
+		}
+		Outcome::StartBufferSlice { source, arguments } => {
+			let cursor = crate::buffer_slice::start(heap, source, arguments)?;
+			native::set_builtin_cursor(heap, frame, cursor);
+			return Ok(work);
+		}
+		Outcome::StepBufferSlice(cursor) => {
+			use crate::buffer_slice::{self, Step};
+			match buffer_slice::step(heap, cursor)? {
+				Step::Pending => return Ok(work),
+				Step::Request(request) => {
+					request_array_like(
+						heap,
+						job,
+						frame,
+						cursor,
+						Op::BufferSliceValue,
+						request,
+					)?;
+					return Ok(work);
+				}
+				Step::Construct { function, length } => {
+					let mut resume = Record::new(Kind::Instruction);
+					resume.data[0] = Op::BufferSliceValue as u8;
+					resume.edges[1] = frame;
+					resume.edges[2] = cursor;
+					construct_with_length(
+						heap,
+						job,
+						resume,
+						function,
+						u64::from(length),
+					)?;
+					return Ok(work);
+				}
+				Step::Done(result) => {
+					job.edges[STACK] = native::push_operand(
+						heap,
+						frame,
+						job.edges[STACK],
+						result,
+					);
+					job.edges[ACTIVE] = instruction.edges[0];
+				}
+				Step::TypeError => raise_runtime(heap, job, TYPE),
+			}
 		}
 		Outcome::BufferStep(builder) => {
 			let Some(operand) = buffer::step(heap, builder)? else {
@@ -6179,6 +6232,14 @@ fn execute(
 			job.edges[STACK] =
 				native::receive_buffer_maximum(heap, frame, job.edges[STACK]);
 			job.edges[NATIVE] = frame;
+		}
+		Op::BufferSliceValue => {
+			job.edges[STACK] = crate::buffer_slice::receive(
+				heap,
+				instruction.edges[2],
+				job.edges[STACK],
+			);
+			job.edges[NATIVE] = instruction.edges[1];
 		}
 		Op::StringRawValue => {
 			job.edges[STACK] = crate::string_raw::receive(

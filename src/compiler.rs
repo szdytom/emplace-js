@@ -272,10 +272,11 @@ pub(crate) enum Op {
 	StringAssemblyValue,
 	DataViewValue,
 	BufferMaximumValue,
+	BufferSliceValue,
 }
 
 impl Op {
-	const ALL: [Self; 156] = [
+	const ALL: [Self; 157] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -432,6 +433,7 @@ impl Op {
 		Self::StringAssemblyValue,
 		Self::DataViewValue,
 		Self::BufferMaximumValue,
+		Self::BufferSliceValue,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -6337,6 +6339,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::BufferMaximumValue) => {
 						record.edges[1] == record.edges[2]
 					}
+					Some(Op::BufferSliceValue) => {
+						is(record.edges[2], Kind::BufferSlice)
+					}
 					Some(Op::Call | Op::Construct) => {
 						optional(record.edges[2], Kind::Code)
 							&& record.data[SUPER_CALL]
@@ -6527,6 +6532,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							| Op::StringAssemblyValue
 							| Op::DataViewValue
 							| Op::BufferMaximumValue
+							| Op::BufferSliceValue
 							| Op::OwnValueResult
 							| Op::ObjectTagResult
 							| Op::BulkDescriptorValue

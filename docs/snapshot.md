@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 133 |
+| 8 | 4 | Format version, currently 134 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -151,6 +151,7 @@ All payload integers are unsigned unless otherwise specified.
 | 117 | DataView operation | Buffer being constructed over or DataView backing record, next argument operand, optional byte access cursor | Operation at 0, phase at 1, length-tracking flag at 2, converted position at 8 as binary64 until validated and then as a 64-bit integer, optional binary64 length or value at 16, 32-bit captured buffer length at 24 |
 | 118 | Buffer resize | Target buffer, first staged page or current retained page, optional last staged page | Growth (0), shrink (1), or complete (2) phase at byte 0, 32-bit target length at 4 and remaining page steps at 8. Completion clears the references. |
 | 119 | Buffer transfer | Source buffer, optional destination builder, current source and destination pages, optional result buffer | Allocation (0), copying (1), or complete (2) phase at byte 0, 32-bit remaining bytes at 4. Completion clears the source and copy cursors. |
+| 120 | Buffer slice | Source buffer, optional argument cursor, constructor or species operand or result buffer, source page or allocation builder, destination page | Phase at byte 0, 32-bit captured byte length at 4, start index at 8, result length at 12, remaining bytes at 16, and source pages to skip at 20. Source and destination byte offsets are at 24 and 25. Completion clears the source and copy cursors. |
 
 ## Evaluation state
 
@@ -551,6 +552,11 @@ elements use little-endian bytes. Element discriminants are defined by
 `Element` in `src/buffer.rs`. Buffer creation and indexed access keep
 their current page and offsets in resumable records. A buffer becomes
 visible to JavaScript after its pages have been allocated.
+ArrayBuffer slicing captures the source length before converting the
+range and calling the species constructor. After checking both buffers
+it skips source pages one at a time and copies at most one page span
+per step. The saved cursors track independent offsets into the two
+page chains.
 
 An ordinary array stores items in index order and records its length
 separately. Holes have no item record. A native array append retains

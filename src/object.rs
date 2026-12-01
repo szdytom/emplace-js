@@ -45,7 +45,7 @@ const PROMISE_PROTOTYPE_SLOTS: u32 = 12;
 const DATA_VIEW_PROTOTYPE_SLOTS: u32 =
 	12 + 2 * crate::data_view::METHODS.len() as u32;
 const ARRAY_BUFFER_PROTOTYPE_SLOTS: u32 =
-	12 + 4 * crate::buffer::ACCESSORS.len() as u32;
+	14 + 4 * crate::buffer::ACCESSORS.len() as u32;
 pub(crate) const NON_EXTENSIBLE: usize = 31;
 
 pub(crate) const WRITABLE: u8 = 1;
@@ -612,6 +612,7 @@ pub(crate) fn array_buffer_prototype(
 	}
 	for (name, builtin) in [
 		("resize", intrinsic::Builtin::ArrayBufferResize),
+		("slice", intrinsic::Builtin::ArrayBufferSlice),
 		("transfer", intrinsic::Builtin::ArrayBufferTransfer),
 		(
 			"transferToFixedLength",

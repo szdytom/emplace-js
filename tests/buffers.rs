@@ -346,6 +346,121 @@ fn transferring_rechecks_detachment_after_user_conversion() {
 }
 
 #[test]
+fn array_buffer_slice_copies_unaligned_ranges_across_restoration() {
+	let mut bytes = [0; 128 * 1024];
+	let mut destination = [0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter
+		.start_module(
+			"
+		const source = new ArrayBuffer(547, {maxByteLength: 600});
+		const view = new DataView(source);
+		view.setUint8(31, 40); view.setUint8(32, 2);
+		view.setUint8(63, 3); view.setUint8(64, 4);
+		view.setUint8(543, 5);
+		const result = source.slice(31, 544);
+		const copy = new DataView(result);
+		if (source.slice.length !== 2 || source.detached || result.resizable ||
+		    result.byteLength !== 513 ||
+		    copy.getUint8(0) !== 40 || copy.getUint8(1) !== 2 ||
+		    copy.getUint8(32) !== 3 || copy.getUint8(33) !== 4 ||
+		    copy.getUint8(512) !== 5 ||
+		    source.slice(10, 5).byteLength !== 0 ||
+		    source.slice().byteLength !== 547 ||
+		    source.slice(-4, -1).byteLength !== 3 ||
+		    source.slice(-4.9, undefined).byteLength !== 4) throw 1;
+		copy.setUint8(0, 99);
+		throw view.getUint8(31) + copy.getUint8(1);
+	",
+		)
+		.unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in 0..1200 {
+		let status = interpreter.step(31);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		let mut restored = Interpreter::restore(&mut destination, &image)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+		assert_eq!(drive(&mut restored, 3), expected);
+	}
+	panic!("array buffer slice did not finish");
+}
+
+#[test]
+fn array_buffer_slice_checks_species_after_converting_the_range() {
+	let mut bytes = [0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter
+		.start_module(
+			"
+		const source = new ArrayBuffer(65, {maxByteLength: 70});
+		const view = new DataView(source);
+		view.setUint8(31, 40); view.setUint8(32, 2); view.setUint8(33, 90);
+		const target = new ArrayBuffer(5);
+		const output = new DataView(target);
+		output.setUint8(2, 15); output.setUint8(3, 16);
+		let trace = '';
+		Object.defineProperty(source, 'constructor', {
+			configurable: true,
+			get() {
+				trace += 'c';
+				return {get [Symbol.species]() {
+					trace += 'p';
+					return function Factory(length) {
+						trace += 'f';
+						if (length !== 4) throw 1;
+						source.resize(33);
+						return target;
+					};
+				}};
+			}
+		});
+		if (source.slice(
+			{valueOf() { trace += 's'; return 31; }},
+			{valueOf() { trace += 'e'; return 35; }}
+		) !== target || trace !== 'secpf' ||
+		    output.getUint8(2) !== 15 || output.getUint8(3) !== 16) throw 2;
+		for (const constructor of [
+			1,
+			{[Symbol.species]: () => target},
+			{[Symbol.species]: function() { return source; }},
+			{[Symbol.species]: function() { return new ArrayBuffer(1); }},
+			{[Symbol.species]: function() { return new Uint8Array(5); }},
+			{[Symbol.species]: function() {
+				const detached = new ArrayBuffer(5);
+				detached.transfer();
+				return detached;
+			}}
+		]) {
+			Object.defineProperty(source, 'constructor', {value: constructor});
+			try { source.slice(0, 4); throw 3; }
+			catch (e) { if (e.constructor !== TypeError) throw e; }
+		}
+		Object.defineProperty(source, 'constructor', {value: {
+			get [Symbol.species]() {
+				source.transfer();
+				return null;
+			}
+		}});
+		try { source.slice(0, 4); throw 4; }
+		catch (e) { if (e.constructor !== TypeError) throw e; }
+		if (source.detached) throw output.getUint8(0) + output.getUint8(1);
+	",
+		)
+		.unwrap();
+	assert_eq!(
+		drive(&mut interpreter, 1),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
 fn float16_uses_round_to_nearest_even_and_preserves_subnormals() {
 	let mut bytes = [0; 64 * 1024];
 	let mut interpreter = Interpreter::new(&mut bytes).unwrap();

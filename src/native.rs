@@ -361,6 +361,11 @@ pub(crate) enum Outcome {
 		maximum: Option<u32>,
 	},
 	StepBufferTransfer(Id),
+	StartBufferSlice {
+		source: Id,
+		arguments: Id,
+	},
+	StepBufferSlice(Id),
 	ReadBufferMaximum(Record),
 	StartDataView {
 		target: Id,
@@ -1915,6 +1920,27 @@ pub(crate) fn step<C>(
 					Outcome::StartBufferResize {
 						target,
 						length: length as u32,
+					},
+					1,
+				);
+			}
+			Builtin::ArrayBufferSlice => {
+				let cursor = frame.edges[NAME_CURSOR];
+				if cursor != Id::NONE {
+					return (Outcome::StepBufferSlice(cursor), 1);
+				}
+				let Some((source, backing)) =
+					array_buffer_receiver(heap, frame)
+				else {
+					return (Outcome::NotCallable, 1);
+				};
+				if buffer::detached(backing) {
+					return (Outcome::NotCallable, 1);
+				}
+				return (
+					Outcome::StartBufferSlice {
+						source,
+						arguments: frame.edges[ARGUMENTS],
 					},
 					1,
 				);
@@ -3647,6 +3673,14 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					{
 						is(record.edges[NAME_CURSOR], Kind::BufferResize)
 							|| number_cursor(record.edges[NAME_CURSOR])
+					}
+					INVOKE_BUILTIN
+						if matches!(
+							builtin,
+							Some(Builtin::ArrayBufferSlice)
+						) =>
+					{
+						optional(record.edges[NAME_CURSOR], Kind::BufferSlice)
 					}
 					INVOKE_BUILTIN
 						if matches!(

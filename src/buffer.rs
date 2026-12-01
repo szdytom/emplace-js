@@ -1,7 +1,7 @@
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::{MemoryError, Value, intrinsic, truncated_modulo};
 
-const PAGE: u32 = 32;
+pub(crate) const PAGE: u32 = 32;
 const LENGTH: usize = 0;
 const OFFSET: usize = 4;
 const ELEMENT: usize = 8;
