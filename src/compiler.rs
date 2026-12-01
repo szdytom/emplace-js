@@ -822,14 +822,14 @@ pub(crate) fn start_function(
 	tokens: Id,
 	parameters: Id,
 	owner: Id,
-	generator: bool,
+	kind: crate::generated::FunctionKind,
 ) -> Result<Id, MemoryError> {
 	let id =
 		start_compilation(heap, tokens, owner, Mode::Function, parameters)?;
-	if generator {
-		let mut compiler = heap.read(id);
+	let mut compiler = heap.read(id);
+	compiler.data[ASYNC_CONTEXT] = u8::from(kind.asynchronous());
+	if kind.generator() {
 		compiler.data[FUNCTION_CONTEXT] |= GENERATOR_CONTEXT;
-		heap.write(id, compiler);
 		let mut entry = heap.read(compiler.edges[FIRST]);
 		entry.data[GENERATOR_ENTRY] = 1;
 		heap.write(compiler.edges[FIRST], entry);
@@ -837,6 +837,7 @@ pub(crate) fn start_function(
 		task.data[FUNCTION_GENERATOR] = 1;
 		heap.write(compiler.edges[TOP], task);
 	}
+	heap.write(id, compiler);
 	Ok(id)
 }
 

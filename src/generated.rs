@@ -10,7 +10,7 @@ const TOKENS: usize = 3;
 const PARAMETERS: usize = 4;
 const COPYING: usize = 2;
 const EVAL_CONTEXT: usize = 3;
-const GENERATOR: usize = 4;
+const FUNCTION_KIND: usize = 4;
 
 const LEX: u8 = 0;
 const DIRECTIVES: u8 = 1;
@@ -63,9 +63,36 @@ pub(crate) enum Receiver {
 	Undefined,
 }
 
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub(crate) enum FunctionKind {
+	Normal,
+	Generator,
+	Async,
+}
+
+impl FunctionKind {
+	fn decode(tag: u8) -> Option<Self> {
+		Some(match tag {
+			0 => Self::Normal,
+			1 => Self::Generator,
+			2 => Self::Async,
+			_ => return None,
+		})
+	}
+
+	pub(crate) fn generator(self) -> bool {
+		matches!(self, Self::Generator)
+	}
+
+	pub(crate) fn asynchronous(self) -> bool {
+		matches!(self, Self::Async)
+	}
+}
+
 pub(crate) enum Input {
 	Eval { source: Id, direct: bool },
-	Function { arguments: Id, generator: bool },
+	Function { arguments: Id, kind: FunctionKind },
 	JsonParse(Record),
 }
 
@@ -93,13 +120,10 @@ pub(crate) fn start(
 				Mode::IndirectEval as u8
 			};
 		}
-		Input::Function {
-			arguments,
-			generator,
-		} => {
+		Input::Function { arguments, kind } => {
 			state.data[0] = GATHER_PARAMETERS;
 			state.data[1] = Mode::Function as u8;
-			state.data[GENERATOR] = u8::from(generator);
+			state.data[FUNCTION_KIND] = kind as u8;
 			state.edges[PARAMETERS] = arguments;
 		}
 		Input::JsonParse(argument) => {
@@ -200,7 +224,7 @@ fn compile(
 			tokens,
 			state.edges[PARAMETERS],
 			state.edges[OWNER],
-			state.data[GENERATOR] != 0,
+			FunctionKind::decode(state.data[FUNCTION_KIND]).unwrap(),
 		)?
 	} else if mode == Mode::DirectEval {
 		compiler::start_eval(
@@ -286,8 +310,11 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 				function.edges[0] = code;
 				function.edges[1] = state.edges[SCOPE];
 				function.edges[2] = state.edges[OWNER];
+				let kind =
+					FunctionKind::decode(state.data[FUNCTION_KIND]).unwrap();
 				function.data[crate::lexical::GENERATOR_CLOSURE] =
-					state.data[GENERATOR];
+					u8::from(kind.generator());
+				function.data[0] = u8::from(kind.asynchronous());
 				return Ok(Step::Ready {
 					function,
 					receiver: match mode {
@@ -309,8 +336,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	let is = |id, kind| heap.get(id).is_some_and(|entry| entry.kind == kind);
 	let optional = |id, kind| id == Id::NONE || is(id, kind);
 	Mode::decode(record.data[1]).is_some()
-		&& record.data[GENERATOR]
-			<= u8::from(record.data[1] == Mode::Function as u8)
+		&& FunctionKind::decode(record.data[FUNCTION_KIND]).is_some()
+		&& (record.data[1] == Mode::Function as u8
+			|| record.data[FUNCTION_KIND] == 0)
 		&& record.data[EVAL_CONTEXT]
 			<= compiler::MAX_EVAL_CONTEXT
 				* u8::from(record.data[1] == Mode::DirectEval as u8)

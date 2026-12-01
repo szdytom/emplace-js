@@ -164,6 +164,24 @@ fn generator_constructor_builds_strict_functions_with_portable_bodies() {
 	);
 }
 
+#[test]
+fn async_function_constructor_runs_strict_awaitable_bodies() {
+	assert_generated_result(
+		r#"
+		async function declared() {}
+		const ctor = declared.constructor;
+		if (ctor.name !== 'AsyncFunction' || Object.getPrototypeOf(ctor) !== Function ||
+		    Object.getPrototypeOf(async () => {}) !== ctor.prototype) throw 1;
+		const f = new ctor('value', "'use strict'; return (await value) + 2;");
+		if (f.length !== 1 || f.name !== 'anonymous' || Object.hasOwn(f, 'prototype') ||
+		    Object.getPrototypeOf(f) !== ctor.prototype || !(f instanceof ctor)) throw 2;
+		try { ctor("return await 42;"); throw 3; }
+		catch (e) { if (e.constructor !== SyntaxError) throw e; }
+		throw await f(Promise.resolve(40));
+		"#,
+	);
+}
+
 fn assert_generated_result(source: &str) {
 	let mut bytes = [0; 128 * 1024];
 	let mut other = [0; 128 * 1024];

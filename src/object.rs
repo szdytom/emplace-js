@@ -430,6 +430,49 @@ pub(crate) fn function_constructor(
 	Ok(find_builtin(heap, intrinsic::Builtin::Function, 0))
 }
 
+pub(crate) fn async_function_constructor(
+	heap: &mut Heap<'_>,
+) -> Result<Id, MemoryError> {
+	use crate::intrinsic::Builtin;
+	let cached = find_builtin(heap, Builtin::AsyncFunction, 0);
+	if cached != Id::NONE {
+		return Ok(cached);
+	}
+	let parent = function_prototype_intrinsic(heap)?;
+	let function = function_constructor(heap)?;
+	let tag = crate::symbol::well_known(heap, crate::symbol::TO_STRING_TAG)?;
+	heap.require(15)?;
+	let prototype = with_prototype(heap, parent)?;
+	let constructor =
+		allocate_builtin(heap, Builtin::AsyncFunction, 0, function, prototype)?;
+	define_constructor_metadata(
+		heap,
+		constructor,
+		prototype,
+		"AsyncFunction",
+		1.0,
+	)?;
+	add_intrinsic_property(
+		heap,
+		prototype,
+		"constructor",
+		from_id(heap, constructor).unwrap(),
+		CONFIGURABLE,
+	)?;
+	let value =
+		crate::text::operand(crate::text::ascii(heap, "AsyncFunction")?);
+	set_data_property(
+		heap,
+		prototype,
+		Id::NONE,
+		PropertyKey::Symbol(tag),
+		value,
+		CONFIGURABLE,
+	)?;
+	publish_builtin(heap, constructor)?;
+	Ok(constructor)
+}
+
 pub(crate) fn array_prototype(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 	let existing = extra_intrinsic(heap, ARRAY_PROTOTYPE);
 	if existing != Id::NONE {
@@ -830,6 +873,7 @@ pub(crate) fn backed_builtin(value: Record) -> bool {
 					| intrinsic::Builtin::ArrayBuffer
 					| intrinsic::Builtin::Function
 					| intrinsic::Builtin::GeneratorFunction
+					| intrinsic::Builtin::AsyncFunction
 			)
 		)
 }
@@ -1028,6 +1072,10 @@ pub(crate) fn prototype(
 	{
 		return crate::generator::function_prototype(heap);
 	}
+	if object.kind == Kind::Function && object.data[0] != 0 {
+		let constructor = async_function_constructor(heap)?;
+		return Ok(builtin_instance_prototype(heap, constructor));
+	}
 	if object.kind == Kind::BoundFunction
 		|| object.kind == Kind::Function
 			&& object.data[lexical::FUNCTION_INTRINSIC] == 0
@@ -1092,6 +1140,13 @@ pub(crate) fn known_prototype(heap: &Heap<'_>, object: Record) -> Id {
 			&& object.data[lexical::GENERATOR_CLOSURE] != 0
 		{
 			return crate::generator::known_function_prototype(heap);
+		}
+		if object.kind == Kind::Function && object.data[0] != 0 {
+			return heap
+				.get(find_builtin(heap, intrinsic::Builtin::AsyncFunction, 0))
+				.map_or(Id::NONE, |constructor| {
+					constructor.edges[BUILTIN_INSTANCE]
+				});
 		}
 		return heap.get(heap.realm()).map_or(Id::NONE, |realm| {
 			if object.data[lexical::FUNCTION_INTRINSIC] == 0 {
@@ -1247,6 +1302,7 @@ fn builtin_index(record: Record) -> Option<u8> {
 		intrinsic::Builtin::ArrayBuffer if variant == 0 => Some(11),
 		intrinsic::Builtin::Function if variant == 0 => Some(12),
 		intrinsic::Builtin::GeneratorFunction if variant == 0 => Some(13),
+		intrinsic::Builtin::AsyncFunction if variant == 0 => Some(14),
 		_ => None,
 	}
 }

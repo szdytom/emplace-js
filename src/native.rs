@@ -2376,12 +2376,20 @@ pub(crate) fn step<C>(
 				let method = date::Method::decode(frame.data[BUILTIN_DIRECT]);
 				return (Outcome::Date { time, method }, 1);
 			}
-			Builtin::Function | Builtin::GeneratorFunction => {
+			builtin @ (Builtin::Function
+			| Builtin::GeneratorFunction
+			| Builtin::AsyncFunction) => {
+				use generated::FunctionKind;
+				let kind = match builtin {
+					Builtin::Function => FunctionKind::Normal,
+					Builtin::GeneratorFunction => FunctionKind::Generator,
+					Builtin::AsyncFunction => FunctionKind::Async,
+					_ => unreachable!(),
+				};
 				return (
 					Outcome::StartGenerated(generated::Input::Function {
 						arguments: frame.edges[ARGUMENTS],
-						generator: frame.data[BUILTIN]
-							== Builtin::GeneratorFunction as u8,
+						kind,
 					}),
 					1,
 				);

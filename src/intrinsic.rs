@@ -184,6 +184,7 @@ pub(crate) enum Builtin {
 	GeneratorReturn,
 	GeneratorThrow,
 	GeneratorFunction,
+	AsyncFunction,
 }
 
 impl Builtin {
@@ -343,6 +344,7 @@ impl Builtin {
 			152 => Self::GeneratorReturn,
 			153 => Self::GeneratorThrow,
 			154 => Self::GeneratorFunction,
+			155 => Self::AsyncFunction,
 			_ => return None,
 		})
 	}
@@ -674,6 +676,9 @@ pub(crate) fn materialize(
 		Some(Builtin::Function) => object::function_constructor(heap)?,
 		Some(Builtin::GeneratorFunction) => {
 			crate::generator::constructor(heap)?
+		}
+		Some(Builtin::AsyncFunction) => {
+			object::async_function_constructor(heap)?
 		}
 		_ => return Ok(value),
 	};
@@ -1007,6 +1012,7 @@ pub(crate) fn constructable(heap: &Heap<'_>, value: Record) -> bool {
 			Some(
 				Builtin::Function
 					| Builtin::GeneratorFunction
+					| Builtin::AsyncFunction
 					| Builtin::WeakRef
 					| Builtin::FinalizationRegistry
 					| Builtin::ArrayBuffer
