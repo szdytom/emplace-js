@@ -165,3 +165,41 @@ fn function_declarations_are_initialized_when_a_scope_opens() {
 		);
 	}
 }
+
+#[test]
+fn arrow_parameters_and_expression_bodies_share_lexical_closures() {
+	for source in [
+		"throw ((a, b,) => a * b)(6, 7);",
+		"let add = x => y => x + y; throw add(40)(2);",
+		"let f = () => ({value: 42}); throw f().value;",
+		"let n = 40; let f = () => { n = n + 2; return n; }; throw f();",
+		"let x = 1; throw ((x) + 1) + 40;",
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert_eq!(
+			drive(&mut interpreter),
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
+			"{source}",
+		);
+	}
+
+	for source in [
+		"const f = (a, a) => a;",
+		"const f = (a)\n=> a;",
+		"const f = a\n=> a;",
+		"const f = eval => 0;",
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert!(
+			matches!(
+				drive(&mut interpreter),
+				StepStatus::Failed(ScriptError::Syntax { .. })
+			),
+			"{source}"
+		);
+	}
+}

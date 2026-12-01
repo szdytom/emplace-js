@@ -17,6 +17,7 @@ const CONSTRUCTOR_HEAD: u8 = 15;
 const LOGICAL_KIND: usize = 35;
 const FUNCTION_BODY: u8 = 3;
 pub(crate) const OPTIONAL_NAME: usize = 2;
+const ARROW_FUNCTION: usize = 24;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
@@ -194,10 +195,13 @@ enum Task {
 	TypeOf,
 	ImportNamespace,
 	FinallyBody,
+	ArrowLookahead,
+	ArrowBody,
+	ArrowExpression,
 }
 
 impl Task {
-	const ALL: [Self; 47] = [
+	const ALL: [Self; 50] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -245,6 +249,9 @@ impl Task {
 		Self::TypeOf,
 		Self::ImportNamespace,
 		Self::FinallyBody,
+		Self::ArrowLookahead,
+		Self::ArrowBody,
+		Self::ArrowExpression,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -513,6 +520,89 @@ impl Compiler<'_, '_> {
 		task.edges[1] = previous;
 		self.set_scope(entry);
 		Ok(entry)
+	}
+
+	fn begin_function(&mut self, task: &mut Record) -> Result<(), MemoryError> {
+		self.heap.require(2)?;
+		let jump = self.append(Op::Jump)?;
+		task.edges[2] = self.enter_scope(task)?;
+		task.edges[3] = task.edges[1];
+		task.edges[1] = jump;
+		task.data[3] = 0;
+		task.set_word(8, 0);
+		Ok(())
+	}
+
+	fn add_parameter(
+		&mut self,
+		task: &mut Record,
+		token: Record,
+	) -> Result<(), CompileError> {
+		self.heap.require(2)?;
+		self.push(Task::DeclarationName, lexical::PARAMETER)?;
+		let parameter = self.state.edges[TOP];
+		let mut declaration = self.heap.read(parameter);
+		let index = task.word(8);
+		declaration.set_word(8, index);
+		self.declare_name(parameter, declaration, token, lexical::PARAMETER)?;
+		task.set_word(8, index + 1);
+		task.data[3] = 1;
+		Ok(())
+	}
+
+	fn next_function_depth(&mut self, increase: bool) {
+		let depth = self.state.word(FUNCTION_DEPTH);
+		self.state.set_word(
+			FUNCTION_DEPTH,
+			if increase { depth + 1 } else { depth - 1 },
+		);
+	}
+
+	fn function_block(
+		&mut self,
+		task: &mut Record,
+	) -> Result<(), CompileError> {
+		self.expect(Token::LeftBrace)?;
+		self.push(Task::Statements, FUNCTION_BODY)?;
+		let top = self.state.edges[TOP];
+		let mut body = self.heap.read(top);
+		body.edges[1] = task.edges[3];
+		self.heap.write(top, body);
+		self.next_function_depth(true);
+		task.edges[3] = Id::NONE;
+		Ok(())
+	}
+
+	fn arrow_follows(token: Record) -> bool {
+		token.data[0] == Token::Arrow as u8 && token.data[1] == 0
+	}
+
+	fn arrow_lookahead(
+		&mut self,
+		id: Id,
+		mut task: Record,
+	) -> Result<(), MemoryError> {
+		let token = self.heap.read(task.edges[3]);
+		match (task.data[3], Token::decode(token.data[0]).unwrap()) {
+			(_, Token::RightParen)
+				if Self::arrow_follows(self.heap.read(token.edges[0])) =>
+			{
+				self.begin_function(&mut task)?;
+				task.data[ARROW_FUNCTION] = 1;
+				self.replace(id, task, Task::FunctionParameters, 0);
+			}
+			(0, Token::Name) | (1, Token::Comma) => {
+				task.data[3] ^= 1;
+				task.edges[3] = token.edges[0];
+				self.heap.write(id, task);
+			}
+			_ => {
+				self.push(Task::Expression, 0)?;
+				task.edges[3] = Id::NONE;
+				self.replace(id, task, Task::Group, 0);
+			}
+		}
+		Ok(())
 	}
 
 	fn declare_name(
@@ -1143,6 +1233,10 @@ impl Compiler<'_, '_> {
 			}
 			Task::Expression => {
 				match symbol {
+					Token::LeftParen if arg == 0 => {
+						task.edges[3] = token.edges[0];
+						self.replace(id, task, Task::ArrowLookahead, arg);
+					}
 					Token::LeftParen => {
 						self.push(Task::Expression, 0)?;
 						self.replace(id, task, Task::Group, arg);
@@ -1231,9 +1325,16 @@ impl Compiler<'_, '_> {
 					}
 				}
 			}
+			Task::ArrowLookahead => self.arrow_lookahead(id, task)?,
 			Task::Name => {
 				let name = self.heap.read(task.edges[3]);
-				if arg == 0 && symbol == Token::Assign {
+				if arg == 0 && Self::arrow_follows(token) {
+					self.heap.require(4)?;
+					self.begin_function(&mut task)?;
+					task.data[ARROW_FUNCTION] = 1;
+					self.add_parameter(&mut task, name)?;
+					self.replace(id, task, Task::ArrowBody, arg);
+				} else if arg == 0 && symbol == Token::Assign {
 					if syntax::matches_text(self.heap, name, b"eval")
 						|| syntax::matches_text(self.heap, name, b"arguments")
 					{
@@ -1262,13 +1363,7 @@ impl Compiler<'_, '_> {
 			}
 			Task::FunctionStart => {
 				self.expect(Token::LeftParen)?;
-				self.heap.require(2)?;
-				let jump = self.append(Op::Jump)?;
-				task.edges[2] = self.enter_scope(&mut task)?;
-				task.edges[3] = task.edges[1];
-				task.edges[1] = jump;
-				task.data[3] = 0;
-				task.set_word(8, 0);
+				self.begin_function(&mut task)?;
 				self.replace(id, task, Task::FunctionParameters, arg);
 			}
 			Task::FunctionParameters => match (task.data[3], symbol) {
@@ -1282,20 +1377,13 @@ impl Compiler<'_, '_> {
 				(_, Token::RightParen) if task.edges[1] == Id::NONE => {
 					return Err(CompileError::Syntax(token.word(4)));
 				}
+				(_, Token::RightParen) if task.data[ARROW_FUNCTION] != 0 => {
+					self.consume(token);
+					self.replace(id, task, Task::ArrowBody, arg);
+				}
 				(_, Token::RightParen) => {
 					self.consume(token);
-					self.expect(Token::LeftBrace)?;
-					self.push(Task::Statements, FUNCTION_BODY)?;
-					let top = self.state.edges[TOP];
-					let mut body = self.heap.read(top);
-					body.edges[1] = task.edges[3];
-					self.heap.write(top, body);
-					self.state.set_word(
-						FUNCTION_DEPTH,
-						self.state.word(FUNCTION_DEPTH) + 1,
-					);
-					task.edges[3] = Id::NONE;
-					task.data[3] = 0;
+					self.function_block(&mut task)?;
 					self.replace(id, task, Task::FunctionBody, arg);
 				}
 				(1, Token::Comma) => {
@@ -1304,31 +1392,36 @@ impl Compiler<'_, '_> {
 					self.heap.write(id, task);
 				}
 				(0, Token::Name) => {
-					self.heap.require(2)?;
-					self.push(Task::DeclarationName, lexical::PARAMETER)?;
-					let parameter = self.state.edges[TOP];
-					let mut declaration = self.heap.read(parameter);
-					let index = task.word(8);
-					declaration.set_word(8, index);
-					self.declare_name(
-						parameter,
-						declaration,
-						token,
-						lexical::PARAMETER,
-					)?;
-					task.set_word(8, index + 1);
-					task.data[3] = 1;
+					self.add_parameter(&mut task, token)?;
 					self.heap.write(id, task);
 				}
 				_ => return Err(CompileError::Syntax(token.word(4))),
 			},
+			Task::ArrowBody => {
+				self.expect(Token::Arrow)?;
+				if self.token().data[0] == Token::LeftBrace as u8 {
+					self.function_block(&mut task)?;
+					self.replace(id, task, Task::FunctionBody, arg);
+				} else {
+					self.push(Task::Expression, 0)?;
+					self.next_function_depth(true);
+					self.replace(id, task, Task::ArrowExpression, arg);
+				}
+			}
+			Task::ArrowExpression => {
+				self.append(Op::Return)?;
+				self.set_scope(task.edges[3]);
+				task.edges[3] = Id::NONE;
+				task.data[ARROW_FUNCTION] = 2;
+				self.replace(id, task, Task::FunctionBody, arg);
+			}
 			Task::FunctionBody => {
-				self.heap.require(2)?;
-				self.append(Op::ReturnUndefined)?;
-				self.state.set_word(
-					FUNCTION_DEPTH,
-					self.state.word(FUNCTION_DEPTH) - 1,
-				);
+				let block = task.data[ARROW_FUNCTION] != 2;
+				self.heap.require(1 + u32::from(block))?;
+				if block {
+					self.append(Op::ReturnUndefined)?;
+				}
+				self.next_function_depth(false);
 				if let Some(mut declaration) = self.heap.get(task.edges[4]) {
 					let skip = self.append(Op::Nop)?;
 					declaration.edges[2] = task.edges[2];
@@ -1663,6 +1756,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						&& record.word(4) != 0
 				}
 				Task::Name
+				| Task::ArrowLookahead
 				| Task::Assignment
 				| Task::ObjectValue
 				| Task::PropertyAssignment => is(record.edges[3], Kind::Token),

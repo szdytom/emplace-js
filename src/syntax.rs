@@ -87,10 +87,11 @@ pub(crate) enum Token {
 	TypeOf,
 	Void,
 	Finally,
+	Arrow,
 }
 
 impl Token {
-	const ALL: [Self; 53] = [
+	const ALL: [Self; 54] = [
 		Self::End,
 		Self::Name,
 		Self::Number,
@@ -144,6 +145,7 @@ impl Token {
 		Self::TypeOf,
 		Self::Void,
 		Self::Finally,
+		Self::Arrow,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -524,6 +526,10 @@ pub(crate) fn step(
 				(b'?', 1, Some(b'?')) => {
 					advance(heap, &mut state);
 					finish_token(heap, &mut state, Token::Coalesce)?;
+				}
+				(b'=', 1, Some(b'>')) => {
+					advance(heap, &mut state);
+					finish_token(heap, &mut state, Token::Arrow)?;
 				}
 				(b'=' | b'!', 1 | 2, Some(b'=')) => advance(heap, &mut state),
 				(b'<', _, Some(b'=')) => {
