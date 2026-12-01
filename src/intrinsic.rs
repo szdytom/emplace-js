@@ -192,6 +192,11 @@ pub(crate) enum Builtin {
 	StringTrim,
 	StringTrimStart,
 	StringTrimEnd,
+	StringStartsWith,
+	StringEndsWith,
+	StringIncludes,
+	StringIndexOf,
+	StringLastIndexOf,
 }
 
 impl Builtin {
@@ -359,6 +364,11 @@ impl Builtin {
 			160 => Self::StringTrim,
 			161 => Self::StringTrimStart,
 			162 => Self::StringTrimEnd,
+			163 => Self::StringStartsWith,
+			164 => Self::StringEndsWith,
+			165 => Self::StringIncludes,
+			166 => Self::StringIndexOf,
+			167 => Self::StringLastIndexOf,
 			_ => return None,
 		})
 	}
@@ -367,6 +377,7 @@ impl Builtin {
 		if self.array_traversal()
 			|| self.string_index()
 			|| self.string_assembly()
+			|| self.string_search()
 		{
 			return true;
 		}
@@ -441,6 +452,17 @@ impl Builtin {
 
 	pub(crate) fn string_assembly(self) -> bool {
 		matches!(self, Self::StringConcat | Self::StringRepeat)
+	}
+
+	pub(crate) fn string_search(self) -> bool {
+		matches!(
+			self,
+			Self::StringStartsWith
+				| Self::StringEndsWith
+				| Self::StringIncludes
+				| Self::StringIndexOf
+				| Self::StringLastIndexOf
+		)
 	}
 
 	pub(crate) fn array_traversal(self) -> bool {
@@ -558,6 +580,11 @@ impl Builtin {
 			Self::StringTrim => ("trim", 0.0),
 			Self::StringTrimStart => ("trimStart", 0.0),
 			Self::StringTrimEnd => ("trimEnd", 0.0),
+			Self::StringStartsWith => ("startsWith", 1.0),
+			Self::StringEndsWith => ("endsWith", 1.0),
+			Self::StringIncludes => ("includes", 1.0),
+			Self::StringIndexOf => ("indexOf", 1.0),
+			Self::StringLastIndexOf => ("lastIndexOf", 1.0),
 			Self::DataView => ("DataView", 1.0),
 			Self::DataViewMethod => return crate::data_view::signature(method),
 			Self::TypedArray => {

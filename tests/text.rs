@@ -221,6 +221,57 @@ fn trimming_scans_utf16_whitespace_across_snapshots() {
 }
 
 #[test]
+fn string_search_resumes_utf16_matching_after_ordered_coercion() {
+	let source = r#"
+		const string = 'ω'.repeat(50) + '😀zz' + 'ω'.repeat(10) + '😀zz';
+		let trace = '';
+		const receiver = { toString() { trace += 'r'; return string; } };
+		const needle = {
+			get [Symbol.match]() { trace += 'm'; return false; },
+			toString() { trace += 'n'; return '😀zz'; }
+		};
+		const position = { valueOf() { trace += 'p'; return 51; } };
+		if (!String.prototype.includes.call(receiver, needle, position) || trace !== 'rmnp') throw 1;
+		if (String.prototype.indexOf.call(receiver, needle, position) !== 64 ||
+		    trace !== 'rmnprnp') throw 2;
+		if (string.indexOf('\ude00z') !== 51 || string.lastIndexOf('\ude00z') !== 65 ||
+		    string.lastIndexOf('😀zz', 63.9) !== 50 || string.lastIndexOf('😀zz', NaN) !== 64 ||
+		    string.lastIndexOf('😀zz', -Infinity) !== -1) throw 3;
+		if (!string.startsWith('\ude00z', 51) || string.startsWith('😀zz', Infinity) ||
+		    !string.endsWith('😀zz', 54) || !string.endsWith('😀zz', undefined) ||
+		    string.endsWith('😀zz', NaN)) throw 4;
+		if ('abc'.lastIndexOf('', NaN) !== 3 || 'abc'.indexOf('', 9) !== 3 ||
+		    ''.indexOf('x') !== -1 || !''.includes('', 1) || !'undefined'.startsWith()) throw 5;
+		const rejected = { get [Symbol.match]() { return {}; }, toString() { throw 6; } };
+		try { string.startsWith(rejected, {valueOf() { throw 7; }}); throw 8; }
+		catch (e) { if (e.constructor !== TypeError) throw e; }
+		try { String.prototype.endsWith.call(null, {get [Symbol.match]() { throw 9; }}); throw 10; }
+		catch (e) { if (e.constructor !== TypeError) throw e; }
+		throw 42;
+	"#;
+	let mut bytes = [0; 192 * 1024];
+	let mut destination = [0; 192 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter.start_module(source).unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in 0..900 {
+		let status = interpreter.step(67);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		let mut restored = Interpreter::restore(&mut destination, &image)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+		assert_eq!(drive(&mut restored), expected);
+	}
+	panic!("string search did not finish");
+}
+
+#[test]
 fn string_concat_and_repeat_use_ordered_conversions_and_range_errors() {
 	let mut bytes = [0; 64 * 1024];
 	let mut interpreter = Interpreter::new(&mut bytes).unwrap();

@@ -158,6 +158,7 @@ pub(crate) enum Kind {
 	GeneratorDelegation = 130,
 	AsyncGenerator = 131,
 	AsyncGeneratorRequest = 132,
+	StringSearch = 133,
 }
 
 impl Kind {
@@ -295,6 +296,7 @@ impl Kind {
 			130 => Self::GeneratorDelegation,
 			131 => Self::AsyncGenerator,
 			132 => Self::AsyncGeneratorRequest,
+			133 => Self::StringSearch,
 			_ => return None,
 		})
 	}

@@ -5250,6 +5250,51 @@ fn invoke<C>(
 			native::set_builtin_cursor(heap, frame, state);
 			return Ok(work);
 		}
+		Outcome::StartStringSearch {
+			method,
+			receiver,
+			argument,
+		} => {
+			let state =
+				crate::string_search::start(heap, method, receiver, argument)?;
+			native::set_builtin_cursor(heap, frame, state);
+			return Ok(work);
+		}
+		Outcome::StepStringSearch(state) => {
+			use crate::string_search::{self, Step};
+			match string_search::step(heap, state) {
+				Step::Pending => return Ok(work),
+				Step::Convert(op, value) => {
+					let mut resume = Record::new(Kind::Instruction);
+					resume.data[0] = Op::StringSearchValue as u8;
+					resume.edges[1] = frame;
+					resume.edges[2] = state;
+					request_conversion(heap, job, resume, op, value)?;
+					return Ok(work);
+				}
+				Step::Request(request) => {
+					request_array_like(
+						heap,
+						job,
+						frame,
+						state,
+						Op::StringSearchValue,
+						request,
+					)?;
+					return Ok(work);
+				}
+				Step::Done(value) => {
+					job.edges[STACK] = native::push_result(
+						heap,
+						frame,
+						job.edges[STACK],
+						value,
+					);
+					job.edges[ACTIVE] = instruction.edges[0];
+				}
+				Step::TypeError => raise_runtime(heap, job, TYPE),
+			}
+		}
 		Outcome::StepStringAssembly(cursor) => {
 			use crate::string_assembly::Step;
 			match crate::string_assembly::advance(heap, cursor)? {
@@ -7333,6 +7378,12 @@ fn execute(
 		Op::StringIndexValue => {
 			let result = heap.read(job.edges[STACK]);
 			crate::string_index::receive(heap, instruction.edges[2], result);
+			job.edges[STACK] = result.edges[0];
+			job.edges[NATIVE] = instruction.edges[1];
+		}
+		Op::StringSearchValue => {
+			let result = heap.read(job.edges[STACK]);
+			crate::string_search::receive(heap, instruction.edges[2], result);
 			job.edges[STACK] = result.edges[0];
 			job.edges[NATIVE] = instruction.edges[1];
 		}

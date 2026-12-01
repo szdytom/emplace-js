@@ -500,6 +500,12 @@ pub(crate) enum Outcome {
 		argument: Id,
 	},
 	StepStringIndex(Id),
+	StartStringSearch {
+		method: Builtin,
+		receiver: Id,
+		argument: Id,
+	},
+	StepStringSearch(Id),
 	StartStringAssembly {
 		method: Builtin,
 		receiver: Id,
@@ -1350,6 +1356,28 @@ pub(crate) fn step<C>(
 							receiver,
 							argument: arguments,
 						}
+					},
+					1,
+				);
+			}
+			method @ (Builtin::StringStartsWith
+			| Builtin::StringEndsWith
+			| Builtin::StringIncludes
+			| Builtin::StringIndexOf
+			| Builtin::StringLastIndexOf) => {
+				let cursor = frame.edges[NAME_CURSOR];
+				if cursor != Id::NONE {
+					return (Outcome::StepStringSearch(cursor), 1);
+				}
+				let receiver = frame.edges[GLOBAL];
+				if heap.get(receiver).is_none_or(object::is_nullish) {
+					return (Outcome::NotCallable, 1);
+				}
+				return (
+					Outcome::StartStringSearch {
+						method,
+						receiver,
+						argument: frame.edges[ARGUMENTS],
 					},
 					1,
 				);
@@ -3829,6 +3857,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						if builtin.is_some_and(Builtin::string_index) =>
 					{
 						optional(record.edges[NAME_CURSOR], Kind::StringIndex)
+					}
+					INVOKE_BUILTIN
+						if builtin.is_some_and(Builtin::string_search) =>
+					{
+						optional(record.edges[NAME_CURSOR], Kind::StringSearch)
 					}
 					INVOKE_BUILTIN
 						if builtin.is_some_and(Builtin::string_assembly) =>
