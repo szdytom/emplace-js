@@ -663,6 +663,77 @@ fn typed_array_map_constructs_and_validates_species_before_visiting_elements() {
 }
 
 #[test]
+fn typed_array_filter_collects_values_before_constructing_the_species_result() {
+	let mut bytes = [0; 128 * 1024];
+	let mut destination = [0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter
+		.start_module(
+			"
+		class Samples extends Uint8Array {}
+		const data = new Samples([40, 128, 2, 3]);
+		const selected = data.filter(value => value < 10);
+		if (!(selected instanceof Samples) || selected.length !== 2 ||
+		    selected[0] !== 2 || selected[1] !== 3) throw 1;
+		let trace = '';
+		const target = new Float32Array(3);
+		const token = {};
+		Object.defineProperty(data, 'constructor', {configurable: true, get() {
+			trace += 'g';
+			return {get [Symbol.species]() {
+				trace += 'k';
+				return function Species(length) {
+					trace += 's';
+					if (length !== 2) throw 2;
+					return target;
+				};
+			}};
+		}});
+		const result = data.filter(function(value, index, receiver) {
+			if (this !== token || receiver !== data) throw 3;
+			trace += index;
+			if (index === 0) data[0] = 1;
+			if (index === 1) data.buffer.transfer();
+			return index === 0 || index === 2;
+		}, token);
+		if (result !== target || trace !== '0123gks' || result[0] !== 40 ||
+		    !Number.isNaN(result[1]) || result[2] !== 0) throw 4;
+		const input = new Uint16Array([2, 4, 6]);
+		let calls = 0;
+		Object.defineProperty(input, 'constructor', {get() {
+			calls++;
+			return {[Symbol.species]: function(length) {
+				if (length !== 0) throw 5;
+				return new Uint16Array();
+			}};
+		}});
+		try { input.filter(1); throw 6; }
+		catch (e) { if (e.constructor !== TypeError || calls !== 0) throw e; }
+		const empty = input.filter(() => false);
+		if (empty.length !== 0 || calls !== 1) throw 7;
+		throw result[0] + selected[0];
+	",
+		)
+		.unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in 0..1200 {
+		let status = interpreter.step(67);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		let mut restored = Interpreter::restore(&mut destination, &image)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+		assert_eq!(drive(&mut restored, 5), expected);
+	}
+	panic!("typed array filter did not finish");
+}
+
+#[test]
 fn a_buffer_builder_can_be_moved_and_restored_mid_allocation() {
 	let mut small = [0; 64 * 220];
 	let mut medium = [0; 64 * 244];

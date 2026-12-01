@@ -5,8 +5,11 @@ use crate::{MemoryError, Value, array, coercion, intrinsic, object, text};
 pub(crate) const RECEIVER: usize = 0;
 pub(crate) const VALUE: usize = 1;
 const DEFINITION: usize = 2;
+pub(crate) const KEPT_HEAD: usize = 3;
+const KEPT_TAIL: usize = 4;
 const DEFAULT: usize = 0;
 pub(crate) const NEXT: usize = 8;
+pub(crate) const KEPT_COUNT: usize = 16;
 pub(crate) const MAX_LENGTH: u64 = 9_007_199_254_740_991;
 
 pub(crate) fn initialize(
@@ -26,6 +29,30 @@ pub(crate) enum Write {
 	ConvertNumber { cursor: Id, value: Record },
 	Done,
 	TypeError,
+}
+
+pub(crate) fn keep(heap: &mut Heap<'_>, id: Id, element: Id) {
+	let mut output = heap.read(id);
+	if let Some(mut previous) = heap.get(output.edges[KEPT_TAIL]) {
+		previous.edges[0] = element;
+		heap.write(output.edges[KEPT_TAIL], previous);
+	} else {
+		output.edges[KEPT_HEAD] = element;
+	}
+	output.edges[KEPT_TAIL] = element;
+	output.set_number(KEPT_COUNT, output.number(KEPT_COUNT) + 1);
+	heap.write(id, output);
+}
+
+pub(crate) fn finish_kept_element(heap: &mut Heap<'_>, id: Id) {
+	let mut output = heap.read(id);
+	let next = heap.read(output.edges[KEPT_HEAD]).edges[0];
+	output.edges[KEPT_HEAD] = next;
+	if next == Id::NONE {
+		output.edges[KEPT_TAIL] = Id::NONE;
+	}
+	output.set_number(NEXT, output.number(NEXT) + 1);
+	heap.write(id, output);
 }
 
 pub(crate) fn write(
@@ -70,6 +97,7 @@ pub(crate) fn write(
 
 pub(crate) fn valid(heap: &Heap<'_>, output: Record) -> bool {
 	let receiver = heap.get(output.edges[RECEIVER]);
+	let kept = output.number(KEPT_COUNT);
 	output.data[DEFAULT] <= 1
 		&& output.number(NEXT) <= MAX_LENGTH
 		&& (output.edges[RECEIVER] == Id::NONE
@@ -87,5 +115,32 @@ pub(crate) fn valid(heap: &Heap<'_>, output: Record) -> bool {
 				}))
 		&& (output.data[DEFAULT] == 0
 			|| receiver.is_some_and(|entry| entry.data[0] == intrinsic::ARRAY))
-		&& output.edges[3..].iter().all(|&edge| edge == Id::NONE)
+		&& kept <= MAX_LENGTH
+		&& valid_kept(heap, output)
+}
+
+fn valid_kept(heap: &Heap<'_>, output: Record) -> bool {
+	let kept = output.number(KEPT_COUNT);
+	let remaining = if kept == 0 {
+		0
+	} else if let Some(remaining) = kept.checked_sub(output.number(NEXT)) {
+		remaining
+	} else {
+		return false;
+	};
+	if remaining > u64::from(heap.end()) {
+		return false;
+	}
+	let mut next = output.edges[KEPT_HEAD];
+	let mut last = Id::NONE;
+	for _ in 0..remaining {
+		let Some(entry) =
+			heap.get(next).filter(|entry| entry.kind == Kind::Operand)
+		else {
+			return false;
+		};
+		last = next;
+		next = entry.edges[0];
+	}
+	next == Id::NONE && last == output.edges[KEPT_TAIL]
 }

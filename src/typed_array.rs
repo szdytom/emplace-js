@@ -15,6 +15,7 @@ pub(crate) const TAG: u8 = ACCESSORS.len() as u8;
 const TRAVERSALS: &[(&str, Builtin)] = &[
 	("at", Builtin::ArrayAt),
 	("every", Builtin::ArrayEvery),
+	("filter", Builtin::ArrayFilter),
 	("find", Builtin::ArrayFind),
 	("findIndex", Builtin::ArrayFindIndex),
 	("findLast", Builtin::ArrayFindLast),

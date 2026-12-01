@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 144 |
+| 8 | 4 | Format version, currently 145 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -141,7 +141,7 @@ All payload integers are unsigned unless otherwise specified.
 | 107 | Class element | Next element, optional literal name instruction or computed key operand, optional initializer function, last entry on the list head | A block has no key and always has an initializer. |
 | 108 | Class element initialization | Current element, optional completed initializer value, optional property definition | |
 | 109 | String indexing | Original receiver operand or converted string, optional position operand, optional UTF-16 access cursor or output writer, optional range source chunk | Built-in at 0, phase at 1, range chunk offset at 2, binary64 converted positions at 8 and 16, 32-bit units to skip and copy at 24 and 28 |
-| 110 | Array output | Optional result operand, optional pending data property value, optional property definition | Default allocation flag at 0, 64-bit next output index for `filter` or `concat` at 8 |
+| 110 | Array output | Optional result operand, optional pending data property value, optional property definition, optional typed-array filter list head and tail | Default allocation flag at 0, 64-bit next output index for `filter` or `concat` at 8 and selected typed-array element count at 16 |
 | 111 | Template frame | Previous stack slot, text builder | Active fragment copy flag at 0 |
 | 112 | Tagged template site | First fragment, last fragment, cooked array, raw array under construction, current fragment | Cached-object flag at 0 |
 | 113 | Tagged template fragment | Next fragment, optional cooked string, raw string | |
@@ -371,6 +371,9 @@ Typed-array mapping constructs and checks the species result before
 the first callback. Each mapped value is passed through an indexed
 assignment, which preserves conversion progress even if the result
 buffer changes during the callback.
+Typed-array filtering keeps each selected element before looking up
+the species constructor. The saved list supplies the selected count to
+the constructor and retains the remaining elements while storing them.
 
 A DataView constructor or numeric method retains pending arguments and
 the converted position during coercion. A derived DataView construction

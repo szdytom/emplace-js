@@ -36,6 +36,7 @@ const CONSTRUCT_OUTPUT: u8 = 13;
 const DEFAULT_OUTPUT: u8 = 14;
 const WRITE_OUTPUT: u8 = 15;
 const INVALID_OUTPUT: u8 = 16;
+const WRITE_FILTER: u8 = 17;
 
 use crate::array_output::{
 	self, NEXT as OUTPUT_NEXT, RECEIVER as OUTPUT_RECEIVER,
@@ -44,6 +45,10 @@ use crate::array_output::{
 
 fn creates_array_output(method: u8) -> bool {
 	method == Builtin::ArrayMap as u8 || method == Builtin::ArrayFilter as u8
+}
+
+fn typed_filter(state: Record) -> bool {
+	state.data[TYPED] != 0 && state.data[0] == Builtin::ArrayFilter as u8
 }
 
 fn is_reduction(method: u8) -> bool {
@@ -105,7 +110,7 @@ fn finish_length(state: &mut Record, length: u64) {
 	state.set_number(LENGTH, length);
 	state.data[PHASE] = if state.data[0] == Builtin::ArrayAt as u8 {
 		AT_INDEX
-	} else if creates_array_output(state.data[0]) {
+	} else if creates_array_output(state.data[0]) && !typed_filter(*state) {
 		START_OUTPUT
 	} else if is_search(state.data[0]) {
 		FROM_INDEX
@@ -201,6 +206,10 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			} else if is_reduction(state.data[0]) {
 				heap.get(state.edges[ACCUMULATOR])
 					.map_or(Step::TypeError, Step::Done)
+			} else if typed_filter(state) {
+				state.data[PHASE] = GET_CONSTRUCTOR;
+				heap.write(id, state);
+				Step::Pending
 			} else if creates_array_output(state.data[0]) {
 				let output = heap.read(state.edges[OUTPUT]);
 				Step::Done(heap.read(output.edges[OUTPUT_RECEIVER]))
@@ -268,7 +277,7 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			if intrinsic::constructable(heap, function) {
 				Step::Construct {
 					function,
-					length: output_length(state),
+					length: output_length(heap, state),
 				}
 			} else {
 				Step::TypeError
@@ -286,7 +295,7 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			Step::Pending
 		}
 		DEFAULT_OUTPUT => {
-			let Ok(length) = u32::try_from(output_length(state)) else {
+			let Ok(length) = u32::try_from(output_length(heap, state)) else {
 				return Ok(Step::RangeError);
 			};
 			heap.require(2)?;
@@ -298,6 +307,20 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			Step::Pending
 		}
 		WRITE_OUTPUT => write_output(heap, id, &mut state)?,
+		WRITE_FILTER => {
+			let output = heap.read(state.edges[OUTPUT]);
+			let receiver = heap.read(output.edges[OUTPUT_RECEIVER]);
+			if let Some(value) = heap.get(output.edges[array_output::KEPT_HEAD])
+			{
+				Step::Request(Request::SetElement {
+					receiver,
+					index: output.number(OUTPUT_NEXT),
+					value,
+				})
+			} else {
+				Step::Done(receiver)
+			}
+		}
 		INVALID_OUTPUT => Step::TypeError,
 		SHORT_CIRCUIT if searching => Step::Done(search_result(state, true)),
 		SHORT_CIRCUIT if is_find(state.data[0]) => {
@@ -315,9 +338,12 @@ fn second_argument(heap: &Heap<'_>, state: Record) -> Id {
 		.map_or(Id::NONE, |value| value.edges[0])
 }
 
-fn output_length(state: Record) -> u64 {
+fn output_length(heap: &Heap<'_>, state: Record) -> u64 {
 	if state.data[0] == Builtin::ArrayMap as u8 {
 		state.number(LENGTH)
+	} else if typed_filter(state) {
+		heap.read(state.edges[OUTPUT])
+			.number(array_output::KEPT_COUNT)
 	} else {
 		0
 	}
@@ -331,7 +357,11 @@ fn store_output(
 ) {
 	array_output::initialize(heap, state.edges[OUTPUT], receiver, ordinary);
 	state.edges[VALUE] = Id::NONE;
-	state.data[PHASE] = PRESENT;
+	state.data[PHASE] = if typed_filter(*state) {
+		WRITE_FILTER
+	} else {
+		PRESENT
+	};
 }
 
 fn write_output(
@@ -649,12 +679,15 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
 					|| u64::from(crate::buffer::element_count(
 						heap,
 						heap.read(value.edges[1]),
-					)) < output_length(state)) =>
+					)) < output_length(heap, state)) =>
 		{
 			state.edges[VALUE] = Id::NONE;
 			state.data[PHASE] = INVALID_OUTPUT;
 		}
 		CONSTRUCT_OUTPUT => store_output(heap, &mut state, slot, false),
+		WRITE_FILTER => {
+			array_output::finish_kept_element(heap, state.edges[OUTPUT])
+		}
 		WRITE_OUTPUT if state.data[TYPED] != 0 => {
 			let output = state.edges[OUTPUT];
 			let mut result = heap.read(output);
@@ -674,6 +707,17 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
 		CALLBACK if reducing => {
 			state.edges[VALUE] = Id::NONE;
 			state.edges[ACCUMULATOR] = slot;
+			advance(&mut state);
+		}
+		CALLBACK if typed_filter(state) => {
+			if evaluation::truthy(heap, &value) {
+				array_output::keep(
+					heap,
+					state.edges[OUTPUT],
+					state.edges[VALUE],
+				);
+			}
+			state.edges[VALUE] = Id::NONE;
 			advance(&mut state);
 		}
 		CALLBACK if creates_array_output(state.data[0]) => {
@@ -720,10 +764,12 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 	let searching = is_search(state.data[0]);
 	let indexing = state.data[0] == Builtin::ArrayAt as u8;
 	let transforming = creates_array_output(state.data[0]);
+	let filtering_typed = typed_filter(state);
+	let species_visit = if filtering_typed { length } else { 0 };
 	let accumulator = state.edges[ACCUMULATOR];
 	let comparison = state.edges[COMPARISON];
 	Builtin::decode(state.data[0]).is_some_and(Builtin::array_traversal)
-		&& phase <= INVALID_OUTPUT
+		&& phase <= WRITE_FILTER
 		&& state.data[TYPED] <= 1
 		&& (state.data[TYPED] == 0
 			|| crate::typed_array::traversal(state.data[0]).is_some()
@@ -735,12 +781,18 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 			FROM_INDEX => searching && visited == 0,
 			AT_INDEX => indexing && visited == 0,
 			AT_RESULT => indexing,
-			START_OUTPUT | GET_CONSTRUCTOR | GET_SPECIES | CONSTRUCT_OUTPUT
-			| DEFAULT_OUTPUT => transforming && visited == 0,
+			START_OUTPUT => transforming && !filtering_typed && visited == 0,
+			GET_CONSTRUCTOR | GET_SPECIES | CONSTRUCT_OUTPUT
+			| DEFAULT_OUTPUT => transforming && visited == species_visit,
 			INVALID_OUTPUT => {
-				transforming && state.data[TYPED] != 0 && visited == 0
+				transforming
+					&& state.data[TYPED] != 0
+					&& visited == species_visit
 			}
-			WRITE_OUTPUT => transforming && visited < length,
+			WRITE_OUTPUT => {
+				transforming && !filtering_typed && visited < length
+			}
+			WRITE_FILTER => filtering_typed && visited == length,
 			COMPARE => searching && visited < length,
 			ELEMENT | CALLBACK | SHORT_CIRCUIT => {
 				visited < length
@@ -782,14 +834,26 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 		}
 		&& if transforming {
 			heap.get(state.edges[OUTPUT]).is_some_and(|out| {
+				let count = out.number(array_output::KEPT_COUNT);
+				let next = out.number(OUTPUT_NEXT);
+				let has_kept = out.edges[array_output::KEPT_HEAD] != Id::NONE;
+				let has_receiver = if filtering_typed {
+					phase == WRITE_FILTER
+				} else {
+					matches!(phase, PRESENT | ELEMENT | CALLBACK | WRITE_OUTPUT)
+				};
 				out.kind == Kind::ArrayOutput
-					&& (out.edges[OUTPUT_RECEIVER] != Id::NONE)
-						== matches!(
-							phase,
-							PRESENT | ELEMENT | CALLBACK | WRITE_OUTPUT
-						)
+					&& (out.edges[OUTPUT_RECEIVER] != Id::NONE) == has_receiver
 					&& (out.edges[OUTPUT_VALUE] != Id::NONE)
 						== (phase == WRITE_OUTPUT)
+					&& if filtering_typed {
+						count <= visited
+							&& next <= count
+							&& has_kept == (next < count)
+							&& (phase == WRITE_FILTER || next == 0)
+					} else {
+						count == 0 && !has_kept
+					}
 			})
 		} else if searching {
 			comparison == Id::NONE
