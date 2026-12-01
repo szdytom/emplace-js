@@ -44,6 +44,42 @@ fn typeof_only_suppresses_unresolvable_identifier_references() {
 	}
 }
 
+#[test]
+fn break_and_continue_restore_the_loop_scope_and_run_finally() {
+	for source in [
+		"let n = 0; let total = 0; while (n < 4) { n = n + 1; try { if (n < 3) continue; break; } finally { total = total + 14; } } throw total;",
+		"let n = 40; while (true) { let n = 900; { let other = 800; break; } } throw n + 2;",
+		"let n = 0; let result = 2; while (n < 2) { n = n + 1; while (true) { result = result + 20; break; } } throw result;",
+		"function f() { while (true) { try { break; } finally { return 42; } } } throw f();",
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert_eq!(
+			run(&mut interpreter, 1),
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
+			"{source}"
+		);
+	}
+	for source in [
+		"break;",
+		"continue;",
+		"while (true) { const f = () => { continue; }; }",
+		"while (true) { function f() { break; } }",
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert!(
+			matches!(
+				run(&mut interpreter, 1),
+				StepStatus::Failed(ScriptError::Syntax { .. })
+			),
+			"{source}"
+		);
+	}
+}
+
 fn run(interpreter: &mut Interpreter<'_>, budget: u64) -> StepStatus {
 	for _ in 0..20_000 {
 		let outcome = interpreter.step(budget);

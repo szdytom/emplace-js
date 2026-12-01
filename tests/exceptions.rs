@@ -67,6 +67,16 @@ fn finally_runs_on_normal_returned_and_thrown_completions() {
 #[test]
 fn an_abrupt_completion_survives_an_await_inside_finally() {
 	let source = "let n = 40; try { try { throw n; } finally { n = await Promise.resolve(2); } } catch (result) { throw result + n; }";
+	assert_portable_completion(source);
+}
+
+#[test]
+fn a_continue_survives_an_await_inside_finally() {
+	let source = "let n = 40; while (n < 42) { try { continue; } finally { n = n + await 1; } } throw n;";
+	assert_portable_completion(source);
+}
+
+fn assert_portable_completion(source: &str) {
 	let mut bytes = [0; 64 * 1024];
 	let mut other = [0; 64 * 1024];
 	let mut interpreter = Interpreter::new(&mut bytes).unwrap();

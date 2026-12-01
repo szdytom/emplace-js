@@ -42,11 +42,14 @@ const NATIVE_OBJECT: u8 = 17;
 const RANGE: u8 = 18;
 const UNWIND: u8 = 19;
 const RETURN_COMPLETION: u8 = 20;
+const BREAK_COMPLETION: u8 = 21;
+const CONTINUE_COMPLETION: u8 = 22;
 const EXCEPTION: usize = 3;
 
 const CATCH_HANDLER: u8 = 0;
 const FINALLY_HANDLER: u8 = 1;
 const FINALLY_COMPLETION: u8 = 2;
+const LOOP_HANDLER: u8 = 3;
 const HANDLER_RESULT: usize = 1;
 const SCRIPT_ACTIVATION: u8 = 1;
 const PROMISE_ACTIVATION: u8 = 2;
@@ -658,10 +661,24 @@ fn unwind(heap: &mut Heap<'_>, job: &mut Record) -> Result<(), MemoryError> {
 	if let Some(entry) = heap.get(stack) {
 		if entry.kind != Kind::Handler
 			|| entry.data[0] == FINALLY_COMPLETION
-			|| (completion == RETURN_COMPLETION
-				&& entry.data[0] == CATCH_HANDLER)
+			|| (!catchable(completion) && entry.data[0] == CATCH_HANDLER)
 		{
 			job.edges[STACK] = entry.edges[0];
+			return Ok(());
+		}
+		if entry.data[0] == LOOP_HANDLER {
+			let mut entry = entry;
+			match completion {
+				BREAK_COMPLETION => {
+					job.edges[STACK] = entry.edges[0];
+					enter_handler(heap, job, entry);
+				}
+				CONTINUE_COMPLETION => {
+					entry.edges[1] = entry.edges[3];
+					enter_handler(heap, job, entry);
+				}
+				_ => job.edges[STACK] = entry.edges[0],
+			}
 			return Ok(());
 		}
 		if entry.data[0] == FINALLY_HANDLER {
@@ -1817,20 +1834,30 @@ fn execute(
 
 	match op {
 		Op::Nop => {}
-		Op::EnterHandler | Op::EnterFinally => {
+		Op::EnterHandler | Op::EnterFinally | Op::EnterLoop => {
 			let mut handler = Record::new(Kind::Handler);
-			handler.data[0] = if op == Op::EnterFinally {
-				FINALLY_HANDLER
-			} else {
-				CATCH_HANDLER
+			handler.data[0] = match op {
+				Op::EnterFinally => FINALLY_HANDLER,
+				Op::EnterLoop => LOOP_HANDLER,
+				_ => CATCH_HANDLER,
 			};
 			handler.edges[0] = job.edges[STACK];
 			handler.edges[1] = instruction.edges[1];
 			handler.edges[2] = current_scope(heap, job);
+			handler.edges[3] = instruction.edges[2];
 			job.edges[STACK] = heap.allocate(handler)?;
 		}
-		Op::LeaveHandler => {
+		Op::LeaveHandler | Op::LeaveLoop => {
 			job.edges[STACK] = heap.read(job.edges[STACK]).edges[0]
+		}
+		Op::BreakLoop | Op::ContinueLoop => {
+			job.data[0] = UNWIND;
+			job.data[EXCEPTION] = if op == Op::BreakLoop {
+				BREAK_COMPLETION
+			} else {
+				CONTINUE_COMPLETION
+			};
+			return Ok(());
 		}
 		Op::BeginFinally => {
 			let mut handler = heap.read(job.edges[STACK]);
@@ -2196,7 +2223,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				UNWIND => {
 					is(active, Kind::Instruction)
 						&& (catchable(record.data[EXCEPTION])
-							|| record.data[EXCEPTION] == RETURN_COMPLETION)
+							|| matches!(
+								record.data[EXCEPTION],
+								RETURN_COMPLETION
+									| BREAK_COMPLETION
+									| CONTINUE_COMPLETION
+							))
 						&& (record.data[EXCEPTION] != THROW
 							|| is(record.edges[NATIVE], Kind::Operand))
 				}
@@ -2338,13 +2370,17 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					CATCH_HANDLER | FINALLY_HANDLER => {
 						record.edges[3] == Id::NONE
 					}
+					LOOP_HANDLER => is(record.edges[3], Kind::Instruction),
 					FINALLY_COMPLETION => match record.data[HANDLER_RESULT] {
 						THROW => is(record.edges[3], Kind::Operand),
 						RETURN_COMPLETION => {
 							optional(record.edges[3], Kind::Operand)
 						}
 						phase => {
-							(phase == 0 || catchable(phase))
+							(matches!(
+								phase,
+								0 | BREAK_COMPLETION | CONTINUE_COMPLETION
+							) || catchable(phase))
 								&& record.edges[3] == Id::NONE
 						}
 					},
