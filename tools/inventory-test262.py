@@ -76,6 +76,11 @@ EXPRESSION_GROUPS = frozenset({
     "unsigned-right-shift",
 })
 SCRIPT_CONTEXT = re.compile(r"\b(this|globalThis|eval|Function|delete|await|import|export)\b")
+LEADING_SCRIPT_TRIVIA = re.compile(
+    r"(?:[\t\v\f \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\ufeff\n\r\u2028\u2029]"
+    r"|//[^\n\r\u2028\u2029]*|/\*.*?\*/)*",
+    re.DOTALL,
+)
 
 
 def disposition(path, metadata):
@@ -157,7 +162,7 @@ def check_source(engine, file, content, metadata, harness_directory):
 
 def check_script_probe(engine, file, content, metadata, harness_directory):
     source = FRONTMATTER.sub("", content, count=1)
-    if SCRIPT_CONTEXT.search(source):
+    if SCRIPT_CONTEXT.search(source, LEADING_SCRIPT_TRIVIA.match(source).end()):
         return {"result": "unrun", "reason": "requires-script-context-review"}
     return check_source(engine, file, content, metadata, harness_directory)
 
