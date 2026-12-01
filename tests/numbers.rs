@@ -257,3 +257,54 @@ fn math_resumes_fixed_and_variadic_string_conversions_from_snapshots() {
 	}
 	assert!(pauses > 20);
 }
+
+#[test]
+fn numeric_globals_resume_conversions_and_scan_only_the_numeric_prefix() {
+	let zeros = "0".repeat(300);
+	let source = r#"
+		const zeros = 'PLACEHOLDER';
+		if (Number.parseInt !== parseInt || Number.parseFloat !== parseFloat ||
+		    globalThis.parseInt !== parseInt || globalThis.parseFloat !== parseFloat) throw 1;
+		let trace = '';
+		const input = { toString() { trace += 'input;'; return '\uFEFF\t+0x' + zeros + '2aTail'; } };
+		const radix = { valueOf() { trace += 'radix;'; return 4294967312; } };
+		if (parseInt(input, radix) !== 42 || trace !== 'input;radix;') throw 2;
+		if (parseInt('10e3') !== 10 || parseInt('  -0X2a') !== -42 ||
+		    parseInt('0x12', 10) !== 0 || !Number.isNaN(parseInt('0x', 16)) ||
+		    parseInt('0b11') !== 0 || parseInt('21', 3) !== 7 ||
+		    parseInt('z', 36) !== 35 || !Number.isNaN(parseInt('2', 2)) ||
+		    !Number.isNaN(parseInt('99', -10)) || !Number.isNaN(parseInt('99', 1))) throw 3;
+		if (!Object.is(parseInt(' -000x'), -0) || parseInt('9007199254740993') !== 9007199254740992 ||
+		    parseInt('vvvvvvvvvvv', 32) !== 2 ** 55) throw 4;
+		if (parseFloat('  +4.2e1tail') !== 42 || parseFloat('42e+') !== 42 ||
+		    parseFloat('42e--9') !== 42 || parseFloat('42..1') !== 42 ||
+		    parseFloat('0xFF') !== 0 || parseFloat('42.5_3') !== 42.5 ||
+		    parseFloat('-InfinityMore') !== -Infinity || !Number.isNaN(parseFloat('   ')) ||
+		    !Object.is(parseFloat('-0.0'), -0) || !Number.isNaN(Number('42e+'))) throw 5;
+		if (!isFinite({ valueOf() { return '42'; } }) || isFinite('Infinity') ||
+		    !isNaN('not a number') || isNaN(null) || Number.isFinite('42')) throw 6;
+		const sentinel = {};
+		try { parseInt({ toString() { throw sentinel; } }, radix); throw 7; }
+		catch (error) { if (error !== sentinel || trace !== 'input;radix;') throw error; }
+		try { parseFloat(Symbol()); throw 8; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		throw parseFloat('0' + zeros + '42');
+	"#
+	.replace("PLACEHOLDER", &zeros);
+	let mut bytes = vec![0; 192 * 1024];
+	let mut other = vec![0; bytes.len()];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter.start_module(&source).unwrap();
+	for _ in 0..800 {
+		let status = interpreter.step(37);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, number(42.0));
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut bytes, &mut other);
+		interpreter = Interpreter::restore(&mut bytes, &image).unwrap();
+	}
+	panic!("numeric prefix parsing did not finish");
+}

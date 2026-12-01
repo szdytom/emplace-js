@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 188 |
+| 8 | 4 | Format version, currently 189 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -95,7 +95,7 @@ All payload integers are unsigned unless otherwise specified.
 | 61 | Export alias validation | Candidate binding or alias, left and right comparison cursors | Validation stage at 0, comparison flag at 1, cursor offsets at 2 and 3, remaining name length at 4 |
 | 62 | Promise combinator | Result promise, next input array item, optional result array, thenable lookup for the current element | Mode at 0 with all (0), race (1), allSettled (2), and any (3), 32-bit input length at 4, next input index at 8, and pending settlement count at 12 |
 | 63 | Compiler block metadata | Enclosing scope instruction, first variable declaration occurrence | |
-| 64 | String-to-number conversion | Input cursor, unused, unused, numeric start cursor, first significant digit | Scan mode and cursor offsets, number parsing state, optional sign at 32 |
+| 64 | String-to-number conversion | Input cursor, unused, unused, numeric start cursor, first significant digit | Scan mode and cursor offsets, number parsing state, optional sign at 32, conversion mode at 34, requested integer radix at 35 |
 | 65 | Module attribute list | Decoded specifier, first attribute, last attribute | |
 | 66 | Module attribute | Next attribute, decoded key, decoded value | |
 | 67 | Dynamic import options | Specifier or attribute list, current property, current array element, attribute key builder | Option lookup or attribute collection phase at 0 |
@@ -328,6 +328,11 @@ flags, and first significant digit offset. The counts of significant
 and fractional digits occupy bytes 16 through 23. Bytes 24 through 31
 store the explicit exponent magnitude. The first significant decimal
 digit stays referenced until conversion to binary64.
+
+String conversion mode 0 reads the whole numeric string. Modes 1 and 2
+read a decimal or integer prefix, respectively. For an integer prefix,
+the requested radix is stored at byte 35. A nondecimal radix that is
+not a power of two stores the rounded binary64 accumulator at byte 24.
 
 Tokens store their discriminant at byte 0, preceding line break flag at 1,
 chunk offset at 2, source position at 4 (32 bits), source length at 8

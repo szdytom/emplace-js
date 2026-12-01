@@ -313,10 +313,11 @@ pub(crate) enum Op {
 	IteratorLimitValue,
 	GroupByKey,
 	SetOperationValue,
+	ParseIntRadix,
 }
 
 impl Op {
-	const ALL: [Self; 189] = [
+	const ALL: [Self; 190] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -506,6 +507,7 @@ impl Op {
 		Self::IteratorLimitValue,
 		Self::GroupByKey,
 		Self::SetOperationValue,
+		Self::ParseIntRadix,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -6701,6 +6703,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						record.data[1] <= 1
 							&& is(record.edges[2], Kind::SetOperation)
 					}
+					Some(Op::ParseIntRadix) => is(record.edges[2], Kind::Text),
 					Some(Op::IteratorConsumerValue) => {
 						is(record.edges[2], Kind::IteratorConsumer)
 					}
@@ -7012,6 +7015,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							| Op::IteratorLimitValue
 							| Op::GroupByKey
 							| Op::SetOperationValue
+							| Op::ParseIntRadix
 							| Op::BuiltinInputValue
 							| Op::StringRawValue
 							| Op::StringAssemblyValue

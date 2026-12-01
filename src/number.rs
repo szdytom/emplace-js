@@ -20,6 +20,8 @@ const STATICS: &[(&str, Builtin)] = &[
 	("isInteger", Builtin::NumberIsInteger),
 	("isNaN", Builtin::NumberIsNaN),
 	("isSafeInteger", Builtin::NumberIsSafeInteger),
+	("parseFloat", Builtin::ParseFloat),
+	("parseInt", Builtin::ParseInt),
 ];
 
 const METHODS: &[(&str, Builtin)] = &[

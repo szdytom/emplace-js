@@ -227,6 +227,10 @@ pub(crate) enum Builtin {
 	ObjectGroupBy,
 	MapGroupBy,
 	SetOperation,
+	ParseFloat,
+	ParseInt,
+	GlobalIsFinite,
+	GlobalIsNaN,
 }
 
 impl Builtin {
@@ -431,6 +435,10 @@ impl Builtin {
 			197 => Self::ObjectGroupBy,
 			198 => Self::MapGroupBy,
 			199 => Self::SetOperation,
+			200 => Self::ParseFloat,
+			201 => Self::ParseInt,
+			202 => Self::GlobalIsFinite,
+			203 => Self::GlobalIsNaN,
 			_ => return None,
 		})
 	}
@@ -663,8 +671,12 @@ impl Builtin {
 			Self::IteratorHelperNext => ("next", 0.0),
 			Self::IteratorHelperReturn => ("return", 0.0),
 			Self::NumberIsFinite => ("isFinite", 1.0),
+			Self::GlobalIsFinite => ("isFinite", 1.0),
 			Self::NumberIsInteger => ("isInteger", 1.0),
 			Self::NumberIsNaN => ("isNaN", 1.0),
+			Self::GlobalIsNaN => ("isNaN", 1.0),
+			Self::ParseFloat => ("parseFloat", 1.0),
+			Self::ParseInt => ("parseInt", 2.0),
 			Self::NumberIsSafeInteger => ("isSafeInteger", 1.0),
 			Self::DateUtc => ("UTC", 7.0),
 			Self::DateParse => ("parse", 1.0),
@@ -833,6 +845,10 @@ pub(crate) fn global(heap: &Heap<'_>, instruction: Record) -> Option<Record> {
 		b"Set" => return Some(callable_value(Builtin::Set)),
 		b"DataView" => return Some(callable_value(Builtin::DataView)),
 		b"Symbol" => return Some(callable_value(Builtin::Symbol)),
+		b"parseFloat" => return Some(callable_value(Builtin::ParseFloat)),
+		b"parseInt" => return Some(callable_value(Builtin::ParseInt)),
+		b"isFinite" => return Some(callable_value(Builtin::GlobalIsFinite)),
+		b"isNaN" => return Some(callable_value(Builtin::GlobalIsNaN)),
 		b"undefined" => Value::Undefined.encode(&mut operand),
 		b"Infinity" => Value::Number(f64::INFINITY).encode(&mut operand),
 		b"NaN" => Value::Number(f64::NAN).encode(&mut operand),

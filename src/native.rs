@@ -647,6 +647,11 @@ pub(crate) enum Outcome {
 		format: crate::number::Format,
 	},
 	StartNumberConversion(Id),
+	StartParseFloat(Id),
+	ConvertParseIntRadix {
+		text: Id,
+		radix: Id,
+	},
 	StartNumberCoercion(Record),
 	StepNumberCoercion(Id),
 	StartTextComparison {
@@ -2029,6 +2034,61 @@ pub(crate) fn step<C>(
 					Err(outcome) => return (outcome, 1),
 				};
 				return (Outcome::NumberText { value, format }, 1);
+			}
+			builtin @ (Builtin::ParseFloat | Builtin::ParseInt) => {
+				let cursor = frame.edges[NAME_CURSOR];
+				if heap
+					.get(cursor)
+					.is_some_and(|record| record.kind == Kind::NumericString)
+				{
+					use syntax::NumericStep;
+					let outcome = match syntax::step_numeric(heap, cursor) {
+						NumericStep::Running => Outcome::Pending,
+						NumericStep::Done(value) => {
+							Outcome::Return(Value::Number(value))
+						}
+						NumericStep::Invalid => {
+							Outcome::Return(Value::Number(f64::NAN))
+						}
+					};
+					return (outcome, 1);
+				}
+				let argument = frame.edges[ARGUMENTS];
+				let input = heap
+					.get(cursor)
+					.or_else(|| heap.get(argument))
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				let outcome = if input.data[0] != intrinsic::TEXT {
+					Outcome::ConvertBuiltinInput(input, Op::ToString)
+				} else if matches!(builtin, Builtin::ParseFloat) {
+					Outcome::StartParseFloat(input.edges[1])
+				} else {
+					Outcome::ConvertParseIntRadix {
+						text: input.edges[1],
+						radix: heap
+							.get(argument)
+							.map_or(Id::NONE, |value| value.edges[0]),
+					}
+				};
+				return (outcome, 1);
+			}
+			builtin @ (Builtin::GlobalIsFinite | Builtin::GlobalIsNaN) => {
+				let input = heap
+					.get(frame.edges[ARGUMENTS])
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				return (
+					match to_number(heap, frame.edges[NAME_CURSOR], input) {
+						Ok(value) => Outcome::Return(Value::Boolean(
+							if matches!(builtin, Builtin::GlobalIsFinite) {
+								value.is_finite()
+							} else {
+								value.is_nan()
+							},
+						)),
+						Err(outcome) => outcome,
+					},
+					1,
+				);
 			}
 			method @ (Builtin::NumberIsFinite
 			| Builtin::NumberIsNaN
@@ -4625,9 +4685,15 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						}
 					}
 					INVOKE_BUILTIN
-						if matches!(builtin, Some(Builtin::Number | Builtin::NumberToString | Builtin::NumberToFixed | Builtin::NumberToExponential | Builtin::NumberToPrecision)) =>
+						if matches!(builtin, Some(Builtin::Number | Builtin::NumberToString | Builtin::NumberToFixed | Builtin::NumberToExponential | Builtin::NumberToPrecision | Builtin::GlobalIsFinite | Builtin::GlobalIsNaN)) =>
 					{
 						number_cursor(record.edges[NAME_CURSOR])
+					}
+					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::ParseFloat | Builtin::ParseInt)) => {
+						let cursor = record.edges[NAME_CURSOR];
+						cursor == Id::NONE || heap.get(cursor).is_some_and(|value| {
+							value.kind == Kind::NumericString || value.kind == Kind::Operand && value.data[0] == intrinsic::TEXT
+						})
 					}
 					INVOKE_BUILTIN
 						if matches!(

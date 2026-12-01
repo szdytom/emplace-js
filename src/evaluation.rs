@@ -6600,6 +6600,22 @@ fn invoke<C>(
 			native::set_number_cursor(heap, frame, conversion);
 			return Ok(work);
 		}
+		Outcome::StartParseFloat(input) => {
+			let conversion = syntax::start_numeric_prefix(heap, input, None)?;
+			native::set_builtin_cursor(heap, frame, conversion);
+			return Ok(work);
+		}
+		Outcome::ConvertParseIntRadix { text, radix } => {
+			let value = heap
+				.get(radix)
+				.unwrap_or_else(|| Record::new(Kind::Operand));
+			let mut resume = Record::new(Kind::Instruction);
+			resume.data[0] = Op::ParseIntRadix as u8;
+			resume.edges[1] = frame;
+			resume.edges[2] = text;
+			request_conversion(heap, job, resume, Op::Positive, value)?;
+			return Ok(work);
+		}
 		Outcome::StartNumberCoercion(value) => {
 			let conversion = crate::coercion::start(heap, value, Hint::Number)?;
 			native::set_number_cursor(heap, frame, conversion);
@@ -8623,6 +8639,20 @@ fn execute(
 			heap.write(slot, value);
 			let frame = instruction.edges[1];
 			native::set_builtin_cursor(heap, frame, slot);
+			job.edges[NATIVE] = frame;
+		}
+		Op::ParseIntRadix => {
+			let value = heap.read(job.edges[STACK]);
+			let number = Value::decode(&value).unwrap().numeric();
+			let radix = truncated_modulo(number, 32) as i32;
+			let conversion = syntax::start_numeric_prefix(
+				heap,
+				instruction.edges[2],
+				Some(radix),
+			)?;
+			let frame = instruction.edges[1];
+			native::set_builtin_cursor(heap, frame, conversion);
+			job.edges[STACK] = value.edges[0];
 			job.edges[NATIVE] = frame;
 		}
 		Op::IteratorLimitValue => {

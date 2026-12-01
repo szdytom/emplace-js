@@ -67,6 +67,10 @@ const NUMERIC_INFINITY: u8 = 14;
 const TEMPLATE: u8 = 15;
 const TEMPLATE_ESCAPE: u8 = 16;
 const NUMERIC_SIGN: usize = 32;
+const NUMERIC_PARSE: usize = 34;
+const NUMERIC_RADIX: usize = 35;
+const PARSE_FLOAT: u8 = 1;
+const PARSE_INT: u8 = 2;
 const INFINITY_TEXT: &[u8] = b"Infinity";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -623,8 +627,8 @@ fn base_prefix(byte: u8) -> Option<u8> {
 fn radix_digit(byte: u8, radix: u8) -> Option<u8> {
 	let digit = match byte {
 		b'0'..=b'9' => byte - b'0',
-		b'a'..=b'f' => byte - b'a' + 10,
-		b'A'..=b'F' => byte - b'A' + 10,
+		b'a'..=b'z' => byte - b'a' + 10,
+		b'A'..=b'Z' => byte - b'A' + 10,
 		_ => return None,
 	};
 	(digit < radix).then_some(digit)
@@ -774,9 +778,12 @@ fn decimal_step(
 	let separator = flags & PENDING_SEPARATOR != 0;
 	let literal = state.kind == Kind::Lexer;
 	let json = literal && state.data[JSON_LEXER] != 0;
+	let prefix = !literal && state.data[NUMERIC_PARSE] != 0;
+	let integer = prefix && state.data[NUMERIC_PARSE] == PARSE_INT;
 	match (phase, input) {
 		(WHOLE, Some(ch))
 			if !json
+				&& !prefix
 				&& flags & LEADING_ZERO != 0
 				&& length(state) == 1
 				&& let Some(radix) = base_prefix(ch) =>
@@ -799,12 +806,13 @@ fn decimal_step(
 				state.data[DECIMAL_FLAGS] |= MANTISSA_DIGIT;
 			}
 		}
-		(WHOLE, Some(b'.')) if !separator => {
+		(WHOLE, Some(b'.')) if !separator && !integer => {
 			state.data[DECIMAL_PHASE] = FRACTION;
 			state.data[DECIMAL_FLAGS] &= !LAST_DIGIT;
 		}
 		(WHOLE | FRACTION, Some(b'e' | b'E'))
 			if !separator
+				&& !integer
 				&& (literal || flags & MANTISSA_DIGIT != 0)
 				&& (!json || phase != FRACTION || flags & LAST_DIGIT != 0) =>
 		{
@@ -837,16 +845,19 @@ fn decimal_step(
 			if separator
 				|| (!literal && flags & MANTISSA_DIGIT == 0)
 				|| json && phase == FRACTION && flags & LAST_DIGIT == 0
-				|| (phase >= EXPONENT_SIGN && flags & LAST_DIGIT == 0)
-				|| next.is_some_and(|byte| {
-					byte.is_ascii_digit()
-						|| if literal && !json {
-							identifier::starts(heap, state, byte)
-						} else {
-							byte.is_ascii_alphabetic()
-								|| matches!(byte, b'$' | b'_')
-						}
-				}) {
+				|| (!prefix
+					&& phase >= EXPONENT_SIGN
+					&& flags & LAST_DIGIT == 0)
+				|| !prefix
+					&& next.is_some_and(|byte| {
+						byte.is_ascii_digit()
+							|| if literal && !json {
+								identifier::starts(heap, state, byte)
+							} else {
+								byte.is_ascii_alphabetic()
+									|| matches!(byte, b'$' | b'_')
+							}
+					}) {
 				return NumericStep::Invalid;
 			}
 			return match decimal_value(heap, state) {
@@ -863,15 +874,65 @@ pub(crate) fn start_numeric(
 	heap: &mut Heap<'_>,
 	text: Id,
 ) -> Result<Id, MemoryError> {
+	start_numeric_parse(heap, text, 0, 0)
+}
+
+pub(crate) fn start_numeric_prefix(
+	heap: &mut Heap<'_>,
+	text: Id,
+	radix: Option<i32>,
+) -> Result<Id, MemoryError> {
+	let (mode, radix) = match radix {
+		None => (PARSE_FLOAT, 0),
+		Some(radix) if (0..=36).contains(&radix) => (PARSE_INT, radix as u8),
+		Some(_) => (PARSE_INT, 1),
+	};
+	start_numeric_parse(heap, text, mode, radix)
+}
+
+fn start_numeric_parse(
+	heap: &mut Heap<'_>,
+	text: Id,
+	mode: u8,
+	radix: u8,
+) -> Result<Id, MemoryError> {
 	let mut state = Record::new(Kind::NumericString);
 	state.edges[INPUT] = heap.read(text).edges[0];
+	state.data[NUMERIC_PARSE] = mode;
+	state.data[NUMERIC_RADIX] = radix;
 	heap.allocate(state)
+}
+
+fn begin_integer(
+	heap: &Heap<'_>,
+	state: &mut Record,
+	input: Option<u8>,
+	mut radix: u8,
+) {
+	if matches!(radix, 0 | 16) && input == Some(b'0') {
+		let (_, next, offset) =
+			read_source(heap, state.edges[INPUT], state.data[OFFSET]);
+		if next != Id::NONE
+			&& matches!(read_source(heap, next, offset).0, b'x' | b'X')
+		{
+			radix = 16;
+			advance(heap, state);
+			advance(heap, state);
+		}
+	}
+	if matches!(radix, 0 | 10) {
+		begin(state, DECIMAL);
+	} else {
+		begin(state, RADIX_INTEGER);
+		state.data[WORD] = radix;
+	}
 }
 
 pub(crate) fn step_numeric(heap: &mut Heap<'_>, id: Id) -> NumericStep {
 	let mut state = heap.read(id);
 	let input = peek(heap, &state);
 	let whitespace = input.map_or(0, |byte| spacing(heap, &state, byte).0);
+	let parse = state.data[NUMERIC_PARSE];
 	match state.data[MODE] {
 		SCAN => match input {
 			_ if whitespace != 0 && state.data[NUMERIC_SIGN] == 0 => {
@@ -884,9 +945,16 @@ pub(crate) fn step_numeric(heap: &mut Heap<'_>, id: Id) -> NumericStep {
 					if input == Some(b'-') { 2 } else { 1 };
 				advance(heap, &mut state);
 			}
+			_ if parse == PARSE_INT => {
+				let radix = state.data[NUMERIC_RADIX];
+				if radix == 1 {
+					return NumericStep::Invalid;
+				}
+				begin_integer(heap, &mut state, input, radix);
+			}
 			Some(b'0'..=b'9' | b'.') => begin(&mut state, DECIMAL),
 			Some(b'I') => begin(&mut state, NUMERIC_INFINITY),
-			None if state.data[NUMERIC_SIGN] == 0 => {
+			None if parse == 0 && state.data[NUMERIC_SIGN] == 0 => {
 				return NumericStep::Done(0.0);
 			}
 			_ => return NumericStep::Invalid,
@@ -899,20 +967,35 @@ pub(crate) fn step_numeric(heap: &mut Heap<'_>, id: Id) -> NumericStep {
 					return NumericStep::Invalid;
 				}
 			}
-			NumericStep::Done(value) => finish_numeric(&mut state, value),
+			NumericStep::Done(value) => {
+				return finish_numeric(heap, id, state, value);
+			}
 			NumericStep::Invalid => return NumericStep::Invalid,
 		},
 		RADIX_INTEGER => {
-			if let Some(digit) =
-				input.and_then(|byte| radix_digit(byte, state.data[WORD]))
+			let radix = state.data[WORD];
+			if let Some(digit) = input.and_then(|byte| radix_digit(byte, radix))
 			{
-				push_radix_digit(&mut state, digit);
+				if radix.is_power_of_two() {
+					push_radix_digit(&mut state, digit);
+				} else {
+					let value = f64::from_bits(state.number(NUMBER));
+					state.set_number(
+						NUMBER,
+						(value * f64::from(radix) + f64::from(digit)).to_bits(),
+					);
+					state.data[RADIX_DIGIT] = 1;
+				}
 				advance(heap, &mut state);
 			} else if state.data[RADIX_DIGIT] == 0 {
 				return NumericStep::Invalid;
 			} else {
-				let value = radix_value(&state);
-				finish_numeric(&mut state, value);
+				let value = if radix.is_power_of_two() {
+					radix_value(&state)
+				} else {
+					f64::from_bits(state.number(NUMBER))
+				};
+				return finish_numeric(heap, id, state, value);
 			}
 		}
 		NUMERIC_INFINITY => {
@@ -922,7 +1005,7 @@ pub(crate) fn step_numeric(heap: &mut Heap<'_>, id: Id) -> NumericStep {
 			}
 			advance(heap, &mut state);
 			if index + 1 == INFINITY_TEXT.len() {
-				finish_numeric(&mut state, f64::INFINITY);
+				return finish_numeric(heap, id, state, f64::INFINITY);
 			} else {
 				state.data[WORD] += 1;
 			}
@@ -944,16 +1027,26 @@ pub(crate) fn step_numeric(heap: &mut Heap<'_>, id: Id) -> NumericStep {
 	NumericStep::Running
 }
 
-fn finish_numeric(state: &mut Record, magnitude: f64) {
+fn finish_numeric(
+	heap: &mut Heap<'_>,
+	id: Id,
+	mut state: Record,
+	magnitude: f64,
+) -> NumericStep {
 	let value = if state.data[NUMERIC_SIGN] == 2 {
 		-magnitude
 	} else {
 		magnitude
 	};
+	if state.data[NUMERIC_PARSE] != 0 {
+		return NumericStep::Done(value);
+	}
 	state.data[MODE] = NUMERIC_TRAILING;
 	state.set_number(NUMBER, value.to_bits());
 	state.edges[DECIMAL_FIRST] = Id::NONE;
 	state.edges[START] = Id::NONE;
+	heap.write(id, state);
+	NumericStep::Running
 }
 
 fn active_delimiter(last: Id, token: Option<Record>) -> Id {
@@ -1381,6 +1474,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		Kind::Lexer | Kind::NumericString => {
 			let literal = record.kind == Kind::Lexer;
 			let mode = record.data[MODE];
+			let parse = if literal {
+				0
+			} else {
+				record.data[NUMERIC_PARSE]
+			};
 			(if literal {
 				(mode <= RADIX_INTEGER
 					|| matches!(
@@ -1406,6 +1504,14 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						| NUMERIC_INFINITY
 						| NUMERIC_TRAILING
 				) && record.data[NUMERIC_SIGN] <= 2
+					&& parse <= PARSE_INT
+					&& (if parse == PARSE_INT {
+						record.data[NUMERIC_RADIX] <= 36
+					} else {
+						record.data[NUMERIC_RADIX] == 0
+					})
+					&& (parse != PARSE_INT || mode != NUMERIC_INFINITY)
+					&& (parse == 0 || mode != NUMERIC_TRAILING)
 					&& (mode != NUMERIC_INFINITY
 						|| (record.data[WORD] as usize) < INFINITY_TEXT.len())
 					&& record.edges[FIRST] == Id::NONE
@@ -1425,8 +1531,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							record.data[DECIMAL_OFFSET],
 						)))
 				&& (mode != RADIX_INTEGER
-					|| (matches!(record.data[WORD], 2 | 8 | 16)
-						&& record.data[RADIX_DIGIT] <= 1
+					|| ((if parse == PARSE_INT {
+						(2..=36).contains(&record.data[WORD])
+					} else {
+						matches!(record.data[WORD], 2 | 8 | 16)
+					}) && record.data[RADIX_DIGIT] <= 1
 						&& record.data[RADIX_SEPARATOR] <= 1
 						&& record.data[RADIX_STICKY] <= 1
 						&& record.word(RADIX_BITS) <= 1025))
