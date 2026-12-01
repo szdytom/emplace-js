@@ -57,6 +57,78 @@ fn array_at_uses_captured_length_and_reads_one_live_property() {
 }
 
 #[test]
+fn map_preserves_holes_and_filter_packs_the_original_values() {
+	let source = r#"
+		let calls = '';
+		const input = [,20,,22];
+		const context = {};
+		Object.defineProperty(Array.prototype, '0', {
+			configurable: true,
+			get() { calls += 'g'; return 19; },
+			set(value) { throw 1; }
+		});
+		const mapped = input.map(function (value, index, source) {
+			if (this !== context || source !== input) throw 2;
+			calls += index;
+			if (index === 0) delete input[1];
+			return value + 1;
+		}, context);
+		if (calls !== 'g03' || mapped.length !== 4 || mapped[0] !== 20 || mapped[3] !== 23) throw 3;
+		if (Object.hasOwn(mapped, '1') || Object.hasOwn(mapped, '2')) throw 4;
+		const filtered = input.filter(function (value, index, source) {
+			if (this !== context || source !== input) throw 5;
+			if (index === 3) source[3] = 1;
+			return index > 0;
+		}, context);
+		delete Array.prototype[0];
+		if (filtered.length !== 1 || filtered[0] !== 22 || input[3] !== 1) throw 6;
+		const like = {0: 20, 2: 22, length: 3, get constructor() { throw 7; }};
+		const dense = Array.prototype.filter.call(like, () => true);
+		if (dense.length !== 2 || dense[0] + dense[1] !== 42) throw 8;
+		try { Array.prototype.map.call({length: 4294967296}, () => { throw 9; }); throw 10; }
+		catch (error) { if (!(error instanceof RangeError)) throw error; }
+		throw dense[0] + dense[1];
+	"#;
+	check_traversal_snapshots(source, "map and filter traversal");
+}
+
+#[test]
+fn map_and_filter_respect_species_and_define_own_result_properties() {
+	let source = r#"
+		let calls = '';
+		function Result(length) {
+			calls += 'c';
+			this.requested = length;
+			Object.defineProperty(this, '0', {configurable: true, set(value) { throw 1; }});
+		}
+		const ctor = { get [Symbol.species]() { if (this !== ctor) throw 2; calls += 's'; return Result; } };
+		const input = [20,,22];
+		Object.defineProperty(input, 'constructor', {configurable: true, get() { calls += 'r'; return ctor; }});
+		try { input.map(null); throw 3; }
+		catch (error) { if (!(error instanceof TypeError) || calls !== '') throw error; }
+		const mapped = input.map(value => { calls += 'm'; return value + 1; });
+		if (calls !== 'rscmm' || !(mapped instanceof Result) || mapped.requested !== 3 || mapped[0] !== 21 || mapped[2] !== 23) throw 4;
+		if (Object.hasOwn(mapped, '1') || Object.hasOwn(mapped, 'length')) throw 5;
+		const desc = Object.getOwnPropertyDescriptor(mapped, '0');
+		if (!desc.writable || !desc.enumerable || !desc.configurable) throw 6;
+		const filtered = input.filter(() => true);
+		if (!(filtered instanceof Result) || filtered.requested !== 0 || filtered[0] + filtered[1] !== 42) throw 7;
+		Object.defineProperty(input, 'constructor', {value: 4, configurable: true});
+		try { input.map(x => x); throw 8; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		Object.defineProperty(input, 'constructor', {value: {[Symbol.species]: null}, configurable: true});
+		if (!Array.isArray(input.map(x => x))) throw 9;
+		let transformed = 0;
+		function Locked() { return Object.preventExtensions({}); }
+		Object.defineProperty(input, 'constructor', {value: {[Symbol.species]: Locked}});
+		try { input.map(x => { transformed++; return x; }); throw 10; }
+		catch (error) { if (!(error instanceof TypeError) || transformed !== 1) throw error; }
+		throw filtered[0] + filtered[1];
+	"#;
+	check_traversal_snapshots(source, "array species creation");
+}
+
+#[test]
 fn array_traversal_preserves_callback_order_across_snapshots() {
 	let source = r#"
 		const trace = [];

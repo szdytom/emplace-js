@@ -2052,7 +2052,16 @@ fn request_array_like(
 	result: Op,
 	request: crate::apply_arguments::Request,
 ) -> Result<(), MemoryError> {
-	heap.require(4)?;
+	let key_slots = if let crate::apply_arguments::Request::Symbol {
+		index,
+		..
+	} = request
+	{
+		crate::symbol::well_known_slots(heap, index)
+	} else {
+		0
+	};
+	heap.require(4 + key_slots)?;
 	let mut resume = Record::new(Kind::Instruction);
 	resume.data[0] = result as u8;
 	resume.edges[0] = job.edges[ACTIVE];
@@ -2071,24 +2080,34 @@ fn schedule_array_like_request(
 	use crate::apply_arguments::Request;
 	let mut read = Record::new(Kind::Instruction);
 	read.edges[0] = resume;
-	let (mut receiver, op, index) = match request {
+	let index_key = |index: u64| {
+		let mut operand = Record::new(Kind::Operand);
+		Value::Number(index as f64).encode(&mut operand);
+		operand
+	};
+	let (mut receiver, op, key) = match request {
 		Request::Length(receiver) => {
 			return schedule_named_read(heap, job, resume, receiver, "length");
 		}
+		Request::Named { receiver, name } => {
+			return schedule_named_read(heap, job, resume, receiver, name);
+		}
+		Request::Symbol { receiver, index } => {
+			let id = crate::symbol::well_known(heap, index)?;
+			(receiver, Op::GetIndex, Some(crate::symbol::operand(id)))
+		}
 		Request::Element { receiver, index } => {
-			(receiver, Op::GetIndex, Some(index))
+			(receiver, Op::GetIndex, Some(index_key(index)))
 		}
 		Request::Present { receiver, index } => {
-			(receiver, Op::HasProperty, Some(index))
+			(receiver, Op::HasProperty, Some(index_key(index)))
 		}
 		Request::Number(value) => (value, Op::Positive, None),
 	};
 	read.data[0] = op as u8;
 	let next = heap.allocate(read)?;
 	let mut stack = job.edges[STACK];
-	if let Some(index) = index {
-		let mut key = Record::new(Kind::Operand);
-		Value::Number(index as f64).encode(&mut key);
+	if let Some(key) = key {
 		let (mut base, mut top) = if op == Op::HasProperty {
 			(key, receiver)
 		} else {
@@ -2719,8 +2738,19 @@ fn install_accessor_call(
 	next: Id,
 	arguments: u32,
 ) -> Result<(), MemoryError> {
+	install_call(heap, job, stack, next, arguments, Op::Call)
+}
+
+fn install_call(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	stack: Id,
+	next: Id,
+	arguments: u32,
+	op: Op,
+) -> Result<(), MemoryError> {
 	let mut call = Record::new(Kind::Instruction);
-	call.data[0] = Op::Call as u8;
+	call.data[0] = op as u8;
 	call.edges[0] = next;
 	call.edges[2] = job.edges[CODE];
 	call.set_word(20, arguments);
@@ -4824,6 +4854,26 @@ fn invoke<C>(
 					)?;
 					return Ok(work);
 				}
+				Step::Construct {
+					mut function,
+					length,
+				} => {
+					heap.require(4)?;
+					let mut resume = Record::new(Kind::Instruction);
+					resume.data[0] = Op::ArrayTraversalResult as u8;
+					resume.edges[0] = job.edges[ACTIVE];
+					resume.edges[1] = frame;
+					resume.edges[2] = cursor;
+					let resume = heap.allocate(resume)?;
+					intrinsic::detach_receiver(&mut function);
+					function.edges[0] = job.edges[STACK];
+					let mut argument = Record::new(Kind::Operand);
+					Value::Number(length as f64).encode(&mut argument);
+					argument.edges[0] = heap.allocate(function)?;
+					let stack = heap.allocate(argument)?;
+					install_call(heap, job, stack, resume, 1, Op::Construct)?;
+					return Ok(work);
+				}
 				Step::Done(value) => {
 					job.edges[STACK] = native::push_operand(
 						heap,
@@ -4834,6 +4884,7 @@ fn invoke<C>(
 					job.edges[ACTIVE] = instruction.edges[0];
 				}
 				Step::TypeError => raise_runtime(heap, job, TYPE),
+				Step::RangeError => raise_runtime(heap, job, RANGE),
 			}
 		}
 		Outcome::StepArrayJoin(cursor) => {

@@ -199,6 +199,17 @@ pub(crate) fn append(
 	Ok(())
 }
 
+pub(crate) fn insert_at_tail(
+	heap: &mut Heap<'_>,
+	id: Id,
+	index: u32,
+	value: Record,
+) -> Result<(), MemoryError> {
+	let tail = last_item(heap.read(id));
+	insert(heap, id, tail, Id::NONE, index, value)?;
+	Ok(())
+}
+
 fn unlink(heap: &mut Heap<'_>, array: &mut Record, item: Record) {
 	array.set_number(REVISION, revision(*array).wrapping_add(1));
 	let previous = item.edges[PREVIOUS];

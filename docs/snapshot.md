@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 124 |
+| 8 | 4 | Format version, currently 125 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -133,7 +133,7 @@ All payload integers are unsigned unless otherwise specified.
 | 99 | Object binding pattern | Previous stack slot, source operand, excluded-property object | |
 | 100 | Parameter access | Current argument operand, optional array under construction for a rest pattern | Remaining positional offset at 0 |
 | 101 | Array length change | Array, optional original length operand | Conversion or application phase at 0, requested attribute flags at 1, converted 32-bit length at 4 |
-| 102 | Array traversal | Receiver operand, optional argument list, optional pending length or element operand, optional reduction accumulator or string comparison, optional own array item cursor | Built-in at 0, phase at 1, 64-bit offset from the start of traversal at 8, captured length at 16, observed array revision at 24. The built-in selects the direction of traversal. |
+| 102 | Array traversal | Receiver operand, optional argument list, optional pending length, constructor, or element operand, optional reduction accumulator, string comparison, or array output, optional own array item cursor | Built-in at 0, phase at 1, 64-bit offset from the start of traversal at 8, captured length at 16, observed array revision at 24. The built-in selects the direction of traversal. |
 | 103 | Additional intrinsic prototypes | Optional `Array.prototype`, optional `Promise.prototype` | |
 | 104 | Class metadata | Instance prototype operand, optional superclass constructor or null operand, pending static elements, instance fields | Explicit derived constructor flag at 0 |
 | 105 | Lexical receiver | Optional receiver operand, optional original construction target, optional class whose derived constructor owns the binding, optional home object | |
@@ -141,6 +141,7 @@ All payload integers are unsigned unless otherwise specified.
 | 107 | Class element | Next element, optional literal name instruction or computed key operand, optional initializer function, last entry on the list head | A block has no key and always has an initializer. |
 | 108 | Class element initialization | Current element, optional completed initializer value, optional property definition | |
 | 109 | String indexing | Original receiver operand or converted string, optional index operand, optional UTF-16 access cursor | Built-in at 0, phase at 1, binary64 converted position at 8 |
+| 110 | Array output | Optional result operand, optional pending data property value, optional property definition | Default allocation flag at 0, 64-bit next `filter` output index at 8 |
 
 ## Evaluation state
 
@@ -193,6 +194,9 @@ The access cursor advances by one UTF-16 code unit per step. `codePointAt`
 checks the following unit when the selected unit begins a surrogate pair.
 `Array.prototype.at` retains the captured length through index conversion
 (array traversal phase 8) and stores the indexed value until return (phase 9).
+The `map` and `filter` traversal retains the captured length through species
+selection and construction (phases 10–14). The result record retains each
+selected value while defining its own property (phase 15).
 
 `ArrayPopContinue` keeps the native call frame and the source span for
 `length`. Payload byte 1 selects the next phase and the retained index

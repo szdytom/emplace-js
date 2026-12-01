@@ -148,6 +148,8 @@ pub(crate) enum Builtin {
 	StringCharCodeAt,
 	StringCodePointAt,
 	ArrayAt,
+	ArrayMap,
+	ArrayFilter,
 }
 
 impl Builtin {
@@ -271,6 +273,8 @@ impl Builtin {
 			116 => Self::StringCharCodeAt,
 			117 => Self::StringCodePointAt,
 			118 => Self::ArrayAt,
+			119 => Self::ArrayMap,
+			120 => Self::ArrayFilter,
 			_ => return None,
 		})
 	}
@@ -335,6 +339,8 @@ impl Builtin {
 				| Self::ArrayFindLast
 				| Self::ArrayFindLastIndex
 				| Self::ArrayAt
+				| Self::ArrayMap
+				| Self::ArrayFilter
 		)
 	}
 
@@ -377,6 +383,8 @@ impl Builtin {
 			Self::ArrayFindLast => ("findLast", 1.0),
 			Self::ArrayFindLastIndex => ("findLastIndex", 1.0),
 			Self::ArrayAt => ("at", 1.0),
+			Self::ArrayMap => ("map", 1.0),
+			Self::ArrayFilter => ("filter", 1.0),
 			Self::PromiseThen => ("then", 2.0),
 			Self::PromiseCatch => ("catch", 1.0),
 			Self::PromiseFinally => ("finally", 1.0),

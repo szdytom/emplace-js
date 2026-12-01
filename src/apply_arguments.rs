@@ -95,8 +95,22 @@ pub(crate) enum Sequence {
 
 pub(crate) enum Request {
 	Length(Record),
-	Element { receiver: Record, index: u64 },
-	Present { receiver: Record, index: u64 },
+	Named {
+		receiver: Record,
+		name: &'static str,
+	},
+	Symbol {
+		receiver: Record,
+		index: usize,
+	},
+	Element {
+		receiver: Record,
+		index: u64,
+	},
+	Present {
+		receiver: Record,
+		index: u64,
+	},
 	Number(Record),
 }
 

@@ -10,6 +10,7 @@ const ARGUMENTS: usize = 1;
 const VALUE: usize = 2;
 const ACCUMULATOR: usize = 3;
 const COMPARISON: usize = 3;
+const OUTPUT: usize = 3;
 const CURSOR: usize = 4;
 const PHASE: usize = 1;
 const VISITED: usize = 8;
@@ -27,6 +28,22 @@ const FROM_INDEX: u8 = 6;
 const COMPARE: u8 = 7;
 const AT_INDEX: u8 = 8;
 const AT_RESULT: u8 = 9;
+const START_OUTPUT: u8 = 10;
+const GET_CONSTRUCTOR: u8 = 11;
+const GET_SPECIES: u8 = 12;
+const CONSTRUCT_OUTPUT: u8 = 13;
+const DEFAULT_OUTPUT: u8 = 14;
+const WRITE_OUTPUT: u8 = 15;
+
+const OUTPUT_RECEIVER: usize = 0;
+const OUTPUT_VALUE: usize = 1;
+const OUTPUT_DEFINITION: usize = 2;
+const OUTPUT_DEFAULT: usize = 0;
+const OUTPUT_NEXT: usize = 8;
+
+fn creates_array_output(method: u8) -> bool {
+	method == Builtin::ArrayMap as u8 || method == Builtin::ArrayFilter as u8
+}
 
 fn is_reduction(method: u8) -> bool {
 	method == Builtin::ArrayReduce as u8
@@ -84,6 +101,8 @@ fn finish_length(state: &mut Record, length: u64) {
 	state.set_number(LENGTH, length);
 	state.data[PHASE] = if state.data[0] == Builtin::ArrayAt as u8 {
 		AT_INDEX
+	} else if creates_array_output(state.data[0]) {
+		START_OUTPUT
 	} else if is_search(state.data[0]) {
 		FROM_INDEX
 	} else {
@@ -98,7 +117,8 @@ pub(crate) fn start(
 	arguments: Id,
 ) -> Result<Id, MemoryError> {
 	let wrapper = object::wrapper_slots(heap, source);
-	heap.require(2 + wrapper)?;
+	let produces_output = creates_array_output(method as u8);
+	heap.require(2 + wrapper + u32::from(produces_output))?;
 	if wrapper != 0 {
 		source = object::wrap(heap, Some(source))?;
 	}
@@ -113,7 +133,9 @@ pub(crate) fn start(
 	intrinsic::detach_receiver(&mut source);
 	state.edges[SOURCE] = heap.allocate(source)?;
 	state.edges[ARGUMENTS] = arguments;
-	if is_reduction(state.data[0]) {
+	if produces_output {
+		state.edges[OUTPUT] = heap.allocate(Record::new(Kind::ArrayOutput))?;
+	} else if is_reduction(state.data[0]) {
 		state.edges[ACCUMULATOR] = heap
 			.get(arguments)
 			.map_or(Id::NONE, |callback| callback.edges[0]);
@@ -125,8 +147,10 @@ pub(crate) enum Step {
 	Pending,
 	Request(Request),
 	Call,
+	Construct { function: Record, length: u64 },
 	Done(Record),
 	TypeError,
+	RangeError,
 }
 
 fn scalar(value: Value) -> Record {
@@ -164,6 +188,9 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			} else if is_reduction(state.data[0]) {
 				heap.get(state.edges[ACCUMULATOR])
 					.map_or(Step::TypeError, Step::Done)
+			} else if creates_array_output(state.data[0]) {
+				let output = heap.read(state.edges[OUTPUT]);
+				Step::Done(heap.read(output.edges[OUTPUT_RECEIVER]))
 			} else if state.data[0] == Builtin::ArrayForEach as u8 {
 				Step::Done(scalar(Value::Undefined))
 			} else {
@@ -197,6 +224,54 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			heap.get(state.edges[VALUE])
 				.unwrap_or_else(|| Record::new(Kind::Operand)),
 		),
+		START_OUTPUT => {
+			if !heap
+				.get(state.edges[ARGUMENTS])
+				.is_some_and(intrinsic::callable)
+			{
+				Step::TypeError
+			} else {
+				state.data[PHASE] = if source.data[0] == intrinsic::ARRAY {
+					GET_CONSTRUCTOR
+				} else {
+					DEFAULT_OUTPUT
+				};
+				heap.write(id, state);
+				Step::Pending
+			}
+		}
+		GET_CONSTRUCTOR => Step::Request(Request::Named {
+			receiver: source,
+			name: "constructor",
+		}),
+		GET_SPECIES => Step::Request(Request::Symbol {
+			receiver: heap.read(state.edges[VALUE]),
+			index: crate::symbol::SPECIES,
+		}),
+		CONSTRUCT_OUTPUT => {
+			let function = heap.read(state.edges[VALUE]);
+			if intrinsic::constructable(heap, function) {
+				Step::Construct {
+					function,
+					length: output_length(state),
+				}
+			} else {
+				Step::TypeError
+			}
+		}
+		DEFAULT_OUTPUT => {
+			let Ok(length) = u32::try_from(output_length(state)) else {
+				return Ok(Step::RangeError);
+			};
+			heap.require(2)?;
+			let array = array::allocate(heap, length)?;
+			let operand =
+				heap.allocate(object::from_id(heap, array).unwrap())?;
+			store_output(heap, &mut state, operand, true);
+			heap.write(id, state);
+			Step::Pending
+		}
+		WRITE_OUTPUT => write_output(heap, id, &mut state)?,
 		SHORT_CIRCUIT if searching => Step::Done(search_result(state, true)),
 		SHORT_CIRCUIT if is_find(state.data[0]) => {
 			Step::Done(find_result(heap, state, true))
@@ -211,6 +286,85 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 fn second_argument(heap: &Heap<'_>, state: Record) -> Id {
 	heap.get(state.edges[ARGUMENTS])
 		.map_or(Id::NONE, |value| value.edges[0])
+}
+
+fn output_length(state: Record) -> u64 {
+	if state.data[0] == Builtin::ArrayMap as u8 {
+		state.number(LENGTH)
+	} else {
+		0
+	}
+}
+
+fn store_output(
+	heap: &mut Heap<'_>,
+	state: &mut Record,
+	receiver: Id,
+	ordinary: bool,
+) {
+	let id = state.edges[OUTPUT];
+	let mut output = heap.read(id);
+	output.edges[OUTPUT_RECEIVER] = receiver;
+	output.data[OUTPUT_DEFAULT] = u8::from(ordinary);
+	heap.write(id, output);
+	state.edges[VALUE] = Id::NONE;
+	state.data[PHASE] = PRESENT;
+}
+
+fn write_output(
+	heap: &mut Heap<'_>,
+	id: Id,
+	state: &mut Record,
+) -> Result<Step, MemoryError> {
+	use crate::property_definition::{self, Step as Definition};
+	let output_id = state.edges[OUTPUT];
+	let mut output = heap.read(output_id);
+	let receiver = heap.read(output.edges[OUTPUT_RECEIVER]);
+	let value = heap.read(output.edges[OUTPUT_VALUE]);
+	let filtering = state.data[0] == Builtin::ArrayFilter as u8;
+	let position = if filtering {
+		output.number(OUTPUT_NEXT)
+	} else {
+		index(*state)
+	};
+	if output.data[OUTPUT_DEFAULT] != 0 && position < u64::from(u32::MAX) {
+		array::insert_at_tail(heap, receiver.edges[1], position as u32, value)?;
+	} else if output.edges[OUTPUT_DEFINITION] == Id::NONE {
+		if !object::stores_properties(receiver) {
+			return Ok(Step::TypeError);
+		}
+		heap.require(4)?;
+		let key =
+			text::primitive_text(heap, scalar(Value::Number(position as f64)))?
+				.unwrap();
+		output.edges[OUTPUT_DEFINITION] = property_definition::start_data(
+			heap,
+			receiver.edges[1],
+			key,
+			value,
+		)?;
+		heap.write(output_id, output);
+		return Ok(Step::Pending);
+	} else {
+		match property_definition::step(heap, output.edges[OUTPUT_DEFINITION])?
+		{
+			Definition::Pending => return Ok(Step::Pending),
+			Definition::Done(true) => {}
+			Definition::Done(false) | Definition::Invalid => {
+				return Ok(Step::TypeError);
+			}
+			_ => unreachable!(),
+		}
+	}
+	if filtering {
+		output.set_number(OUTPUT_NEXT, position + 1);
+	}
+	output.edges[OUTPUT_VALUE] = Id::NONE;
+	output.edges[OUTPUT_DEFINITION] = Id::NONE;
+	heap.write(output_id, output);
+	advance(state);
+	heap.write(id, *state);
+	Ok(Step::Pending)
 }
 
 fn search_result(state: Record, found: bool) -> Record {
@@ -410,8 +564,15 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
 	let phase = state.data[PHASE];
 	let reducing = is_reduction(state.data[0]);
 	let reads_holes = reads_holes(state.data[0]);
-	if matches!(phase, READ_LENGTH | ELEMENT)
-		|| phase == CALLBACK && reducing
+	let mapping = state.data[0] == Builtin::ArrayMap as u8;
+	if matches!(
+		phase,
+		READ_LENGTH
+			| ELEMENT
+			| GET_CONSTRUCTOR
+			| GET_SPECIES
+			| CONSTRUCT_OUTPUT
+	) || phase == CALLBACK && (reducing || mapping)
 		|| phase == PRESENT && reads_holes
 	{
 		value.edges[0] = Id::NONE;
@@ -452,6 +613,30 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
 				state.data[PHASE] = AT_RESULT;
 			}
 		}
+		GET_CONSTRUCTOR => {
+			if value.data[0] == intrinsic::PRIMITIVE
+				&& Value::decode(&value) == Some(Value::Undefined)
+			{
+				state.data[PHASE] = DEFAULT_OUTPUT;
+			} else {
+				state.edges[VALUE] = slot;
+				state.data[PHASE] = if crate::coercion::is_primitive(value) {
+					CONSTRUCT_OUTPUT
+				} else {
+					GET_SPECIES
+				};
+			}
+		}
+		GET_SPECIES => {
+			if object::is_nullish(value) {
+				state.edges[VALUE] = Id::NONE;
+				state.data[PHASE] = DEFAULT_OUTPUT;
+			} else {
+				state.edges[VALUE] = slot;
+				state.data[PHASE] = CONSTRUCT_OUTPUT;
+			}
+		}
+		CONSTRUCT_OUTPUT => store_output(heap, &mut state, slot, false),
 		PRESENT if reads_holes => receive_element(&mut state, slot),
 		PRESENT => {
 			if evaluation::truthy(heap, &value) {
@@ -465,6 +650,20 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
 			state.edges[VALUE] = Id::NONE;
 			state.edges[ACCUMULATOR] = slot;
 			advance(&mut state);
+		}
+		CALLBACK if creates_array_output(state.data[0]) => {
+			let element = state.edges[VALUE];
+			state.edges[VALUE] = Id::NONE;
+			if mapping || evaluation::truthy(heap, &value) {
+				let output = state.edges[OUTPUT];
+				let mut result = heap.read(output);
+				result.edges[OUTPUT_VALUE] =
+					if mapping { slot } else { element };
+				heap.write(output, result);
+				state.data[PHASE] = WRITE_OUTPUT;
+			} else {
+				advance(&mut state);
+			}
 		}
 		CALLBACK => {
 			let truthy = evaluation::truthy(heap, &value);
@@ -495,10 +694,11 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 	let reducing = is_reduction(state.data[0]);
 	let searching = is_search(state.data[0]);
 	let indexing = state.data[0] == Builtin::ArrayAt as u8;
+	let transforming = creates_array_output(state.data[0]);
 	let accumulator = state.edges[ACCUMULATOR];
 	let comparison = state.edges[COMPARISON];
 	Builtin::decode(state.data[0]).is_some_and(Builtin::array_traversal)
-		&& phase <= AT_RESULT
+		&& phase <= WRITE_OUTPUT
 		&& visited <= length
 		&& length <= MAX_LENGTH
 		&& match phase {
@@ -506,6 +706,9 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 			FROM_INDEX => searching && visited == 0,
 			AT_INDEX => indexing && visited == 0,
 			AT_RESULT => indexing,
+			START_OUTPUT | GET_CONSTRUCTOR | GET_SPECIES | CONSTRUCT_OUTPUT
+			| DEFAULT_OUTPUT => transforming && visited == 0,
+			WRITE_OUTPUT => transforming && visited < length,
 			COMPARE => searching && visited < length,
 			ELEMENT | CALLBACK | SHORT_CIRCUIT => {
 				visited < length
@@ -526,8 +729,14 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 			.is_some_and(|source| !crate::coercion::is_primitive(source))
 		&& (state.edges[ARGUMENTS] == Id::NONE
 			|| operand(state.edges[ARGUMENTS]).is_some())
-		&& if matches!(phase, CONVERT_LENGTH | CALLBACK | COMPARE)
-			|| phase == SHORT_CIRCUIT && is_find(state.data[0])
+		&& if matches!(
+			phase,
+			CONVERT_LENGTH
+				| CALLBACK
+				| COMPARE
+				| GET_SPECIES
+				| CONSTRUCT_OUTPUT
+		) || phase == SHORT_CIRCUIT && is_find(state.data[0])
 		{
 			operand(state.edges[VALUE]).is_some()
 		} else if phase == AT_RESULT {
@@ -536,7 +745,18 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 		} else {
 			state.edges[VALUE] == Id::NONE
 		}
-		&& if searching {
+		&& if transforming {
+			heap.get(state.edges[OUTPUT]).is_some_and(|out| {
+				out.kind == Kind::ArrayOutput
+					&& (out.edges[OUTPUT_RECEIVER] != Id::NONE)
+						== matches!(
+							phase,
+							PRESENT | ELEMENT | CALLBACK | WRITE_OUTPUT
+						)
+					&& (out.edges[OUTPUT_VALUE] != Id::NONE)
+						== (phase == WRITE_OUTPUT)
+			})
+		} else if searching {
 			comparison == Id::NONE
 				|| phase == COMPARE
 					&& heap
@@ -557,4 +777,27 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 		} else {
 			state.edges[CURSOR] == Id::NONE && state.number(REVISION) == 0
 		}
+}
+
+pub(crate) fn valid_output(heap: &Heap<'_>, output: Record) -> bool {
+	let receiver = heap.get(output.edges[OUTPUT_RECEIVER]);
+	output.data[OUTPUT_DEFAULT] <= 1
+		&& output.number(OUTPUT_NEXT) <= MAX_LENGTH
+		&& (output.edges[OUTPUT_RECEIVER] == Id::NONE
+			|| receiver.is_some_and(|entry| {
+				entry.kind == Kind::Operand
+					&& !crate::coercion::is_primitive(entry)
+			}))
+		&& (output.edges[OUTPUT_VALUE] == Id::NONE
+			|| heap
+				.get(output.edges[OUTPUT_VALUE])
+				.is_some_and(|entry| entry.kind == Kind::Operand))
+		&& (output.edges[OUTPUT_DEFINITION] == Id::NONE
+			|| output.edges[OUTPUT_VALUE] != Id::NONE
+				&& heap.get(output.edges[OUTPUT_DEFINITION]).is_some_and(
+					|entry| entry.kind == Kind::PropertyDefinition,
+				))
+		&& (output.data[OUTPUT_DEFAULT] == 0
+			|| receiver.is_some_and(|entry| entry.data[0] == intrinsic::ARRAY))
+		&& output.edges[3..].iter().all(|&edge| edge == Id::NONE)
 }
