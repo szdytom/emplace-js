@@ -179,3 +179,212 @@ fn failed_dependency_does_not_execute_any_module_during_linking() {
 	);
 	assert!(effects.is_empty());
 }
+
+#[test]
+fn top_level_await_suspends_while_other_dynamic_imports_can_finish() {
+	let mut memory = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.define_native("mark", BindingId(1)).unwrap();
+	interpreter.start_named_module(
+		ModuleId(1),
+		"import './static.js'; import('./background.js'); mark(1); await import('./await.js'); mark(4);",
+	).unwrap();
+	let mut effects = Vec::new();
+	let request = waiting(run(&mut interpreter, &mut effects, 1));
+	interpreter
+		.provide_module(request, ModuleId(2), "mark(0); export {};")
+		.unwrap();
+
+	let background = waiting(run(&mut interpreter, &mut effects, 1));
+	assert_eq!(effects, [Value::Number(0.0), Value::Number(1.0)]);
+	let requests: Vec<_> = interpreter
+		.pending_module_loads()
+		.map(|request| {
+			(
+				request.id,
+				String::from_utf8(request.specifier_bytes().collect()).unwrap(),
+			)
+		})
+		.collect();
+	assert_eq!(
+		requests,
+		[
+			(background, "./background.js".into()),
+			(ModuleRequestId(background.0 + 1), "./await.js".into())
+		]
+	);
+
+	interpreter
+		.provide_module(background, ModuleId(3), "mark(2);")
+		.unwrap();
+	let pending = waiting(run(&mut interpreter, &mut effects, 1));
+	assert_eq!(pending, requests[1].0);
+	assert_eq!(
+		effects,
+		[Value::Number(0.0), Value::Number(1.0), Value::Number(2.0)]
+	);
+
+	interpreter
+		.provide_module(pending, ModuleId(4), "mark(3); export {};")
+		.unwrap();
+	assert_eq!(run(&mut interpreter, &mut effects, 1), StepStatus::Complete);
+	assert_eq!(
+		effects,
+		[
+			Value::Number(0.0),
+			Value::Number(1.0),
+			Value::Number(2.0),
+			Value::Number(3.0),
+			Value::Number(4.0)
+		]
+	);
+}
+
+#[test]
+fn dynamic_load_rejection_and_evaluation_failure_reach_await() {
+	let mut memory = [0; 32 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+
+	interpreter
+		.start_module("await import('rejected'); throw 100;")
+		.unwrap();
+	let rejected = waiting(run(&mut interpreter, &mut Vec::new(), 1));
+	interpreter.reject_module(rejected).unwrap();
+	assert_eq!(
+		run(&mut interpreter, &mut Vec::new(), 1),
+		StepStatus::Failed(ScriptError::ModuleLoad { offset: 13 })
+	);
+
+	interpreter
+		.start_module("await import('throws'); throw 100;")
+		.unwrap();
+	let thrown = waiting(run(&mut interpreter, &mut Vec::new(), 1));
+	interpreter
+		.provide_module(thrown, ModuleId(7), "throw 42;")
+		.unwrap();
+	assert_eq!(
+		run(&mut interpreter, &mut Vec::new(), 1),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
+fn restoring_reissues_every_waiting_import_then_uses_normal_mode_for_new_requests()
+ {
+	struct RecordingLoader(Vec<Request>);
+
+	impl ModuleLoader for RecordingLoader {
+		fn load(&mut self, request: ModuleRequest<'_, '_>) -> ModuleLoad<'_> {
+			let specifier =
+				String::from_utf8(request.specifier_bytes().collect()).unwrap();
+			let id = request.id;
+			let mode = request.mode;
+			self.0.push((id, request.referrer, mode, specifier));
+			ModuleLoad::Ready {
+				id: ModuleId(id.0 + 1),
+				source: "export {};",
+			}
+		}
+	}
+
+	let mut memory = [0; 64 * 1024];
+	let mut other = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter
+		.start_named_module(
+			ModuleId(1),
+			"import('one'); await import('two'); await import('three');",
+		)
+		.unwrap();
+	waiting(run(&mut interpreter, &mut Vec::new(), 1));
+	let pending: Vec<_> = interpreter
+		.pending_module_loads()
+		.map(|request| request.id)
+		.collect();
+	assert_eq!(pending, [ModuleRequestId(1), ModuleRequestId(2)]);
+
+	let mut snapshot = vec![0; interpreter.snapshot_size()];
+	interpreter.capture(&mut snapshot).unwrap();
+	let mut loader = RecordingLoader(Vec::new());
+	let mut restored =
+		Interpreter::restore_with_loader(&mut other, &snapshot, &mut loader)
+			.unwrap();
+	assert_eq!(
+		loader.0,
+		[
+			(
+				pending[0],
+				Some(ModuleId(1)),
+				ModuleLoadMode::Restore,
+				"one".into()
+			),
+			(
+				pending[1],
+				Some(ModuleId(1)),
+				ModuleLoadMode::Restore,
+				"two".into()
+			),
+		]
+	);
+
+	let next = waiting(run(&mut restored, &mut Vec::new(), 1));
+	assert_eq!(next, ModuleRequestId(3));
+	assert!(restored.dispatch_module_load(&mut loader).unwrap());
+	assert_eq!(
+		loader.0.last().unwrap(),
+		&(
+			next,
+			Some(ModuleId(1)),
+			ModuleLoadMode::Normal,
+			"three".into()
+		)
+	);
+	assert_eq!(run(&mut restored, &mut Vec::new(), 1), StepStatus::Complete);
+}
+
+#[test]
+fn typescript_emitted_modules_run_with_a_small_shared_budget() {
+	let entry = include_str!("fixtures/module-graph/emitted/entry.js");
+	let dependency = include_str!("fixtures/module-graph/emitted/static.js");
+	let dynamic = include_str!("fixtures/module-graph/emitted/dynamic.js");
+	let mut memory = [0; 32 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.define_native("mark", BindingId(1)).unwrap();
+	interpreter.start_named_module(ModuleId(1), entry).unwrap();
+
+	let mut effects = Vec::new();
+	assert_eq!(
+		interpreter.step_with(1, &mut effects, &BINDINGS),
+		StepStatus::BudgetExhausted
+	);
+	let request = waiting(run(&mut interpreter, &mut effects, 1));
+	assert!(effects.is_empty());
+	interpreter
+		.provide_module(request, ModuleId(2), dependency)
+		.unwrap();
+	assert_eq!(
+		interpreter.step_with(1, &mut effects, &BINDINGS),
+		StepStatus::BudgetExhausted
+	);
+
+	let request = waiting(run(&mut interpreter, &mut effects, 1));
+	assert_eq!(effects, [Value::Number(0.0), Value::Number(1.0)]);
+	interpreter
+		.provide_module(request, ModuleId(3), dynamic)
+		.unwrap();
+	assert_eq!(
+		interpreter.step_with(1, &mut effects, &BINDINGS),
+		StepStatus::BudgetExhausted
+	);
+
+	assert_eq!(run(&mut interpreter, &mut effects, 1), StepStatus::Complete);
+	assert_eq!(
+		effects,
+		[
+			Value::Number(0.0),
+			Value::Number(1.0),
+			Value::Number(2.0),
+			Value::Number(3.0)
+		]
+	);
+}

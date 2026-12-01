@@ -43,6 +43,9 @@ pub(crate) enum Kind {
 	Module = 19,
 	ModuleParent = 20,
 	Import = 21,
+	LoadQueue = 22,
+	LoadNode = 23,
+	Promise = 24,
 }
 
 impl Kind {
@@ -69,6 +72,9 @@ impl Kind {
 			19 => Self::Module,
 			20 => Self::ModuleParent,
 			21 => Self::Import,
+			22 => Self::LoadQueue,
+			23 => Self::LoadNode,
+			24 => Self::Promise,
 			_ => return None,
 		})
 	}

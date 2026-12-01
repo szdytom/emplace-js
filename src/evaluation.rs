@@ -28,7 +28,8 @@ const TYPE: u8 = 9;
 const LINK: u8 = 10;
 const LINKED: u8 = 11;
 const DEPENDENCIES: u8 = 12;
-const LOAD_FAILED: u8 = 13;
+pub(crate) const LOAD_FAILED: u8 = 13;
+const AWAIT: u8 = 14;
 
 const NORMAL: u8 = 0;
 const FINISH_COLLECTION: u8 = 1;
@@ -87,21 +88,45 @@ impl Interpreter<'_> {
 			let id = graph.edges[module::CURRENT];
 			let mut job = self.heap.read(id);
 			let terminal = status(&job);
-			if let Some(status) = terminal
-				&& graph.edges[module::PARENTS] == Id::NONE
-			{
-				return status;
-			}
-			if let Some(import) =
-				waiting_import(job).and_then(|id| self.heap.get(id))
-				&& let Some(status) = module::waiting(&import)
-			{
-				return status;
+			let entry_finished =
+				terminal.is_some() && graph.edges[module::PARENTS] == Id::NONE;
+			let blocked = waiting_import(job)
+				.and_then(|id| self.heap.get(id))
+				.and_then(|import| module::waiting(&import));
+			let awaiting = job.data[0] == AWAIT;
+			let dependency_blocked = await_dependency(&self.heap, job);
+			let schedule = (entry_finished
+				|| awaiting
+				|| dependency_blocked
+				|| blocked.is_some())
+				&& module::ready(&self.heap, graph);
+			let settle =
+				terminal.is_some() && module::has_subscribers(&self.heap, job);
+
+			if !schedule && !settle {
+				if let Some(blocked) = blocked {
+					return blocked;
+				}
+				if dependency_blocked
+					|| (awaiting && await_pending(&self.heap, job))
+				{
+					return module::oldest_pending(&self.heap, graph)
+						.unwrap_or(StepStatus::WaitingForHost);
+				}
+				if entry_finished {
+					return module::oldest_pending(&self.heap, graph)
+						.unwrap_or_else(|| terminal.unwrap());
+				}
 			}
 			if budget == 0 {
 				return StepStatus::BudgetExhausted;
 			}
-			if terminal.is_some() || job.data[0] == LINKED {
+			if settle {
+				module::settle_one_subscriber(&mut self.heap, job);
+				budget -= 1;
+				continue;
+			}
+			if !schedule && (terminal.is_some() || job.data[0] == LINKED) {
 				return_to_parent(&mut self.heap, &mut graph, &mut job);
 				self.heap.write(id, job);
 				self.heap.write(graph_id, graph);
@@ -116,13 +141,18 @@ impl Interpreter<'_> {
 					1
 				}
 				recovery => {
-					match advance(
-						&mut self.heap,
-						&mut job,
-						&mut graph,
-						globals,
-						&mut host,
-					) {
+					match if schedule {
+						module::run_ready(&mut self.heap, &mut graph)
+							.map(|()| 1)
+					} else {
+						advance(
+							&mut self.heap,
+							&mut job,
+							&mut graph,
+							globals,
+							&mut host,
+						)
+					} {
 						Ok(work) => {
 							job.data[1] = NORMAL;
 							work
@@ -166,6 +196,9 @@ pub(crate) fn start(
 	let mut graph = heap
 		.get(graph_id)
 		.unwrap_or_else(|| Record::new(Kind::ModuleGraph));
+	if graph.edges[module::PARENTS] != Id::NONE {
+		return Err(StartError::Busy);
+	}
 	let job = if let Some(existing) =
 		identity.and_then(|id| module::cached(heap, graph, id))
 	{
@@ -214,7 +247,15 @@ pub(crate) fn waiting_import(job: Record) -> Option<Id> {
 }
 
 fn return_to_parent(heap: &mut Heap<'_>, graph: &mut Record, job: &mut Record) {
-	if let Some(parent) = module::pop(heap, graph) {
+	let request = module::current_request(heap, graph);
+	if request != Id::NONE {
+		if job.data[0] == LINKED {
+			start_dependencies(heap, job);
+		} else {
+			module::settle_import(heap, request, *job);
+			module::pop(heap, graph);
+		}
+	} else if let Some(parent) = module::pop(heap, graph) {
 		if job.data[0] != LINKED && job.data[0] != COMPLETE {
 			let mut parent_state = heap.read(parent);
 			stop(&mut parent_state, job.data[0]);
@@ -224,6 +265,31 @@ fn return_to_parent(heap: &mut Heap<'_>, graph: &mut Record, job: &mut Record) {
 	} else {
 		start_dependencies(heap, job);
 	}
+}
+
+pub(crate) fn terminal(job: Record) -> bool {
+	status(&job).is_some()
+}
+
+pub(crate) fn completed(job: Record) -> bool {
+	job.data[0] == COMPLETE
+}
+
+pub(crate) fn is_active(job: Record) -> bool {
+	matches!(job.data[0], LINK | DEPENDENCIES | RUN | AWAIT)
+}
+
+pub(crate) fn is_error(phase: u8) -> bool {
+	matches!(
+		phase,
+		SYNTAX
+			| THROW
+			| REFERENCE
+			| INCOMPATIBLE
+			| WORK_LIMIT
+			| TYPE
+			| LOAD_FAILED
+	)
 }
 
 fn start_dependencies(heap: &Heap<'_>, job: &mut Record) {
@@ -242,13 +308,13 @@ fn link_step(
 		return Ok(());
 	};
 	match module::state(&import) {
-		module::NEW => module::issue(heap, graph, id, import),
+		module::NEW => module::issue(heap, graph, id, import)?,
 		module::LOADED => {
 			let target = import.edges[module::TARGET];
 			let dependency = heap.read(target);
 			match dependency.data[0] {
-				LEX | COMPILE => module::push(heap, graph, target)?,
-				LINK | LINKED | COMPLETE => {
+				LEX | COMPILE => module::push(heap, graph, target, Id::NONE)?,
+				LINK | LINKED | DEPENDENCIES | RUN | AWAIT | COMPLETE => {
 					job.edges[ACTIVE] = import.edges[module::NEXT_IMPORT]
 				}
 				error => {
@@ -280,7 +346,7 @@ fn evaluate_dependencies(
 	let mut dependency = heap.read(target);
 	match dependency.data[0] {
 		LINKED => {
-			module::push(heap, graph, target)?;
+			module::push(heap, graph, target, Id::NONE)?;
 			start_dependencies(heap, &mut dependency);
 			heap.write(target, dependency);
 		}
@@ -352,6 +418,7 @@ fn advance<C>(
 		},
 		LINK => link_step(heap, job, graph)?,
 		DEPENDENCIES => evaluate_dependencies(heap, job, graph)?,
+		AWAIT => resume_await(heap, job),
 		RUN => {
 			if job.edges[ACTIVE] == Id::NONE {
 				job.data[0] = COMPLETE;
@@ -368,11 +435,68 @@ fn advance<C>(
 					instruction,
 				);
 			}
+			if op == Op::DynamicImport {
+				job.edges[STACK] = module::dynamic_import(
+					heap,
+					graph,
+					job.edges[CODE],
+					instruction,
+					job.edges[STACK],
+				)?;
+				job.edges[ACTIVE] = instruction.edges[0];
+				return Ok(1);
+			}
+			if op == Op::Await {
+				job.data[0] = AWAIT;
+				return Ok(1);
+			}
 			execute(heap, job, instruction, op)?;
 		}
 		_ => unreachable!(),
 	}
 	Ok(1)
+}
+
+fn await_dependency(heap: &Heap<'_>, job: Record) -> bool {
+	if job.data[0] != DEPENDENCIES {
+		return false;
+	}
+	let Some(import) = heap.get(job.edges[ACTIVE]) else {
+		return false;
+	};
+	let dependency = heap.read(import.edges[module::TARGET]);
+	matches!(dependency.data[0], RUN | AWAIT)
+}
+
+fn await_pending(heap: &Heap<'_>, job: Record) -> bool {
+	let value = heap.read(job.edges[STACK]);
+	value.data[0] == intrinsic::PROMISE
+		&& heap.read(value.edges[1]).data[0] == module::UNSETTLED
+}
+
+fn resume_await(heap: &mut Heap<'_>, job: &mut Record) {
+	let slot = job.edges[STACK];
+	let value = heap.read(slot);
+	if value.data[0] == intrinsic::PROMISE {
+		let promise = heap.read(value.edges[1]);
+		match promise.data[0] {
+			module::FULFILLED => {
+				let mut result = Record::new(Kind::Operand);
+				result.edges[0] = value.edges[0];
+				result.edges[1] = promise.edges[0];
+				result.data[0] = intrinsic::MODULE_NAMESPACE;
+				heap.write(slot, result);
+			}
+			module::REJECTED => {
+				stop(job, promise.data[1]);
+				job.data[4..16].copy_from_slice(&promise.data[4..16]);
+				return;
+			}
+			_ => unreachable!(),
+		}
+	}
+	job.data[0] = RUN;
+	job.edges[ACTIVE] = heap.read(job.edges[ACTIVE]).edges[0];
 }
 
 fn syntax_error(job: &mut Record, offset: u32) {
@@ -586,6 +710,9 @@ fn equal(left: &Record, right: &Record) -> bool {
 			left.data[1] == right.data[1]
 		}
 		intrinsic::SCRIPT_FUNCTION => false,
+		intrinsic::PROMISE | intrinsic::MODULE_NAMESPACE => {
+			left.edges[1] == right.edges[1]
+		}
 		_ => unreachable!(),
 	}
 }
@@ -618,6 +745,13 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				LEX => is(active, Kind::Lexer),
 				COMPILE => is(active, Kind::Compiler),
 				RUN => optional(active, Kind::Instruction),
+				AWAIT => {
+					is(record.edges[STACK], Kind::Operand)
+						&& heap.get(active).is_some_and(|instruction| {
+							instruction.kind == Kind::Instruction
+								&& instruction.data[0] == Op::Await as u8
+						})
+				}
 				LINK | DEPENDENCIES => optional(active, Kind::Import),
 				LINKED | LOAD_FAILED => active == Id::NONE,
 				COMPLETE | SYNTAX | THROW | REFERENCE | INCOMPATIBLE
@@ -649,6 +783,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			record.data[0] <= 1
 				&& optional(record.edges[0], Kind::Source)
 				&& optional(record.edges[1], Kind::Instruction)
+				&& optional(record.edges[module::SUBSCRIBERS], Kind::LoadNode)
 				&& optional(record.edges[module::FIRST_IMPORT], Kind::Import)
 				&& optional(record.edges[4], Kind::Import)
 		}

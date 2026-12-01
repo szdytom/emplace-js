@@ -48,12 +48,15 @@ All payload integers are unsigned unless otherwise specified.
 | 13 | Operand | Next operand, JavaScript function code | Value or callable |
 | 14 | Native name | Next name, name source | 32-bit length at 4, 64-bit binding ID at 8 |
 | 15 | Native frame | Argument list, candidate name, source or argument cursor, candidate cursor, reserved result operand | Native frame state |
-| 16 | Code instance | Full source, entry instruction, unused, first import, last import | Identity-present flag at 0, 64-bit module identity at 8 |
+| 16 | Code instance | Full source, entry instruction, module subscribers, first import, last import | Identity-present flag at 0, 64-bit module identity at 8 |
 | 17 | JavaScript activation | Previous activation, saved operand stack, saved instruction, suspended native frame | |
-| 18 | Module graph | Current evaluation, parent stack, identity cache | Last issued 64-bit request ID at 0 |
+| 18 | Module graph | Current evaluation, parent stack, identity cache, load queues | Last issued 64-bit request ID at 0 |
 | 19 | Cached module | Next module, evaluation | 64-bit module identity at 0 |
-| 20 | Parent module frame | Previous parent frame, parent evaluation | |
-| 21 | Static import | Next import, specifier source cursor, resolved evaluation | Import state |
+| 20 | Parent module frame | Previous parent frame, parent evaluation, dynamic import awaiting completion | |
+| 21 | Import | Next static import, specifier source cursor, resolved evaluation, referring code, dynamic import promise | Import state |
+| 22 | Load queues | First pending node, last pending node, first ready node, last ready node | |
+| 23 | Load node | Next node, import | |
+| 24 | Promise | Fulfilled module code | State at 0, rejection phase at 1, rejection payload from 4 |
 
 ## Evaluation state
 
@@ -79,7 +82,9 @@ reference, an incompatible native continuation, a native work limit
 violation, and a type error, respectively. Phases 10 through 13 represent
 linking, linked, evaluating dependencies, and a module load error.
 The active reference holds the import cursor while linking or
-evaluating dependencies. A reference error records the 32-bit source
+evaluating dependencies. Phase 14 is an await continuation. Its active
+reference points to the await instruction and the operand stack holds
+the awaited value. A reference error records the 32-bit source
 position at byte 4. Native errors store the 64-bit binding ID at byte 8.
 Recovery phases 0 through 3 represent normal allocation, finishing a
 previous collection cycle, starting and finishing a new collection
@@ -95,8 +100,8 @@ stores a syntax error offset or a thrown value.
 The name resolution and property lookup opcodes store a chunk offset at
 byte 1, a 32-bit name length at byte 16 and a 32-bit source position at
 byte 24. Operand byte 0 identifies a scalar, native function, built-in
-namespace, built-in function, or JavaScript function with tags 0 through
-4. A native function stores its 64-bit binding ID at byte 16. A built-in
+namespace, built-in function, JavaScript function, promise, or module
+namespace with tags 0 through 6. A native function stores its 64-bit binding ID at byte 16. A built-in
 namespace or function uses byte 1 for its discriminant, defined in
 `src/intrinsic.rs`. The call opcode stores a 32-bit argument count at
 byte 20.
@@ -127,7 +132,15 @@ normal loading (0) or a load reissued after restoring a snapshot (1).
 Byte 3 records whether a request has been dispatched to an adapter.
 The quoted span length and source position are 32-bit words at 4 and 8.
 The 64-bit request ID starts at byte 16. Restoration makes outstanding
-requests eligible for dispatch in restore mode.
+requests eligible for dispatch in restore mode. Requests in the ready
+queue already have a host result and keep that result across restoration.
+
+A promise has state 0 (pending), 1 (fulfilled), or 2 (rejected). A
+fulfilled import points to the evaluated code instance that provides its
+namespace. A rejected import stores the evaluation error phase at byte
+1 and the corresponding error payload at bytes 4 through 15.
+The dynamic import opcode uses the same span fields as name resolution
+with the span pointing to the quoted module specifier.
 
 ## Restoration
 

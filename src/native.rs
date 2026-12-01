@@ -329,7 +329,9 @@ pub(crate) fn step<C>(
 					frame.edges[NAME_CURSOR] = argument.edges[0];
 					frame.set_word(LEFT, frame.word(LEFT) - 1);
 				}
-				Some(argument) if argument.edges[1] != Id::NONE => {
+				Some(argument)
+					if argument.data[0] == intrinsic::SCRIPT_FUNCTION =>
+				{
 					return (Outcome::Call(argument.edges[1]), 1);
 				}
 				_ => {

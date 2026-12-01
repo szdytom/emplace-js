@@ -119,6 +119,7 @@ pub enum StepStatus {
 	BudgetExhausted,
 	MemoryExhausted,
 	WaitingForModule(ModuleRequestId),
+	WaitingForHost,
 	Complete,
 	Failed(ScriptError),
 }
@@ -508,12 +509,18 @@ impl<'mem> Interpreter<'mem> {
 					Kind::ModuleGraph
 					| Kind::Module
 					| Kind::ModuleParent
-					| Kind::Import => module::valid(&heap, record),
+					| Kind::Import
+					| Kind::LoadQueue
+					| Kind::LoadNode
+					| Kind::Promise => module::valid(&heap, record),
 					Kind::Evaluation
 					| Kind::Operand
 					| Kind::Code
 					| Kind::Activation => evaluation::valid(&heap, record),
-					_ => true,
+					Kind::Handle
+					| Kind::SnapshotKey
+					| Kind::Object
+					| Kind::Weak => true,
 				};
 				if !valid {
 					return Err(SnapshotError::Malformed);

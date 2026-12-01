@@ -8,12 +8,18 @@ pub(crate) const GRAPH: usize = 3;
 pub(crate) const CURRENT: usize = 0;
 pub(crate) const PARENTS: usize = 1;
 pub(crate) const CACHE: usize = 2;
+const QUEUES: usize = 3;
+const PENDING: usize = 0;
+const READY: usize = 2;
+pub(crate) const SUBSCRIBERS: usize = 2;
 pub(crate) const FIRST_IMPORT: usize = 3;
 const LAST_IMPORT: usize = 4;
 
 pub(crate) const NEXT_IMPORT: usize = 0;
 const SPECIFIER: usize = 1;
 pub(crate) const TARGET: usize = 2;
+const REFERRER: usize = 3;
+const PROMISE: usize = 4;
 
 const IMPORT_STATE: usize = 0;
 const SPEC_OFFSET: usize = 1;
@@ -27,6 +33,10 @@ pub(crate) const NEW: u8 = 0;
 pub(crate) const WAITING: u8 = 1;
 pub(crate) const LOADED: u8 = 2;
 pub(crate) const FAILED: u8 = 3;
+
+pub(crate) const UNSETTLED: u8 = 0;
+pub(crate) const FULFILLED: u8 = 1;
+pub(crate) const REJECTED: u8 = 2;
 
 /// An identity selected by the module loader after resolving a specifier.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -110,29 +120,32 @@ impl<'mem> Interpreter<'mem> {
 		evaluation::start(self, Some(id), source)
 	}
 
-	fn pending_import(&self) -> Option<(Id, Record, Record)> {
-		let root = self.heap.read(self.root);
-		let graph = self.heap.get(root.edges[GRAPH])?;
-		let job = self.heap.get(graph.edges[CURRENT])?;
-		let id = evaluation::waiting_import(job)?;
-		let import = self.heap.get(id)?;
-		(state(&import) == WAITING)
-			.then(|| (id, import, self.heap.read(job.edges[evaluation::CODE])))
+	/// Iterates outstanding module load requests in the order they were issued.
+	pub fn pending_module_loads(
+		&self,
+	) -> impl Iterator<Item = ModuleRequest<'_, '_>> {
+		self.pending_nodes()
+			.map(|(_, _, import)| module_request(&self.heap, import))
 	}
 
-	/// Returns the request that is blocking progress, if any.
+	/// Returns the oldest outstanding module load request, if any.
 	pub fn pending_module_load(&self) -> Option<ModuleRequest<'_, '_>> {
-		let (_, record, code) = self.pending_import()?;
-		Some(ModuleRequest {
-			heap: &self.heap,
-			record,
-			id: request_id(&record),
-			referrer: (code.data[0] != 0).then(|| ModuleId(code.number(8))),
-			mode: if record.data[LOAD_MODE] == 0 {
-				ModuleLoadMode::Normal
-			} else {
-				ModuleLoadMode::Restore
-			},
+		self.pending_module_loads().next()
+	}
+
+	fn pending_nodes(&self) -> impl Iterator<Item = (Id, Id, Record)> {
+		let root = self.heap.read(self.root);
+		let mut cursor = self
+			.heap
+			.get(root.edges[GRAPH])
+			.and_then(|graph| self.heap.get(graph.edges[QUEUES]))
+			.map_or(Id::NONE, |queue| queue.edges[PENDING]);
+		core::iter::from_fn(move || {
+			let id = cursor;
+			let node = self.heap.get(id)?;
+			cursor = node.edges[0];
+			let import = node.edges[1];
+			Some((id, import, self.heap.read(import)))
 		})
 	}
 
@@ -145,14 +158,14 @@ impl<'mem> Interpreter<'mem> {
 		&mut self,
 		adapter: &mut impl ModuleLoader,
 	) -> Result<bool, ModuleLoadError> {
-		let Some((slot, mut record, _)) = self.pending_import() else {
+		let Some((_, slot, mut record)) = self
+			.pending_nodes()
+			.find(|(_, _, import)| import.data[DISPATCHED] == 0)
+		else {
 			return Ok(false);
 		};
-		if record.data[DISPATCHED] != 0 {
-			return Ok(false);
-		}
 		let id = request_id(&record);
-		let result = adapter.load(self.pending_module_load().unwrap());
+		let result = adapter.load(module_request(&self.heap, record));
 		record.data[DISPATCHED] = 1;
 		self.heap.write(slot, record);
 		match result {
@@ -174,9 +187,9 @@ impl<'mem> Interpreter<'mem> {
 		module: ModuleId,
 		source: &str,
 	) -> Result<(), ModuleLoadError> {
-		let (slot, mut import, _) = self
-			.pending_import()
-			.filter(|(_, import, _)| request_id(import) == request)
+		let (node, _, mut import) = self
+			.pending_nodes()
+			.find(|(_, _, import)| request_id(import) == request)
 			.ok_or(ModuleLoadError::UnknownRequest)?;
 		let graph_id = self.heap.read(self.root).edges[GRAPH];
 		let mut graph = self.heap.read(graph_id);
@@ -192,7 +205,7 @@ impl<'mem> Interpreter<'mem> {
 		};
 		import.edges[TARGET] = job;
 		import.data[IMPORT_STATE] = LOADED;
-		self.heap.write(slot, import);
+		accept_response(&mut self.heap, graph, node, import);
 		Ok(())
 	}
 
@@ -201,12 +214,13 @@ impl<'mem> Interpreter<'mem> {
 		&mut self,
 		request: ModuleRequestId,
 	) -> Result<(), ModuleLoadError> {
-		let (slot, mut import, _) = self
-			.pending_import()
-			.filter(|(_, import, _)| request_id(import) == request)
+		let (node, _, mut import) = self
+			.pending_nodes()
+			.find(|(_, _, import)| request_id(import) == request)
 			.ok_or(ModuleLoadError::UnknownRequest)?;
+		let graph = self.heap.read(self.heap.read(self.root).edges[GRAPH]);
 		import.data[IMPORT_STATE] = FAILED;
-		self.heap.write(slot, import);
+		accept_response(&mut self.heap, graph, node, import);
 		Ok(())
 	}
 
@@ -217,15 +231,127 @@ impl<'mem> Interpreter<'mem> {
 		adapter: &mut impl ModuleLoader,
 	) -> Result<Self, SnapshotError> {
 		let mut interpreter = Self::restore(memory, snapshot)?;
-		match interpreter.dispatch_module_load(adapter) {
-			Ok(_) | Err(ModuleLoadError::Memory(MemoryError::Exhausted)) => {}
-			Err(ModuleLoadError::Memory(error)) => {
-				return Err(SnapshotError::Memory(error));
+		loop {
+			match interpreter.dispatch_module_load(adapter) {
+				Ok(false) => break,
+				Ok(true)
+				| Err(ModuleLoadError::Memory(MemoryError::Exhausted)) => {}
+				Err(ModuleLoadError::Memory(error)) => {
+					return Err(SnapshotError::Memory(error));
+				}
+				Err(ModuleLoadError::UnknownRequest) => unreachable!(),
 			}
-			Err(ModuleLoadError::UnknownRequest) => unreachable!(),
 		}
 		Ok(interpreter)
 	}
+}
+
+fn module_request<'view, 'mem>(
+	heap: &'view Heap<'mem>,
+	record: Record,
+) -> ModuleRequest<'view, 'mem> {
+	let code = heap.read(record.edges[REFERRER]);
+	ModuleRequest {
+		heap,
+		record,
+		id: request_id(&record),
+		referrer: (code.data[0] != 0).then(|| ModuleId(code.number(8))),
+		mode: if record.data[LOAD_MODE] == 0 {
+			ModuleLoadMode::Normal
+		} else {
+			ModuleLoadMode::Restore
+		},
+	}
+}
+
+fn enqueue(heap: &mut Heap<'_>, queues: &mut Record, head: usize, id: Id) {
+	let mut node = heap.read(id);
+	node.edges[0] = Id::NONE;
+	heap.write(id, node);
+	if let Some(mut tail) = heap.get(queues.edges[head + 1]) {
+		tail.edges[0] = id;
+		heap.write(queues.edges[head + 1], tail);
+	} else {
+		queues.edges[head] = id;
+	}
+	queues.edges[head + 1] = id;
+}
+
+fn accept_response(heap: &mut Heap<'_>, graph: Record, id: Id, import: Record) {
+	let queue_id = graph.edges[QUEUES];
+	let mut queues = heap.read(queue_id);
+	let node = heap.read(id);
+	heap.write(node.edges[1], import);
+
+	if queues.edges[PENDING] == id {
+		queues.edges[PENDING] = node.edges[0];
+		if node.edges[0] == Id::NONE {
+			queues.edges[PENDING + 1] = Id::NONE;
+		}
+	} else {
+		let mut predecessor = queues.edges[PENDING];
+		loop {
+			let mut previous = heap.read(predecessor);
+			if previous.edges[0] == id {
+				previous.edges[0] = node.edges[0];
+				heap.write(predecessor, previous);
+				if node.edges[0] == Id::NONE {
+					queues.edges[PENDING + 1] = predecessor;
+				}
+				break;
+			}
+			predecessor = previous.edges[0];
+		}
+	}
+	if import.edges[PROMISE] != Id::NONE {
+		enqueue(heap, &mut queues, READY, id);
+	}
+	heap.write(queue_id, queues);
+}
+
+fn import_span(
+	heap: &Heap<'_>,
+	owner: Id,
+	source: Id,
+	offset: u8,
+	length: u32,
+	position: u32,
+) -> Record {
+	let mut import = Record::new(Kind::Import);
+	let (_, cursor, offset) = syntax::read_source(heap, source, offset);
+	import.edges[SPECIFIER] = cursor;
+	import.edges[REFERRER] = owner;
+	import.data[SPEC_OFFSET] = offset;
+	import.set_word(SPEC_LENGTH, length - 2);
+	import.set_word(SOURCE_POSITION, position);
+	import
+}
+
+pub(crate) fn dynamic_import(
+	heap: &mut Heap<'_>,
+	graph: &mut Record,
+	owner: Id,
+	instruction: Record,
+	rest: Id,
+) -> Result<Id, MemoryError> {
+	heap.require(3 + issue_slots(graph))?;
+	let promise = heap.allocate(Record::new(Kind::Promise))?;
+	let mut import = import_span(
+		heap,
+		owner,
+		instruction.edges[1],
+		instruction.data[1],
+		instruction.word(16),
+		instruction.word(24),
+	);
+	import.edges[PROMISE] = promise;
+	let request = heap.allocate(import)?;
+	issue(heap, graph, request, import)?;
+	let mut result = Record::new(Kind::Operand);
+	result.edges[0] = rest;
+	result.edges[1] = promise;
+	result.data[0] = crate::intrinsic::PROMISE;
+	heap.allocate(result)
 }
 
 pub(crate) fn add_import(
@@ -234,13 +360,14 @@ pub(crate) fn add_import(
 	token: Record,
 ) -> Result<(), MemoryError> {
 	let mut code = heap.read(owner);
-	let mut import = Record::new(Kind::Import);
-	let (_, cursor, offset) =
-		syntax::read_source(heap, token.edges[1], token.data[2]);
-	import.edges[SPECIFIER] = cursor;
-	import.data[SPEC_OFFSET] = offset;
-	import.set_word(SPEC_LENGTH, token.word(8) - 2);
-	import.set_word(SOURCE_POSITION, token.word(4));
+	let import = import_span(
+		heap,
+		owner,
+		token.edges[1],
+		token.data[2],
+		token.word(8),
+		token.word(4),
+	);
 	let id = heap.allocate(import)?;
 	if code.edges[LAST_IMPORT] == Id::NONE {
 		code.edges[FIRST_IMPORT] = id;
@@ -288,13 +415,20 @@ pub(crate) fn push(
 	heap: &mut Heap<'_>,
 	graph: &mut Record,
 	child: Id,
+	request: Id,
 ) -> Result<(), MemoryError> {
 	let mut frame = Record::new(Kind::ModuleParent);
 	frame.edges[0] = graph.edges[PARENTS];
 	frame.edges[1] = graph.edges[CURRENT];
+	frame.edges[2] = request;
 	graph.edges[PARENTS] = heap.allocate(frame)?;
 	graph.edges[CURRENT] = child;
 	Ok(())
+}
+
+pub(crate) fn current_request(heap: &Heap<'_>, graph: &Record) -> Id {
+	heap.get(graph.edges[PARENTS])
+		.map_or(Id::NONE, |frame| frame.edges[2])
 }
 
 pub(crate) fn pop(heap: &Heap<'_>, graph: &mut Record) -> Option<Id> {
@@ -304,17 +438,130 @@ pub(crate) fn pop(heap: &Heap<'_>, graph: &mut Record) -> Option<Id> {
 	Some(frame.edges[1])
 }
 
+fn issue_slots(graph: &Record) -> u32 {
+	1 + u32::from(graph.edges[QUEUES] == Id::NONE)
+}
+
 pub(crate) fn issue(
 	heap: &mut Heap<'_>,
 	graph: &mut Record,
 	id: Id,
 	mut import: Record,
-) {
-	let serial = graph.number(0) + 1;
+) -> Result<(), MemoryError> {
+	heap.require(issue_slots(graph))?;
+	let mut queue_id = graph.edges[QUEUES];
+	if queue_id == Id::NONE {
+		queue_id = heap.allocate(Record::new(Kind::LoadQueue))?;
+		graph.edges[QUEUES] = queue_id;
+	}
+	let serial = graph.number(0).wrapping_add(1);
 	graph.set_number(0, serial);
 	import.set_number(REQUEST_ID, serial);
 	import.data[IMPORT_STATE] = WAITING;
 	heap.write(id, import);
+	let mut node = Record::new(Kind::LoadNode);
+	node.edges[1] = id;
+	let node = heap.allocate(node)?;
+	let mut queues = heap.read(queue_id);
+	enqueue(heap, &mut queues, PENDING, node);
+	heap.write(queue_id, queues);
+	Ok(())
+}
+
+pub(crate) fn ready(heap: &Heap<'_>, graph: Record) -> bool {
+	heap.get(graph.edges[QUEUES])
+		.is_some_and(|queues| queues.edges[READY] != Id::NONE)
+}
+
+pub(crate) fn oldest_pending(
+	heap: &Heap<'_>,
+	graph: Record,
+) -> Option<StepStatus> {
+	let queues = heap.get(graph.edges[QUEUES])?;
+	let node = heap.get(queues.edges[PENDING])?;
+	waiting(&heap.read(node.edges[1]))
+}
+
+pub(crate) fn run_ready(
+	heap: &mut Heap<'_>,
+	graph: &mut Record,
+) -> Result<(), MemoryError> {
+	let queues_id = graph.edges[QUEUES];
+	let mut queues = heap.read(queues_id);
+	let node_id = queues.edges[READY];
+	let mut node = heap.read(node_id);
+	let next = node.edges[0];
+	let request = node.edges[1];
+	let import = heap.read(request);
+	if state(&import) == FAILED {
+		reject_import(heap, import, evaluation::LOAD_FAILED, None);
+	} else {
+		let target = import.edges[TARGET];
+		let job = heap.read(target);
+		if evaluation::terminal(job) {
+			settle_import(heap, request, job);
+		} else if evaluation::is_active(job) {
+			let code_id = job.edges[evaluation::CODE];
+			let mut code = heap.read(code_id);
+			node.edges[0] = code.edges[SUBSCRIBERS];
+			heap.write(node_id, node);
+			code.edges[SUBSCRIBERS] = node_id;
+			heap.write(code_id, code);
+		} else {
+			push(heap, graph, target, request)?;
+		}
+	}
+	queues.edges[READY] = next;
+	if next == Id::NONE {
+		queues.edges[READY + 1] = Id::NONE;
+	}
+	heap.write(queues_id, queues);
+	Ok(())
+}
+
+pub(crate) fn settle_import(heap: &mut Heap<'_>, id: Id, job: Record) {
+	let import = heap.read(id);
+	if evaluation::completed(job) {
+		let mut promise = Record::new(Kind::Promise);
+		promise.data[0] = FULFILLED;
+		promise.edges[0] = job.edges[evaluation::CODE];
+		heap.write(import.edges[PROMISE], promise);
+	} else {
+		reject_import(heap, import, job.data[0], Some(job));
+	}
+}
+
+fn reject_import(
+	heap: &mut Heap<'_>,
+	import: Record,
+	error: u8,
+	job: Option<Record>,
+) {
+	let mut promise = Record::new(Kind::Promise);
+	promise.data[0] = REJECTED;
+	promise.data[1] = error;
+	if let Some(job) = job {
+		promise.data[4..16].copy_from_slice(&job.data[4..16]);
+	} else {
+		promise.set_word(4, failure_offset(&import));
+	}
+	heap.write(import.edges[PROMISE], promise);
+}
+
+pub(crate) fn has_subscribers(heap: &Heap<'_>, job: Record) -> bool {
+	heap.read(job.edges[evaluation::CODE]).edges[SUBSCRIBERS] != Id::NONE
+}
+
+pub(crate) fn settle_one_subscriber(heap: &mut Heap<'_>, job: Record) -> bool {
+	let code_id = job.edges[evaluation::CODE];
+	let mut code = heap.read(code_id);
+	let Some(node) = heap.get(code.edges[SUBSCRIBERS]) else {
+		return false;
+	};
+	code.edges[SUBSCRIBERS] = node.edges[0];
+	heap.write(code_id, code);
+	settle_import(heap, node.edges[1], job);
+	true
 }
 
 pub(crate) fn state(import: &Record) -> u8 {
@@ -382,6 +629,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			is(record.edges[CURRENT], Kind::Evaluation)
 				&& optional(record.edges[PARENTS], Kind::ModuleParent)
 				&& optional(record.edges[CACHE], Kind::Module)
+				&& optional(record.edges[QUEUES], Kind::LoadQueue)
 		}
 		Kind::Module => {
 			optional(record.edges[0], Kind::Module)
@@ -390,12 +638,15 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		Kind::ModuleParent => {
 			optional(record.edges[0], Kind::ModuleParent)
 				&& is(record.edges[1], Kind::Evaluation)
+				&& optional(record.edges[2], Kind::Import)
 		}
 		Kind::Import => {
 			state(&record) <= FAILED
 				&& record.data[LOAD_MODE] <= 1
 				&& record.data[DISPATCHED] <= 1
 				&& optional(record.edges[NEXT_IMPORT], Kind::Import)
+				&& is(record.edges[REFERRER], Kind::Code)
+				&& optional(record.edges[PROMISE], Kind::Promise)
 				&& record.edges[SPECIFIER] != Id::NONE
 				&& syntax::valid_cursor(
 					heap,
@@ -414,6 +665,48 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					record.edges[TARGET] == Id::NONE
 				}
 		}
+		Kind::LoadQueue => [PENDING, READY].into_iter().all(|head| {
+			let mut node = record.edges[head];
+			let tail = record.edges[head + 1];
+			let mut last = Id::NONE;
+			for _ in 0..heap.end() {
+				if node == Id::NONE {
+					break;
+				}
+				let entry = heap.read(node);
+				if entry.kind != Kind::LoadNode
+					|| !is(entry.edges[1], Kind::Import)
+				{
+					return false;
+				}
+				let import = heap.read(entry.edges[1]);
+				let correct_phase = if head == PENDING {
+					state(&import) == WAITING
+				} else {
+					matches!(state(&import), LOADED | FAILED)
+						&& is(import.edges[PROMISE], Kind::Promise)
+				};
+				if !correct_phase {
+					return false;
+				}
+				last = node;
+				node = entry.edges[0];
+			}
+			node == Id::NONE && last == tail
+		}),
+		Kind::LoadNode => {
+			optional(record.edges[0], Kind::LoadNode)
+				&& is(record.edges[1], Kind::Import)
+		}
+		Kind::Promise => match record.data[0] {
+			UNSETTLED => record.edges[0] == Id::NONE,
+			FULFILLED => is(record.edges[0], Kind::Code),
+			REJECTED => {
+				evaluation::is_error(record.data[1])
+					&& record.edges[0] == Id::NONE
+			}
+			_ => false,
+		},
 		_ => unreachable!(),
 	}
 }

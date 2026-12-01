@@ -68,10 +68,11 @@ pub(crate) enum Token {
 	Dot,
 	Import,
 	Export,
+	Await,
 }
 
 impl Token {
-	const ALL: [Self; 35] = [
+	const ALL: [Self; 36] = [
 		Self::End,
 		Self::Name,
 		Self::Number,
@@ -107,6 +108,7 @@ impl Token {
 		Self::Dot,
 		Self::Import,
 		Self::Export,
+		Self::Await,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -126,6 +128,7 @@ impl Token {
 			b"return" => Self::Return,
 			b"import" => Self::Import,
 			b"export" => Self::Export,
+			b"await" => Self::Await,
 			_ => Self::Name,
 		}
 	}

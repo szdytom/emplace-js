@@ -6,6 +6,8 @@ pub(crate) const NATIVE_FUNCTION: u8 = 1;
 pub(crate) const NAMESPACE: u8 = 2;
 pub(crate) const BUILTIN_FUNCTION: u8 = 3;
 pub(crate) const SCRIPT_FUNCTION: u8 = 4;
+pub(crate) const PROMISE: u8 = 5;
+pub(crate) const MODULE_NAMESPACE: u8 = 6;
 
 const MATH: u8 = 1;
 const DATE: u8 = 2;
@@ -148,10 +150,16 @@ pub(crate) fn extremum_chunk(
 }
 
 pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
-	if operand.data[0] == SCRIPT_FUNCTION {
+	let target_kind = match operand.data[0] {
+		SCRIPT_FUNCTION => Some(crate::heap::Kind::Instruction),
+		PROMISE => Some(crate::heap::Kind::Promise),
+		MODULE_NAMESPACE => Some(crate::heap::Kind::Code),
+		_ => None,
+	};
+	if let Some(kind) = target_kind {
 		return heap
 			.get(operand.edges[1])
-			.is_some_and(|code| code.kind == crate::heap::Kind::Instruction);
+			.is_some_and(|target| target.kind == kind);
 	}
 	operand.edges[1] == Id::NONE
 		&& match operand.data[0] {

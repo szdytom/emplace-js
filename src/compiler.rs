@@ -38,10 +38,12 @@ pub(crate) enum Op {
 	Return,
 	ReturnUndefined,
 	GetProperty,
+	DynamicImport,
+	Await,
 }
 
 impl Op {
-	const ALL: [Self; 26] = [
+	const ALL: [Self; 28] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -68,6 +70,8 @@ impl Op {
 		Self::Return,
 		Self::ReturnUndefined,
 		Self::GetProperty,
+		Self::DynamicImport,
+		Self::Await,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -95,10 +99,11 @@ enum Task {
 	FunctionBody,
 	ModuleImport,
 	ModuleExport,
+	DynamicImport,
 }
 
 impl Task {
-	const ALL: [Self; 17] = [
+	const ALL: [Self; 18] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -116,6 +121,7 @@ impl Task {
 		Self::FunctionBody,
 		Self::ModuleImport,
 		Self::ModuleExport,
+		Self::DynamicImport,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -300,14 +306,17 @@ impl Compiler<'_, '_> {
 			}
 			Task::Statements => self.push(Task::Statement, arg)?,
 			Task::Statement => match symbol {
-				Token::Import | Token::Export if arg == 0 => {
-					let next = if symbol == Token::Import {
-						Task::ModuleImport
-					} else {
-						Task::ModuleExport
-					};
+				Token::Import
+					if arg == 0
+						&& self.heap.read(token.edges[0]).data[0]
+							== Token::String as u8 =>
+				{
 					self.consume(token);
-					self.replace(id, task, next, 0);
+					self.replace(id, task, Task::ModuleImport, 0);
+				}
+				Token::Export if arg == 0 => {
+					self.consume(token);
+					self.replace(id, task, Task::ModuleExport, 0);
 				}
 				Token::Function => {
 					return Err(CompileError::Syntax(token.word(4)));
@@ -440,6 +449,14 @@ impl Compiler<'_, '_> {
 					Token::Function => {
 						self.replace(id, task, Task::FunctionStart, arg);
 					}
+					Token::Import => {
+						self.replace(id, task, Task::DynamicImport, arg);
+					}
+					Token::Await if self.state.word(FUNCTION_DEPTH) == 0 => {
+						self.push(Task::Expression, 9)?;
+						task.data[2] = Op::Await as u8;
+						self.replace(id, task, Task::Emit, arg);
+					}
 					Token::Name => {
 						self.emit_name(Op::ResolveName, token)?;
 						self.replace(id, task, Task::Infix, arg);
@@ -473,6 +490,14 @@ impl Compiler<'_, '_> {
 					}
 				}
 				self.consume(token);
+			}
+			Task::DynamicImport => {
+				self.expect(Token::LeftParen)?;
+				let specifier = self.token();
+				self.expect(Token::String)?;
+				self.expect(Token::RightParen)?;
+				self.emit_name(Op::DynamicImport, specifier)?;
+				self.replace(id, task, Task::Infix, arg);
 			}
 			Task::FunctionStart => {
 				self.expect(Token::LeftParen)?;
@@ -639,9 +664,14 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& optional(record.edges[0], Kind::Instruction)
 				&& if matches!(
 					Op::decode(record.data[0]),
-					Some(Op::ResolveName | Op::GetProperty)
+					Some(Op::ResolveName | Op::GetProperty | Op::DynamicImport)
 				) {
-					record.word(16) != 0
+					record.word(16)
+						>= if record.data[0] == Op::DynamicImport as u8 {
+							2
+						} else {
+							1
+						}
 						&& record.edges[1] != Id::NONE
 						&& crate::syntax::has_span(
 							heap,
