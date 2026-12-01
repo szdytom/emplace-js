@@ -81,18 +81,18 @@ logical work units per case. The Python runner imposes a ten-second
 timeout.
 
 The diagnostic covers 658 module checks using interpreter commit
-`9a0ad12` and runner commit `be97a16`.
+`75dabf9` and runner commit `be97a16`.
 
 | Check | Passed | Failed |
 | --- | ---: | ---: |
 | Parse and resolution negatives with the sentinel | 224 | 7 |
-| Synchronous positives with basic assertions | 301 | 47 |
+| Synchronous positives with basic assertions | 311 | 37 |
 | Synchronous positives with the property helper | 3 | 0 |
-| Asynchronous positives with basic assertions | 55 | 12 |
+| Asynchronous positives with basic assertions | 56 | 11 |
 | Asynchronous positives with array comparison | 2 | 0 |
 | Synchronous raw positives | 1 | 0 |
 | Synchronous runtime negatives | 6 | 0 |
-| Total run | 592 | 66 |
+| Total run | 603 | 55 |
 
 The other 26 module candidates are awaiting more harness support or
 lack the early-error sentinel. The manifest records each result and the
@@ -137,13 +137,13 @@ interpreter and runner commits as the module checks.
 
 | Script probe outcome | Cases |
 | --- | ---: |
-| Passed | 14,746 |
-| Failed | 12,107 |
+| Passed | 16,566 |
+| Failed | 10,287 |
 | Unrun pending Script context review | 9,089 |
 | Unrun pending runtime harness support | 2,128 |
 | Unrun without the early-error sentinel | 20 |
 
-The pass count includes 3,073 early-error probes. The manifest retains
+The pass count includes 3,076 early-error probes. The manifest retains
 the harness and expected and actual outcomes for each case. [Individual
 Script probe failures](test262-script-probe-failures.tsv)
 
