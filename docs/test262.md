@@ -151,6 +151,16 @@ The pass count includes 3,155 early-error probes. The manifest retains
 the harness and expected and actual outcomes for each case. [Individual
 Script probe failures](test262-script-probe-failures.tsv)
 
+Use `--script-reference-node "$(command -v node)"` with the probe command
+to run additional Script candidates when their assertions survive Module
+entry. The reference driver tries synchronous positive cases that use
+the supported harness and do not need host hooks or import loading. It
+runs each source under strict Script and Module semantics in Node.js,
+then repeats both runs and compares the observed assertion traces.
+Matching nonempty traces allow the original source to run against Emplace
+JS. The manifest records the reference outcome for each attempted case.
+The summary records the Node.js version. [Node.js VM documentation](https://nodejs.org/download/release/v24.0.0/docs/api/vm.html)
+
 The release report is pending. Unsupported syntax can satisfy a parse
 negative. Ordinary Script adaptation and the remaining harness APIs
 still need validation. The release

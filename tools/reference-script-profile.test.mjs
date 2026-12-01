@@ -1,0 +1,39 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { deepStrictEqual, equal } from 'node:assert/strict';
+import test from 'node:test';
+
+test('Script evidence preserves observable assertions before probing Modules', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'emplace-test262-reference-'));
+  const source = join(directory, 'test.js');
+  const driver = fileURLToPath(new URL('./reference-script-profile.mjs', import.meta.url));
+  try {
+    writeFileSync(join(directory, 'sta.js'), 'function Test262Error() {}');
+    writeFileSync(join(directory, 'assert.js'), `
+      function assert(value) { if (!value) throw new Test262Error(); }
+      assert.sameValue = (a, b) => assert(Object.is(a, b));
+      assert.notSameValue = (a, b) => assert(!Object.is(a, b));
+    `);
+    const probe = text => {
+      writeFileSync(source, text);
+      return JSON.parse(execFileSync(process.execPath, [
+        '--experimental-vm-modules', '--no-warnings', driver, source, directory,
+      ], { encoding: 'utf8', timeout: 3000 }));
+    };
+
+    deepStrictEqual(probe('function f() { assert.sameValue(this, undefined); } f();'), {
+      script: 'complete', module: 'complete', assertions: 'match', assertion_count: 2,
+    });
+    deepStrictEqual(probe('assert.sameValue(this, globalThis);'), {
+      script: 'complete', module: 'throw',
+    });
+    equal(probe('if (this === globalThis) assert(true);').assertions, 'differ');
+    equal(probe('const number = 42;').assertions, 'none');
+    equal(probe('assert.sameValue(this === globalThis ? 1 : 2, this === globalThis ? 1 : 2);').assertions, 'differ');
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

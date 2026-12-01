@@ -4,6 +4,7 @@
 import argparse
 from collections import Counter
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -87,6 +88,8 @@ LEADING_SCRIPT_TRIVIA = re.compile(
     r"|//[^\n\r\u2028\u2029]*|/\*.*?\*/)*",
     re.DOTALL,
 )
+REFERENCE_DRIVER = Path(__file__).with_name("reference-script-profile.mjs")
+REFERENCE_DYNAMIC_IMPORT = re.compile(r"\bimport\s*\(")
 
 
 def disposition(path, metadata):
@@ -168,10 +171,43 @@ def check_source(engine, file, content, metadata, harness_directory):
     return check
 
 
-def check_script_probe(engine, file, content, metadata, harness_directory):
+def check_script_reference(node, file, source, metadata, harness_directory):
+    flags = set(metadata.get("flags", ()))
+    includes = metadata.get("includes", ())
+    if (flags & {"raw", "async"} or metadata.get("negative")
+            or not set(includes) <= HARNESS_OPTIONS.keys()
+            or "detachArrayBuffer.js" in includes or "asyncHelpers.js" in includes
+            or ADDITIONAL_HARNESS.search(source) or REFERENCE_DYNAMIC_IMPORT.search(source)):
+        return None
+    try:
+        reference = subprocess.run(
+            [node, "--experimental-vm-modules", REFERENCE_DRIVER, file,
+             harness_directory, *includes],
+            check=False, capture_output=True, text=True, timeout=3,
+            env={**os.environ, "TZ": "UTC"},
+        )
+    except subprocess.TimeoutExpired:
+        return {"result": "timeout"}
+    if reference.returncode != 0:
+        return {"result": "runner-error"}
+    try:
+        return json.loads(reference.stdout)
+    except json.JSONDecodeError:
+        return {"result": "runner-error"}
+
+
+def check_script_probe(engine, file, content, metadata, harness_directory, reference_node):
     source = FRONTMATTER.sub("", content, count=1)
     if SCRIPT_CONTEXT.search(source, LEADING_SCRIPT_TRIVIA.match(source).end()):
-        return {"result": "unrun", "reason": "requires-script-context-review"}
+        reference = (check_script_reference(reference_node, file, source, metadata, harness_directory)
+                     if reference_node else None)
+        if reference and reference.get("assertions") == "match":
+            check = check_source(engine, file, content, metadata, harness_directory)
+        else:
+            check = {"result": "unrun", "reason": "requires-script-context-review"}
+        if reference is not None:
+            check["script_reference"] = reference
+        return check
     return check_source(engine, file, content, metadata, harness_directory)
 
 
@@ -184,9 +220,17 @@ def main():
                         help="also run selected strict Script expression tests as modules")
     parser.add_argument("--script-probes", action="store_true",
                         help="probe Script candidates using the strict Module entry point")
+    parser.add_argument("--script-reference-node", type=Path,
+                        help="use a Node.js executable to compare strict Script and Module assertions")
     args = parser.parse_args()
     if (args.expression_probes or args.script_probes) and not args.engine:
         parser.error("Script probes require --engine")
+    reference_version = None
+    if args.script_reference_node:
+        if not (args.expression_probes or args.script_probes):
+            parser.error("--script-reference-node requires Script probes")
+        args.script_reference_node = args.script_reference_node.resolve(strict=True)
+        reference_version = subprocess.check_output([args.script_reference_node, "--version"], text=True).strip()
     if args.engine:
         args.engine = args.engine.resolve(strict=True)
         if args.manifest is None:
@@ -210,6 +254,7 @@ def main():
     module_checks = Counter()
     expression_checks = Counter()
     script_checks = Counter()
+    reference_checks = Counter()
     manifest = args.manifest.open("w", encoding="utf-8") if args.manifest else None
     try:
         for file in sorted(root.rglob("*.js")):
@@ -243,7 +288,11 @@ def main():
                     and path.parts[2] in EXPRESSION_GROUPS
                 )
                 if status == "candidate:script-profile-review" and (expression or args.script_probes):
-                    check = check_script_probe(args.engine, file, content, metadata, harness_directory)
+                    check = check_script_probe(args.engine, file, content, metadata, harness_directory,
+                                               args.script_reference_node)
+                    if (reference := check.get("script_reference")) is not None:
+                        reference_checks[reference.get("assertions") or reference.get("result")
+                                         or "reference-did-not-complete"] += 1
                     if expression:
                         entry["expression_probe"] = check
                         expression_checks[check["result"]] += 1
@@ -261,6 +310,8 @@ def main():
         summary["expression_probes"] = expression_checks
     if args.script_probes:
         summary["script_probes"] = script_checks
+    if reference_version is not None:
+        summary["script_reference"] = {"node": reference_version, "outcomes": reference_checks}
     print(json.dumps(summary, indent=2, sort_keys=True))
     return 0
 
