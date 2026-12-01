@@ -61,8 +61,8 @@ mod thenable;
 mod typed_array;
 mod typed_array_fill;
 mod typed_array_input;
+mod typed_array_range;
 mod typed_array_set;
-mod typed_array_subarray;
 mod weak;
 
 use heap::{Heap, Id, Kind, Record, SLOT_BYTES};
@@ -284,7 +284,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 148;
+const VERSION: u32 = 149;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -709,8 +709,8 @@ impl<'mem> Interpreter<'mem> {
 					Kind::TypedArrayFill => {
 						typed_array_fill::valid(&heap, record)
 					}
-					Kind::TypedArraySubarray => {
-						typed_array_subarray::valid(&heap, record)
+					Kind::TypedArrayRange => {
+						typed_array_range::valid(&heap, record)
 					}
 					Kind::DateObject => date::valid(record),
 					Kind::Object

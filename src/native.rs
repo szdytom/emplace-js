@@ -366,11 +366,12 @@ pub(crate) enum Outcome {
 		arguments: Id,
 	},
 	StepTypedArrayFill(Id),
-	StartTypedArraySubarray {
+	StartTypedArrayRange {
 		target: Id,
 		arguments: Id,
+		slice: bool,
 	},
-	StepTypedArraySubarray(Id),
+	StepTypedArrayRange(Id),
 	StartBufferResize {
 		target: Id,
 		length: u32,
@@ -1933,10 +1934,10 @@ pub(crate) fn step<C>(
 					1,
 				);
 			}
-			Builtin::TypedArraySubarray => {
+			Builtin::TypedArraySubarray | Builtin::TypedArraySlice => {
 				let cursor = frame.edges[NAME_CURSOR];
 				if cursor != Id::NONE {
-					return (Outcome::StepTypedArraySubarray(cursor), 1);
+					return (Outcome::StepTypedArrayRange(cursor), 1);
 				}
 				let Some(target) = heap
 					.get(frame.edges[GLOBAL])
@@ -1944,10 +1945,18 @@ pub(crate) fn step<C>(
 				else {
 					return (Outcome::NotCallable, 1);
 				};
+				let slice =
+					frame.data[BUILTIN] == Builtin::TypedArraySlice as u8;
+				if slice
+					&& !crate::typed_array::in_bounds_receiver(heap, target)
+				{
+					return (Outcome::NotCallable, 1);
+				}
 				return (
-					Outcome::StartTypedArraySubarray {
+					Outcome::StartTypedArrayRange {
 						target: target.edges[1],
 						arguments: frame.edges[ARGUMENTS],
+						slice,
 					},
 					1,
 				);
@@ -3950,12 +3959,15 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					INVOKE_BUILTIN
 						if matches!(
 							builtin,
-							Some(Builtin::TypedArraySubarray)
+							Some(
+								Builtin::TypedArraySubarray
+									| Builtin::TypedArraySlice
+							)
 						) =>
 					{
 						optional(
 							record.edges[NAME_CURSOR],
-							Kind::TypedArraySubarray,
+							Kind::TypedArrayRange,
 						)
 					}
 					INVOKE_BUILTIN

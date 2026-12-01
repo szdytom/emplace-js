@@ -949,6 +949,72 @@ fn typed_array_subarray_shares_buffers_and_preserves_length_tracking() {
 }
 
 #[test]
+fn typed_array_slice_copies_bits_and_rechecks_bounds_after_species_construction()
+ {
+	let mut bytes = [0; 128 * 1024];
+	let mut destination = [0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter.start_module("
+		const backing = new ArrayBuffer(160);
+		const original = new DataView(backing);
+		original.setUint32(60, 0x7f800123, true);
+		original.setFloat32(64, 38, true);
+		original.setFloat32(132, 4, true);
+		const source = new Float32Array(backing, 60, 19);
+		const slice = source.slice(0, 19);
+		if (slice.length !== 19 || slice.buffer === backing ||
+		    slice.slice.length !== 2 || slice[1] !== 38 || slice[18] !== 4 ||
+		    new DataView(slice.buffer).getUint32(0, true) !== 0x7f800123) throw 1;
+		slice[1] = 99;
+		if (source[1] !== 38) throw 2;
+		const array = new Uint16Array([1, 2, 3, 4, 5]);
+		const overlap = new Uint16Array(array.buffer, 2, 3);
+		Object.defineProperty(array, 'constructor', {value: {
+			[Symbol.species]: function() { return overlap; }
+		}});
+		if (array.slice(0, 3) !== overlap || array[0] !== 1 ||
+		    array[1] !== 1 || array[2] !== 1 || array[3] !== 1 || array[4] !== 5) throw 3;
+		const rab = new ArrayBuffer(8, {maxByteLength: 12});
+		const dynamic = new Uint8Array(rab);
+		dynamic[3] = 40; dynamic[4] = 2; dynamic[5] = 99;
+		const target = new Float32Array([8, 8, 8, 8]);
+		Object.defineProperty(dynamic, 'constructor', {value: {
+			[Symbol.species]: function(length) {
+				if (length !== 4) throw 4;
+				rab.resize(5);
+				return target;
+			}
+		}});
+		if (dynamic.slice(3, 7) !== target || target[0] !== 40 || target[1] !== 2 ||
+		    target[2] !== 8 || target[3] !== 8) throw 5;
+		const zero = new Uint8Array(3);
+		if (zero.slice({valueOf() { zero.buffer.transfer(); return 0; }}, 0).length !== 0) throw 6;
+		const detached = new Uint8Array(3);
+		try {
+			detached.slice({valueOf() { detached.buffer.transfer(); return 0; }}, 2);
+			throw 7;
+		} catch (e) { if (e.constructor !== TypeError) throw e; }
+		throw target[0] + target[1];
+	").unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in 0..1200 {
+		let status = interpreter.step(61);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		let mut restored = Interpreter::restore(&mut destination, &image)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+		assert_eq!(drive(&mut restored, 5), expected);
+	}
+	panic!("typed array slice did not finish");
+}
+
+#[test]
 fn a_buffer_builder_can_be_moved_and_restored_mid_allocation() {
 	let mut small = [0; 64 * 220];
 	let mut medium = [0; 64 * 244];

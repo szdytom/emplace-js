@@ -5766,15 +5766,20 @@ fn invoke<C>(
 				Step::TypeError => raise_runtime(heap, job, TYPE),
 			}
 		}
-		Outcome::StartTypedArraySubarray { target, arguments } => {
-			let state =
-				crate::typed_array_subarray::start(heap, target, arguments)?;
+		Outcome::StartTypedArrayRange {
+			target,
+			arguments,
+			slice,
+		} => {
+			let state = crate::typed_array_range::start(
+				heap, target, arguments, slice,
+			)?;
 			native::set_builtin_cursor(heap, frame, state);
 			return Ok(work);
 		}
-		Outcome::StepTypedArraySubarray(state) => {
-			use crate::typed_array_subarray::{self, Step};
-			match typed_array_subarray::step(heap, state)? {
+		Outcome::StepTypedArrayRange(state) => {
+			use crate::typed_array_range::{self, Step};
+			match typed_array_range::step(heap, state)? {
 				Step::Pending => return Ok(work),
 				Step::Request(request) => {
 					request_array_like(
@@ -5782,7 +5787,7 @@ fn invoke<C>(
 						job,
 						frame,
 						state,
-						Op::TypedArraySubarrayValue,
+						Op::TypedArrayRangeValue,
 						request,
 					)?;
 					return Ok(work);
@@ -5793,7 +5798,7 @@ fn invoke<C>(
 					count,
 				} => {
 					let mut resume = Record::new(Kind::Instruction);
-					resume.data[0] = Op::TypedArraySubarrayValue as u8;
+					resume.data[0] = Op::TypedArrayRangeValue as u8;
 					resume.edges[1] = frame;
 					resume.edges[2] = state;
 					construct_with_arguments(
@@ -6604,8 +6609,8 @@ fn execute(
 			);
 			job.edges[NATIVE] = instruction.edges[1];
 		}
-		Op::TypedArraySubarrayValue => {
-			job.edges[STACK] = crate::typed_array_subarray::receive(
+		Op::TypedArrayRangeValue => {
+			job.edges[STACK] = crate::typed_array_range::receive(
 				heap,
 				instruction.edges[2],
 				job.edges[STACK],
