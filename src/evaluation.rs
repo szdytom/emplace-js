@@ -601,7 +601,7 @@ fn advance<C>(
 					return Ok(1);
 				}
 			}
-			if matches!(op, Op::StrictEqual | Op::StrictNotEqual) {
+			if is_equality(op) {
 				let right = heap.read(job.edges[STACK]);
 				let left = heap.read(right.edges[0]);
 				if left.data[0] == intrinsic::TEXT
@@ -676,7 +676,7 @@ fn compare_text(
 		heap,
 		id,
 		left.edges[0],
-		Value::Boolean(equal == (op == Op::StrictEqual)),
+		Value::Boolean(equal == matches!(op, Op::StrictEqual | Op::LooseEqual)),
 	);
 	job.edges[STACK] = id;
 	job.edges[ACTIVE] = instruction.edges[0];
@@ -1162,6 +1162,26 @@ fn execute(
 			Value::decode(&instruction).unwrap().encode(&mut operand);
 			job.edges[STACK] = heap.allocate(operand)?;
 		}
+		Op::LogicalGate => {
+			let left = heap.read(job.edges[STACK]);
+			let keep = match instruction.data[1] {
+				0 => !truthy(heap, &left),
+				1 => truthy(heap, &left),
+				2 => {
+					left.data[0] != intrinsic::PRIMITIVE
+						|| !matches!(
+							Value::decode(&left),
+							Some(Value::Undefined | Value::Null)
+						)
+				}
+				_ => unreachable!(),
+			};
+			if keep {
+				next = instruction.edges[1];
+			} else {
+				job.edges[STACK] = left.edges[0];
+			}
+		}
 		Op::Jump => next = instruction.edges[1],
 		Op::GetProperty => {
 			let id = job.edges[STACK];
@@ -1273,13 +1293,24 @@ fn execute(
 				_ => {
 					let left_id = operand.edges[0];
 					let left = heap.read(left_id);
-					let result =
-						if matches!(op, Op::StrictEqual | Op::StrictNotEqual) {
-							let equal = equal(&left, &operand);
-							Value::Boolean(equal == (op == Op::StrictEqual))
-						} else {
-							binary(op, Value::decode(&left).unwrap(), value)
-						};
+					let result = if is_equality(op) {
+						let equal =
+							if matches!(op, Op::LooseEqual | Op::LooseNotEqual)
+							{
+								loose_equal(&left, &operand)
+							} else {
+								equal(&left, &operand)
+							};
+						Value::Boolean(
+							equal
+								== matches!(
+									op,
+									Op::StrictEqual | Op::LooseEqual
+								),
+						)
+					} else {
+						binary(op, Value::decode(&left).unwrap(), value)
+					};
 					write_scalar(heap, left_id, left.edges[0], result);
 					job.edges[STACK] = left_id;
 				}
@@ -1302,6 +1333,34 @@ fn truthy(heap: &Heap<'_>, operand: &Record) -> bool {
 		intrinsic::PRIMITIVE => Value::decode(operand).unwrap().truthy(),
 		intrinsic::TEXT => heap.read(operand.edges[1]).word(0) != 0,
 		_ => true,
+	}
+}
+
+fn is_equality(op: Op) -> bool {
+	matches!(
+		op,
+		Op::StrictEqual
+			| Op::StrictNotEqual
+			| Op::LooseEqual
+			| Op::LooseNotEqual
+	)
+}
+
+fn loose_equal(left: &Record, right: &Record) -> bool {
+	if left.data[0] != intrinsic::PRIMITIVE
+		|| right.data[0] != intrinsic::PRIMITIVE
+	{
+		return equal(left, right);
+	}
+	let a = Value::decode(left).unwrap();
+	let b = Value::decode(right).unwrap();
+	match (a, b) {
+		(Value::Undefined, Value::Null) | (Value::Null, Value::Undefined) => {
+			true
+		}
+		(Value::Boolean(_), Value::Number(_))
+		| (Value::Number(_), Value::Boolean(_)) => a.numeric() == b.numeric(),
+		_ => a == b,
 	}
 }
 
@@ -1410,7 +1469,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 										Kind::PropertySearch,
 									)
 								}
-								Some(Op::StrictEqual | Op::StrictNotEqual) => {
+								Some(op) if is_equality(op) => {
 									is(record.edges[NATIVE], Kind::TextCompare)
 								}
 								Some(Op::Add) => {

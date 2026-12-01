@@ -85,6 +85,12 @@ fn is_terminator(token: &Record) -> bool {
 					| Token::GreaterEqual
 					| Token::StrictEqual
 					| Token::StrictNotEqual
+					| Token::LogicalAnd
+					| Token::LogicalOr
+					| Token::Coalesce
+					| Token::Question
+					| Token::LooseEqual
+					| Token::LooseNotEqual
 			))
 }
 

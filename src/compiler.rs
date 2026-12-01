@@ -10,6 +10,9 @@ const CONTEXT: usize = 4;
 const OWNER: usize = 0;
 const SCOPE: usize = 1;
 const FUNCTION_DEPTH: usize = 0;
+const UNARY_PRECEDENCE: u8 = 13;
+const CONSTRUCTOR_HEAD: u8 = 15;
+const LOGICAL_KIND: usize = 35;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
@@ -53,10 +56,13 @@ pub(crate) enum Op {
 	EvalValue,
 	ReturnEval,
 	Construct,
+	LogicalGate,
+	LooseEqual,
+	LooseNotEqual,
 }
 
 impl Op {
-	const ALL: [Self; 39] = [
+	const ALL: [Self; 42] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -96,6 +102,9 @@ impl Op {
 		Self::EvalValue,
 		Self::ReturnEval,
 		Self::Construct,
+		Self::LogicalGate,
+		Self::LooseEqual,
+		Self::LooseNotEqual,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -139,10 +148,13 @@ enum Task {
 	StringLiteral,
 	Constructor,
 	FunctionParameters,
+	LogicalEnd,
+	ConditionalThen,
+	ConditionalElse,
 }
 
 impl Task {
-	const ALL: [Self; 33] = [
+	const ALL: [Self; 36] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -176,6 +188,9 @@ impl Task {
 		Self::StringLiteral,
 		Self::Constructor,
 		Self::FunctionParameters,
+		Self::LogicalEnd,
+		Self::ConditionalThen,
+		Self::ConditionalElse,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -865,7 +880,7 @@ impl Compiler<'_, '_> {
 						self.replace(id, task, Task::Group, arg);
 					}
 					Token::New => {
-						self.push(Task::Expression, 11)?;
+						self.push(Task::Expression, CONSTRUCTOR_HEAD)?;
 						self.replace(id, task, Task::Constructor, arg);
 					}
 					Token::String => {
@@ -887,7 +902,7 @@ impl Compiler<'_, '_> {
 						if self.mode() == Mode::Module
 							&& self.state.word(FUNCTION_DEPTH) == 0 =>
 					{
-						self.push(Task::Expression, 9)?;
+						self.push(Task::Expression, UNARY_PRECEDENCE)?;
 						task.data[2] = Op::Await as u8;
 						self.replace(id, task, Task::Emit, arg);
 					}
@@ -901,7 +916,7 @@ impl Compiler<'_, '_> {
 							Token::Minus => Op::Negative,
 							_ => Op::Not,
 						};
-						self.push(Task::Expression, 9)?;
+						self.push(Task::Expression, UNARY_PRECEDENCE)?;
 						task.data[2] = op as u8;
 						self.replace(id, task, Task::Emit, arg);
 					}
@@ -1111,7 +1126,7 @@ impl Compiler<'_, '_> {
 			}
 			Task::Infix | Task::Constructor
 				if symbol == Token::LeftParen
-					&& (arg < 11
+					&& (arg < CONSTRUCTOR_HEAD
 						|| task.data[0] == Task::Constructor as u8) =>
 			{
 				task.data[3] =
@@ -1127,6 +1142,55 @@ impl Compiler<'_, '_> {
 			}
 			Task::Constructor => {
 				self.append(Op::Construct)?;
+				self.replace(id, task, Task::Infix, arg);
+			}
+			Task::Infix if symbol == Token::Question && arg == 0 => {
+				self.heap.require(2)?;
+				task.edges[1] = self.append(Op::JumpFalse)?;
+				self.consume(token);
+				self.push(Task::Expression, 0)?;
+				self.replace(id, task, Task::ConditionalThen, arg);
+			}
+			Task::ConditionalThen => {
+				self.expect(Token::Colon)?;
+				self.heap.require(3)?;
+				let branch = self.append(Op::Jump)?;
+				let target = self.append(Op::Nop)?;
+				self.patch(task.edges[1], target);
+				task.edges[1] = branch;
+				self.push(Task::Expression, 0)?;
+				self.replace(id, task, Task::ConditionalElse, arg);
+			}
+			Task::Infix
+				if logical(symbol)
+					.is_some_and(|(_, precedence)| precedence >= arg) =>
+			{
+				let (kind, precedence) = logical(symbol).unwrap();
+				let mode = if kind == 2 { 2 } else { 1 };
+				if task.data[LOGICAL_KIND] != 0
+					&& task.data[LOGICAL_KIND] != mode
+				{
+					return Err(CompileError::Syntax(token.word(4)));
+				}
+				self.heap.require(2)?;
+				let branch = self.append(Op::LogicalGate)?;
+				let mut instruction = self.heap.read(branch);
+				instruction.data[1] = kind;
+				self.heap.write(branch, instruction);
+				task.edges[1] = branch;
+				task.data[LOGICAL_KIND] = mode;
+				self.consume(token);
+				self.push(Task::Expression, precedence + 1)?;
+				let top = self.state.edges[TOP];
+				let mut rhs = self.heap.read(top);
+				rhs.data[LOGICAL_KIND] = mode;
+				self.heap.write(top, rhs);
+				self.replace(id, task, Task::LogicalEnd, arg);
+			}
+			Task::LogicalEnd | Task::ConditionalElse => {
+				let end = self.append(Op::Nop)?;
+				self.patch(task.edges[1], end);
+				task.edges[1] = Id::NONE;
 				self.replace(id, task, Task::Infix, arg);
 			}
 			Task::Infix => {
@@ -1150,19 +1214,30 @@ impl Compiler<'_, '_> {
 	}
 }
 
+fn logical(token: Token) -> Option<(u8, u8)> {
+	Some(match token {
+		Token::LogicalAnd => (0, 3),
+		Token::LogicalOr => (1, 1),
+		Token::Coalesce => (2, 1),
+		_ => return None,
+	})
+}
+
 fn infix(token: Token) -> Option<(Op, u8)> {
 	Some(match token {
-		Token::StrictEqual => (Op::StrictEqual, 1),
-		Token::StrictNotEqual => (Op::StrictNotEqual, 1),
-		Token::Less => (Op::Less, 3),
-		Token::LessEqual => (Op::LessEqual, 3),
-		Token::Greater => (Op::Greater, 3),
-		Token::GreaterEqual => (Op::GreaterEqual, 3),
-		Token::Plus => (Op::Add, 5),
-		Token::Minus => (Op::Subtract, 5),
-		Token::Multiply => (Op::Multiply, 7),
-		Token::Divide => (Op::Divide, 7),
-		Token::Remainder => (Op::Remainder, 7),
+		Token::StrictEqual => (Op::StrictEqual, 5),
+		Token::StrictNotEqual => (Op::StrictNotEqual, 5),
+		Token::LooseEqual => (Op::LooseEqual, 5),
+		Token::LooseNotEqual => (Op::LooseNotEqual, 5),
+		Token::Less => (Op::Less, 7),
+		Token::LessEqual => (Op::LessEqual, 7),
+		Token::Greater => (Op::Greater, 7),
+		Token::GreaterEqual => (Op::GreaterEqual, 7),
+		Token::Plus => (Op::Add, 9),
+		Token::Minus => (Op::Subtract, 9),
+		Token::Multiply => (Op::Multiply, 11),
+		Token::Divide => (Op::Divide, 11),
+		Token::Remainder => (Op::Remainder, 11),
 		_ => return None,
 	})
 }
@@ -1250,6 +1325,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		Kind::Instruction => {
 			Op::decode(record.data[0]).is_some()
 				&& Value::decode(&record).is_some()
+				&& (record.data[0] != Op::LogicalGate as u8
+					|| record.data[1] <= 2)
 				&& optional(record.edges[0], Kind::Instruction)
 				&& if matches!(
 					Op::decode(record.data[0]),

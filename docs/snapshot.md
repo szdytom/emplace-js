@@ -102,6 +102,8 @@ pending instructions, source cursors, and declaration slots. Task discriminants 
 An open-scope instruction points to its declarations. A close-scope
 instruction points to the matching open-scope instruction. An
 initialization instruction points to the declaration it initializes.
+A logical branch uses its second reference as the short-circuit target
+and byte 1 to select AND (0), OR (1), or nullish coalescing (2).
 Environment slots carry mutable binding cells. A closure retains its
 environment after the declaring block has exited.
 

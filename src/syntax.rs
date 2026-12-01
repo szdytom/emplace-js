@@ -73,10 +73,16 @@ pub(crate) enum Token {
 	Const,
 	Colon,
 	New,
+	LogicalAnd,
+	LogicalOr,
+	Coalesce,
+	Question,
+	LooseEqual,
+	LooseNotEqual,
 }
 
 impl Token {
-	const ALL: [Self; 40] = [
+	const ALL: [Self; 46] = [
 		Self::End,
 		Self::Name,
 		Self::Number,
@@ -117,6 +123,12 @@ impl Token {
 		Self::Const,
 		Self::Colon,
 		Self::New,
+		Self::LogicalAnd,
+		Self::LogicalOr,
+		Self::Coalesce,
+		Self::Question,
+		Self::LooseEqual,
+		Self::LooseNotEqual,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -353,7 +365,7 @@ pub(crate) fn step(
 			b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'$' => {
 				begin(&mut state, IDENTIFIER)
 			}
-			b'/' | b'<' | b'>' | b'=' | b'!' => {
+			b'/' | b'<' | b'>' | b'=' | b'!' | b'&' | b'|' | b'?' => {
 				begin(&mut state, PUNCTUATOR);
 				state.data[WORD] = ch;
 				advance(heap, &mut state);
@@ -433,6 +445,18 @@ pub(crate) fn step(
 					advance(heap, &mut state);
 					state.data[MODE] = BLOCK_COMMENT;
 				}
+				(b'&', 1, Some(b'&')) => {
+					advance(heap, &mut state);
+					finish_token(heap, &mut state, Token::LogicalAnd)?;
+				}
+				(b'|', 1, Some(b'|')) => {
+					advance(heap, &mut state);
+					finish_token(heap, &mut state, Token::LogicalOr)?;
+				}
+				(b'?', 1, Some(b'?')) => {
+					advance(heap, &mut state);
+					finish_token(heap, &mut state, Token::Coalesce)?;
+				}
 				(b'=' | b'!', 1 | 2, Some(b'=')) => advance(heap, &mut state),
 				(b'<', _, Some(b'=')) => {
 					advance(heap, &mut state);
@@ -449,6 +473,9 @@ pub(crate) fn step(
 						(b'>', _) => Token::Greater,
 						(b'=', 1) => Token::Assign,
 						(b'!', 1) => Token::Not,
+						(b'?', 1) => Token::Question,
+						(b'=', 2) => Token::LooseEqual,
+						(b'!', 2) => Token::LooseNotEqual,
 						(b'=', 3) => Token::StrictEqual,
 						(b'!', 3) => Token::StrictNotEqual,
 						_ => {

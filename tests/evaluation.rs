@@ -127,3 +127,52 @@ fn a_pending_allocation_retries_in_larger_memory() {
 		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
 	);
 }
+
+#[test]
+fn logical_and_conditional_expressions_only_evaluate_selected_operands() {
+	for (source, expected) in [
+		(
+			"false && missing(); true || missing(); 0 ?? missing(); throw null ?? (false || 42);",
+			Value::Number(42.0),
+		),
+		(
+			"let n = 0; const a = (n = n + 1) && (n = n + 1); throw a + n;",
+			Value::Number(4.0),
+		),
+		("throw 1 < 2 ? 42 : missing();", Value::Number(42.0)),
+		(
+			"throw false ? missing() : false ? missing() : 42;",
+			Value::Number(42.0),
+		),
+		(
+			"throw null == undefined && true == 1 && false != 1;",
+			Value::Boolean(true),
+		),
+		("throw 'x' == '\\x78';", Value::Boolean(true)),
+	] {
+		let mut memory = [0; 32 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert_eq!(
+			run(&mut interpreter, 1),
+			StepStatus::Failed(ScriptError::Thrown(expected)),
+			"{source}"
+		);
+	}
+	for source in [
+		"true && false ?? 42;",
+		"null ?? false && 42;",
+		"null ?? false || 42;",
+	] {
+		let mut memory = [0; 32 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert!(
+			matches!(
+				run(&mut interpreter, 1),
+				StepStatus::Failed(ScriptError::Syntax { .. })
+			),
+			"{source}"
+		);
+	}
+}
