@@ -9,6 +9,7 @@ const BODY_ACTIVE: usize = 1;
 const ITERATOR_KIND: usize = 2;
 const RESULT_DONE: usize = 3;
 const CLOSING: usize = 4;
+const DEFER_SYNC_CLOSE: usize = 5;
 
 const SYNC: u8 = 0;
 const ASYNC: u8 = 1;
@@ -306,9 +307,27 @@ pub(crate) fn acquired(heap: &Heap<'_>, id: Id) -> (Record, Record) {
 
 pub(crate) fn ready(state: Record) -> bool {
 	state.data[0] == NEXT_READY
-		&& state.data[ITERATOR_KIND] == SYNC
 		&& state.edges[ITERATOR] != Id::NONE
 		&& state.edges[NEXT] != Id::NONE
+}
+
+pub(crate) fn async_from_sync(state: Record) -> bool {
+	state.data[ITERATOR_KIND] == ASYNC_FROM_SYNC
+}
+
+pub(crate) fn prepare_value_await(heap: &mut Heap<'_>, id: Id, value: Id) {
+	let mut state = heap.read(id);
+	state.edges[SOURCE] = value;
+	state.data[0] = AWAIT_SYNC_VALUE;
+	heap.write(id, state);
+}
+
+pub(crate) fn begin_synchronous_close(heap: &mut Heap<'_>, id: Id) {
+	let mut state = heap.read(id);
+	state.data[ITERATOR_KIND] = SYNC;
+	state.data[DEFER_SYNC_CLOSE] = 1;
+	heap.write(id, state);
+	begin_close(heap, id);
 }
 
 pub(crate) fn take_element(heap: &mut Heap<'_>, id: Id, loop_body: bool) -> Id {
@@ -334,12 +353,14 @@ pub(crate) fn closes_on_rejection(state: Record) -> bool {
 
 pub(crate) fn defers_errors(heap: &Heap<'_>, id: Id) -> bool {
 	let state = heap.read(id);
-	state.data[ITERATOR_KIND] == ASYNC_FROM_SYNC
-		&& (matches!(
-			state.data[0],
-			NEXT_READY | GET_DONE | GET_VALUE | GET_RETURN | CALL_RETURN
-		) || state.data[0] == AWAIT_SYNC_VALUE
-			&& !closes_on_rejection(state))
+	(state.data[DEFER_SYNC_CLOSE] == 1
+		&& matches!(state.data[0], GET_RETURN | CALL_RETURN))
+		|| state.data[ITERATOR_KIND] == ASYNC_FROM_SYNC
+			&& (matches!(
+				state.data[0],
+				NEXT_READY | GET_DONE | GET_VALUE | GET_RETURN | CALL_RETURN
+			) || state.data[0] == AWAIT_SYNC_VALUE
+				&& !closes_on_rejection(state))
 }
 
 pub(crate) fn enter_body(heap: &mut Heap<'_>, id: Id) {
@@ -385,6 +406,10 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 		&& state.edges[4] == Id::NONE
 		&& state.data[RESULT_DONE] <= 1
 		&& state.data[CLOSING] <= 1
+		&& (state.data[DEFER_SYNC_CLOSE] == 0
+			|| state.data[DEFER_SYNC_CLOSE] == 1
+				&& kind == SYNC
+				&& matches!(phase, GET_RETURN | CALL_RETURN | DONE | INVALID))
 		&& (state.data[RESULT_DONE] == 0
 			|| from_sync
 				&& matches!(

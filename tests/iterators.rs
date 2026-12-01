@@ -316,6 +316,71 @@ fn async_generator_result_promises_adopt_inherited_thenables() {
 }
 
 #[test]
+fn async_delegation_awaits_results_and_forwards_rejected_return_across_snapshots()
+ {
+	assert_snapshot_result(
+		r#"
+		const value = Promise.resolve(20);
+		const iterator = {
+			[Symbol.asyncIterator]() { return this; },
+			next(arg) {
+				if (arguments.length !== 1 || arg !== undefined) throw 1;
+				return Promise.resolve({done: false, value});
+			},
+			return(arg) {
+				if (arg !== 42) throw 2;
+				return Promise.resolve({done: true, value: arg});
+			},
+			throw(error) {
+				if (error !== 38) throw error;
+				return Promise.resolve({done: true, value: error + 2});
+			}
+		};
+		async function* outer() {
+			const result = yield* iterator;
+			return result + 2;
+		}
+		const g = outer();
+		const first = await g.next();
+		if (first.done || first.value !== value) throw 3;
+		const error = await g.return(Promise.reject(38));
+		if (!error.done || error.value !== 42) throw 4;
+		const h = outer();
+		await h.next();
+		const returned = await h.return(Promise.resolve(42));
+		if (!returned.done) throw 5;
+		throw returned.value;
+		"#,
+	);
+}
+
+#[test]
+fn async_delegation_unwraps_sync_iterator_values_and_closes_on_rejection() {
+	assert_snapshot_result(
+		r#"
+		async function* wrap(source) { yield* source; }
+		const array = wrap([Promise.resolve(40), 2]);
+		if ((await array.next()).value !== 40 || (await array.next()).value !== 2 ||
+		    !(await array.next()).done) throw 1;
+		let closed = 0;
+		const sync = {
+			[Symbol.iterator]() { return this; },
+			next() { return {done: false, value: Promise.reject(42)}; },
+			return() { closed += 1 + arguments.length; throw 99; }
+		};
+		const iterator = wrap(sync);
+		try {
+			await iterator.next();
+			throw 2;
+		} catch (error) {
+			if (closed !== 1 || !(await iterator.next()).done) throw 3;
+			throw error;
+		}
+		"#,
+	);
+}
+
+#[test]
 fn array_and_string_iterator_objects_resume_with_live_positions() {
 	let source = r#"
 		const iterate = Symbol.iterator;

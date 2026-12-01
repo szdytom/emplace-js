@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 157 |
+| 8 | 4 | Format version, currently 158 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -127,7 +127,7 @@ All payload integers are unsigned unless otherwise specified.
 | 93 | Symbol string conversion | Output builder, current description chunk | Chunk offset at 0, remaining UTF-16 units at 4 |
 | 94 | Object string tag | Receiver operand, optional `Symbol.toStringTag` key, optional property search, optional output builder, current tag chunk | Phase at 0, chunk offset at 1, remaining UTF-16 units at 4 |
 | 95 | Iterator prototypes | Shared iterator prototype, array iterator prototype, string iterator prototype, optional generator prototype, optional generator function prototype | |
-| 96 | Iterator protocol | Input operand, iteration result, or yielded value, iterator operand, cached `next` operand, optional iterator or cleanup method operand | Phase at 0, active loop body flag at 1, iterator kind at 2 (synchronous, asynchronous, or adapted synchronous), pending result done flag at 3, pending adapted cleanup flag at 4 |
+| 96 | Iterator protocol | Input operand, iteration result, or yielded value, iterator operand, cached `next` operand, optional iterator or cleanup method operand | Phase at 0, active loop body flag at 1, iterator kind at 2 (synchronous, asynchronous, or adapted synchronous), pending result done flag at 3, pending adapted cleanup flag at 4, deferred synchronous close error flag at 5 |
 | 97 | Bulk property definitions | Target object, descriptor source operand, current enumeration state or key item or ordered descriptor list, collected descriptor list, active lookup or definition | Phase at 0 |
 | 98 | Object property copying | Target operand, current source operand, key enumerator or current key, own-property lookup, pending write value | Phase at 0, object spread flag at 1 |
 | 99 | Object binding pattern | Previous stack slot, source operand, excluded-property object | |
@@ -161,7 +161,7 @@ All payload integers are unsigned unless otherwise specified.
 | 127 | Typed array copy within | View, optional unprocessed arguments, optional source and destination pages | Phase at 0, backward copy flag at 1, source and destination byte offsets at 2 and 3. The 32-bit captured element count, target, start and end indices, and remaining bytes are at 4, 8, 12, 16 and 20. The 32-bit source and destination pages to skip are at 24 and 28. Completion retains the view. |
 | 128 | Generator context | Suspended instruction, suspended operand stack, suspended lexical environment, captured receiver, arguments | State at 0, with suspended-start (0), suspended-yield (1), executing (2) and completed (3). The active job holds the first three references during execution. Completion clears all references. |
 | 129 | Generator method | Optional prototype operand, optional method home object | |
-| 130 | Generator delegation | Enclosing operand stack, iterator protocol state, optional resume value, optional method or iterator result or completion value | Delegation phase at 0 and resume completion at 1, with next (0), return (1) and throw (2). The state stays on the generator's operand stack across a delegated yield. |
+| 130 | Generator delegation | Enclosing operand stack, iterator protocol state, optional resume value, optional method or iterator result or completion value | Delegation phase at 0 and resume completion at 1, with next (0), return (1) and throw (2). The async delegation, synchronous iterator adaptation, and pending result done flags are at 2, 3, and 4. The state stays on the generator's operand stack across a delegated yield. |
 | 131 | Async generator | Generator context, first request, last request, code owner, request dispatcher instruction | Busy flag at 0. The generator's async job processes the requests in order. The dispatcher's next reference points to the instruction that resolves a request's promise. |
 | 132 | Async generator request | Next request, result promise, input operand | Request type at 0, with next (0), return (1), and throw (2). |
 

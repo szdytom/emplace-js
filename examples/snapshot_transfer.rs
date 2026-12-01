@@ -66,17 +66,19 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 	interpreter.define_native("checkpoint", CHECKPOINT).unwrap();
 	let source = if throws {
 		"async function* execute() {
-		 yield 100 + bridge(function () {
-		   const iterable = { [Symbol.iterator]() {
-		     return {
-		       next() { return { value: undefined }; },
-		       return() { checkpoint(); throw 99; }
-		     };
-		   } };
-		   function fail() { throw 83; }
-		   const target = {};
-		   [, target.value = fail()] = iterable;
-		 });
+		   yield* (async function*() {
+		     yield 100 + bridge(function () {
+		       const iterable = { [Symbol.iterator]() {
+		         return {
+		           next() { return { value: undefined }; },
+		           return() { checkpoint(); throw 99; }
+		         };
+		       } };
+		       function fail() { throw 83; }
+		       const target = {};
+		       [, target.value = fail()] = iterable;
+		     });
+		   })();
 		 }
 		 throw (await execute().next()).value;"
 	} else {

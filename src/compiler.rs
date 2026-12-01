@@ -295,10 +295,11 @@ pub(crate) enum Op {
 	GeneratedArgument,
 	AsyncGeneratorContinue,
 	AsyncGeneratorResolve,
+	YieldDelegateResume,
 }
 
 impl Op {
-	const ALL: [Self; 172] = [
+	const ALL: [Self; 173] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -471,6 +472,7 @@ impl Op {
 		Self::GeneratedArgument,
 		Self::AsyncGeneratorContinue,
 		Self::AsyncGeneratorResolve,
+		Self::YieldDelegateResume,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -4683,9 +4685,6 @@ impl Compiler<'_, '_> {
 						if next.data[0] == Token::Multiply as u8
 							&& next.data[1] == 0
 						{
-							if self.async_generator() {
-								return Err(CompileError::Syntax(next.word(4)));
-							}
 							self.push_expression(
 								0,
 								task.data[EXPRESSION_NO_IN] != 0,
@@ -6592,6 +6591,19 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					}
 					Some(Op::YieldDelegateResult) => {
 						is(record.edges[2], Kind::GeneratorDelegation)
+							&& record.data[1] <= 1
+					}
+					Some(Op::YieldDelegateResume) => {
+						is(record.edges[2], Kind::GeneratorDelegation)
+							&& matches!(
+								crate::generator::Resume::decode(
+									record.data[1]
+								),
+								Some(
+									crate::generator::Resume::Return
+										| crate::generator::Resume::Throw
+								)
+							)
 					}
 					Some(Op::GeneratedArgument) => {
 						is(record.edges[2], Kind::Generated)

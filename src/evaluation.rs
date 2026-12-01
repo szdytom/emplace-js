@@ -995,9 +995,12 @@ fn unwind(heap: &mut Heap<'_>, job: &mut Record) -> Result<(), MemoryError> {
 		}
 		if matches!(entry.data[0], LOOP_HANDLER | BINDING_ITERATOR_HANDLER) {
 			if completion != CONTINUE_COMPLETION
-				&& let Some(state) = heap
-					.get(entry.edges[0])
-					.and_then(crate::iteration::protocol)
+				&& let Some(state) =
+					heap.get(entry.edges[0]).and_then(|entry| {
+						crate::iteration::protocol(entry).or_else(|| {
+							crate::generator_delegation::close_protocol(entry)
+						})
+					})
 				&& crate::iterator_protocol::closeable(heap, state)
 			{
 				begin_iterator_close(
@@ -3127,11 +3130,7 @@ fn drive_iterator_protocol(
 	let guarded = iterator_protocol::defers_errors(heap, state);
 	heap.require(slots + u32::from(guarded))?;
 	if guarded {
-		let mut handler = Record::new(Kind::Handler);
-		handler.data[0] = ASYNC_FROM_SYNC_HANDLER;
-		handler.edges[0] = job.edges[STACK];
-		handler.edges[1] = job.edges[ACTIVE];
-		job.edges[STACK] = heap.allocate(handler)?;
+		install_iterator_handler(heap, job, ASYNC_FROM_SYNC_HANDLER)?;
 	}
 	let mut resume = Record::new(Kind::Instruction);
 	resume.data[0] = Op::IteratorProtocolResult as u8;
@@ -3182,6 +3181,20 @@ fn drive_iterator_protocol(
 		_ => unreachable!(),
 	}
 	Ok(None)
+}
+
+fn install_iterator_handler(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	kind: u8,
+) -> Result<(), MemoryError> {
+	let mut handler = Record::new(Kind::Handler);
+	handler.data[0] = kind;
+	handler.edges[0] = job.edges[STACK];
+	handler.edges[1] = job.edges[ACTIVE];
+	handler.edges[2] = current_scope(heap, job);
+	job.edges[STACK] = heap.allocate(handler)?;
+	Ok(())
 }
 
 fn queue_class_element(
@@ -6665,6 +6678,22 @@ fn resolve_async_iterator_result(
 	job.edges[STACK] = value;
 }
 
+fn yield_async_generator(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	generator: Id,
+	instruction: Id,
+	stack: Id,
+	value: Record,
+) -> Result<(), MemoryError> {
+	let result = async_iterator_result(heap, value, false)?;
+	let state = heap.read(generator);
+	let context = state.edges[async_generator::CONTEXT];
+	save_generator(heap, job, context, instruction, stack);
+	resolve_async_iterator_result(heap, job, state, result);
+	Ok(())
+}
+
 fn resolve_async_generator(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
@@ -6768,7 +6797,19 @@ fn continue_async_generator(
 		);
 		return Ok(());
 	}
-	heap.require(if phase == generator::START { 1 } else { 4 })?;
+	let delegate = suspended.edges[generator::STACK];
+	let delegating = phase == generator::YIELDED
+		&& heap
+			.get(delegate)
+			.is_some_and(|state| state.kind == Kind::GeneratorDelegation);
+	let slots = if delegating && matches!(request.resume, Resume::Return) {
+		6
+	} else if phase == generator::START {
+		1
+	} else {
+		4
+	};
+	heap.require(slots)?;
 	let mut activation = Record::new(Kind::Activation);
 	activation.data[0] = ASYNC_GENERATOR_ACTIVATION;
 	activation.edges[0] = generator_id;
@@ -6779,7 +6820,18 @@ fn continue_async_generator(
 	suspended.data[0] = generator::RUNNING;
 	suspended.edges[..3].fill(Id::NONE);
 	heap.write(context, suspended);
-	if phase == generator::YIELDED {
+	if delegating {
+		if matches!(request.resume, Resume::Return) {
+			await_delegated_return(heap, job, delegate, value)?;
+		} else {
+			crate::generator_delegation::resume(
+				heap,
+				delegate,
+				request.resume,
+				request.argument,
+			);
+		}
+	} else if phase == generator::YIELDED {
 		match request.resume {
 			Resume::Next => {
 				let mut operand = value;
@@ -6803,6 +6855,28 @@ fn await_generator_return(
 	let mut instruction = Record::new(Kind::Instruction);
 	instruction.data[0] = Op::Return as u8;
 	request_conversion(heap, job, instruction, Op::Await, value)
+}
+
+fn await_delegated_return(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	delegate: Id,
+	value: Record,
+) -> Result<(), MemoryError> {
+	let mut rejected = Record::new(Kind::Instruction);
+	rejected.data[0] = Op::YieldDelegateResume as u8;
+	rejected.data[1] = generator::Resume::Throw as u8;
+	rejected.edges[0] = job.edges[ACTIVE];
+	rejected.edges[2] = delegate;
+	let mut handler = Record::new(Kind::Handler);
+	handler.data[0] = CATCH_HANDLER;
+	handler.edges[0] = delegate;
+	handler.edges[1] = heap.allocate(rejected)?;
+	handler.edges[2] = current_scope(heap, job);
+	job.edges[STACK] = heap.allocate(handler)?;
+	let mut resume = rejected;
+	resume.data[1] = generator::Resume::Return as u8;
+	request_conversion(heap, job, resume, Op::Await, value)
 }
 
 fn resume_generator(
@@ -6871,8 +6945,10 @@ fn delegate_yield(
 	use crate::iterator_protocol::{Mode, Step as IteratorStep};
 	let id = job.edges[STACK];
 	let state = heap.read(id);
+	let asynchronous = running_async_generator(heap, job);
 	if state.kind != Kind::GeneratorDelegation {
-		job.edges[STACK] = generator_delegation::start(heap, id)?;
+		job.edges[STACK] =
+			generator_delegation::start(heap, id, asynchronous.is_some())?;
 		return Ok(());
 	}
 	match generator_delegation::step(heap, state) {
@@ -6894,23 +6970,28 @@ fn delegate_yield(
 			}
 		}
 		Step::Request(request) => {
-			request_array_like(
-				heap,
-				job,
-				Id::NONE,
-				id,
-				Op::YieldDelegateResult,
-				request,
-			)?;
+			let mut resume = delegate_resume_instruction(id);
+			resume.edges[0] = job.edges[ACTIVE];
+			let guarded = generator_delegation::guard_script_action(state);
+			heap.require(4 + u32::from(guarded))?;
+			if guarded {
+				install_iterator_handler(heap, job, ASYNC_FROM_SYNC_HANDLER)?;
+				resume.data[1] = 1;
+			}
+			let resume = heap.allocate(resume)?;
+			schedule_array_like_request(heap, job, resume, request)?;
 		}
 		Step::Call {
 			receiver,
 			method,
 			argument,
 		} => {
-			let mut resume = Record::new(Kind::Instruction);
-			resume.data[0] = Op::YieldDelegateResult as u8;
-			resume.edges[2] = id;
+			let mut resume = delegate_resume_instruction(id);
+			if generator_delegation::guard_script_action(state) {
+				heap.require(6)?;
+				install_iterator_handler(heap, job, ASYNC_FROM_SYNC_HANDLER)?;
+				resume.data[1] = 1;
+			}
 			call_with_arguments(
 				heap,
 				job,
@@ -6921,8 +7002,41 @@ fn delegate_yield(
 			)?;
 		}
 		Step::Yield(result) => {
-			generator_delegation::suspend(heap, id);
-			suspend_generator(heap, job, job.edges[ACTIVE], id, result);
+			if let Some(generator) = asynchronous {
+				yield_async_generator(
+					heap,
+					job,
+					generator,
+					job.edges[ACTIVE],
+					id,
+					result,
+				)?;
+				generator_delegation::suspend(heap, id);
+			} else {
+				generator_delegation::suspend(heap, id);
+				suspend_generator(heap, job, job.edges[ACTIVE], id, result);
+			}
+		}
+		Step::Await {
+			mut value,
+			wrap,
+			close,
+		} => {
+			let mut resume = delegate_resume_instruction(id);
+			heap.require(
+				3 + u32::from(close.is_some()) + 5 * u32::from(wrap.is_some()),
+			)?;
+			if let Some(done) = wrap {
+				value = crate::iterator_object::result(heap, value, done)?;
+			}
+			if let Some(protocol) = close {
+				install_iterator_handler(heap, job, BINDING_ITERATOR_HANDLER)?;
+				generator_delegation::prepare_close_guard(
+					heap, state, protocol,
+				);
+				resume.data[1] = 1;
+			}
+			request_conversion(heap, job, resume, Op::Await, value)?;
 		}
 		Step::Close(protocol) => {
 			if drive_iterator_protocol(
@@ -6934,7 +7048,7 @@ fn delegate_yield(
 			)?
 			.is_some()
 			{
-				raise_runtime(heap, job, TYPE);
+				raise_delegation_type_error(heap, job, state)?;
 			}
 		}
 		Step::Done {
@@ -6953,7 +7067,30 @@ fn delegate_yield(
 			job.edges[STACK] = value;
 			job.edges[ACTIVE] = next;
 		}
-		Step::TypeError => raise_runtime(heap, job, TYPE),
+		Step::TypeError => raise_delegation_type_error(heap, job, state)?,
+	}
+	Ok(())
+}
+
+fn delegate_resume_instruction(state: Id) -> Record {
+	let mut resume = Record::new(Kind::Instruction);
+	resume.data[0] = Op::YieldDelegateResult as u8;
+	resume.edges[2] = state;
+	resume
+}
+
+fn raise_delegation_type_error(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	state: Record,
+) -> Result<(), MemoryError> {
+	if crate::generator_delegation::defer_type_error(state) {
+		let mut rejected = *job;
+		raise_runtime(heap, &mut rejected, TYPE);
+		await_rejected_completion(heap, &mut rejected, job.edges[STACK])?;
+		*job = rejected;
+	} else {
+		raise_runtime(heap, job, TYPE);
 	}
 	Ok(())
 }
@@ -7320,11 +7457,28 @@ fn execute(
 			job.edges[NATIVE] = instruction.edges[1];
 		}
 		Op::YieldDelegateResult => {
-			job.edges[STACK] = crate::generator_delegation::receive(
+			let outer = crate::generator_delegation::receive(
 				heap,
 				instruction.edges[2],
 				job.edges[STACK],
 			);
+			job.edges[STACK] = if instruction.data[1] == 0 {
+				outer
+			} else {
+				heap.read(outer).edges[0]
+			};
+		}
+		Op::YieldDelegateResume => {
+			let slot = job.edges[STACK];
+			let mut value = heap.read(slot);
+			let state = instruction.edges[2];
+			value.edges[0] = Id::NONE;
+			intrinsic::detach_receiver(&mut value);
+			heap.write(slot, value);
+			let resume =
+				generator::Resume::decode(instruction.data[1]).unwrap();
+			crate::generator_delegation::resume(heap, state, resume, slot);
+			job.edges[STACK] = state;
 		}
 		Op::GeneratedArgument => {
 			let value = heap.read(job.edges[STACK]);
@@ -8284,11 +8438,14 @@ fn execute(
 		Op::Yield => {
 			let value = heap.read(job.edges[STACK]);
 			if let Some(generator) = running_async_generator(heap, job) {
-				let result = async_iterator_result(heap, value, false)?;
-				let state = heap.read(generator);
-				let context = state.edges[async_generator::CONTEXT];
-				save_generator(heap, job, context, next, value.edges[0]);
-				resolve_async_iterator_result(heap, job, state, result);
+				yield_async_generator(
+					heap,
+					job,
+					generator,
+					next,
+					value.edges[0],
+					value,
+				)?;
 			} else {
 				let result =
 					crate::iterator_object::result(heap, value, false)?;
@@ -8969,10 +9126,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					}
 					BINDING_ITERATOR_HANDLER => {
 						record.edges[3] == Id::NONE
-							&& heap
-								.get(record.edges[0])
-								.and_then(crate::iteration::protocol)
-								.is_some()
+							&& heap.get(record.edges[0]).is_some_and(|entry| {
+								entry.kind == Kind::GeneratorDelegation
+									|| crate::iteration::protocol(entry)
+										.is_some()
+							})
 					}
 					ITERATOR_CLOSE_HANDLER => {
 						(record.data[DELAY_CLOSE_REJECTION] == 0
