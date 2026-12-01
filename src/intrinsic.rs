@@ -57,6 +57,12 @@ pub(crate) enum Builtin {
 	PromiseWithResolvers,
 	PromiseAll,
 	PromiseRace,
+	Object,
+	Number,
+	NumberIsFinite,
+	NumberIsNaN,
+	NumberIsInteger,
+	NumberIsSafeInteger,
 }
 
 impl Builtin {
@@ -94,6 +100,12 @@ impl Builtin {
 			30 => Self::PromiseWithResolvers,
 			31 => Self::PromiseAll,
 			32 => Self::PromiseRace,
+			33 => Self::Object,
+			34 => Self::Number,
+			35 => Self::NumberIsFinite,
+			36 => Self::NumberIsNaN,
+			37 => Self::NumberIsInteger,
+			38 => Self::NumberIsSafeInteger,
 			_ => return None,
 		})
 	}
@@ -153,6 +165,14 @@ pub(crate) fn global(heap: &Heap<'_>, instruction: Record) -> Option<Record> {
 			operand.data[0] = BUILTIN_FUNCTION;
 			operand.data[1] = Builtin::Array as u8;
 		}
+		b"Object" => {
+			operand.data[0] = BUILTIN_FUNCTION;
+			operand.data[1] = Builtin::Object as u8;
+		}
+		b"Number" => {
+			operand.data[0] = BUILTIN_FUNCTION;
+			operand.data[1] = Builtin::Number as u8;
+		}
 		b"undefined" => Value::Undefined.encode(&mut operand),
 		b"Infinity" => Value::Number(f64::INFINITY).encode(&mut operand),
 		b"NaN" => Value::Number(f64::NAN).encode(&mut operand),
@@ -173,7 +193,32 @@ pub(crate) fn global(heap: &Heap<'_>, instruction: Record) -> Option<Record> {
 	Some(operand)
 }
 
+pub(crate) fn callable_value(builtin: Builtin) -> Record {
+	let mut operand = Record::new(crate::heap::Kind::Operand);
+	operand.data[0] = BUILTIN_FUNCTION;
+	operand.data[1] = builtin as u8;
+	operand
+}
+
 pub(crate) fn property(
+	heap: &Heap<'_>,
+	object: Record,
+	instruction: Record,
+) -> Option<Record> {
+	if object.data[0] == BUILTIN_FUNCTION
+		&& object.data[1] == Builtin::Number as u8
+	{
+		let (name, length) = read_name(heap, instruction);
+		if let Some(value) = number_constant(&name[..length]) {
+			let mut operand = Record::new(crate::heap::Kind::Operand);
+			value.encode(&mut operand);
+			return Some(operand);
+		}
+	}
+	property_method(heap, object, instruction).map(callable_value)
+}
+
+fn property_method(
 	heap: &Heap<'_>,
 	object: Record,
 	instruction: Record,
@@ -188,6 +233,18 @@ pub(crate) fn property(
 			b"isArray",
 		) {
 		return Some(Builtin::IsArray);
+	}
+	if object.data[0] == BUILTIN_FUNCTION
+		&& object.data[1] == Builtin::Number as u8
+	{
+		let (name, length) = read_name(heap, instruction);
+		return match &name[..length] {
+			b"isFinite" => Some(Builtin::NumberIsFinite),
+			b"isNaN" => Some(Builtin::NumberIsNaN),
+			b"isInteger" => Some(Builtin::NumberIsInteger),
+			b"isSafeInteger" => Some(Builtin::NumberIsSafeInteger),
+			_ => None,
+		};
 	}
 	if object.data[0] != NAMESPACE {
 		return None;
@@ -208,6 +265,21 @@ pub(crate) fn property(
 		(PROMISE_CONSTRUCTOR, b"race") => Some(Builtin::PromiseRace),
 		_ => None,
 	}
+}
+
+fn number_constant(name: &[u8]) -> Option<Value> {
+	Some(Value::Number(match name {
+		b"length" => 1.0,
+		b"EPSILON" => f64::EPSILON,
+		b"MAX_VALUE" => f64::MAX,
+		b"MIN_VALUE" => f64::from_bits(1),
+		b"MAX_SAFE_INTEGER" => 9_007_199_254_740_991.0,
+		b"MIN_SAFE_INTEGER" => -9_007_199_254_740_991.0,
+		b"POSITIVE_INFINITY" => f64::INFINITY,
+		b"NEGATIVE_INFINITY" => f64::NEG_INFINITY,
+		b"NaN" => f64::NAN,
+		_ => return None,
+	}))
 }
 
 pub(crate) fn callable(value: Record) -> bool {

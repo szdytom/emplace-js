@@ -306,6 +306,8 @@ pub(crate) enum Outcome {
 	},
 	Buffer(buffer::Request),
 	BufferStep(Id),
+	WrapObject(Option<Record>),
+	StartNumberConversion(Id),
 	ArrayRange,
 	ArrayBegin {
 		length: u32,
@@ -432,6 +434,8 @@ pub(crate) fn step<C>(
 									| Builtin::ArrayBuffer
 									| Builtin::TypedArray
 									| Builtin::Array
+									| Builtin::Object
+									| Builtin::Number
 									| Builtin::ErrorConstructor
 							)
 						) {
@@ -696,6 +700,80 @@ pub(crate) fn step<C>(
 				let result = heap
 					.get(frame.edges[ARGUMENTS])
 					.is_some_and(|value| value.data[0] == intrinsic::ARRAY);
+				return (Outcome::Return(Value::Boolean(result)), 1);
+			}
+			Builtin::Object => {
+				let arg = heap.get(frame.edges[ARGUMENTS]);
+				let result = match arg {
+					None => Outcome::WrapObject(None),
+					Some(value) if value.data[0] == intrinsic::PRIMITIVE => {
+						let primitive = matches!(
+							Value::decode(&value),
+							Some(Value::Boolean(_) | Value::Number(_))
+						);
+						Outcome::WrapObject(primitive.then_some(value))
+					}
+					Some(value) if value.data[0] == intrinsic::TEXT => {
+						Outcome::WrapObject(Some(value))
+					}
+					Some(value) => Outcome::Resolved(value),
+				};
+				return (result, 1);
+			}
+			Builtin::Number => {
+				let value = heap.get(frame.edges[ARGUMENTS]).map(|value| {
+					object::boxed_value(heap, value).unwrap_or(value)
+				});
+				let number = match value {
+					None => 0.0,
+					Some(value) if value.data[0] == intrinsic::TEXT => {
+						let cursor = frame.edges[NAME_CURSOR];
+						if cursor == Id::NONE {
+							return (
+								Outcome::StartNumberConversion(value.edges[1]),
+								1,
+							);
+						}
+						match syntax::step_numeric(heap, cursor) {
+							syntax::NumericStep::Running => {
+								return (Outcome::Pending, 1);
+							}
+							syntax::NumericStep::Done(number) => number,
+							syntax::NumericStep::Invalid => f64::NAN,
+						}
+					}
+					Some(value) => Value::decode(&value).unwrap().numeric(),
+				};
+				let value = Value::Number(number);
+				if frame.data[CONSTRUCT] == 0 {
+					return (Outcome::Return(value), 1);
+				}
+				let mut operand = Record::new(Kind::Operand);
+				value.encode(&mut operand);
+				return (Outcome::WrapObject(Some(operand)), 1);
+			}
+			method @ (Builtin::NumberIsFinite
+			| Builtin::NumberIsNaN
+			| Builtin::NumberIsInteger
+			| Builtin::NumberIsSafeInteger) => {
+				let number =
+					heap.get(frame.edges[ARGUMENTS]).and_then(|value| {
+						(value.data[0] == intrinsic::PRIMITIVE)
+							.then(|| Value::decode(&value).unwrap())
+					});
+				let result = match number {
+					Some(Value::Number(number)) => match method {
+						Builtin::NumberIsFinite => number.is_finite(),
+						Builtin::NumberIsNaN => number.is_nan(),
+						Builtin::NumberIsInteger => number % 1.0 == 0.0,
+						Builtin::NumberIsSafeInteger => {
+							number.abs() <= 9_007_199_254_740_991.0
+								&& number % 1.0 == 0.0
+						}
+						_ => unreachable!(),
+					},
+					_ => false,
+				};
 				return (Outcome::Return(Value::Boolean(result)), 1);
 			}
 			Builtin::ArrayPop => {
@@ -1175,9 +1253,9 @@ pub(crate) fn js_arguments(heap: &Heap<'_>, frame: Id) -> Id {
 		.map_or(Id::NONE, |record| record.edges[ARGUMENTS])
 }
 
-pub(crate) fn begin_combinator(heap: &mut Heap<'_>, frame: Id, combinator: Id) {
+pub(crate) fn set_builtin_cursor(heap: &mut Heap<'_>, frame: Id, cursor: Id) {
 	let mut record = heap.read(frame);
-	record.edges[NAME_CURSOR] = combinator;
+	record.edges[NAME_CURSOR] = cursor;
 	heap.write(frame, record);
 }
 
@@ -1325,6 +1403,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							record.edges[NAME_CURSOR],
 							Kind::PromiseCombinator,
 						)
+					}
+					INVOKE_BUILTIN
+						if matches!(builtin, Some(Builtin::Number)) =>
+					{
+						optional(record.edges[NAME_CURSOR], Kind::NumericString)
 					}
 					INVOKE_BUILTIN
 						if matches!(

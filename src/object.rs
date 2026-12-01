@@ -4,6 +4,10 @@ use crate::{MemoryError, Value, intrinsic, syntax};
 
 const PROPERTIES: usize = 0;
 pub(crate) const NULL_PROTOTYPE: usize = 0;
+const BOXED: usize = 1;
+const BOXED_TEXT: usize = 1;
+const BOXED_SCALAR: u8 = 1;
+const BOXED_STRING: u8 = 2;
 const NEXT: usize = 0;
 const KEY: usize = 1;
 const VALUE: usize = 2;
@@ -23,10 +27,42 @@ pub(crate) enum Search {
 
 pub(crate) fn create(heap: &mut Heap<'_>, rest: Id) -> Result<Id, MemoryError> {
 	heap.require(2)?;
-	let object = heap.allocate(Record::new(Kind::Object))?;
-	let mut operand = ordinary(object);
+	let mut operand = wrap(heap, None)?;
 	operand.edges[0] = rest;
 	heap.allocate(operand)
+}
+
+pub(crate) fn wrap(
+	heap: &mut Heap<'_>,
+	primitive: Option<Record>,
+) -> Result<Record, MemoryError> {
+	let mut object = Record::new(Kind::Object);
+	if let Some(value) = primitive {
+		if value.data[0] == intrinsic::TEXT {
+			object.data[BOXED] = BOXED_STRING;
+			object.edges[BOXED_TEXT] = value.edges[1];
+		} else {
+			object.data[BOXED] = BOXED_SCALAR;
+			Value::decode(&value).unwrap().encode(&mut object);
+		}
+	}
+	Ok(ordinary(heap.allocate(object)?))
+}
+
+pub(crate) fn boxed_value(heap: &Heap<'_>, operand: Record) -> Option<Record> {
+	if operand.data[0] != intrinsic::ORDINARY_OBJECT {
+		return None;
+	}
+	let object = heap.read(operand.edges[1]);
+	match object.data[BOXED] {
+		BOXED_SCALAR => {
+			let mut primitive = Record::new(Kind::Operand);
+			Value::decode(&object).unwrap().encode(&mut primitive);
+			Some(primitive)
+		}
+		BOXED_STRING => Some(crate::text::operand(object.edges[BOXED_TEXT])),
+		_ => None,
+	}
 }
 
 pub(crate) fn ordinary(object: Id) -> Record {
@@ -200,6 +236,22 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		Kind::Object => {
 			record.data[NULL_PROTOTYPE] <= 1
 				&& optional(record.edges[PROPERTIES], Kind::Property)
+				&& match record.data[BOXED] {
+					0 => record.edges[BOXED_TEXT] == Id::NONE,
+					BOXED_SCALAR => {
+						record.data[NULL_PROTOTYPE] == 0
+							&& record.edges[BOXED_TEXT] == Id::NONE
+							&& matches!(
+								Value::decode(&record),
+								Some(Value::Boolean(_) | Value::Number(_))
+							)
+					}
+					BOXED_STRING => {
+						record.data[NULL_PROTOTYPE] == 0
+							&& is(record.edges[BOXED_TEXT], Kind::Text)
+					}
+					_ => false,
+				}
 		}
 		Kind::Property => {
 			let value = operand(record);

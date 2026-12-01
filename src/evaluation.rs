@@ -997,6 +997,7 @@ fn advance<C>(
 					_ => {}
 				}
 			}
+			unbox_numeric_operands(heap, job.edges[STACK], op);
 			if op == Op::Add || is_equality(op) || is_relational(op) {
 				let right = heap.read(job.edges[STACK]);
 				let left = heap.read(right.edges[0]);
@@ -1046,6 +1047,34 @@ fn numeric_operator(op: Op) -> Option<bool> {
 		| Op::UnsignedRightShift => Some(false),
 		op if is_relational(op) || is_loose_equality(op) => Some(false),
 		_ => None,
+	}
+}
+
+fn unbox_numeric_operands(heap: &mut Heap<'_>, top: Id, op: Op) {
+	let unary = match numeric_operator(op) {
+		Some(unary) => unary,
+		None if op == Op::Add => false,
+		_ => return,
+	};
+	let right = heap.read(top);
+	let primitive = |operand: Record| {
+		matches!(operand.data[0], intrinsic::PRIMITIVE | intrinsic::TEXT)
+	};
+	if !unary {
+		let left = heap.read(right.edges[0]);
+		if (!is_loose_equality(op) || primitive(right))
+			&& let Some(mut value) = object::boxed_value(heap, left)
+		{
+			value.edges[0] = left.edges[0];
+			heap.write(right.edges[0], value);
+		}
+		if is_loose_equality(op) && !primitive(left) {
+			return;
+		}
+	}
+	if let Some(mut value) = object::boxed_value(heap, right) {
+		value.edges[0] = right.edges[0];
+		heap.write(top, value);
 	}
 }
 
@@ -1226,6 +1255,22 @@ fn index_property(
 			&& name.length != 0
 		{
 			return namespace_property(heap, job, base, instruction, name);
+		}
+		if !write
+			&& matches!(
+				base.data[0],
+				intrinsic::BUILTIN_FUNCTION | intrinsic::NAMESPACE
+			) {
+			let mut named = instruction;
+			named.edges[1] = name.cursor;
+			named.data[1] = name.offset;
+			named.set_word(16, name.length);
+			if let Some(mut result) = intrinsic::property(heap, base, named) {
+				result.edges[0] = base.edges[0];
+				heap.write(top, result);
+				job.edges[ACTIVE] = instruction.edges[0];
+				return Ok(());
+			}
 		}
 	}
 	let frame = job.edges[NATIVE];
@@ -1661,6 +1706,17 @@ fn invoke<C>(
 			return Ok(work);
 		}
 		Outcome::ArrayRange => raise_runtime(heap, job, RANGE),
+		Outcome::WrapObject(primitive) => {
+			let value = object::wrap(heap, primitive)?;
+			job.edges[STACK] =
+				native::push_operand(heap, frame, job.edges[STACK], value);
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
+		Outcome::StartNumberConversion(text) => {
+			let conversion = syntax::start_numeric(heap, text)?;
+			native::set_builtin_cursor(heap, frame, conversion);
+			return Ok(work);
+		}
 		Outcome::PromiseResult { value, reject } => {
 			let target = heap.allocate(Record::new(Kind::Promise))?;
 			promise::settle_value(heap, target, value, reject);
@@ -1708,7 +1764,7 @@ fn invoke<C>(
 					job.edges[ACTIVE] = instruction.edges[0];
 				}
 				crate::combinator::Start::Iterating(combinator) => {
-					native::begin_combinator(heap, frame, combinator);
+					native::set_builtin_cursor(heap, frame, combinator);
 					return Ok(work);
 				}
 			}
@@ -2399,11 +2455,11 @@ fn execute(
 				) {
 				property = text::length_operand(heap.read(operand.edges[1]));
 				property.edges[0] = operand.edges[0];
-			} else if let Some(method) =
+			} else if let Some(mut value) =
 				intrinsic::property(heap, operand, instruction)
 			{
-				property.data[0] = intrinsic::BUILTIN_FUNCTION;
-				property.data[1] = method as u8;
+				value.edges[0] = operand.edges[0];
+				property = value;
 			}
 			heap.write(id, property);
 		}

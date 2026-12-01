@@ -1,6 +1,56 @@
 use emplace_js::{Interpreter, ScriptError, StartError, StepStatus, Value};
 
 #[test]
+fn object_and_number_constructors_preserve_primitive_and_object_semantics() {
+	for source in [
+		"const a = {}; throw Object(a) === a && new Object(a) === a;",
+		"const a = Object(null); a.n = 42; throw a.n === 42 && a !== Object();",
+		"const n = new Number('42'); throw typeof n === 'object' && +n === 42 && n == '42' && n !== 42 && n !== new Number(42);",
+		"const a = Object('41'); throw a + 1 === '411' && Number(a) === 41;",
+		"throw Number() === 0 && Number(null) === 0 && Number(true) === 1 && Number('0x2A') === 42 && Number.isNaN(Number(undefined));",
+		"throw Number.isInteger(42) && !Number.isInteger(42.5) && !Number.isNaN('NaN') && !Number.isFinite(new Number(1));",
+		"throw Number['isFinite'](42) && !Number.isFinite(Infinity) && Number['POSITIVE_INFINITY'] === Infinity;",
+		"throw Number.isSafeInteger(Number.MAX_SAFE_INTEGER) && !Number.isSafeInteger(Number.MAX_SAFE_INTEGER + 1) && Number.MIN_VALUE > 0;",
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert_eq!(
+			run(&mut interpreter, 1),
+			StepStatus::Failed(ScriptError::Thrown(Value::Boolean(true))),
+			"{source}",
+		);
+	}
+}
+
+#[test]
+fn number_boxing_restores_during_native_string_conversion() {
+	let mut memory = [0; 64 * 1024];
+	let mut destination = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	let zeros = "0".repeat(180);
+	interpreter
+		.start_module(&format!(
+			"const number = new Number('{zeros}42'); throw +number;"
+		))
+		.unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for _ in 0..250 {
+		let status = interpreter.step(13);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		let mut restored =
+			Interpreter::restore(&mut destination, &snapshot).unwrap();
+		assert_eq!(run(&mut restored, 13), expected);
+	}
+	panic!("number conversion did not complete");
+}
+
+#[test]
 fn bitwise_operators_use_32_bit_coercion_and_javascript_precedence() {
 	for (expression, expected) in [
 		("1 << 2 + 1", 8.0),
