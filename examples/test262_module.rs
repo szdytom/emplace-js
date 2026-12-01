@@ -29,6 +29,7 @@ const ASSERTIONS: &str = r#"
 		}
 		fail();
 	};
+	export function Test262Error() { throw 0; }
 	export function $DONE(reason) { $test262Signal(reason === undefined); }
 "#;
 const DO_NOT_EVALUATE: BindingId = BindingId(1);
@@ -98,9 +99,9 @@ fn install_assertions(
 		return Err(format!("initialize assertions: {status:?}"));
 	}
 	let names: &[&str] = if asynchronous {
-		&["assert", "$DONE"]
+		&["assert", "Test262Error", "$DONE"]
 	} else {
-		&["assert"]
+		&["assert", "Test262Error"]
 	};
 	for &name in names {
 		let export = interpreter
@@ -293,6 +294,9 @@ mod tests {
 			std::fs::write(&entry, source).unwrap();
 			assert_eq!(drive(&entry, harness).unwrap(), expected);
 		}
+		std::fs::write(&entry, "throw new Test262Error('test failure');")
+			.unwrap();
+		assert_ne!(drive(&entry, Harness::Assertions).unwrap(), "complete");
 		std::fs::remove_dir_all(directory).unwrap();
 	}
 }

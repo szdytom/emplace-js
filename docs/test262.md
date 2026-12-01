@@ -19,8 +19,8 @@ python3 tools/inventory-test262.py test262-checkout --manifest /tmp/emplace-test
 | Disposition | Files | Meaning |
 | --- | ---: | --- |
 | Module candidates | 684 | Declared module tests remaining after the explicit exclusions |
-| Script candidates | 38,087 | Tests whose behavior needs review before adapting to strict module entry |
-| Annex B | 1,165 | Dedicated directory or metadata for deferred legacy web features |
+| Script candidates | 38,090 | Tests whose behavior needs review before adapting to strict module entry |
+| Annex B | 1,162 | Dedicated directories or metadata for deferred legacy web features |
 | ECMA-402 | 1,584 | Dedicated directory or explicit internationalization metadata |
 | Shared memory | 603 | SharedArrayBuffer or Atomics directory or feature metadata |
 | Beyond ES2025 | 5,325 | Feature metadata for proposals outside the pinned edition |
@@ -51,25 +51,46 @@ fixtures. Early-error cases use `$DONOTEVALUATE()`. Positive cases without
 extra harness requirements use basic assertions installed through the
 Rust embedding API. The assertion implementation supports `assert`,
 `assert.sameValue`, `assert.notSameValue`, and `assert.throws`.
-Supported asynchronous
+The runner treats a terminal `throw new Test262Error(...)` as a failure
+signal. Tests using that constructor as a value or catching exceptions
+require more harness support. Supported asynchronous
 cases must also complete successfully through `$DONE()`.
 The example uses 2 MiB of interpreter memory and up to two million
 logical work units per case. The Python runner imposes a ten-second
 timeout.
 
-The report at interpreter commit `463d9e7` covers 644 module checks.
+The report at interpreter commit `24d9df9` covers 646 module checks.
 
 | Check | Passed | Failed |
 | --- | ---: | ---: |
 | Parse and resolution negatives with the sentinel | 207 | 24 |
-| Synchronous positives with basic assertions | 133 | 214 |
-| Asynchronous positives with basic assertions | 26 | 39 |
+| Synchronous positives with basic assertions | 133 | 215 |
+| Asynchronous positives with basic assertions | 26 | 40 |
 | Synchronous raw positives | 1 | 0 |
-| Total run | 367 | 277 |
+| Total run | 367 | 279 |
 
-The other 40 module candidates are awaiting more harness support or
+The other 38 module candidates are awaiting more harness support or
 lack the early-error sentinel. The manifest records each result and the
 expected and observed outcome. [Individual module failures](test262-module-failures.tsv)
+
+## Strict expression probes
+
+Add `--expression-probes` to the command above to run the selected
+arithmetic, bitwise, comparison, equality, and logical expression tests.
+The runner uses the strict Module entry point with their original source.
+The manifest records any case whose source refers to Script context, such
+as top-level `this` or `eval`, for manual review.
+
+| Expression probes | Cases |
+| --- | ---: |
+| Passed | 119 |
+| Failed | 596 |
+| Awaiting Script context review | 37 |
+| Awaiting harness support | 130 |
+| Total selected | 882 |
+
+The probe manifest includes individual outcomes and reasons for unrun
+cases. [Individual expression failures](test262-expression-failures.tsv)
 
 The release report is pending. Unsupported syntax can satisfy a parse
 negative. Ordinary Script adaptation and the remaining harness APIs

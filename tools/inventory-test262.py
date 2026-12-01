@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Inventory a pinned Test262 checkout and optionally run module checks."""
+"""Inventory a pinned Test262 checkout and optionally run strict checks."""
 
 import argparse
 from collections import Counter
@@ -29,19 +29,52 @@ LATER_FEATURES = frozenset({
     "uint8array-base64",
     "upsert",
 })
-ANNEX_B_FEATURES = frozenset({"IsHTMLDDA", "__getter__", "__setter__", "__proto__"})
+ANNEX_B_FEATURES = frozenset({"IsHTMLDDA", "__getter__", "__setter__"})
 DO_NOT_EVALUATE = re.compile(r"(?m)^\s*\$DONOTEVALUATE\s*\(\s*\)")
 ASSERTION_PROPERTIES = re.compile(r"\bassert\s*\.\s*([A-Za-z_$][\w$]*)")
-ADDITIONAL_HARNESS = re.compile(r"\$262\b|\$DONOTEVALUATE\b|\bTest262Error\b|\bprint\b")
+ADDITIONAL_HARNESS = re.compile(r"\$262\b|\$DONOTEVALUATE\b|\bprint\b")
+TEST_ERROR = re.compile(r"\bTest262Error\b")
+TEST_ERROR_THROW = re.compile(r"\bthrow[^\S\r\n]+new[^\S\r\n]+Test262Error(?=\s*\()")
+CATCH = re.compile(r"\bcatch\b")
 ASYNC_DONE = re.compile(r"\$DONE\b")
 BASIC_ASSERTIONS = {"_isSameValue", "sameValue", "notSameValue", "throws"}
+EXPRESSION_GROUPS = frozenset({
+    "addition",
+    "bitwise-and",
+    "bitwise-not",
+    "bitwise-or",
+    "bitwise-xor",
+    "division",
+    "does-not-equals",
+    "equals",
+    "exponentiation",
+    "greater-than",
+    "greater-than-or-equal",
+    "left-shift",
+    "less-than",
+    "less-than-or-equal",
+    "logical-and",
+    "logical-not",
+    "logical-or",
+    "modulus",
+    "multiplication",
+    "right-shift",
+    "strict-does-not-equals",
+    "strict-equals",
+    "subtraction",
+    "unary-minus",
+    "unary-plus",
+    "unsigned-right-shift",
+})
+SCRIPT_CONTEXT = re.compile(r"\b(this|globalThis|eval|Function|delete|await|import|export)\b")
 
 
 def disposition(path, metadata):
     features = set(metadata.get("features", []))
     flags = set(metadata.get("flags", []))
     group = path.parts[0]
-    if group == "annexB" or features & ANNEX_B_FEATURES:
+    if (group == "annexB" or features & ANNEX_B_FEATURES
+            or path.parts[:4] == ("built-ins", "Object", "prototype", "__proto__")):
         return "excluded:annex-b"
     if group == "intl402" or any(
         feature.startswith(("Intl.", "Intl-", "intl-")) for feature in features
@@ -62,11 +95,12 @@ def disposition(path, metadata):
     return "candidate:script-profile-review"
 
 
-def check_module(engine, file, content, metadata):
+def check_source(engine, file, content, metadata):
     flags = metadata.get("flags", ())
     negative = metadata.get("negative", {})
     phase = negative.get("phase")
-    if phase in {"parse", "resolution"} and DO_NOT_EVALUATE.search(content):
+    source = FRONTMATTER.sub("", content, count=1)
+    if phase in {"parse", "resolution"} and DO_NOT_EVALUATE.search(source):
         expected = f"{phase}:{negative['type']}"
         harness = "early-error"
     elif "raw" in flags and "async" not in flags and not negative and not metadata.get("includes"):
@@ -75,9 +109,10 @@ def check_module(engine, file, content, metadata):
     elif phase in {"parse", "resolution"}:
         return {"result": "unrun", "reason": "missing-early-error-sentinel"}
     elif ("raw" not in flags and not negative and not metadata.get("includes")
-          and not ADDITIONAL_HARNESS.search(content)
-          and ("async" in flags) == bool(ASYNC_DONE.search(content))
-          and set(ASSERTION_PROPERTIES.findall(content)) <= BASIC_ASSERTIONS):
+          and not ADDITIONAL_HARNESS.search(source)
+          and supports_error_signal(source)
+          and ("async" in flags) == bool(ASYNC_DONE.search(source))
+          and set(ASSERTION_PROPERTIES.findall(source)) <= BASIC_ASSERTIONS):
         expected = "complete"
         harness = "assertions-async" if "async" in flags else "assertions"
     else:
@@ -98,12 +133,29 @@ def check_module(engine, file, content, metadata):
     return check
 
 
+def supports_error_signal(source):
+    if not TEST_ERROR.search(source):
+        return True
+    return not CATCH.search(source) and not TEST_ERROR.search(TEST_ERROR_THROW.sub("", source))
+
+
+def check_expression_probe(engine, file, content, metadata):
+    source = FRONTMATTER.sub("", content, count=1)
+    if SCRIPT_CONTEXT.search(source):
+        return {"result": "unrun", "reason": "requires-script-context-review"}
+    return check_source(engine, file, content, metadata)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("checkout", type=Path)
     parser.add_argument("--manifest", type=Path, help="write JSON Lines with every file and its disposition")
     parser.add_argument("--engine", type=Path, help="run module checks using the test262_module example")
+    parser.add_argument("--expression-probes", action="store_true",
+                        help="also run selected strict Script expression tests as modules")
     args = parser.parse_args()
+    if args.expression_probes and not args.engine:
+        parser.error("--expression-probes requires --engine")
     if args.engine:
         args.engine = args.engine.resolve(strict=True)
         if args.manifest is None:
@@ -124,6 +176,7 @@ def main():
         parser.error(f"missing corpus directory {root}")
     counts = Counter()
     module_checks = Counter()
+    expression_checks = Counter()
     manifest = args.manifest.open("w", encoding="utf-8") if args.manifest else None
     try:
         for file in sorted(root.rglob("*.js")):
@@ -147,9 +200,16 @@ def main():
                     "flags": flags, "features": features,
                 }
                 if args.engine and status == "candidate:module":
-                    check = check_module(args.engine, file, content, metadata)
+                    check = check_source(args.engine, file, content, metadata)
                     entry["module_check"] = check
                     module_checks[check["result"]] += 1
+                if (args.expression_probes and status == "candidate:script-profile-review"
+                        and len(path.parts) >= 4
+                        and path.parts[:2] == ("language", "expressions")
+                        and path.parts[2] in EXPRESSION_GROUPS):
+                    check = check_expression_probe(args.engine, file, content, metadata)
+                    entry["expression_probe"] = check
+                    expression_checks[check["result"]] += 1
                 print(json.dumps(entry), file=manifest)
     finally:
         if manifest:
@@ -157,6 +217,8 @@ def main():
     summary = {"revision": revision, "files": sum(counts.values()), "counts": counts}
     if args.engine:
         summary["module_checks"] = module_checks
+    if args.expression_probes:
+        summary["expression_probes"] = expression_checks
     print(json.dumps(summary, indent=2, sort_keys=True))
     return 0
 
