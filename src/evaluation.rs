@@ -5749,6 +5749,103 @@ fn invoke<C>(
 				native::push_operand(heap, frame, job.edges[STACK], result);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
+		Outcome::StartJsonRevive { value, callback } => {
+			let state = crate::json_revive::start(heap, value, callback)?;
+			native::begin_json_revive(heap, frame, state);
+			return Ok(work);
+		}
+		Outcome::StepJsonRevive(state) => {
+			use crate::json_revive::Step;
+			let mut resume = Record::new(Kind::Instruction);
+			resume.data[0] = Op::JsonReviveValue as u8;
+			resume.edges[1] = frame;
+			resume.edges[2] = state;
+			match crate::json_revive::step(heap, state)? {
+				Step::Pending => return Ok(work),
+				Step::Read(request) => {
+					request_array_like(
+						heap,
+						job,
+						frame,
+						state,
+						Op::JsonReviveValue,
+						request,
+					)?;
+					return Ok(work);
+				}
+				Step::Call {
+					callback,
+					holder,
+					key,
+					value,
+				} => {
+					call_with_arguments(
+						heap,
+						job,
+						resume,
+						callback,
+						holder,
+						&[key, value],
+					)?;
+					return Ok(work);
+				}
+				Step::Apply {
+					holder,
+					key,
+					replacement,
+				} => {
+					let empty = Record::new(Kind::Operand);
+					if replacement.data[0] == intrinsic::PRIMITIVE
+						&& Value::decode(&replacement) == Some(Value::Undefined)
+					{
+						let delete = intrinsic::callable_value(
+							intrinsic::Builtin::ReflectDeleteProperty,
+						);
+						call_with_arguments(
+							heap,
+							job,
+							resume,
+							delete,
+							empty,
+							&[holder, key],
+						)?;
+					} else {
+						heap.require(16)?;
+						let descriptor = object::descriptor_object(
+							heap,
+							replacement,
+							object::DATA_ATTRIBUTES,
+						)?;
+						object::set_prototype(
+							heap,
+							descriptor.edges[1],
+							Id::NONE,
+						);
+						let define = intrinsic::callable_value(
+							intrinsic::Builtin::ReflectDefineProperty,
+						);
+						call_with_arguments(
+							heap,
+							job,
+							resume,
+							define,
+							empty,
+							&[holder, key, descriptor],
+						)?;
+					}
+					return Ok(work);
+				}
+				Step::Done(value) => {
+					job.edges[STACK] = native::push_operand(
+						heap,
+						frame,
+						job.edges[STACK],
+						value,
+					);
+					job.edges[ACTIVE] = instruction.edges[0];
+				}
+			}
+		}
 		Outcome::StepStringify(cursor) => {
 			match crate::json_stringify::step(heap, cursor)? {
 				crate::json_stringify::Step::Pending => return Ok(work),
@@ -6405,15 +6502,10 @@ fn invoke<C>(
 				native::push_operand(heap, frame, job.edges[STACK], operand);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
-		Outcome::ConvertDateInput { value, construct } => {
+		Outcome::ConvertBuiltinInput(value, conversion) => {
 			let mut resume = Record::new(Kind::Instruction);
-			resume.data[0] = Op::DateInputValue as u8;
+			resume.data[0] = Op::BuiltinInputValue as u8;
 			resume.edges[1] = frame;
-			let conversion = if construct {
-				Op::ToDatePrimitive
-			} else {
-				Op::ToString
-			};
 			request_conversion(heap, job, resume, conversion, value)?;
 			return Ok(work);
 		}
@@ -7861,7 +7953,7 @@ fn execute(
 			job.edges[STACK] = result.edges[0];
 			job.edges[NATIVE] = instruction.edges[1];
 		}
-		Op::DateInputValue => {
+		Op::BuiltinInputValue => {
 			let slot = job.edges[STACK];
 			let mut value = heap.read(slot);
 			job.edges[STACK] = value.edges[0];
@@ -7871,6 +7963,14 @@ fn execute(
 			let frame = instruction.edges[1];
 			native::set_builtin_cursor(heap, frame, slot);
 			job.edges[NATIVE] = frame;
+		}
+		Op::JsonReviveValue => {
+			job.edges[STACK] = crate::json_revive::receive(
+				heap,
+				instruction.edges[2],
+				job.edges[STACK],
+			);
+			job.edges[NATIVE] = instruction.edges[1];
 		}
 		Op::JsonStringifyValue => {
 			job.edges[STACK] = crate::json_stringify::receive(

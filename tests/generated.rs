@@ -381,7 +381,7 @@ fn json_stringify_resumes_getters_and_to_json_hooks() {
 		catch (error) { if (error !== sentinel) throw error; }
 		throw 42;
 	"#;
-	check_json_serialization_snapshots(source);
+	check_json_snapshots(source);
 }
 
 #[test]
@@ -418,10 +418,10 @@ fn json_stringify_replaces_values_using_their_original_holders() {
 		} catch (error) { if (!(error instanceof TypeError)) throw error; }
 		throw 42;
 	"#;
-	check_json_serialization_snapshots(source);
+	check_json_snapshots(source);
 }
 
-fn check_json_serialization_snapshots(source: &str) {
+fn check_json_snapshots(source: &str) {
 	let mut memory = vec![0; 256 * 1024];
 	let mut destination = vec![0; 256 * 1024];
 	let mut interpreter = Interpreter::new(&mut memory).unwrap();
@@ -484,7 +484,7 @@ fn json_stringify_collects_array_replacer_keys_before_reading_properties() {
 		catch (error) { if (error !== sentinel) throw error; }
 		throw 42;
 	"#;
-	check_json_serialization_snapshots(source);
+	check_json_snapshots(source);
 }
 
 #[test]
@@ -521,5 +521,58 @@ fn json_stringify_indents_nested_values_and_resumes_space_conversion() {
 		    throw 7;
 		throw 42;
 	"#;
-	check_json_serialization_snapshots(source);
+	check_json_snapshots(source);
+}
+
+#[test]
+fn json_parse_converts_input_and_revives_properties_in_post_order() {
+	let source = r#"
+		let trace = '';
+		const source = {
+			[Symbol.toPrimitive](hint) {
+				trace += hint + ':';
+				return '{"a":[1,2],"b":{"n":3},"z":4}';
+			}
+		};
+		let root;
+		const value = JSON.parse(source, function (key, value) {
+			trace += key + ':';
+			if (key === '0') {
+				Object.defineProperty(this, '1', {value: 20, configurable: false});
+				return value * 10;
+			}
+			if (key === '1' || key === 'z') return undefined;
+			if (key === 'n') return 42;
+			if (key === '') {
+				root = this;
+				if (this[''] !== value || arguments.length !== 2) throw 1;
+			}
+			return value;
+		});
+		if (trace !== 'string:0:1:a:n:b:z::' ||
+		    value.a[0] !== 10 || value.a[1] !== 20 || value.b.n !== 42 || 'z' in value ||
+		    root[''] !== value || JSON.parse(true) !== true || JSON.parse(null) !== null)
+			throw 2;
+		const changed = JSON.parse('{"a":1,"b":2}', function (key, value) {
+			if (key === 'a') {
+				Object.defineProperty(this, 'b', {
+					get() { trace += 'get:'; return 3; }, configurable: true
+				});
+			}
+			return key === 'b' ? value + 1 : value;
+		});
+		if (changed.b !== 4 || !trace.endsWith('get:') ||
+		    Object.getOwnPropertyDescriptor(changed, 'b').get !== undefined)
+			throw 3;
+		if (JSON.parse('42', () => undefined) !== undefined) throw 4;
+		const sentinel = {};
+		try { JSON.parse({toString() { throw sentinel; }}); throw 5; }
+		catch (error) { if (error !== sentinel) throw error; }
+		try { JSON.parse('0', () => { throw sentinel; }); throw 6; }
+		catch (error) { if (error !== sentinel) throw error; }
+		try { JSON.parse(Symbol()); throw 7; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		throw 42;
+	"#;
+	check_json_snapshots(source);
 }

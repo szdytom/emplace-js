@@ -302,14 +302,15 @@ pub(crate) enum Op {
 	CollectionInputValue,
 	CollectionForEachValue,
 	DateCalendarValue,
-	DateInputValue,
+	BuiltinInputValue,
 	ToDatePrimitive,
 	DateSetterValue,
 	JsonStringifyValue,
+	JsonReviveValue,
 }
 
 impl Op {
-	const ALL: [Self; 182] = [
+	const ALL: [Self; 183] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -488,10 +489,11 @@ impl Op {
 		Self::CollectionInputValue,
 		Self::CollectionForEachValue,
 		Self::DateCalendarValue,
-		Self::DateInputValue,
+		Self::BuiltinInputValue,
 		Self::ToDatePrimitive,
 		Self::DateSetterValue,
 		Self::JsonStringifyValue,
+		Self::JsonReviveValue,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -6669,6 +6671,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::StringIndexValue) => {
 						is(record.edges[2], Kind::StringIndex)
 					}
+					Some(Op::JsonReviveValue) => {
+						is(record.edges[2], Kind::JsonRevive)
+					}
 					Some(Op::JsonStringifyValue) => {
 						is(record.edges[2], Kind::JsonStringify)
 					}
@@ -6968,7 +6973,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							| Op::DateCalendarValue
 							| Op::DateSetterValue
 							| Op::JsonStringifyValue
-							| Op::DateInputValue
+							| Op::JsonReviveValue
+							| Op::BuiltinInputValue
 							| Op::StringRawValue
 							| Op::StringAssemblyValue
 							| Op::DataViewValue

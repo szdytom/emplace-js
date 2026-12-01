@@ -337,10 +337,12 @@ pub(crate) enum Outcome {
 		time: f64,
 		method: Option<date::Method>,
 	},
-	ConvertDateInput {
+	ConvertBuiltinInput(Record, Op),
+	StartJsonRevive {
 		value: Record,
-		construct: bool,
+		callback: Id,
 	},
+	StepJsonRevive(Id),
 	DateInput {
 		value: Record,
 		construct: bool,
@@ -2612,10 +2614,7 @@ pub(crate) fn step<C>(
 						construct: false,
 					}
 				} else {
-					Outcome::ConvertDateInput {
-						value,
-						construct: false,
-					}
+					Outcome::ConvertBuiltinInput(value, Op::ToString)
 				};
 				return (outcome, 1);
 			}
@@ -2639,10 +2638,7 @@ pub(crate) fn step<C>(
 							construct: true,
 						}
 					} else {
-						Outcome::ConvertDateInput {
-							value,
-							construct: true,
-						}
+						Outcome::ConvertBuiltinInput(value, Op::ToDatePrimitive)
 					};
 					return (outcome, 1);
 				}
@@ -2776,17 +2772,23 @@ pub(crate) fn step<C>(
 				return (Outcome::StartStringify(frame.edges[ARGUMENTS]), 1);
 			}
 			Builtin::JsonParse => {
+				let converted = frame.edges[NAME_CURSOR];
+				if let Some(cursor) = heap.get(converted)
+					&& cursor.kind == Kind::JsonRevive
+				{
+					return (Outcome::StepJsonRevive(converted), 1);
+				}
 				let argument = heap
-					.get(frame.edges[ARGUMENTS])
+					.get(converted)
+					.or_else(|| heap.get(frame.edges[ARGUMENTS]))
 					.unwrap_or_else(|| Record::new(Kind::Operand));
-				let argument =
-					object::boxed_value(heap, argument).unwrap_or(argument);
-				return (
-					Outcome::StartGenerated(generated::Input::JsonParse(
-						argument,
-					)),
-					1,
-				);
+				let outcome = if argument.data[0] == intrinsic::TEXT {
+					let source = heap.read(argument.edges[1]).edges[0];
+					Outcome::StartGenerated(generated::Input::JsonParse(source))
+				} else {
+					Outcome::ConvertBuiltinInput(argument, Op::ToString)
+				};
+				return (outcome, 1);
 			}
 			builtin @ (Builtin::Max | Builtin::Min | Builtin::Hypot) => {
 				return math_arguments(
@@ -2897,6 +2899,16 @@ pub(crate) fn step<C>(
 			let value = heap.read(frame.edges[RESULT]);
 			let result = match frame.data[RESUME] {
 				0 => Outcome::NotCallable,
+				1 if frame.data[BUILTIN] == Builtin::JsonParse as u8 => {
+					let callback = heap
+						.get(frame.edges[ARGUMENTS])
+						.map_or(Id::NONE, |input| input.edges[0]);
+					if heap.get(callback).is_some_and(intrinsic::callable) {
+						Outcome::StartJsonRevive { value, callback }
+					} else {
+						Outcome::Resolved(value)
+					}
+				}
 				1 => Outcome::Resolved(value),
 				2 => Outcome::Throw(value),
 				_ => Outcome::UninitializedReceiver,
@@ -3862,6 +3874,14 @@ pub(crate) fn set_construction_target(heap: &mut Heap<'_>, id: Id, target: Id) {
 	heap.write(id, frame);
 }
 
+pub(crate) fn begin_json_revive(heap: &mut Heap<'_>, frame: Id, state: Id) {
+	let mut record = heap.read(frame);
+	record.data[PHASE] = INVOKE_BUILTIN;
+	record.data[RESUME] = 0;
+	record.edges[NAME_CURSOR] = state;
+	heap.write(frame, record);
+}
+
 pub(crate) fn set_builtin_cursor(heap: &mut Heap<'_>, frame: Id, cursor: Id) {
 	let mut record = heap.read(frame);
 	record.edges[NAME_CURSOR] = cursor;
@@ -4396,6 +4416,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							record.edges[NAME_CURSOR],
 							Kind::PropertyDefinition,
 						) || is(record.edges[NAME_CURSOR], Kind::Coercion)
+					}
+					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::JsonParse)) => {
+						let cursor = record.edges[NAME_CURSOR];
+						cursor == Id::NONE || heap.get(cursor).is_some_and(|entry| {
+							entry.kind == Kind::JsonRevive || entry.kind == Kind::Operand && entry.data[0] == intrinsic::TEXT
+						})
 					}
 					INVOKE_BUILTIN
 						if matches!(builtin, Some(Builtin::JsonStringify)) =>

@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 179 |
+| 8 | 4 | Format version, currently 180 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -177,6 +177,9 @@ All payload integers are unsigned unless otherwise specified.
 
 | 143 | JSON key collection | Array-like reader, output key array, object of seen names, optional pending key operand, optional property lookup | Phase at 0. |
 
+| 144 | JSON revival | Reviver operand, active traversal frame | |
+| 145 | JSON revival frame | Optional parent frame, holder operand, key text, optional original or replacement operand, optional property enumeration or next key | Phase at 0, next array element index and captured array length at 4 and 8. |
+
 ## Evaluation state
 
 A Date parser or single-value constructor retains its converted operand in
@@ -193,6 +196,9 @@ applies its hook and optional replacer before the serializer writes its
 property name. The replacer receives the containing object or array. A
 wrapper object serves as the holder for the top-level value. An array
 replacer collects distinct property names before traversing the value.\nPretty printing writes one indentation repetition per step.
+JSON parsing converts its input before lexing. With a reviver, a
+post-order traversal reads each property, calls the reviver, and applies
+the result before visiting the next sibling.
 
 `StartIteration` stores the key enumeration flag at payload byte 1 and
 the asynchronous iteration flag at byte 2. The asynchronous protocol

@@ -1,7 +1,7 @@
 use crate::compiler::{self, CompileStep};
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::syntax::{self, LexStep, Token};
-use crate::{MemoryError, intrinsic, text};
+use crate::{MemoryError, intrinsic};
 
 const ACTIVE: usize = 0;
 const OWNER: usize = 1;
@@ -95,7 +95,7 @@ impl FunctionKind {
 pub(crate) enum Input {
 	Eval { source: Id, direct: bool },
 	Function { arguments: Id, kind: FunctionKind },
-	JsonParse(Record),
+	JsonParse(Id),
 }
 
 pub(crate) fn start(
@@ -128,13 +128,7 @@ pub(crate) fn start(
 			state.data[FUNCTION_KIND] = kind as u8;
 			state.edges[PARAMETERS] = arguments;
 		}
-		Input::JsonParse(argument) => {
-			if argument.data[0] == intrinsic::PRIMITIVE {
-				// Reserve the generated frame and the bounded primitive text.
-				heap.require(5)?;
-			}
-			let source = text::primitive_text(heap, argument)?
-				.map_or(Id::NONE, |text| heap.read(text).edges[0]);
+		Input::JsonParse(source) => {
 			code.edges[0] = source;
 			state.edges[ACTIVE] = heap.allocate(syntax::start_json(source))?;
 			state.data[1] = Mode::JsonParse as u8;

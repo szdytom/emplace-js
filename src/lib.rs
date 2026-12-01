@@ -40,6 +40,7 @@ mod intrinsic;
 mod iteration;
 mod iterator_object;
 mod iterator_protocol;
+mod json_revive;
 mod json_stringify;
 mod lexical;
 mod linking;
@@ -294,7 +295,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 179;
+const VERSION: u32 = 180;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -657,6 +658,9 @@ impl<'mem> Interpreter<'mem> {
 					}
 					Kind::JsonKeys => {
 						json_stringify::keys::valid(&heap, record)
+					}
+					Kind::JsonRevive | Kind::JsonReviveFrame => {
+						json_revive::valid(&heap, record)
 					}
 					Kind::JsonStringify | Kind::JsonFrame => {
 						json_stringify::valid(&heap, record)
