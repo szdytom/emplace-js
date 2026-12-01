@@ -1,5 +1,8 @@
 use crate::heap::{Heap, Id, Kind, Record};
-use crate::{Interpreter, MemoryError, Value, evaluation, intrinsic, module};
+use crate::{
+	Interpreter, MemoryError, Value, evaluation, intrinsic, linking, module,
+	object, syntax,
+};
 
 const PENDING_HOST: usize = 4;
 const HOST_SERIAL: usize = 16;
@@ -160,6 +163,39 @@ pub(crate) fn resolving_function(
 	value.data[1] = function as u8;
 	value.edges[1] = id;
 	value
+}
+
+pub(crate) fn with_resolvers(
+	heap: &mut Heap<'_>,
+) -> Result<Record, MemoryError> {
+	heap.require(8)?;
+	let promise = heap.allocate(Record::new(Kind::Promise))?;
+	let object = heap.allocate(Record::new(Kind::Object))?;
+	for (name, value) in [
+		("promise", operand(promise)),
+		(
+			"resolve",
+			resolving_function(
+				promise,
+				intrinsic::Builtin::PromiseResolveFunction,
+			),
+		),
+		(
+			"reject",
+			resolving_function(
+				promise,
+				intrinsic::Builtin::PromiseRejectFunction,
+			),
+		),
+	] {
+		let key = linking::Name {
+			cursor: syntax::store_source(heap, name, 0)?,
+			offset: 0,
+			length: name.len() as u32,
+		};
+		object::set_property(heap, object, Id::NONE, key, value)?;
+	}
+	Ok(object::ordinary(object))
 }
 
 fn publish_result(heap: &mut Heap<'_>, id: Id, mut result: Record) {

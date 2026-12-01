@@ -54,6 +54,7 @@ pub(crate) enum Builtin {
 	PromiseRejectFunction,
 	ErrorConstructor,
 	PromiseFinally,
+	PromiseWithResolvers,
 }
 
 impl Builtin {
@@ -88,6 +89,7 @@ impl Builtin {
 			27 => Self::PromiseRejectFunction,
 			28 => Self::ErrorConstructor,
 			29 => Self::PromiseFinally,
+			30 => Self::PromiseWithResolvers,
 			_ => return None,
 		})
 	}
@@ -195,6 +197,9 @@ pub(crate) fn property(
 		(DATE, b"now") => Some(Builtin::Now),
 		(PROMISE_CONSTRUCTOR, b"resolve") => Some(Builtin::PromiseResolve),
 		(PROMISE_CONSTRUCTOR, b"reject") => Some(Builtin::PromiseReject),
+		(PROMISE_CONSTRUCTOR, b"withResolvers") => {
+			Some(Builtin::PromiseWithResolvers)
+		}
 		_ => None,
 	}
 }

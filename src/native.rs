@@ -325,6 +325,7 @@ pub(crate) enum Outcome {
 		method: Builtin,
 	},
 	PromiseExecutor(Record),
+	PromiseWithResolvers,
 	PromiseSettlement {
 		target: Id,
 		value: Record,
@@ -606,6 +607,9 @@ pub(crate) fn step<C>(
 						.map_or(Outcome::NotCallable, Outcome::PromiseExecutor),
 					1,
 				);
+			}
+			Builtin::PromiseWithResolvers => {
+				return (Outcome::PromiseWithResolvers, 1);
 			}
 			method @ (Builtin::PromiseResolveFunction
 			| Builtin::PromiseRejectFunction) => {

@@ -79,6 +79,8 @@ fn promise_executors_run_synchronously_and_settle_at_most_once() {
 		"try { await new Promise(function (resolve, reject) { reject(42); resolve(900); }); } catch (n) { throw n; }",
 		"try { new Promise(true); } catch (err) { if (err.name === 'TypeError') throw 42; }",
 		"try { Promise(function () {}); } catch (err) { if (err.name === 'TypeError') throw 42; }",
+		"const capability = Promise.withResolvers(); let resolve = capability.resolve; resolve(Promise.resolve(42)); capability.reject(900); throw await capability.promise;",
+		"const a = Promise.withResolvers(); const b = Promise.withResolvers(); if (a.resolve !== b.resolve) { b.resolve(42); throw await b.promise; }",
 	] {
 		let mut memory = [0; 64 * 1024];
 		let mut interpreter = Interpreter::new(&mut memory).unwrap();

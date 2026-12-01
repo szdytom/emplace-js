@@ -1567,6 +1567,12 @@ fn invoke<C>(
 			start_promise_executor(heap, job, callback, instruction.edges[2])?;
 			return Ok(work);
 		}
+		Outcome::PromiseWithResolvers => {
+			let value = promise::with_resolvers(heap)?;
+			job.edges[STACK] =
+				native::push_operand(heap, frame, job.edges[STACK], value);
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
 		Outcome::PromiseSettlement {
 			target,
 			value,
