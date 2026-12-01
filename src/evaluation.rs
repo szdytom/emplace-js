@@ -1195,7 +1195,9 @@ fn advance<C>(
 					_ => {}
 				}
 			}
-			unbox_numeric_operands(heap, job.edges[STACK], op);
+			if coerce_operator_operands(heap, job, op)? {
+				return Ok(1);
+			}
 			if op == Op::Add || is_equality(op) || is_relational(op) {
 				let right = heap.read(job.edges[STACK]);
 				let left = heap.read(right.edges[0]);
@@ -1249,32 +1251,71 @@ fn numeric_operator(op: Op) -> Option<bool> {
 	}
 }
 
-fn unbox_numeric_operands(heap: &mut Heap<'_>, top: Id, op: Op) {
+fn coerce_operator_operands(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	op: Op,
+) -> Result<bool, MemoryError> {
 	let unary = match numeric_operator(op) {
 		Some(unary) => unary,
 		None if op == Op::Add => false,
-		_ => return,
+		_ => return Ok(false),
 	};
+	let top = job.edges[STACK];
 	let right = heap.read(top);
-	let primitive = |operand: Record| {
-		matches!(operand.data[0], intrinsic::PRIMITIVE | intrinsic::TEXT)
+	let primitive_peer = |operand: Record| {
+		operand.data[0] == intrinsic::TEXT
+			|| operand.data[0] == intrinsic::PRIMITIVE
+				&& matches!(
+					Value::decode(&operand),
+					Some(Value::Number(_) | Value::Boolean(_))
+				)
 	};
+	let loose_equality = is_loose_equality(op);
 	if !unary {
 		let left = heap.read(right.edges[0]);
-		if (!is_loose_equality(op) || primitive(right))
-			&& let Some(mut value) = object::boxed_value(heap, left)
+		if (!loose_equality || primitive_peer(right))
+			&& coerce_object_operand(heap, job, right.edges[0], left, false)?
 		{
-			value.edges[0] = left.edges[0];
-			heap.write(right.edges[0], value);
+			return Ok(true);
 		}
-		if is_loose_equality(op) && !primitive(left) {
-			return;
+		if loose_equality && !primitive_peer(left) {
+			return Ok(false);
 		}
 	}
-	if let Some(mut value) = object::boxed_value(heap, right) {
-		value.edges[0] = right.edges[0];
-		heap.write(top, value);
+	coerce_object_operand(heap, job, top, right, false)
+}
+
+fn coerce_object_operand(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	slot: Id,
+	operand: Record,
+	string_first: bool,
+) -> Result<bool, MemoryError> {
+	if !object::stores_properties(operand) {
+		return Ok(false);
 	}
+	let unboxed = object::unbox_scalar(heap, operand);
+	let mut primitive = if crate::coercion::is_primitive(unboxed) {
+		unboxed
+	} else {
+		let cursor = job.edges[NATIVE];
+		if cursor == Id::NONE {
+			job.edges[NATIVE] =
+				crate::coercion::start(heap, operand, string_first)?;
+			return Ok(true);
+		}
+		let Some(primitive) = continue_coercion(heap, job, cursor, cursor)?
+		else {
+			return Ok(true);
+		};
+		job.edges[NATIVE] = Id::NONE;
+		primitive
+	};
+	primitive.edges[0] = operand.edges[0];
+	heap.write(slot, primitive);
+	Ok(true)
 }
 
 fn execute_dynamic_import(
@@ -4850,13 +4891,20 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								{
 									is(record.edges[NATIVE], Kind::TextCompare)
 										|| (numeric_operator(op).is_some()
-											&& is(
+											&& (is(
 												record.edges[NATIVE],
 												Kind::NumericString,
-											))
+											) || is(
+												record.edges[NATIVE],
+												Kind::Coercion,
+											)))
 								}
 								Some(Op::Add) => {
 									is(record.edges[NATIVE], Kind::TextBuilder)
+										|| is(
+											record.edges[NATIVE],
+											Kind::Coercion,
+										)
 								}
 								Some(Op::DynamicImport) => {
 									entry.data[compiler::IMPORT_OPTIONS] != 0
@@ -4877,6 +4925,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 									is(
 										record.edges[NATIVE],
 										Kind::NumericString,
+									) || is(
+										record.edges[NATIVE],
+										Kind::Coercion,
 									)
 								}
 								Some(

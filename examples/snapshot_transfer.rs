@@ -8,7 +8,7 @@ use emplace_js::{
 	NativeResume, NativeStep, ScriptError, StepStatus, Value,
 };
 
-const MEMORY_BYTES: usize = 32 * 1024;
+const MEMORY_BYTES: usize = 64 * 1024;
 const SNAPSHOT_BYTES: usize = MEMORY_BYTES + 16;
 const BRIDGE: BindingId = BindingId(1);
 const CHECKPOINT: BindingId = BindingId(2);
@@ -83,7 +83,9 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		       get() { return this.value; },
 		       get configurable() {
 		         for (const key in { enabled: true }) {
-		           return String({ toString() { checkpoint(); return [key].join(); } }) === 'enabled';
+		           return String({ toString() {
+		             return '' + { valueOf() { checkpoint(); return [key].join(); } };
+		           } }) === 'enabled';
 		         }
 		       }
 		     };
@@ -97,11 +99,15 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 	};
 	interpreter.start_module(source).unwrap();
 	let mut calls = 0;
-	let status = (0..8).find_map(|_| {
+	let status = (0..32).find_map(|_| {
 		let status = interpreter.step_with(1800, &mut calls, &BINDINGS);
 		(status != StepStatus::BudgetExhausted || calls == 2).then_some(status)
 	});
-	assert_eq!(status, Some(StepStatus::BudgetExhausted));
+	assert_eq!(
+		status,
+		Some(StepStatus::BudgetExhausted),
+		"host calls before capture: {calls}"
+	);
 	assert_eq!(calls, 2);
 	interpreter.capture(snapshot).unwrap()
 }

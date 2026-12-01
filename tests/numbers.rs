@@ -195,6 +195,43 @@ fn numeric_coercion_calls_methods_in_argument_order() {
 }
 
 #[test]
+fn operators_convert_objects_in_evaluation_order_across_snapshots() {
+	let source = r#"
+		let order = '';
+		const left = { valueOf() { order += 'L'; return '4'; } };
+		const right = { valueOf() { order += 'R'; return '2'; } };
+		if (left + right !== '42' || order !== 'LR') throw 1;
+		if (left < right || order !== 'LRLR') throw 2;
+		if (left * right !== 8 || order !== 'LRLRLR') throw 3;
+		const add = { valueOf() { order += '+'; return 40; } };
+		if (add + right !== '402' || order !== 'LRLRLR+R') throw 4;
+		if (!(left == '4') || left === '4' || right == null || !(left == left) || left == right) throw 5;
+		if (order !== 'LRLRLR+RL' || +left !== 4 || ~right !== -3) throw 6;
+		try { Object.create(null) - 5; throw 7; } catch (error) { if (!(error instanceof TypeError)) throw error; }
+		throw { get valueOf() { return () => 40; } } + { toString() { return 2; } };
+	"#;
+	let mut memory = vec![0; 112 * 1024];
+	let mut destination = vec![0; 112 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..150 {
+		let status = interpreter.step(23);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, number(42.0));
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("operator coercion did not finish");
+}
+
+#[test]
 fn math_resumes_fixed_and_variadic_string_conversions_from_snapshots() {
 	let blanks = " ".repeat(600);
 	let source = format!(

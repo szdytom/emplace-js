@@ -4574,11 +4574,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					is(record.edges[1], Kind::Declaration)
 				} else if record.data[0] == Op::AccessorResult as u8 {
 					is(record.edges[1], Kind::Operand)
-				} else if matches!(
-					Op::decode(record.data[0]),
-					Some(Op::DescriptorField | Op::CoercionResult)
-				) {
+				} else if record.data[0] == Op::DescriptorField as u8 {
 					is(record.edges[1], Kind::Native)
+				} else if record.data[0] == Op::CoercionResult as u8 {
+					is(record.edges[1], Kind::Native)
+						|| record.edges[1] == record.edges[2]
 				} else if record.data[0] == Op::PushText as u8 {
 					is(record.edges[1], Kind::Text)
 				} else {
