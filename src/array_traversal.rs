@@ -13,6 +13,7 @@ const COMPARISON: usize = 3;
 const OUTPUT: usize = 3;
 const CURSOR: usize = 4;
 const PHASE: usize = 1;
+const TYPED: usize = 2;
 const VISITED: usize = 8;
 const LENGTH: usize = 16;
 const REVISION: usize = 24;
@@ -62,8 +63,11 @@ fn is_find(method: u8) -> bool {
 		|| method == Builtin::ArrayFindLastIndex as u8
 }
 
-fn reads_holes(method: u8) -> bool {
-	method == Builtin::ArrayIncludes as u8 || is_find(method)
+fn reads_holes(state: Record) -> bool {
+	let method = state.data[0];
+	method == Builtin::ArrayIncludes as u8
+		|| is_find(method)
+		|| state.data[TYPED] != 0 && !is_search(method)
 }
 
 fn index(state: Record) -> u64 {
@@ -114,6 +118,7 @@ pub(crate) fn start(
 	method: Builtin,
 	mut source: Record,
 	arguments: Id,
+	typed: bool,
 ) -> Result<Id, MemoryError> {
 	let wrapper = object::wrapper_slots(heap, source);
 	let produces_output = creates_array_output(method as u8);
@@ -123,7 +128,14 @@ pub(crate) fn start(
 	}
 	let mut state = Record::new(Kind::ArrayTraversal);
 	state.data[0] = method as u8;
-	if source.data[0] == intrinsic::ARRAY {
+	state.data[TYPED] = u8::from(typed);
+	if typed {
+		let view = heap.read(source.edges[1]);
+		finish_length(
+			&mut state,
+			u64::from(crate::buffer::element_count(heap, view)),
+		);
+	} else if source.data[0] == intrinsic::ARRAY {
 		let owner = heap.read(source.edges[1]);
 		finish_length(&mut state, u64::from(owner.word(0)));
 		begin_scan(&mut state, owner);
@@ -350,7 +362,7 @@ fn search_result(state: Record, found: bool) -> Record {
 
 fn request_element(state: Record, receiver: Record) -> Step {
 	let index = index(state);
-	Step::Request(if reads_holes(state.data[0]) {
+	Step::Request(if reads_holes(state) {
 		Request::Element { receiver, index }
 	} else {
 		Request::Present { receiver, index }
@@ -536,7 +548,7 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
 	let stack = value.edges[0];
 	let phase = state.data[PHASE];
 	let reducing = is_reduction(state.data[0]);
-	let reads_holes = reads_holes(state.data[0]);
+	let reads_holes = reads_holes(state);
 	let mapping = state.data[0] == Builtin::ArrayMap as u8;
 	if matches!(
 		phase,
@@ -672,6 +684,10 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 	let comparison = state.edges[COMPARISON];
 	Builtin::decode(state.data[0]).is_some_and(Builtin::array_traversal)
 		&& phase <= WRITE_OUTPUT
+		&& state.data[TYPED] <= 1
+		&& (state.data[TYPED] == 0
+			|| crate::typed_array::traversal(state.data[0]).is_some()
+				&& phase >= PRESENT)
 		&& visited <= length
 		&& length <= MAX_LENGTH
 		&& match phase {
@@ -698,8 +714,11 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 		}
 		&& (phase != SHORT_CIRCUIT
 			|| !reducing && state.data[0] != Builtin::ArrayForEach as u8)
-		&& operand(state.edges[SOURCE])
-			.is_some_and(|source| !crate::coercion::is_primitive(source))
+		&& operand(state.edges[SOURCE]).is_some_and(|source| {
+			!crate::coercion::is_primitive(source)
+				&& (state.data[TYPED] == 0
+					|| source.data[0] == intrinsic::TYPED_ARRAY)
+		})
 		&& (state.edges[ARGUMENTS] == Id::NONE
 			|| operand(state.edges[ARGUMENTS]).is_some())
 		&& if matches!(

@@ -12,6 +12,32 @@ pub(crate) const ACCESSORS: &[(&str, &str)] = &[
 	("length", "get length"),
 ];
 pub(crate) const TAG: u8 = ACCESSORS.len() as u8;
+const TRAVERSALS: &[(&str, Builtin)] = &[
+	("at", Builtin::ArrayAt),
+	("every", Builtin::ArrayEvery),
+	("find", Builtin::ArrayFind),
+	("findIndex", Builtin::ArrayFindIndex),
+	("findLast", Builtin::ArrayFindLast),
+	("findLastIndex", Builtin::ArrayFindLastIndex),
+	("forEach", Builtin::ArrayForEach),
+	("includes", Builtin::ArrayIncludes),
+	("indexOf", Builtin::ArrayIndexOf),
+	("lastIndexOf", Builtin::ArrayLastIndexOf),
+	("reduce", Builtin::ArrayReduce),
+	("reduceRight", Builtin::ArrayReduceRight),
+	("some", Builtin::ArraySome),
+];
+
+pub(crate) fn traversal(method: u8) -> Option<Builtin> {
+	TRAVERSALS
+		.iter()
+		.find_map(|&(_, builtin)| (builtin as u8 == method).then_some(builtin))
+}
+
+pub(crate) fn in_bounds_receiver(heap: &Heap<'_>, value: Record) -> bool {
+	value.data[0] == intrinsic::TYPED_ARRAY
+		&& buffer::view_in_bounds(heap, heap.read(value.edges[1]))
+}
 
 pub(crate) fn constructor(
 	heap: &mut Heap<'_>,
@@ -38,7 +64,8 @@ pub(crate) fn constructor(
 	let extra_slots = if element.is_some() {
 		4
 	} else {
-		13 + 4 * ACCESSORS.len() as u32
+		17 + 4 * ACCESSORS.len() as u32
+			+ 2 * TRAVERSALS.len() as u32
 			+ [symbol::SPECIES, symbol::TO_STRING_TAG, symbol::ITERATOR]
 				.into_iter()
 				.map(|index| symbol::well_known_slots(heap, index))
@@ -99,12 +126,26 @@ fn initialize_prototype(
 	for (name, builtin) in [
 		("join", Builtin::TypedArrayJoin),
 		("toString", Builtin::ArrayToString),
+		("keys", Builtin::TypedArrayKeys),
+		("entries", Builtin::TypedArrayEntries),
 	] {
 		object::add_intrinsic_property(
 			heap,
 			prototype,
 			name,
 			intrinsic::callable_value(builtin),
+			INSTANCE_FLAGS,
+		)?;
+	}
+	for &(name, method) in TRAVERSALS {
+		let mut operand =
+			intrinsic::callable_value(Builtin::TypedArrayTraversal);
+		operand.data[3] = method as u8;
+		object::add_intrinsic_property(
+			heap,
+			prototype,
+			name,
+			operand,
 			INSTANCE_FLAGS,
 		)?;
 	}

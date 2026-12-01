@@ -4961,9 +4961,10 @@ fn invoke<C>(
 			method,
 			receiver,
 			arguments,
+			typed,
 		} => {
 			let cursor = crate::array_traversal::start(
-				heap, method, receiver, arguments,
+				heap, method, receiver, arguments, typed,
 			)?;
 			native::set_builtin_cursor(heap, frame, cursor);
 			return Ok(work);

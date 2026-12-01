@@ -172,6 +172,9 @@ pub(crate) enum Builtin {
 	Species,
 	TypedArrayGetter,
 	TypedArrayJoin,
+	TypedArrayTraversal,
+	TypedArrayKeys,
+	TypedArrayEntries,
 }
 
 impl Builtin {
@@ -319,6 +322,9 @@ impl Builtin {
 			140 => Self::Species,
 			141 => Self::TypedArrayGetter,
 			142 => Self::TypedArrayJoin,
+			143 => Self::TypedArrayTraversal,
+			144 => Self::TypedArrayKeys,
+			145 => Self::TypedArrayEntries,
 			_ => return None,
 		})
 	}
@@ -367,6 +373,9 @@ impl Builtin {
 				| Self::Species
 				| Self::TypedArrayGetter
 				| Self::TypedArrayJoin
+				| Self::TypedArrayTraversal
+				| Self::TypedArrayKeys
+				| Self::TypedArrayEntries
 		)
 	}
 
@@ -474,8 +483,8 @@ impl Builtin {
 			Self::SymbolDescription => ("get description", 0.0),
 			Self::SymbolToPrimitive => ("[Symbol.toPrimitive]", 1.0),
 			Self::ArrayValues | Self::TypedArrayValues => ("values", 0.0),
-			Self::ArrayKeys => ("keys", 0.0),
-			Self::ArrayEntries => ("entries", 0.0),
+			Self::ArrayKeys | Self::TypedArrayKeys => ("keys", 0.0),
+			Self::ArrayEntries | Self::TypedArrayEntries => ("entries", 0.0),
 			Self::StringIterator | Self::IteratorIdentity => {
 				("[Symbol.iterator]", 0.0)
 			}
@@ -504,6 +513,9 @@ impl Builtin {
 			Self::Species => ("get [Symbol.species]", 0.0),
 			Self::TypedArrayGetter => {
 				(crate::typed_array::getter_name(method)?, 0.0)
+			}
+			Self::TypedArrayTraversal => {
+				return crate::typed_array::traversal(method)?.signature(0);
 			}
 			Self::ArrayBufferGetter => {
 				(crate::buffer::ACCESSORS.get(method as usize)?.1, 0.0)
@@ -1282,6 +1294,7 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 						Builtin::DataViewMethod
 							| Builtin::ArrayBufferGetter
 							| Builtin::TypedArrayGetter
+							| Builtin::TypedArrayTraversal
 					) || builtin.signature(operand.data[3]).is_some())
 						&& (operand.edges[SCRIPT_RECEIVER] == Id::NONE
 							|| heap

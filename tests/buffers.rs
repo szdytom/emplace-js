@@ -512,9 +512,86 @@ fn typed_array_index_definitions_validate_descriptors_and_resume_value_conversio
 }
 
 #[test]
+fn typed_array_traversal_captures_length_and_keeps_iterators_live() {
+	let mut bytes = [0; 128 * 1024];
+	let mut destination = [0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter.start_module("
+		const sample = new Float32Array([40, 2, NaN, 2]);
+		if (sample.at(-1) !== 2 || sample.at !== sample.at || sample.at === Array.prototype.at ||
+		    sample.at.name !== 'at' || sample.at.length !== 1 ||
+		    !sample.includes(NaN) || sample.indexOf(NaN) !== -1 ||
+		    sample.indexOf(2) !== 1 || sample.lastIndexOf(2) !== 3 ||
+		    sample.lastIndexOf(2, undefined) !== -1 ||
+		    sample.find(value => value === 2) !== 2 ||
+		    sample.findIndex(value => value === 2) !== 1 ||
+		    sample.findLast(value => value === 2) !== 2 ||
+		    sample.findLastIndex(value => value === 2) !== 3 ||
+		    !sample.some(value => Number.isNaN(value)) ||
+		    sample.reduce((sum, value) => sum + (Number.isNaN(value) ? 0 : value), 0) !== 44 ||
+		    sample.reduceRight((trace, value, index) => trace + index, '') !== '3210') throw 1;
+		const backing = new ArrayBuffer(4, {maxByteLength: 8});
+		const view = new Uint8Array(backing);
+		view[0] = 40;
+		view[1] = 2;
+		Reflect.defineProperty(view, 'length', {value: 1});
+		let trace = '';
+		const token = {};
+		if (!view.every(function(value, index, receiver) {
+			if (this !== token || receiver !== view) throw 2;
+			trace += index;
+			if (index === 0) backing.resize(2);
+			return index < 2 ? value !== undefined : value === undefined;
+		}, token) || trace !== '0123') throw 3;
+		const keys = view.keys();
+		const entries = view.entries();
+		if (keys.next().value !== 0 || entries.next().value[1] !== 40 ||
+		    entries.next().value[1] !== 2) throw 4;
+		backing.resize(3);
+		view[2] = 5;
+		const extra = entries.next().value;
+		if (extra[0] !== 2 || extra[1] !== 5 || keys.next().value !== 1 ||
+		    keys.next().value !== 2 || !keys.next().done) throw 5;
+		if (view.at({valueOf() { backing.resize(2); return -1; }}) !== undefined) throw 6;
+		let visited = 0;
+		view.forEach(() => visited++);
+		if (visited !== 2) throw 7;
+		const result = view.at(0) + view.at(1);
+		const iterator = view.entries();
+		backing.transfer();
+		for (const fn of [
+			() => iterator.next(),
+			() => view.keys(),
+			() => view.at({valueOf() { throw 8; }}),
+			() => sample.find.call([], () => { throw 9; })
+		]) {
+			try { fn(); throw 10; }
+			catch (e) { if (e.constructor !== TypeError) throw e; }
+		}
+		throw result;
+	").unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in 0..1200 {
+		let status = interpreter.step(79);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		let mut restored = Interpreter::restore(&mut destination, &image)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+		assert_eq!(drive(&mut restored, 5), expected);
+	}
+	panic!("typed array traversal did not finish");
+}
+
+#[test]
 fn a_buffer_builder_can_be_moved_and_restored_mid_allocation() {
-	let mut small = [0; 64 * 128];
-	let mut medium = [0; 64 * 150];
+	let mut small = [0; 64 * 220];
+	let mut medium = [0; 64 * 244];
 	let mut large = [0; 64 * 500];
 	let mut interpreter = Interpreter::new(&mut small).unwrap();
 	interpreter

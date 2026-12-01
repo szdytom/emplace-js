@@ -455,6 +455,7 @@ pub(crate) enum Outcome {
 		method: Builtin,
 		receiver: Record,
 		arguments: Id,
+		typed: bool,
 	},
 	StepArrayTraversal(Id),
 	StartArrayConcat {
@@ -718,6 +719,7 @@ pub(crate) fn step<C>(
 								| Builtin::DataViewMethod
 								| Builtin::ArrayBufferGetter
 								| Builtin::TypedArrayGetter
+								| Builtin::TypedArrayTraversal
 						)
 					) {
 						frame.edges[GLOBAL] = function.edges[2];
@@ -1322,24 +1324,31 @@ pub(crate) fn step<C>(
 			| Builtin::ArrayKeys
 			| Builtin::ArrayEntries
 			| Builtin::TypedArrayValues
+			| Builtin::TypedArrayKeys
+			| Builtin::TypedArrayEntries
 			| Builtin::StringIterator) => {
 				let mode = match builtin {
 					Builtin::ArrayValues | Builtin::TypedArrayValues => {
 						iterator_object::Mode::Values
 					}
-					Builtin::ArrayKeys => iterator_object::Mode::Keys,
-					Builtin::ArrayEntries => iterator_object::Mode::Entries,
+					Builtin::ArrayKeys | Builtin::TypedArrayKeys => {
+						iterator_object::Mode::Keys
+					}
+					Builtin::ArrayEntries | Builtin::TypedArrayEntries => {
+						iterator_object::Mode::Entries
+					}
 					_ => iterator_object::Mode::String,
 				};
 				let input = heap
 					.get(frame.edges[GLOBAL])
 					.unwrap_or_else(|| Record::new(Kind::Operand));
-				if matches!(builtin, Builtin::TypedArrayValues)
-					&& (input.data[0] != intrinsic::TYPED_ARRAY
-						|| !buffer::view_in_bounds(
-							heap,
-							heap.read(input.edges[1]),
-						)) {
+				if matches!(
+					builtin,
+					Builtin::TypedArrayValues
+						| Builtin::TypedArrayKeys
+						| Builtin::TypedArrayEntries
+				) && !crate::typed_array::in_bounds_receiver(heap, input)
+				{
 					return (Outcome::NotCallable, 1);
 				}
 				return (Outcome::StartBuiltinIterator { mode, input }, 1);
@@ -1715,7 +1724,8 @@ pub(crate) fn step<C>(
 			| Builtin::ArrayFindLastIndex
 			| Builtin::ArrayAt
 			| Builtin::ArrayMap
-			| Builtin::ArrayFilter) => {
+			| Builtin::ArrayFilter
+			| Builtin::TypedArrayTraversal) => {
 				let cursor = frame.edges[NAME_CURSOR];
 				if cursor != Id::NONE {
 					return (Outcome::StepArrayTraversal(cursor), 1);
@@ -1723,14 +1733,26 @@ pub(crate) fn step<C>(
 				let receiver = heap
 					.get(frame.edges[GLOBAL])
 					.unwrap_or_else(|| Record::new(Kind::Operand));
-				if object::is_nullish(receiver) {
+				let typed = matches!(method, Builtin::TypedArrayTraversal);
+				if object::is_nullish(receiver)
+					|| typed
+						&& !crate::typed_array::in_bounds_receiver(
+							heap, receiver,
+						) {
 					return (Outcome::NotCallable, 1);
 				}
+				let method = if typed {
+					crate::typed_array::traversal(frame.data[BUILTIN_DIRECT])
+						.unwrap()
+				} else {
+					method
+				};
 				return (
 					Outcome::StartArrayTraversal {
 						method,
 						receiver,
 						arguments: frame.edges[ARGUMENTS],
+						typed,
 					},
 					1,
 				);
@@ -1747,11 +1769,9 @@ pub(crate) fn step<C>(
 					frame.data[BUILTIN] == Builtin::TypedArrayJoin as u8;
 				if object::is_nullish(receiver)
 					|| typed
-						&& (receiver.data[0] != intrinsic::TYPED_ARRAY
-							|| !buffer::view_in_bounds(
-								heap,
-								heap.read(receiver.edges[1]),
-							)) {
+						&& !crate::typed_array::in_bounds_receiver(
+							heap, receiver,
+						) {
 					return (Outcome::NotCallable, 1);
 				}
 				let separator = heap
@@ -3584,6 +3604,20 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							record.edges[NAME_CURSOR],
 							Kind::ArrayTraversal,
 						)
+					}
+					INVOKE_BUILTIN
+						if matches!(
+							builtin,
+							Some(Builtin::TypedArrayTraversal)
+						) =>
+					{
+						optional(
+							record.edges[NAME_CURSOR],
+							Kind::ArrayTraversal,
+						) && crate::typed_array::traversal(
+							record.data[BUILTIN_DIRECT],
+						)
+						.is_some()
 					}
 					INVOKE_BUILTIN
 						if builtin.is_some_and(Builtin::string_index) =>
