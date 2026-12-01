@@ -581,3 +581,49 @@ fn bigint_exponentiation_resumes_each_square_and_accumulation() {
 	}
 	panic!("BigInt exponentiation did not finish");
 }
+
+#[test]
+fn bigint_division_and_remainder_resume_with_truncation_toward_zero() {
+	let source = r#"
+		const divisor = 0x200000000000000000000000000000000000000000000000000000000000000000000000000123abcn;
+		const quotient = 0x10000000000000007n;
+		const remainder = divisor - 123n;
+		const dividend = divisor * quotient + remainder;
+		if (dividend / divisor !== quotient || dividend % divisor !== remainder ||
+		    -dividend / divisor !== -quotient || dividend / (-divisor) !== -quotient ||
+		    -dividend / (-divisor) !== quotient || -dividend % (-divisor) !== -remainder ||
+		    dividend % (-divisor) !== remainder || dividend % dividend !== 0n ||
+		    remainder / divisor !== 0n || remainder % divisor !== remainder ||
+		    1n / divisor !== 0n || -1n % divisor !== -1n || 0n / divisor !== 0n ||
+		    -42n / 9n !== -4n || -42n % 9n !== -6n) throw 1;
+		let conversions = 0;
+		const input = { valueOf() { conversions++; return dividend; } };
+		if (input / divisor !== quotient || conversions !== 1) throw 2;
+		for (const op of [(a, b) => a / b, (a, b) => a % b]) {
+			try { op(1n, 0n); throw 3; }
+			catch (error) { if (!(error instanceof RangeError)) throw error; }
+			try { op(1n, 1); throw 4; }
+			catch (error) { if (!(error instanceof TypeError)) throw error; }
+		}
+		throw Number(123n / 3n + 4n % 3n);
+	"#;
+	let mut memory = vec![0; 384 * 1024];
+	let mut other = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1600 {
+		let status = interpreter.step(131);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, number(42.0));
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut other);
+		interpreter =
+			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("BigInt division did not finish");
+}

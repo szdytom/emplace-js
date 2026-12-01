@@ -1,6 +1,6 @@
 use super::{
-	HEAD, LENGTH, LIMBS, NEXT, SIGN, TAIL, from_number, is_zero, multiply,
-	ready,
+	ArithmeticStart, HEAD, LENGTH, LIMBS, NEXT, SIGN, TAIL, from_number,
+	is_zero, multiply, ready,
 };
 use crate::MemoryError;
 use crate::heap::{Heap, Id, Kind, Record};
@@ -19,12 +19,6 @@ const START_SQUARE: u8 = 2;
 const SQUARE: u8 = 3;
 const DONE: u8 = 4;
 
-pub(crate) enum Start {
-	Value(Id),
-	Frame(Id),
-	NegativeExponent,
-}
-
 fn magnitude_is_one(heap: &Heap<'_>, value: Record) -> bool {
 	value.word(LENGTH) == 1 && heap.read(value.edges[HEAD]).word(0) == 1
 }
@@ -33,17 +27,17 @@ pub(crate) fn start(
 	heap: &mut Heap<'_>,
 	base_id: Id,
 	exponent_id: Id,
-) -> Result<Start, MemoryError> {
+) -> Result<ArithmeticStart, MemoryError> {
 	let exponent = heap.read(exponent_id);
 	if exponent.data[SIGN] != 0 {
-		return Ok(Start::NegativeExponent);
+		return Ok(ArithmeticStart::Range);
 	}
 	if is_zero(exponent) {
-		return Ok(Start::Value(from_number(heap, 1.0)?));
+		return Ok(ArithmeticStart::Value(from_number(heap, 1.0)?));
 	}
 	let base = heap.read(base_id);
 	if is_zero(base) || magnitude_is_one(heap, exponent) {
-		return Ok(Start::Value(base_id));
+		return Ok(ArithmeticStart::Value(base_id));
 	}
 	let head = exponent.edges[HEAD];
 	if magnitude_is_one(heap, base) {
@@ -53,7 +47,7 @@ pub(crate) fn start(
 		} else {
 			from_number(heap, 1.0)?
 		};
-		return Ok(Start::Value(value));
+		return Ok(ArithmeticStart::Value(value));
 	}
 	let high_index = exponent.word(LENGTH) - 1;
 	let high = heap
@@ -65,7 +59,7 @@ pub(crate) fn start(
 	state.edges[EXPONENT] = head;
 	state.edges[BASE] = base_id;
 	state.set_number(REMAINING, bits);
-	Ok(Start::Frame(heap.allocate(state)?))
+	Ok(ArithmeticStart::Frame(heap.allocate(state)?))
 }
 
 fn advance(heap: &Heap<'_>, state: &mut Record) {

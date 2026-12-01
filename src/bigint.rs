@@ -1,3 +1,4 @@
+pub(crate) mod divide;
 pub(crate) mod format;
 pub(crate) mod multiply;
 pub(crate) mod power;
@@ -43,6 +44,12 @@ const METHODS: &[(&str, Builtin)] = &[
 	("valueOf", Builtin::BigIntValueOf),
 ];
 const PROPERTIES: u32 = 14 + 2 * METHODS.len() as u32;
+
+pub(crate) enum ArithmeticStart {
+	Value(Id),
+	Frame(Id),
+	Range,
+}
 
 pub(crate) fn slots(heap: &Heap<'_>) -> u32 {
 	if object::find_builtin(heap, Builtin::BigInt, 0) != Id::NONE {

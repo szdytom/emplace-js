@@ -2680,8 +2680,15 @@ fn bigint_operator(
 	}
 	if left_bigint
 		&& right_bigint
-		&& matches!(op, Op::Add | Op::Subtract | Op::Multiply | Op::Exponent)
-	{
+		&& matches!(
+			op,
+			Op::Add
+				| Op::Subtract
+				| Op::Multiply
+				| Op::Exponent
+				| Op::Divide
+				| Op::Remainder
+		) {
 		let cursor = job.edges[NATIVE];
 		let value = match op {
 			Op::Multiply => {
@@ -2698,21 +2705,31 @@ fn bigint_operator(
 					bigint::multiply::step(heap, cursor, b)?
 				}
 			}
-			Op::Exponent if cursor == Id::NONE => {
-				match bigint::power::start(heap, left.edges[1], right.edges[1])?
-				{
-					bigint::power::Start::Value(value) => Some(value),
-					bigint::power::Start::Frame(frame) => {
+			Op::Exponent | Op::Divide | Op::Remainder if cursor == Id::NONE => {
+				let start = if op == Op::Exponent {
+					bigint::power::start(heap, left.edges[1], right.edges[1])?
+				} else {
+					bigint::divide::start(
+						heap,
+						left.edges[1],
+						right.edges[1],
+						op == Op::Remainder,
+					)?
+				};
+				match start {
+					bigint::ArithmeticStart::Value(value) => Some(value),
+					bigint::ArithmeticStart::Frame(frame) => {
 						job.edges[NATIVE] = frame;
 						None
 					}
-					bigint::power::Start::NegativeExponent => {
+					bigint::ArithmeticStart::Range => {
 						raise_runtime(heap, job, RANGE);
 						return Ok(true);
 					}
 				}
 			}
 			Op::Exponent => bigint::power::step(heap, cursor)?,
+			Op::Divide | Op::Remainder => bigint::divide::step(heap, cursor)?,
 			_ if cursor == Id::NONE => {
 				job.edges[NATIVE] = bigint::start_sum(
 					heap,
@@ -11162,6 +11179,13 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 												record.edges[NATIVE],
 												Kind::BigIntPower,
 											))
+										|| (matches!(
+											op,
+											Op::Divide | Op::Remainder
+										) && is(
+											record.edges[NATIVE],
+											Kind::BigIntDivide,
+										))
 										|| is(
 											record.edges[NATIVE],
 											Kind::NumericString,
