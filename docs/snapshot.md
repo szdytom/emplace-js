@@ -1,6 +1,6 @@
 # Snapshot format
 
-Version 13 is an implementation format for this development version of Emplace
+Version 14 is an implementation format for this development version of Emplace
 JS. A snapshot contains an explicit little-endian encoding of state. All
 offsets below are byte offsets. Reserved bytes must be zero.
 
@@ -9,7 +9,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 13 |
+| 8 | 4 | Format version, currently 14 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -64,7 +64,7 @@ All payload integers are unsigned unless otherwise specified.
 | 29 | Lexical environment | Parent environment, first binding | |
 | 30 | Binding | Next binding, declaration, referenced value | Value payload and initialized flag at 32 |
 | 31 | Scope setup | Next declaration or binding, environment or initializing declaration, argument list or next enclosing environment, argument lookup cursor | Operation at 0, with scope opening (0), binding initialization (1), and per-iteration cloning (2), followed by parameter lookup state |
-| 32 | JavaScript function | Entry instruction, captured environment, optional generated code owner, first own property, captured arrow receiver | Async and arrow flags at 0 and 1 |
+| 32 | JavaScript function | Entry instruction, captured environment, optional generated code owner, first own property, captured arrow receiver or constructor prototype operand | Async, arrow, and method flags at 0 through 2 |
 | 33 | Import name | Next import name, declaration | |
 | 34 | Explicit export lookup | Candidate binding or alias, original name source, two comparison cursors | Lookup state |
 | 35 | Own property | Next property, name source, referenced value | Value payload, 32-bit name length at 24, chunk offset at 28, non-enumerable flag at 29 |
@@ -208,12 +208,13 @@ namespace or function uses byte 1 for its discriminant, defined in
 `src/intrinsic.rs`. The call opcode stores a 32-bit argument count at
 byte 20.
 
-Native frame phases 0 through 10 represent gathering arguments, finding a
+Native frame phases 0 through 11 represent gathering arguments, finding a
 candidate name, comparing the names, running the bound implementation,
 finding the JavaScript function selected for a callback, stepping a
 built-in, entering a JavaScript function, returning from that function,
 reserving a host completion and promise before invoking the host binding,
-processing generated code, and following an imported binding. The phase occupies
+processing generated code, following an imported binding, and creating
+the receiver for a JavaScript constructor. The phase occupies
 byte 0. Bytes 1 and 2 hold source chunk offsets. Byte 3 records callback
 completion, where tags 0 through 3 represent no result, return, throw and
 an invalid callback argument. Byte 4 holds a 32-bit argument index or

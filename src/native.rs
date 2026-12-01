@@ -41,6 +41,7 @@ const SCRIPT_RETURNED: u8 = 7;
 const RESERVE_COMPLETION: u8 = 8;
 const GENERATING: u8 = 9;
 const FOLLOW_BINDING: u8 = 10;
+const CREATE_SCRIPT_RECEIVER: u8 = 11;
 
 /// Stable identifier of a native implementation.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -288,6 +289,7 @@ pub(crate) enum Outcome {
 	ReserveCompletion,
 	StartGenerated(generated::Input),
 	AdvanceGenerated(Id),
+	CreateScriptReceiver,
 	Date {
 		time: f64,
 		method: Option<date::Method>,
@@ -523,9 +525,17 @@ pub(crate) fn step<C>(
 						);
 					}
 				}
-				intrinsic::SCRIPT_FUNCTION if frame.data[CONSTRUCT] == 0 => {
+				intrinsic::SCRIPT_FUNCTION => {
 					frame.edges[NAME_CURSOR] = function.edges[1];
 					let target = heap.read(function.edges[1]);
+					if frame.data[CONSTRUCT] != 0 {
+						if !lexical::is_constructor(target) {
+							return (Outcome::NotCallable, 1);
+						}
+						frame.data[PHASE] = CREATE_SCRIPT_RECEIVER;
+						heap.write(frame_id, frame);
+						return (Outcome::Pending, 1);
+					}
 					frame.edges[GLOBAL_CURSOR] =
 						if target.data[lexical::ARROW_CLOSURE] != 0 {
 							target.edges[lexical::CAPTURED_THIS]
@@ -1259,6 +1269,7 @@ pub(crate) fn step<C>(
 		GENERATING => {
 			return (Outcome::AdvanceGenerated(frame.edges[NAME_CURSOR]), 1);
 		}
+		CREATE_SCRIPT_RECEIVER => return (Outcome::CreateScriptReceiver, 1),
 		INVOKE_SCRIPT => {
 			let function = heap.read(frame.edges[NAME_CURSOR]);
 			return (
@@ -1456,6 +1467,32 @@ pub(crate) fn invoke_generated(
 	heap.write(frame, native);
 }
 
+pub(crate) fn create_script_receiver(
+	heap: &mut Heap<'_>,
+	id: Id,
+) -> Result<(), MemoryError> {
+	let mut frame = heap.read(id);
+	let target = frame.edges[NAME_CURSOR];
+	let function = heap.read(target);
+	heap.require(
+		2 + if function.edges[lexical::FUNCTION_PROTOTYPE] == Id::NONE {
+			4
+		} else {
+			0
+		},
+	)?;
+	let prototype = object::function_prototype(heap, target)?;
+	let receiver = if prototype.data[0] == intrinsic::ORDINARY_OBJECT {
+		object::ordinary(object::with_prototype(heap, prototype.edges[1])?)
+	} else {
+		object::wrap(heap, None)?
+	};
+	frame.edges[GLOBAL_CURSOR] = heap.allocate(receiver)?;
+	frame.data[PHASE] = INVOKE_SCRIPT;
+	heap.write(id, frame);
+	Ok(())
+}
+
 pub(crate) fn array_begin(
 	heap: &mut Heap<'_>,
 	frame: Id,
@@ -1536,6 +1573,16 @@ pub(crate) fn deliver(
 ) {
 	let mut frame = heap.read(id);
 	let (resume, mut value) = match result {
+		Ok(value)
+			if frame.data[PHASE] == INVOKE_SCRIPT
+				&& frame.data[CONSTRUCT] != 0
+				&& matches!(
+					value.data[0],
+					intrinsic::PRIMITIVE | intrinsic::TEXT
+				) =>
+		{
+			(1, heap.read(frame.edges[GLOBAL_CURSOR]))
+		}
 		Ok(value) => (1, value),
 		Err(value) => (2, value),
 	};
@@ -1598,7 +1645,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					builtin,
 					Some(Builtin::WeakRef | Builtin::WeakDeref)
 				);
-			record.data[PHASE] <= FOLLOW_BINDING
+			record.data[PHASE] <= CREATE_SCRIPT_RECEIVER
 				&& record.data[RESUME] <= 3
 				&& if resolving {
 					optional(record.edges[ARGUMENTS], Kind::Environment)
@@ -1736,6 +1783,15 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							&& optional(
 								record.edges[GLOBAL_CURSOR],
 								Kind::Operand,
+							)
+					}
+					CREATE_SCRIPT_RECEIVER => {
+						record.data[CONSTRUCT] == 1
+							&& heap.get(record.edges[NAME_CURSOR]).is_some_and(
+								|function| {
+									function.kind == Kind::Function
+										&& lexical::is_constructor(function)
+								},
 							)
 					}
 					SCRIPT_RETURNED => {

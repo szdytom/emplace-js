@@ -29,6 +29,7 @@ pub(crate) const UPDATE_PREFIX: u8 = 1;
 pub(crate) const UPDATE_DECREMENT: u8 = 2;
 pub(crate) const IMPORT_OPTIONS: usize = 1;
 pub(crate) const LEXICAL_THIS: usize = 3;
+pub(crate) const METHOD: usize = 4;
 const ARROW_FUNCTION: usize = 24;
 const DEFAULT_EXPORT: usize = 12;
 const FOR_HEADER: usize = 13;
@@ -39,6 +40,7 @@ const LOOP_CLONES: usize = 24;
 const ENCLOSING_LOOPS: usize = 28;
 const ENCLOSING_ASYNC: usize = 32;
 const FUNCTION_ASYNC: usize = 33;
+const FUNCTION_METHOD: usize = 34;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
@@ -872,6 +874,7 @@ impl Compiler<'_, '_> {
 			let id = self.state.edges[TOP];
 			let mut function = self.heap.read(id);
 			function.data[FUNCTION_ASYNC] = u8::from(method_async);
+			function.data[FUNCTION_METHOD] = 1;
 			self.heap.write(id, function);
 		} else if method_async {
 			return Err(CompileError::Syntax(token.word(4)));
@@ -2618,6 +2621,7 @@ impl Compiler<'_, '_> {
 					entry.data[2] = task.data[FUNCTION_ASYNC];
 					entry.data[LEXICAL_THIS] =
 						u8::from(task.data[ARROW_FUNCTION] != 0);
+					entry.data[METHOD] = task.data[FUNCTION_METHOD];
 					self.heap.write(function, entry);
 					self.patch(task.edges[1], function);
 					task.edges[1] = Id::NONE;
@@ -3145,7 +3149,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						optional(record.edges[2], Kind::Instruction)
 					}
 					Some(Op::PushFunction) => {
-						record.data[2] <= 1 && record.data[LEXICAL_THIS] <= 1
+						record.data[2] <= 1
+							&& record.data[LEXICAL_THIS] <= 1
+							&& record.data[METHOD] <= 1
 					}
 					_ => true,
 				}

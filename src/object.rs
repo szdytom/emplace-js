@@ -1,6 +1,6 @@
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::linking::Name;
-use crate::{MemoryError, Value, intrinsic, syntax};
+use crate::{MemoryError, Value, intrinsic, lexical, syntax};
 
 const PROPERTIES: usize = 0;
 const NULL_PROTOTYPE: usize = 0;
@@ -91,27 +91,70 @@ pub(crate) fn object_prototype(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 	}
 	heap.require(4)?;
 	let prototype = with_prototype(heap, Id::NONE)?;
-	let name = Name {
-		cursor: syntax::store_source(heap, "constructor", 0)?,
-		offset: 0,
-		length: 11,
-	};
-	set_property(
+	constructor_property(
 		heap,
 		prototype,
-		Id::NONE,
-		name,
 		intrinsic::callable_value(intrinsic::Builtin::Object),
 	)?;
-	let property_id = first_property(heap.read(prototype));
-	let mut property = heap.read(property_id);
-	property.data[NON_ENUMERABLE] = 1;
-	heap.write(property_id, property);
 	let mut realm = Record::new(Kind::Realm);
 	realm.edges[0] = prototype;
 	let id = heap.allocate(realm)?;
 	heap.attach_realm(id);
 	Ok(prototype)
+}
+
+fn constructor_property(
+	heap: &mut Heap<'_>,
+	prototype: Id,
+	constructor: Record,
+) -> Result<(), MemoryError> {
+	let name = Name {
+		cursor: syntax::store_source(heap, "constructor", 0)?,
+		offset: 0,
+		length: 11,
+	};
+	set_property(heap, prototype, Id::NONE, name, constructor)?;
+	let property_id = first_property(heap.read(prototype));
+	let mut property = heap.read(property_id);
+	property.data[NON_ENUMERABLE] = 1;
+	heap.write(property_id, property);
+	Ok(())
+}
+
+pub(crate) fn function_prototype(
+	heap: &mut Heap<'_>,
+	id: Id,
+) -> Result<Record, MemoryError> {
+	let mut function = heap.read(id);
+	if let Some(prototype) =
+		heap.get(function.edges[lexical::FUNCTION_PROTOTYPE])
+	{
+		return Ok(prototype);
+	}
+	heap.require(4)?;
+	let prototype = wrap(heap, None)?;
+	constructor_property(heap, prototype.edges[1], from_id(heap, id).unwrap())?;
+	function.edges[lexical::FUNCTION_PROTOTYPE] = heap.allocate(prototype)?;
+	heap.write(id, function);
+	Ok(prototype)
+}
+
+pub(crate) fn assign_function_prototype(
+	heap: &mut Heap<'_>,
+	id: Id,
+	mut value: Record,
+) -> Result<(), MemoryError> {
+	let mut function = heap.read(id);
+	let prototype = function.edges[lexical::FUNCTION_PROTOTYPE];
+	value.edges[0] = Id::NONE;
+	intrinsic::detach_receiver(&mut value);
+	if prototype == Id::NONE {
+		function.edges[lexical::FUNCTION_PROTOTYPE] = heap.allocate(value)?;
+		heap.write(id, function);
+	} else {
+		heap.write(prototype, value);
+	}
+	Ok(())
 }
 
 pub(crate) fn prototype(

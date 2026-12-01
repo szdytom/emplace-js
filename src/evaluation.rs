@@ -1743,19 +1743,33 @@ fn object_property(
 	let target = heap.read(target_id);
 	let frame = job.edges[NATIVE];
 	let read = matches!(op, Op::GetProperty | Op::GetIndex);
-	if frame == Id::NONE {
+	let function_prototype = target.data[0] == intrinsic::SCRIPT_FUNCTION
+		&& lexical::is_constructor(heap.read(target.edges[1]))
+		&& syntax::span_matches(
+			heap,
+			name.cursor,
+			name.offset,
+			name.length,
+			b"prototype",
+		);
+	let property = if function_prototype {
+		Id::NONE
+	} else if frame == Id::NONE {
 		job.edges[NATIVE] =
 			object::prepare_search(heap, target.edges[1], read)?;
 		return Ok(());
-	}
-	let property = match object::search(heap, frame, name)? {
-		object::Search::Pending => return Ok(()),
-		object::Search::Found(id) => id,
-		object::Search::Missing => Id::NONE,
+	} else {
+		match object::search(heap, frame, name)? {
+			object::Search::Pending => return Ok(()),
+			object::Search::Found(id) => id,
+			object::Search::Missing => Id::NONE,
+		}
 	};
 	let id = job.edges[STACK];
 	if read {
-		let mut value = if let Some(property) = heap.get(property) {
+		let mut value = if function_prototype {
+			object::function_prototype(heap, target.edges[1])?
+		} else if let Some(property) = heap.get(property) {
 			object::operand(property)
 		} else if target.data[0] == intrinsic::ARRAY {
 			let (name, length) =
@@ -1773,7 +1787,11 @@ fn object_property(
 		heap.write(id, value);
 	} else {
 		let mut value = heap.read(id);
-		object::set_property(heap, target.edges[1], property, name, value)?;
+		if function_prototype {
+			object::assign_function_prototype(heap, target.edges[1], value)?;
+		} else {
+			object::set_property(heap, target.edges[1], property, name, value)?;
+		}
 		if matches!(op, Op::DefineProperty | Op::DefineIndex) {
 			job.edges[STACK] = target_id;
 		} else {
@@ -1968,6 +1986,10 @@ fn invoke<C>(
 			asynchronous: true,
 		} => {
 			start_async_call(heap, job, graph, frame, code, scope)?;
+			return Ok(work);
+		}
+		Outcome::CreateScriptReceiver => {
+			native::create_script_receiver(heap, frame)?;
 			return Ok(work);
 		}
 		Outcome::Call {
@@ -2721,6 +2743,7 @@ fn execute(
 					current_scope(heap, job),
 					instruction.data[2] != 0,
 					receiver,
+					instruction.data[compiler::METHOD] != 0,
 				)?
 			} else {
 				Record::new(Kind::Operand)
@@ -3340,7 +3363,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		Kind::Function => {
 			record.data[0] <= 1
 				&& record.data[lexical::ARROW_CLOSURE] <= 1
-				&& if record.data[lexical::ARROW_CLOSURE] != 0 {
+				&& record.data[lexical::METHOD_CLOSURE] <= 1
+				&& if record.data[lexical::ARROW_CLOSURE] != 0
+					|| lexical::is_constructor(record)
+				{
 					optional(
 						record.edges[lexical::CAPTURED_THIS],
 						Kind::Operand,

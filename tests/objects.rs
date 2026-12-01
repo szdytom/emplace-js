@@ -62,6 +62,53 @@ fn prototypes_survive_collection_and_restore_without_a_guest_reference() {
 }
 
 #[test]
+fn script_constructors_create_receivers_and_apply_object_return_overrides() {
+	for source in [
+		"function Game(value) { this.value = value; return 900; } const game = new Game(42); if (Object.getPrototypeOf(game) === Game.prototype && game.constructor === Game) throw game.value;",
+		"const Game = function (value) { this.value = value; return 'ignored'; }; const original = Game.prototype; Game['prototype'] = { read() { return this.value; } }; const game = new Game(42); if (Object.getPrototypeOf(game) === Game.prototype && original !== Game.prototype) throw game.read();",
+		"function Factory() { this.value = 900; return { value: 42 }; } throw (new Factory()).value;",
+		"function Factory() { this.value = 42; } Factory.prototype = 900; const value = new Factory; if (Object.getPrototypeOf(value) === Object.prototype && Factory.prototype === 900) throw value.value;",
+		"const Constructor = Function('value', '\"use strict\"; this.value = value;'); throw (new Constructor(42)).value;",
+		"const arrow = () => 900; try { new arrow(); } catch (error) { if (error.name === 'TypeError' && arrow.prototype === undefined) throw 42; }",
+		"const methods = { method() {} }; try { new methods.method(); } catch (error) { if (error.name === 'TypeError' && methods.method.prototype === undefined) throw 42; }",
+		"async function f() {} try { new f(); } catch (error) { if (error.name === 'TypeError' && f.prototype === undefined) throw 42; }",
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert_eq!(
+			drive(&mut interpreter),
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
+			"{source}"
+		);
+	}
+}
+
+#[test]
+fn script_constructor_receiver_survives_restoration() {
+	let mut memory = [0; 64 * 1024];
+	let mut destination = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module("function Game(value) { const save = () => this; this.value = value; if (save() !== this) throw 0; } Game.prototype.read = function () { return this.value; }; throw (new Game(42)).read();").unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in 0..500 {
+		let status = interpreter.step(3);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		let mut restored = Interpreter::restore(&mut destination, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+		assert_eq!(drive(&mut restored), expected);
+	}
+	panic!("constructor did not finish");
+}
+
+#[test]
 fn object_literals_support_shorthand_and_methods_with_strict_receivers() {
 	for source in [
 		"const n = 41; const obj = { n, read(step) { return this.n + step; } }; throw obj.read(1);",

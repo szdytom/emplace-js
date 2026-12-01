@@ -19,7 +19,15 @@ pub(crate) const EXPORT_ALIASES: usize = 2;
 pub(crate) const DEFINITION: usize = 1;
 pub(crate) const ACT_SCOPE: usize = 4;
 pub(crate) const ARROW_CLOSURE: usize = 1;
+pub(crate) const METHOD_CLOSURE: usize = 2;
 pub(crate) const CAPTURED_THIS: usize = 4;
+pub(crate) const FUNCTION_PROTOTYPE: usize = CAPTURED_THIS;
+
+pub(crate) fn is_constructor(function: Record) -> bool {
+	function.data[0] == 0
+		&& function.data[ARROW_CLOSURE] == 0
+		&& function.data[METHOD_CLOSURE] == 0
+}
 
 const NEXT: usize = 0;
 const SCOPE: usize = 1;
@@ -38,9 +46,11 @@ pub(crate) fn closure(
 	scope: Id,
 	asynchronous: bool,
 	lexical_this: Option<Id>,
+	method: bool,
 ) -> Result<Record, MemoryError> {
 	let mut function = Record::new(Kind::Function);
 	function.data[0] = u8::from(asynchronous);
+	function.data[METHOD_CLOSURE] = u8::from(method);
 	function.edges[0] = entry;
 	function.edges[1] = scope;
 	if let Some(receiver) = lexical_this {
@@ -93,6 +103,7 @@ pub(crate) fn scope_step(
 			scope,
 			definition.data[0] & ASYNC_FUNCTION != 0,
 			None,
+			false,
 		)?;
 		assign_value(&mut binding, value);
 	} else if definition.data[0] & PARAMETER != 0 {
