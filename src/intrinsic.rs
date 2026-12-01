@@ -17,6 +17,7 @@ pub(crate) const REGISTRY: u8 = 11;
 pub(crate) const ARRAY_BUFFER: u8 = 12;
 pub(crate) const TYPED_ARRAY: u8 = 13;
 pub(crate) const ARRAY: u8 = 14;
+pub(crate) const SPREAD_ARGUMENT: usize = 6;
 pub(crate) const ERROR_OBJECT: u8 = 15;
 
 const MATH: u8 = 1;
@@ -466,6 +467,9 @@ pub(crate) fn extremum_chunk(
 }
 
 pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
+	if operand.data[SPREAD_ARGUMENT] > u8::from(operand.data[0] == ARRAY) {
+		return false;
+	}
 	let target_kind = match operand.data[0] {
 		SCRIPT_FUNCTION => Some(crate::heap::Kind::Function),
 		PROMISE => Some(crate::heap::Kind::Promise),

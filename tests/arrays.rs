@@ -11,6 +11,51 @@ fn run(interpreter: &mut Interpreter<'_>) -> StepStatus {
 }
 
 #[test]
+fn spread_copies_arrays_in_evaluation_order_and_materializes_holes() {
+	for source in [
+		"const source = [20,,22]; const result = [0, ...source, source[0] = 900]; if (result.length === 5 && result[2] === undefined) throw result[1] + result[3];",
+		"function f(a, b, c, d) { if (b === undefined && d === 900) return a + c; } const values = [20,,22]; throw f(...values, values[0] = 900);",
+		"const f = (...values) => values[0] + values[1] + values[2] + values[3]; throw f(...[], 8, ...[10, 12], ...[12]);",
+		"function F(a, b) { this.n = a + b; } throw (new F(...[20, 22])).n;",
+		"try { const value = [...42]; } catch (err) { if (err instanceof TypeError) throw 42; }",
+		"try { Math.max(...null); } catch (err) { if (err instanceof TypeError) throw 42; }",
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert_eq!(
+			run(&mut interpreter),
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
+			"{source}"
+		);
+	}
+}
+
+#[test]
+fn spread_array_copy_and_argument_gather_survive_restoration() {
+	let mut bytes = [0; 64 * 1024];
+	let mut destination = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter.start_module("function total(a, b, c, d, e, f) { return a + b + c + d + e + f; } const parts = [0, ...[10, 10, 10, 10], 2]; throw total(...parts);").unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in 0..1000 {
+		let status = interpreter.step(1);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		let mut restored = Interpreter::restore(&mut destination, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+		assert_eq!(run(&mut restored), expected);
+	}
+	panic!("spread operation did not finish");
+}
+
+#[test]
 fn arrays_keep_holes_and_sparse_indices_separate_from_length() {
 	for (source, expected) in [
 		(

@@ -248,7 +248,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 18;
+const VERSION: u32 = 19;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -592,9 +592,10 @@ impl<'mem> Interpreter<'mem> {
 					Kind::Reaction | Kind::ReactionQueue => {
 						reaction::valid(&heap, record)
 					}
-					Kind::Array | Kind::ArrayItem | Kind::ArraySearch => {
-						array::valid(&heap, record)
-					}
+					Kind::Array
+					| Kind::ArrayItem
+					| Kind::ArraySearch
+					| Kind::ArraySpread => array::valid(&heap, record),
 					Kind::ArrayBuffer
 					| Kind::Bytes
 					| Kind::TypedArray

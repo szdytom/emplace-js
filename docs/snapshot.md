@@ -1,6 +1,6 @@
 # Snapshot format
 
-Version 18 is an implementation format for this development version of Emplace
+Version 19 is an implementation format for this development version of Emplace
 JS. A snapshot contains an explicit little-endian encoding of state. All
 offsets below are byte offsets. Reserved bytes must be zero.
 
@@ -9,7 +9,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 18 |
+| 8 | 4 | Format version, currently 19 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -106,6 +106,7 @@ All payload integers are unsigned unless otherwise specified.
 | 71 | Promise resolving-function cell | Target promise | Shared claimed flag at 0 |
 | 72 | Thenable lookup | Target promise, receiver object, current property or namespace export resolution, current property owner | Completion flag at 0 |
 | 73 | Realm | Shared `Object.prototype` | |
+| 74 | Array spread | Next source array item, destination array | Source index at 0 and source length at 4 |
 
 ## Evaluation state
 
@@ -206,15 +207,17 @@ namespace, built-in function, JavaScript function, promise, or module
 namespace, ordinary object, string, Date object, weak reference, or finalization registry, ArrayBuffer, typed array, or ordinary array, or error object with tags 0 through 15. A native function stores its 64-bit binding ID at byte 16. A built-in
 namespace or function uses byte 1 for its discriminant, defined in
 `src/intrinsic.rs`. The call opcode stores a 32-bit argument count at
-byte 20.
+byte 20. An array operand with byte 6 set holds a completed spread
+argument ready for the native frame to gather.
 
-Native frame phases 0 through 11 represent gathering arguments, finding a
+Native frame phases 0 through 12 represent gathering arguments, finding a
 candidate name, comparing the names, running the bound implementation,
 finding the JavaScript function selected for a callback, stepping a
 built-in, entering a JavaScript function, returning from that function,
 reserving a host completion and promise before invoking the host binding,
-processing generated code, following an imported binding, and creating
-the receiver for a JavaScript constructor. The phase occupies
+processing generated code, following an imported binding, creating the
+receiver for a JavaScript constructor, and gathering a spread argument.
+The phase occupies
 byte 0. Bytes 1 and 2 hold source chunk offsets. Byte 3 records callback
 completion, where tags 0 through 3 represent no result, return, throw and
 an invalid callback argument. Byte 4 holds a 32-bit argument index or

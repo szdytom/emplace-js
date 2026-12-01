@@ -1123,6 +1123,10 @@ fn advance<C>(
 				array_literal(heap, job, instruction, op)?;
 				return Ok(1);
 			}
+			if matches!(op, Op::SpreadArray | Op::SpreadArgument) {
+				spread_array(heap, job, instruction, op)?;
+				return Ok(1);
+			}
 			if op == Op::CreateObject {
 				job.edges[STACK] = object::create(heap, job.edges[STACK])?;
 				job.edges[ACTIVE] = instruction.edges[0];
@@ -1409,6 +1413,54 @@ fn array_literal(
 		_ => unreachable!(),
 	}
 	job.edges[ACTIVE] = instruction.edges[0];
+	Ok(())
+}
+
+fn spread_array(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	instruction: Record,
+	op: Op,
+) -> Result<(), MemoryError> {
+	let top = job.edges[STACK];
+	let source = heap.read(top);
+	let frame = job.edges[NATIVE];
+	if frame == Id::NONE {
+		if source.data[0] != intrinsic::ARRAY {
+			raise_runtime(heap, job, TYPE);
+			return Ok(());
+		}
+		let target = if op == Op::SpreadArray {
+			heap.read(source.edges[0]).edges[1]
+		} else {
+			Id::NONE
+		};
+		let source = heap.read(source.edges[1]);
+		if target != Id::NONE
+			&& source
+				.word(0)
+				.checked_add(array::length(heap, target))
+				.is_none()
+		{
+			raise_runtime(heap, job, RANGE);
+			return Ok(());
+		}
+		job.edges[NATIVE] = array::start_spread(heap, source, target)?;
+		return Ok(());
+	}
+	let Some(destination) = array::spread_step(heap, frame)? else {
+		return Ok(());
+	};
+	if op == Op::SpreadArray {
+		job.edges[STACK] = source.edges[0];
+	} else {
+		let mut packed = object::from_id(heap, destination).unwrap();
+		packed.edges[0] = source.edges[0];
+		packed.data[intrinsic::SPREAD_ARGUMENT] = 1;
+		heap.write(top, packed);
+	}
+	job.edges[ACTIVE] = instruction.edges[0];
+	job.edges[NATIVE] = Id::NONE;
 	Ok(())
 }
 
@@ -2017,6 +2069,10 @@ fn invoke<C>(
 	);
 	match outcome {
 		Outcome::Pending => return Ok(work),
+		Outcome::GatherSpread => {
+			native::gather_spread(heap, frame)?;
+			return Ok(work);
+		}
 		Outcome::ReserveCompletion => {
 			native::reserve_completion(heap, frame, host.root)?;
 			return Ok(work);
@@ -3334,6 +3390,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 										record.edges[NATIVE],
 										Kind::PropertySearch,
 									)
+								}
+								Some(Op::SpreadArray | Op::SpreadArgument) => {
+									is(record.edges[NATIVE], Kind::ArraySpread)
 								}
 								Some(Op::InstanceOf) => {
 									is(record.edges[NATIVE], Kind::Object)

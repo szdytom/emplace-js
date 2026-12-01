@@ -125,10 +125,12 @@ pub(crate) enum Op {
 	This,
 	GetValue,
 	InstanceOf,
+	SpreadArray,
+	SpreadArgument,
 }
 
 impl Op {
-	const ALL: [Self; 76] = [
+	const ALL: [Self; 78] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -205,6 +207,8 @@ impl Op {
 		Self::This,
 		Self::GetValue,
 		Self::InstanceOf,
+		Self::SpreadArray,
+		Self::SpreadArgument,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -1407,6 +1411,16 @@ impl Compiler<'_, '_> {
 		self.heap.write(call, instruction);
 		task.data[3] = 0;
 		self.replace(id, task, Task::Infix, arg);
+		Ok(())
+	}
+
+	fn start_element(&mut self, task: &mut Record) -> Result<(), MemoryError> {
+		self.push(Task::Expression, 0)?;
+		let token = self.token();
+		task.data[2] = u8::from(token.data[0] == Token::Ellipsis as u8);
+		if task.data[2] != 0 {
+			self.consume(token);
+		}
 		Ok(())
 	}
 
@@ -2703,7 +2717,7 @@ impl Compiler<'_, '_> {
 					self.consume(token);
 				}
 				_ => {
-					self.push(Task::Expression, 0)?;
+					self.start_element(&mut task)?;
 					self.replace(id, task, Task::ArrayEnd, arg);
 				}
 			},
@@ -2711,7 +2725,11 @@ impl Compiler<'_, '_> {
 				if !matches!(symbol, Token::Comma | Token::RightBracket) {
 					return Err(CompileError::Syntax(token.word(4)));
 				}
-				self.append(Op::ArrayInsert)?;
+				self.append(if task.data[2] == 0 {
+					Op::ArrayInsert
+				} else {
+					Op::SpreadArray
+				})?;
 				self.consume(token);
 				let next = if symbol == Token::Comma {
 					Task::ArrayValue
@@ -2831,13 +2849,18 @@ impl Compiler<'_, '_> {
 				self.emit_name(Op::SetProperty, self.heap.read(task.edges[3]))?;
 				self.pop(task);
 			}
+			Task::CallArgument if task.data[2] != 0 => {
+				self.append(Op::SpreadArgument)?;
+				task.data[2] = 0;
+				self.heap.write(id, task);
+			}
 			Task::CallArgument if symbol == Token::Comma => {
 				self.consume(token);
 				let count = task.word(8);
 				if self.token().data[0] == Token::RightParen as u8 {
 					self.finish_call(id, task, arg, count)?;
 				} else {
-					self.push(Task::Expression, 0)?;
+					self.start_element(&mut task)?;
 					task.set_word(8, count + 1);
 					self.heap.write(id, task);
 				}
@@ -2884,7 +2907,7 @@ impl Compiler<'_, '_> {
 				if self.token().data[0] == Token::RightParen as u8 {
 					self.finish_call(id, task, arg, 0)?;
 				} else {
-					self.push(Task::Expression, 0)?;
+					self.start_element(&mut task)?;
 					task.set_word(8, 1);
 					self.replace(id, task, Task::CallArgument, arg);
 				}

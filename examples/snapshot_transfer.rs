@@ -69,7 +69,7 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		"const root = Object.prototype;
 		 function Box(...values) { this.value = values[0]; }
 		 Box.prototype.read = function () { return this.value; };
-		 const object = new Box(JSON.parse('1'));
+		 const object = new Box(...[JSON.parse('1')]);
 		 Math.random();
 		 throw 100 + bridge(function () {
 		   checkpoint();

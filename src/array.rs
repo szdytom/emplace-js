@@ -8,6 +8,10 @@ const NEXT: usize = 0;
 const PREVIOUS: usize = 1;
 const VALUE: usize = 2;
 const INDEX: usize = 24;
+const SPREAD_CURSOR: usize = 0;
+const SPREAD_TARGET: usize = 1;
+const SPREAD_INDEX: usize = 0;
+const SPREAD_LENGTH: usize = 4;
 
 pub(crate) fn allocate(
 	heap: &mut Heap<'_>,
@@ -54,6 +58,45 @@ pub(crate) fn take_at(heap: &Heap<'_>, cursor: Id, index: u32) -> (Id, Record) {
 	} else {
 		(cursor, Record::new(Kind::Operand))
 	}
+}
+
+pub(crate) fn previous_item(item: Record) -> Id {
+	item.edges[PREVIOUS]
+}
+
+pub(crate) fn start_spread(
+	heap: &mut Heap<'_>,
+	source: Record,
+	target: Id,
+) -> Result<Id, MemoryError> {
+	heap.require(1 + u32::from(target == Id::NONE))?;
+	let mut spread = Record::new(Kind::ArraySpread);
+	spread.edges[SPREAD_CURSOR] = first_item(source);
+	spread.edges[SPREAD_TARGET] = if target == Id::NONE {
+		allocate(heap, 0)?
+	} else {
+		target
+	};
+	spread.set_word(SPREAD_LENGTH, source.word(0));
+	heap.allocate(spread)
+}
+
+pub(crate) fn spread_step(
+	heap: &mut Heap<'_>,
+	id: Id,
+) -> Result<Option<Id>, MemoryError> {
+	let mut spread = heap.read(id);
+	let index = spread.word(SPREAD_INDEX);
+	let target = spread.edges[SPREAD_TARGET];
+	if index == spread.word(SPREAD_LENGTH) {
+		return Ok(Some(target));
+	}
+	let (next, value) = take_at(heap, spread.edges[SPREAD_CURSOR], index);
+	append(heap, target, Some(value))?;
+	spread.edges[SPREAD_CURSOR] = next;
+	spread.set_word(SPREAD_INDEX, index + 1);
+	heap.write(id, spread);
+	Ok(None)
 }
 
 pub(crate) fn replace_item(heap: &mut Heap<'_>, id: Id, value: Record) {
@@ -290,6 +333,18 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			optional(record.edges[0], Kind::ArrayItem)
 				&& optional(record.edges[1], Kind::ArrayItem)
 				&& record.word(0) != u32::MAX
+		}
+		Kind::ArraySpread => {
+			optional(record.edges[SPREAD_CURSOR], Kind::ArrayItem)
+				&& heap.get(record.edges[SPREAD_TARGET]).is_some_and(|target| {
+					target.kind == Kind::Array
+						&& record
+							.word(SPREAD_LENGTH)
+							.checked_sub(record.word(SPREAD_INDEX))
+							.is_some_and(|remaining| {
+								target.word(0).checked_add(remaining).is_some()
+							})
+				})
 		}
 		_ => unreachable!(),
 	}

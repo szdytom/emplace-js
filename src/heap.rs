@@ -99,6 +99,7 @@ pub(crate) enum Kind {
 	PromiseResolver = 71,
 	ThenableLookup = 72,
 	Realm = 73,
+	ArraySpread = 74,
 }
 
 impl Kind {
@@ -177,6 +178,7 @@ impl Kind {
 			71 => Self::PromiseResolver,
 			72 => Self::ThenableLookup,
 			73 => Self::Realm,
+			74 => Self::ArraySpread,
 			_ => return None,
 		})
 	}

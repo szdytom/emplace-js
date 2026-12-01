@@ -42,6 +42,7 @@ const RESERVE_COMPLETION: u8 = 8;
 const GENERATING: u8 = 9;
 const FOLLOW_BINDING: u8 = 10;
 const CREATE_SCRIPT_RECEIVER: u8 = 11;
+const GATHER_SPREAD: u8 = 12;
 
 /// Stable identifier of a native implementation.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -285,6 +286,7 @@ fn same_name(heap: &Heap<'_>, global: &Record, name: &str) -> bool {
 
 pub(crate) enum Outcome {
 	Pending,
+	GatherSpread,
 	Resolved(Record),
 	ReserveCompletion,
 	StartGenerated(generated::Input),
@@ -433,10 +435,18 @@ pub(crate) fn step<C>(
 		GATHER if frame.word(LEFT) != 0 => {
 			let mut operand = heap.read(*stack);
 			let next = operand.edges[0];
-			intrinsic::detach_receiver(&mut operand);
-			operand.edges[0] = frame.edges[ARGUMENTS];
-			heap.write(*stack, operand);
-			frame.edges[ARGUMENTS] = *stack;
+			if operand.data[intrinsic::SPREAD_ARGUMENT] == 0 {
+				intrinsic::detach_receiver(&mut operand);
+				operand.edges[0] = frame.edges[ARGUMENTS];
+				heap.write(*stack, operand);
+				frame.edges[ARGUMENTS] = *stack;
+			} else {
+				let tail = array::last_item(heap.read(operand.edges[1]));
+				if tail != Id::NONE {
+					frame.edges[NAME_CURSOR] = tail;
+					frame.data[PHASE] = GATHER_SPREAD;
+				}
+			}
 			*stack = next;
 			frame.set_word(LEFT, frame.word(LEFT) - 1);
 		}
@@ -1289,6 +1299,7 @@ pub(crate) fn step<C>(
 			return (Outcome::AdvanceGenerated(frame.edges[NAME_CURSOR]), 1);
 		}
 		CREATE_SCRIPT_RECEIVER => return (Outcome::CreateScriptReceiver, 1),
+		GATHER_SPREAD => return (Outcome::GatherSpread, 1),
 		INVOKE_SCRIPT => {
 			let function = heap.read(frame.edges[NAME_CURSOR]);
 			return (
@@ -1569,6 +1580,24 @@ pub(crate) fn invoke_generated(
 	heap.write(frame, native);
 }
 
+pub(crate) fn gather_spread(
+	heap: &mut Heap<'_>,
+	frame_id: Id,
+) -> Result<(), MemoryError> {
+	let mut frame = heap.read(frame_id);
+	let item = heap.read(frame.edges[NAME_CURSOR]);
+	let mut argument = array::operand(item);
+	argument.edges[0] = frame.edges[ARGUMENTS];
+	frame.edges[ARGUMENTS] = heap.allocate(argument)?;
+	let previous = array::previous_item(item);
+	frame.edges[NAME_CURSOR] = previous;
+	if previous == Id::NONE {
+		frame.data[PHASE] = GATHER;
+	}
+	heap.write(frame_id, frame);
+	Ok(())
+}
+
 pub(crate) fn create_script_receiver(
 	heap: &mut Heap<'_>,
 	id: Id,
@@ -1747,7 +1776,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					builtin,
 					Some(Builtin::WeakRef | Builtin::WeakDeref)
 				);
-			record.data[PHASE] <= CREATE_SCRIPT_RECEIVER
+			record.data[PHASE] <= GATHER_SPREAD
 				&& record.data[RESUME] <= 3
 				&& if resolving {
 					optional(record.edges[ARGUMENTS], Kind::Environment)
@@ -1908,6 +1937,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 										&& lexical::is_constructor(function)
 								},
 							)
+					}
+					GATHER_SPREAD => {
+						is(record.edges[NAME_CURSOR], Kind::ArrayItem)
 					}
 					SCRIPT_RETURNED => {
 						matches!(record.data[RESUME], 1 | 2)
