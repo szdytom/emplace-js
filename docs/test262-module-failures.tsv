@@ -3,7 +3,6 @@ built-ins/Proxy/preventExtensions/trap-is-undefined-target-is-proxy.js	assertion
 language/eval-code/indirect/export.js	assertions	complete	parse:SyntaxError
 language/eval-code/indirect/import.js	assertions	complete	parse:SyntaxError
 language/expressions/class/cpn-class-expr-accessors-computed-property-name-from-await-expression.js	assertions-async	complete	parse:SyntaxError
-language/expressions/class/cpn-class-expr-computed-property-name-from-await-expression.js	assertions-async	complete	parse:SyntaxError
 language/expressions/class/cpn-class-expr-fields-computed-property-name-from-await-expression.js	assertions-async	complete	parse:SyntaxError
 language/expressions/class/cpn-class-expr-fields-methods-computed-property-name-from-await-expression.js	assertions-async	complete	parse:SyntaxError
 language/expressions/class/elements/class-name-static-initializer-default-export.js	assertions	complete	parse:SyntaxError
@@ -19,14 +18,10 @@ language/expressions/dynamic-import/eval-export-dflt-expr-fn-anon.js	assertions-
 language/expressions/dynamic-import/eval-export-dflt-expr-fn-named.js	assertions-async	complete	parse:SyntaxError
 language/expressions/dynamic-import/eval-export-dflt-expr-gen-anon.js	assertions-async	complete	parse:SyntaxError
 language/expressions/dynamic-import/eval-export-dflt-expr-gen-named.js	assertions-async	complete	parse:SyntaxError
-language/expressions/dynamic-import/namespace/await-ns-get-nested-namespace-dflt-indirect.js	assertions-async	complete	async-failure
-language/expressions/dynamic-import/namespace/promise-then-ns-get-nested-namespace-dflt-indirect.js	assertions-async	complete	async-failure
 language/expressions/dynamic-import/reuse-namespace-object-from-import.js	assertions-async	complete	parse:SyntaxError
 language/expressions/import.meta/import-meta-is-an-ordinary-object.js	assertions	complete	runtime:TypeError
-language/expressions/object/cpn-obj-lit-computed-property-name-from-await-expression.js	assertions-async	complete	async-failure
 language/import/import-attributes/json-invalid.js	early-error	resolution:SyntaxError	dependency-parse:SyntaxError
 language/import/import-attributes/json-value-array.js	assertions	complete	runtime:TypeError
-language/import/import-attributes/json-via-namespace.js	assertions	complete	runtime:TypeError
 language/module-code/eval-export-cls-semi.js	assertions	complete	parse:SyntaxError
 language/module-code/eval-export-dflt-cls-anon-semi.js	assertions	complete	parse:SyntaxError
 language/module-code/eval-export-dflt-cls-anon.js	assertions	complete	runtime:throw
@@ -47,15 +42,7 @@ language/module-code/eval-export-gen-semi.js	assertions	complete	parse:SyntaxErr
 language/module-code/export-default-asyncfunction-declaration-binding.js	assertions	complete	parse:SyntaxError
 language/module-code/export-default-asyncgenerator-declaration-binding.js	assertions	complete	parse:SyntaxError
 language/module-code/export-default-generator-declaration-binding.js	assertions	complete	parse:SyntaxError
-language/module-code/export-expname-binding-index.js	assertions	complete	dependency-parse:SyntaxError
-language/module-code/export-expname-binding-string.js	assertions	complete	dependency-parse:SyntaxError
-language/module-code/export-expname-from-binding-string.js	assertions	complete	parse:SyntaxError
-language/module-code/export-expname-from-star-string.js	assertions	complete	parse:SyntaxError
-language/module-code/export-expname-from-star.js	assertions	complete	dependency-parse:SyntaxError
-language/module-code/export-expname-from-string-binding.js	assertions	complete	parse:SyntaxError
-language/module-code/export-expname-from-string-string.js	assertions	complete	parse:SyntaxError
-language/module-code/export-expname-from-string.js	assertions	complete	parse:SyntaxError
-language/module-code/export-expname-import-string-binding.js	assertions	complete	parse:SyntaxError
+language/module-code/export-expname-binding-index.js	assertions	complete	runtime:TypeError
 language/module-code/instn-iee-bndng-gen.js	assertions	complete	parse:SyntaxError
 language/module-code/instn-named-bndng-dflt-fun-anon.js	assertions	complete	runtime:throw
 language/module-code/instn-named-bndng-dflt-fun-named.js	assertions	complete	runtime:throw
@@ -81,7 +68,6 @@ language/module-code/namespace/internals/get-sym-found.js	assertions	complete	ru
 language/module-code/namespace/internals/get-sym-not-found.js	assertions	complete	runtime:ReferenceError
 language/module-code/namespace/internals/has-property-sym-found.js	assertions	complete	runtime:ReferenceError
 language/module-code/namespace/internals/has-property-sym-not-found.js	assertions	complete	runtime:ReferenceError
-language/module-code/namespace/internals/object-keys-binding-uninit.js	assertions	complete	runtime:throw
 language/module-code/namespace/internals/own-property-keys-binding-types.js	assertions	complete	runtime:TypeError
 language/module-code/namespace/internals/own-property-keys-sort.js	assertions	complete	parse:SyntaxError
 language/module-code/namespace/internals/set.js	assertions	complete	runtime:ReferenceError
@@ -192,6 +178,5 @@ language/module-code/top-level-await/syntax/while-await-expr-regexp.js	assertion
 language/module-code/top-level-await/syntax/while-await-expr-template-literal.js	assertions	complete	parse:SyntaxError
 language/module-code/top-level-await/void-await-expr.js	assertions-async	complete	parse:SyntaxError
 language/statements/class/cpn-class-decl-accessors-computed-property-name-from-await-expression.js	assertions-async	complete	parse:SyntaxError
-language/statements/class/cpn-class-decl-computed-property-name-from-await-expression.js	assertions-async	complete	parse:SyntaxError
 language/statements/class/cpn-class-decl-fields-computed-property-name-from-await-expression.js	assertions-async	complete	parse:SyntaxError
 language/statements/class/cpn-class-decl-fields-methods-computed-property-name-from-await-expression.js	assertions-async	complete	parse:SyntaxError
