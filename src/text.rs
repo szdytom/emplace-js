@@ -611,6 +611,31 @@ pub(crate) fn index_name(
 	(index < u32::MAX).then_some(index)
 }
 
+pub(crate) enum StringProperty {
+	Length,
+	Index(u32),
+}
+
+pub(crate) fn own_property(
+	heap: &Heap<'_>,
+	string: Record,
+	name: crate::linking::Name,
+) -> Option<StringProperty> {
+	if syntax::span_matches(
+		heap,
+		name.cursor,
+		name.offset,
+		name.length,
+		b"length",
+	) {
+		Some(StringProperty::Length)
+	} else {
+		index_name(heap, name)
+			.filter(|index| *index < string.word(0))
+			.map(StringProperty::Index)
+	}
+}
+
 pub(crate) fn start_access(
 	heap: &mut Heap<'_>,
 	string: Record,

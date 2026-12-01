@@ -79,6 +79,11 @@ pub(crate) fn boxed_value(heap: &Heap<'_>, operand: Record) -> Option<Record> {
 	}
 }
 
+pub(crate) fn boxed_string(heap: &Heap<'_>, object: Record) -> Option<Record> {
+	(object.kind == Kind::Object && object.data[BOXED] == BOXED_STRING)
+		.then(|| heap.read(object.edges[BOXED_TEXT]))
+}
+
 pub(crate) fn ordinary(object: Id) -> Record {
 	let mut operand = Record::new(Kind::Operand);
 	operand.edges[1] = object;

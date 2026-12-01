@@ -18,6 +18,7 @@ const HAS_SET: u8 = 32;
 const READ: u8 = 0;
 const LOOKUP: u8 = 1;
 const COMPARE: u8 = 2;
+const STRING_INDEX: u8 = 3;
 
 pub(crate) enum Step {
 	Pending,
@@ -104,12 +105,19 @@ fn read_options(
 		return Ok(Step::Pending);
 	}
 	let fields = state.data[PRESENT];
-	if fields & (HAS_GET | HAS_SET) != 0
-		&& (fields & (HAS_VALUE | object::WRITABLE) != 0 || !namespace)
-	{
+	let accessor = fields & (HAS_GET | HAS_SET) != 0;
+	if accessor && fields & (HAS_VALUE | object::WRITABLE) != 0 {
 		return Ok(Step::Invalid);
 	}
 	let target = state.edges[TARGET];
+	if let Some(string) = object::boxed_string(heap, heap.read(target))
+		&& let Some(property) = text::own_property(heap, string, name)
+	{
+		return check_string_property(heap, state, string, property);
+	}
+	if accessor && !namespace {
+		return Ok(Step::Invalid);
+	}
 	state.edges[CURSOR] = if namespace {
 		if name.length == 0 {
 			return Ok(Step::Done(false));
@@ -131,6 +139,45 @@ fn read_options(
 	state.edges[OWNER] = Id::NONE;
 	state.data[0] = LOOKUP;
 	Ok(Step::Pending)
+}
+
+fn check_string_property(
+	heap: &mut Heap<'_>,
+	state: &mut Record,
+	string: Record,
+	property: text::StringProperty,
+) -> Result<Step, MemoryError> {
+	let attributes = match property {
+		text::StringProperty::Length => 0,
+		text::StringProperty::Index(_) => object::ENUMERABLE,
+	};
+	if state.data[PRESENT] & (HAS_GET | HAS_SET) != 0
+		|| (attributes ^ state.data[ATTRIBUTES])
+			& object::DATA_ATTRIBUTES
+			& state.data[PRESENT]
+			!= 0
+	{
+		return Ok(Step::Done(false));
+	}
+	let Some(value) = heap.get(state.edges[NEW_VALUE]) else {
+		return Ok(Step::Done(true));
+	};
+	match property {
+		text::StringProperty::Length => Ok(Step::Done(evaluation::same_value(
+			&text::length_operand(string),
+			&value,
+		))),
+		text::StringProperty::Index(index)
+			if value.data[0] == intrinsic::TEXT
+				&& heap.read(value.edges[1]).word(0) == 1 =>
+		{
+			state.edges[CURSOR] = text::start_access(heap, string, index)?;
+			state.edges[OWNER] = Id::NONE;
+			state.data[0] = STRING_INDEX;
+			Ok(Step::Pending)
+		}
+		text::StringProperty::Index(_) => Ok(Step::Done(false)),
+	}
 }
 
 fn write(
@@ -268,6 +315,15 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 		READ => read_options(heap, &mut state, name, namespace)?,
 		LOOKUP if namespace => check_namespace(heap, &mut state)?,
 		LOOKUP => check_ordinary(heap, &mut state, name)?,
+		STRING_INDEX => {
+			if let Some(unit) = text::access(heap, state.edges[CURSOR]) {
+				let value = heap.read(state.edges[NEW_VALUE]);
+				let text = heap.read(value.edges[1]);
+				Step::Done(unit == text::read_unit(heap, text.edges[0], 0).0)
+			} else {
+				Step::Pending
+			}
+		}
 		COMPARE => match text::compare_step(heap, state.edges[CURSOR]) {
 			Some(core::cmp::Ordering::Equal) if namespace => Step::Done(true),
 			Some(core::cmp::Ordering::Equal) => {
@@ -325,6 +381,17 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					} else {
 						is(record.edges[OWNER], Kind::Property)
 					}
+			}
+			STRING_INDEX => {
+				record.edges[OWNER] == Id::NONE
+					&& is(record.edges[CURSOR], Kind::TextAccess)
+					&& object::boxed_string(heap, heap.read(target)).is_some()
+					&& heap.get(record.edges[NEW_VALUE]).is_some_and(|value| {
+						value.data[0] == intrinsic::TEXT
+							&& heap.get(value.edges[1]).is_some_and(|text| {
+								text.kind == Kind::Text && text.word(0) == 1
+							})
+					})
 			}
 			_ => false,
 		}

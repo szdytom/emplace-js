@@ -1816,6 +1816,33 @@ fn object_property(
 	let frame = job.edges[NATIVE];
 	let read = matches!(op, Op::GetProperty | Op::GetIndex);
 	let assignment = matches!(op, Op::SetProperty | Op::SetIndex);
+	if let Some(string) = object::boxed_string(heap, heap.read(target.edges[1]))
+		&& let Some(property) = text::own_property(heap, string, name)
+	{
+		if !read {
+			raise_runtime(heap, job, TYPE);
+			return Ok(());
+		}
+		let mut value = match property {
+			text::StringProperty::Length => text::length_operand(string),
+			text::StringProperty::Index(index) => {
+				if frame == Id::NONE {
+					job.edges[NATIVE] =
+						text::start_access(heap, string, index)?;
+					return Ok(());
+				}
+				let Some(unit) = text::access(heap, frame) else {
+					return Ok(());
+				};
+				text::operand(text::single_unit(heap, unit)?)
+			}
+		};
+		value.edges[0] = target.edges[0];
+		heap.write(job.edges[STACK], value);
+		job.edges[ACTIVE] = instruction.edges[0];
+		job.edges[NATIVE] = Id::NONE;
+		return Ok(());
+	}
 	let function_prototype = target.data[0] == intrinsic::SCRIPT_FUNCTION
 		&& lexical::is_constructor(heap.read(target.edges[1]))
 		&& syntax::span_matches(
@@ -2008,10 +2035,8 @@ fn delete_own_property(
 	);
 	let unboxed = object::boxed_value(heap, owner).unwrap_or(owner);
 	if unboxed.data[0] == intrinsic::TEXT
-		&& (is_length
-			|| text::index_name(heap, name).is_some_and(|index| {
-				index < heap.read(unboxed.edges[1]).word(0)
-			})) {
+		&& text::own_property(heap, heap.read(unboxed.edges[1]), name).is_some()
+	{
 		return Ok(Some(false));
 	}
 	if owner.data[0] == intrinsic::ARRAY {
@@ -2191,16 +2216,14 @@ fn has_property(
 			name_bytes,
 		)
 	};
-	if own {
-		let unboxed = object::boxed_value(heap, owner).unwrap_or(owner);
-		if unboxed.data[0] == intrinsic::TEXT {
-			let string = heap.read(unboxed.edges[1]);
-			if name_is(heap, b"length") {
+	let unboxed = object::boxed_value(heap, owner).unwrap_or(owner);
+	if unboxed.data[0] == intrinsic::TEXT {
+		let string = heap.read(unboxed.edges[1]);
+		match text::own_property(heap, string, name) {
+			Some(text::StringProperty::Length) => {
 				return Ok(Present(text::length_operand(string), 0));
 			}
-			if let Some(index) = text::index_key(heap, key)
-				.filter(|index| *index < string.word(0))
-			{
+			Some(text::StringProperty::Index(index)) => {
 				if !describe {
 					return Ok(Present(empty, object::ENUMERABLE));
 				}
@@ -2217,6 +2240,7 @@ fn has_property(
 					Ok(Pending)
 				};
 			}
+			None => {}
 		}
 	}
 	let found = match owner.data[0] {

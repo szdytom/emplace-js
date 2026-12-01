@@ -280,6 +280,47 @@ fn object_prototype_conversion_uses_the_explicit_receiver() {
 }
 
 #[test]
+fn boxed_string_indices_are_read_only_and_survive_resuming_lookup() {
+	let source = "
+		const boxed = Object('abcdefghijklmnopqrstuvwxyz01234567890123456789🎮');
+		if (boxed.length !== 48 || boxed['length'] !== 48 || boxed[46] !== '\\uD83C'
+			|| boxed['47'] !== '\\uDFAE' || !('46' in boxed) || !Reflect.has(boxed, 'length')) throw 1;
+		if (!Reflect.defineProperty(boxed, 46, {value: '\\uD83C', enumerable: true})
+			|| !Reflect.defineProperty(boxed, 'length', {value: 48})
+			|| Reflect.defineProperty(boxed, 46, {value: '\\uDFAE'})
+			|| Reflect.defineProperty(boxed, 46, {get: undefined})
+			|| Reflect.defineProperty(boxed, 47, {enumerable: false})
+			|| Reflect.defineProperty(boxed, 'length', {writable: true})) throw 2;
+		try { boxed[46] = 'x'; throw 3; } catch (error) { if (!(error instanceof TypeError)) throw error; }
+		try { boxed.length = 0; throw 4; } catch (error) { if (!(error instanceof TypeError)) throw error; }
+		boxed[48] = 42;
+		if (boxed.length === 48 && boxed[48] === 42) throw 42;
+	";
+	let mut memory = [0; 96 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	let capture = |interpreter: Interpreter<'_>| {
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		snapshot
+	};
+	for boundary in 0..2000 {
+		let status = interpreter.step(11);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let snapshot = capture(interpreter);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("boxed string operations did not finish");
+}
+
+#[test]
 fn object_keys_orders_indices_before_insertion_order_and_survives_snapshots() {
 	let mut memory = [0; 64 * 1024];
 	let mut destination = [0; 64 * 1024];
