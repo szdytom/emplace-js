@@ -10,6 +10,10 @@ const CONTEXT: usize = 4;
 const OWNER: usize = 0;
 const SCOPE: usize = 1;
 const FUNCTION_TOKENS: usize = 2;
+const DECLARATION_SCOPE: usize = 3;
+const BLOCK_METADATA: usize = 4;
+const OUTER_SCOPE: usize = 0;
+const BLOCK_VARS: usize = 1;
 const FUNCTION_DEPTH: usize = 0;
 const FINALLY_DEPTH: usize = 4;
 const LOOP_DEPTH: usize = 8;
@@ -25,6 +29,8 @@ pub(crate) const UPDATE_DECREMENT: u8 = 2;
 const ARROW_FUNCTION: usize = 24;
 const DEFAULT_EXPORT: usize = 12;
 const FOR_HEADER: usize = 13;
+const CHECKING_BLOCK_VARS: usize = 25;
+const VAR_STATEMENT: usize = 26;
 const LOOP_CLONES: usize = 24;
 const ENCLOSING_LOOPS: usize = 28;
 const ENCLOSING_ASYNC: usize = 32;
@@ -236,7 +242,7 @@ enum Task {
 	ForUpdate,
 	ForBodyStart,
 	ForBodyEnd,
-	ForLexicalHeader,
+	ForDeclarationHeader,
 	ForLexicalExit,
 	PrefixName,
 	UpdatedName,
@@ -311,7 +317,7 @@ impl Task {
 		Self::ForUpdate,
 		Self::ForBodyStart,
 		Self::ForBodyEnd,
-		Self::ForLexicalHeader,
+		Self::ForDeclarationHeader,
 		Self::ForLexicalExit,
 		Self::PrefixName,
 		Self::UpdatedName,
@@ -622,18 +628,34 @@ impl Compiler<'_, '_> {
 	}
 
 	fn enter_scope(&mut self, task: &mut Record) -> Result<Id, MemoryError> {
+		self.heap.require(2)?;
 		let previous = self.current_scope();
+		let mut metadata = Record::new(Kind::CompilerScope);
+		metadata.edges[OUTER_SCOPE] = previous;
+		let metadata = self.heap.allocate(metadata)?;
 		let entry = self.append(Op::OpenScope)?;
+		let mut scope = self.heap.read(entry);
+		scope.edges[BLOCK_METADATA] = metadata;
+		self.heap.write(entry, scope);
 		task.edges[1] = previous;
 		self.set_scope(entry);
 		Ok(entry)
 	}
 
+	fn leave_scope(&mut self, outer: Id) {
+		let id = self.current_scope();
+		let mut scope = self.heap.read(id);
+		scope.edges[BLOCK_METADATA] = Id::NONE;
+		self.heap.write(id, scope);
+		self.set_scope(outer);
+	}
+
 	fn begin_function(&mut self, task: &mut Record) -> Result<(), MemoryError> {
 		self.heap.require(2)?;
 		let jump = self.append(Op::Jump)?;
-		task.edges[2] = self.enter_scope(task)?;
-		task.edges[3] = task.edges[1];
+		task.edges[3] = self.current_scope();
+		task.edges[2] = self.append(Op::OpenScope)?;
+		self.set_scope(task.edges[2]);
 		task.edges[1] = jump;
 		task.data[3] = 0;
 		task.set_word(8, 0);
@@ -900,6 +922,7 @@ impl Compiler<'_, '_> {
 		}
 		let mut declaration = Record::new(Kind::Declaration);
 		declaration.data[0] = flags;
+		declaration.data[lexical::VAR_DECLARATION] = task.data[VAR_STATEMENT];
 		declaration.edges[1] = token.edges[1];
 		declaration.data[1] = token.data[2];
 		declaration.set_word(4, token.word(8));
@@ -919,10 +942,19 @@ impl Compiler<'_, '_> {
 			declaration.set_word(20, task.word(8));
 		}
 		task.edges[1] = self.heap.allocate(declaration)?;
-		task.edges[2] = self.heap.read(self.current_scope()).edges[1];
+		let scope = self.current_scope();
+		self.set_declaration_scope(scope);
+		task.edges[2] = self.heap.read(scope).edges[1];
+		task.data[CHECKING_BLOCK_VARS] = 0;
 		self.consume(token);
 		self.replace(id, task, Task::DeclarationCheck, flags);
 		Ok(())
+	}
+
+	fn set_declaration_scope(&mut self, scope: Id) {
+		let mut context = self.scope_context();
+		context.edges[DECLARATION_SCOPE] = scope;
+		self.heap.write(self.state.edges[CONTEXT], context);
 	}
 
 	fn check_declaration(
@@ -948,6 +980,32 @@ impl Compiler<'_, '_> {
 				self.heap.write(id, task);
 			}
 		} else {
+			let scope = self.scope_context().edges[DECLARATION_SCOPE];
+			let mut entry = self.heap.read(scope);
+			let metadata_id = entry.edges[BLOCK_METADATA];
+			if let Some(mut metadata) = self.heap.get(metadata_id) {
+				if task.data[VAR_STATEMENT] != 0 {
+					// A lexical declaration later in this block must see the var.
+					let mut occurrence = declaration;
+					occurrence.edges[0] = metadata.edges[BLOCK_VARS];
+					metadata.edges[BLOCK_VARS] =
+						self.heap.allocate(occurrence)?;
+					self.heap.write(metadata_id, metadata);
+					let outer = metadata.edges[OUTER_SCOPE];
+					self.set_declaration_scope(outer);
+					task.edges[2] = self.heap.read(outer).edges[1];
+					self.heap.write(id, task);
+					return Ok(());
+				}
+				if task.data[CHECKING_BLOCK_VARS] == 0
+					&& metadata.edges[BLOCK_VARS] != Id::NONE
+				{
+					task.edges[2] = metadata.edges[BLOCK_VARS];
+					task.data[CHECKING_BLOCK_VARS] = 1;
+					self.heap.write(id, task);
+					return Ok(());
+				}
+			}
 			if flags & lexical::IMPORTED != 0
 				&& declaration.edges[3] != Id::NONE
 			{
@@ -957,13 +1015,12 @@ impl Compiler<'_, '_> {
 					task.edges[1],
 				)?;
 			}
-			let scope = self.current_scope();
-			let mut entry = self.heap.read(scope);
 			let mut declaration = declaration;
 			declaration.edges[0] = entry.edges[1];
 			self.heap.write(task.edges[1], declaration);
 			entry.edges[1] = task.edges[1];
 			self.heap.write(scope, entry);
+			self.set_declaration_scope(Id::NONE);
 			self.replace(id, task, Task::DeclarationValue, flags);
 		}
 		Ok(())
@@ -987,17 +1044,31 @@ impl Compiler<'_, '_> {
 			self.replace(id, task, Task::DeclarationCheck, flags);
 		} else if remaining == 1 {
 			let mut previous = self.heap.read(task.edges[2]);
-			if flags & lexical::FUNCTION_VAR == 0
+			let variable = task.data[VAR_STATEMENT] != 0;
+			let function = flags & lexical::FUNCTION_VAR != 0;
+			let previous_var = previous.data[lexical::VAR_DECLARATION] != 0
 				|| previous.data[0]
 					& (lexical::FUNCTION_VAR | lexical::PARAMETER)
-					== 0
+					!= 0;
+			let duplicate_export =
+				flags & previous.data[0] & lexical::EXPORTED != 0;
+			if !(variable || function)
+				|| !previous_var
+				|| duplicate_export
+				|| task.data[CHECKING_BLOCK_VARS] != 0
 			{
 				return Err(CompileError::Syntax(
 					self.heap.read(task.edges[1]).word(8),
 				));
 			}
-			previous.data[0] = flags;
+			if function {
+				previous.data[0] = flags;
+				previous.data[lexical::VAR_DECLARATION] = 0;
+			} else {
+				previous.data[0] |= flags;
+			}
 			self.heap.write(task.edges[2], previous);
+			self.set_declaration_scope(Id::NONE);
 			task.edges[1] = task.edges[2];
 			task.edges[2..].fill(Id::NONE);
 			self.replace(id, task, Task::DeclarationValue, flags);
@@ -1017,6 +1088,7 @@ impl Compiler<'_, '_> {
 		id: Id,
 		mut task: Record,
 		flags: u8,
+		initialize: bool,
 	) -> Result<(), CompileError> {
 		let token = self.token();
 		let more = token.data[0] == Token::Comma as u8
@@ -1028,7 +1100,9 @@ impl Compiler<'_, '_> {
 		} else {
 			self.statement_end()?;
 		}
-		self.emit(Op::Initialize, task.edges[1], Value::Undefined)?;
+		if initialize {
+			self.emit(Op::Initialize, task.edges[1], Value::Undefined)?;
+		}
 		if more {
 			task.edges[1] = Id::NONE;
 			self.replace(id, task, Task::DeclarationName, flags);
@@ -1137,7 +1211,7 @@ impl Compiler<'_, '_> {
 					self.current_scope(),
 					Value::Undefined,
 				)?;
-				self.set_scope(task.edges[1]);
+				self.leave_scope(task.edges[1]);
 				self.consume(token);
 				self.pop(task);
 			}
@@ -1164,6 +1238,11 @@ impl Compiler<'_, '_> {
 						0
 					};
 					self.replace(id, task, Task::DeclarationName, flags);
+				}
+				Token::Var => {
+					self.consume(token);
+					task.data[VAR_STATEMENT] = 1;
+					self.replace(id, task, Task::DeclarationName, 0);
 				}
 				Token::Name
 					if arg != 2
@@ -1303,7 +1382,7 @@ impl Compiler<'_, '_> {
 			}
 			Task::CatchStart => {
 				self.expect(Token::LeftParen)?;
-				self.reset_eval_value(3)?;
+				self.reset_eval_value(4)?;
 				self.enter_scope(&mut task)?;
 				self.push(Task::DeclarationName, lexical::CATCH)?;
 				let binding = self.state.edges[TOP];
@@ -1396,11 +1475,11 @@ impl Compiler<'_, '_> {
 				self.replace(id, task, Task::ForCondition, 0);
 			}
 			Task::ForStart if matches!(symbol, Token::Let | Token::Const) => {
-				self.heap.require(3)?;
+				self.heap.require(4)?;
 				self.consume(token);
 				task.edges[2] = self.enter_scope(&mut task)?;
 				let mutable = symbol == Token::Let;
-				self.push(Task::ForLexicalHeader, u8::from(mutable))?;
+				self.push(Task::ForDeclarationHeader, u8::from(mutable))?;
 				self.push(
 					Task::DeclarationName,
 					if mutable { 0 } else { lexical::CONSTANT },
@@ -1411,14 +1490,24 @@ impl Compiler<'_, '_> {
 				self.heap.write(child, declaration);
 				self.replace(id, task, Task::ForLexicalExit, 0);
 			}
-			Task::ForLexicalHeader => {
+			Task::ForStart if symbol == Token::Var => {
+				self.push(Task::DeclarationName, 0)?;
+				let child = self.state.edges[TOP];
+				let mut declaration = self.heap.read(child);
+				declaration.data[FOR_HEADER] = 1;
+				declaration.data[VAR_STATEMENT] = 1;
+				self.heap.write(child, declaration);
+				self.consume(token);
+				self.replace(id, task, Task::ForDeclarationHeader, 0);
+			}
+			Task::ForDeclarationHeader => {
 				task.data[LOOP_CLONES] = arg;
 				self.open_loop(&mut task, 0)?;
 				self.replace(id, task, Task::ForCondition, 0);
 			}
 			Task::ForLexicalExit => {
 				self.emit(Op::CloseScope, task.edges[2], Value::Undefined)?;
-				self.set_scope(task.edges[1]);
+				self.leave_scope(task.edges[1]);
 				self.pop(task);
 			}
 			Task::ForStart => {
@@ -1594,10 +1683,11 @@ impl Compiler<'_, '_> {
 			Task::ModuleExport
 				if matches!(
 					symbol,
-					Token::Let | Token::Const | Token::Function
+					Token::Let | Token::Const | Token::Var | Token::Function
 				) =>
 			{
 				self.consume(token);
+				task.data[VAR_STATEMENT] = u8::from(symbol == Token::Var);
 				let flags = lexical::EXPORTED
 					| match symbol {
 						Token::Const => lexical::CONSTANT,
@@ -1771,22 +1861,19 @@ impl Compiler<'_, '_> {
 					self.consume(token);
 					self.replace(id, task, Task::DeclarationEnd, arg);
 				} else if arg & lexical::CONSTANT == 0 {
-					self.heap.require(2)?;
-					// A semicolon or comma may follow an uninitialized mutable declaration.
-					if symbol != Token::Comma
-						&& symbol != Token::Semicolon
-						&& !matches!(symbol, Token::RightBrace | Token::End)
-						&& token.data[1] == 0
-					{
-						return Err(CompileError::Syntax(token.word(4)));
+					let initialize = task.data[VAR_STATEMENT] == 0;
+					if initialize {
+						self.heap.require(2)?;
+						self.emit(Op::Push, Id::NONE, Value::Undefined)?;
 					}
-					self.emit(Op::Push, Id::NONE, Value::Undefined)?;
-					self.finish_declaration(id, task, arg)?;
+					self.finish_declaration(id, task, arg, initialize)?;
 				} else {
 					return Err(CompileError::Syntax(token.word(4)));
 				}
 			}
-			Task::DeclarationEnd => self.finish_declaration(id, task, arg)?,
+			Task::DeclarationEnd => {
+				self.finish_declaration(id, task, arg, true)?
+			}
 			Task::Terminator => {
 				if symbol != Token::Semicolon
 					&& !matches!(symbol, Token::End | Token::RightBrace)
@@ -2397,7 +2484,14 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			is(record.edges[OWNER], Kind::Code)
 				&& is(record.edges[SCOPE], Kind::Instruction)
 				&& optional(record.edges[FUNCTION_TOKENS], Kind::Token)
+				&& optional(record.edges[DECLARATION_SCOPE], Kind::Instruction)
 				&& Mode::decode(record.data[0]).is_some()
+		}
+		Kind::CompilerScope => {
+			heap.get(record.edges[OUTER_SCOPE]).is_some_and(|entry| {
+				entry.kind == Kind::Instruction
+					&& entry.data[0] == Op::OpenScope as u8
+			}) && optional(record.edges[BLOCK_VARS], Kind::Declaration)
 		}
 		Kind::Task => {
 			let Some(task) = Task::decode(record.data[0]) else {
@@ -2429,10 +2523,14 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				| Task::DeclarationEnd => {
 					optional(record.edges[1], Kind::Declaration)
 						&& optional(record.edges[2], Kind::Declaration)
+						&& record.data[VAR_STATEMENT] <= 1
+						&& record.data[CHECKING_BLOCK_VARS] <= 1
 				}
 				Task::DeclarationCompare => {
 					is(record.edges[1], Kind::Declaration)
 						&& is(record.edges[2], Kind::Declaration)
+						&& record.data[VAR_STATEMENT] <= 1
+						&& record.data[CHECKING_BLOCK_VARS] <= 1
 						&& syntax::has_span(
 							heap,
 							record.edges[3],
@@ -2543,6 +2641,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					optional(record.edges[1], Kind::Declaration)
 						&& crate::linking::valid_aliases(heap, record.edges[2])
 						&& optional(record.edges[3], Kind::Environment)
+						&& optional(
+							record.edges[BLOCK_METADATA],
+							Kind::CompilerScope,
+						)
 				} else if record.data[0] == Op::Initialize as u8 {
 					is(record.edges[1], Kind::Declaration)
 				} else if record.data[0] == Op::PushText as u8 {

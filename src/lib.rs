@@ -541,7 +541,8 @@ impl<'mem> Interpreter<'mem> {
 					Kind::Compiler
 					| Kind::Task
 					| Kind::Instruction
-					| Kind::CompilerContext => compiler::valid(&heap, record),
+					| Kind::CompilerContext
+					| Kind::CompilerScope => compiler::valid(&heap, record),
 					Kind::Global | Kind::Native => native::valid(&heap, record),
 					Kind::ModuleGraph
 					| Kind::Module

@@ -11,6 +11,7 @@ pub(crate) const FUNCTION_VAR: u8 = 64;
 pub(crate) const ASYNC_FUNCTION: u8 = 128;
 pub(crate) const INITIALIZED: usize = 32;
 pub(crate) const HIDDEN_EXPORT: usize = 3;
+pub(crate) const VAR_DECLARATION: usize = 24;
 
 pub(crate) const PARENT_SCOPE: usize = 0;
 pub(crate) const BINDINGS: usize = 1;
@@ -109,6 +110,8 @@ pub(crate) fn scope_step(
 		}
 		setup.data[LOOKUP_PARAMETER] = 0;
 		setup.edges[ARGUMENT_CURSOR] = Id::NONE;
+	} else if definition.data[VAR_DECLARATION] != 0 {
+		binding.data[INITIALIZED] = 1;
 	}
 	env.edges[BINDINGS] = heap.allocate(binding)?;
 	heap.write(scope, env);
@@ -124,7 +127,14 @@ pub(crate) fn prepare_initialization(
 ) -> Result<Id, MemoryError> {
 	let mut setup = Record::new(Kind::ScopeSetup);
 	setup.data[0] = INITIALIZE;
-	setup.edges[NEXT] = heap.read(env).edges[BINDINGS];
+	let environment = heap.read(env);
+	setup.edges[NEXT] = environment.edges[BINDINGS];
+	let definition = heap.read(declaration);
+	if definition.data[VAR_DECLARATION] != 0
+		|| definition.data[0] & (PARAMETER | FUNCTION_VAR) != 0
+	{
+		setup.edges[ARGUMENTS] = environment.edges[PARENT_SCOPE];
+	}
 	setup.edges[SCOPE] = declaration;
 	heap.allocate(setup)
 }
@@ -169,6 +179,13 @@ pub(crate) fn initialize_step(
 ) -> bool {
 	let mut setup = heap.read(id);
 	let binding = setup.edges[NEXT];
+	if binding == Id::NONE {
+		let outer = heap.read(setup.edges[ARGUMENTS]);
+		setup.edges[NEXT] = outer.edges[BINDINGS];
+		setup.edges[ARGUMENTS] = outer.edges[PARENT_SCOPE];
+		heap.write(id, setup);
+		return false;
+	}
 	let cell = heap.read(binding);
 	if cell.edges[DEFINITION] == setup.edges[SCOPE] {
 		store(heap, binding, cell, value);
@@ -242,6 +259,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			(record.data[0] & ASYNC_FUNCTION == 0
 				|| record.data[0] & HOISTED_FUNCTION != 0)
 				&& record.data[HIDDEN_EXPORT] <= 1
+				&& record.data[VAR_DECLARATION] <= 1
+				&& (record.data[VAR_DECLARATION] == 0
+					|| record.data[0] & !EXPORTED == 0)
 				&& (record.data[HIDDEN_EXPORT] == 0
 					|| record.data[0] & IMPORTED != 0)
 				&& record.word(4) != 0
@@ -300,7 +320,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					&& record.data[LOOKUP_PARAMETER] <= 1
 			}
 			INITIALIZE => {
-				is(record.edges[NEXT], Kind::Binding)
+				optional(record.edges[NEXT], Kind::Binding)
+					&& optional(record.edges[ARGUMENTS], Kind::Environment)
+					&& (record.edges[NEXT] != Id::NONE
+						|| record.edges[ARGUMENTS] != Id::NONE)
 					&& is(record.edges[SCOPE], Kind::Declaration)
 			}
 			CLONE => {

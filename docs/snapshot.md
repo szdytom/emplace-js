@@ -43,7 +43,7 @@ All payload integers are unsigned unless otherwise specified.
 | 8 | Token | Next token, source cursor | Token state |
 | 9 | Compiler | Current token, first instruction, last instruction, top task, compiler context | 32-bit function, finally, and loop nesting depths at 0, 4, and 8 |
 | 10 | Compiler task | Next task, pending branch, loop start | Task state |
-| 11 | Instruction | Next instruction, branch or function entry target or name cursor, lexical code owner for calls and dynamic imports | Opcode at 0, value or call metadata |
+| 11 | Instruction | Next instruction, opcode-specific target, lexical code owner or export aliases, persistent module environment, compiler block metadata | Opcode at 0, value or call metadata |
 | 12 | Evaluation | Code instance, active phase, operand stack, JavaScript activation, native frame or completion operand | Phase at 0, memory recovery phase at 1, async job flag at 2, exception or await state at 3, error offset at 4 or thrown value |
 | 13 | Operand | Next operand, referenced value | Value or callable |
 | 14 | Global name | Next name, name source, optional object | Global binding state |
@@ -59,11 +59,11 @@ All payload integers are unsigned unless otherwise specified.
 | 24 | Promise | Settled value reference, first pending reaction, last pending reaction | State at 0, rejection phase at 1, encoded value or error payload |
 | 25 | Module task | Current evaluation, static dependency stack or suspended caller, dynamic import, promise reaction or async result promise, next parked task, kept-object list | Task type at 0, with evaluation (0), cleanup (1), promise reaction (2), and async function (3) |
 | 26 | Host completion | Next completion, pending promise | 64-bit completion ID at 0 |
-| 27 | Compiler context | Code instance, current lexical scope instruction, pending constructor body tokens | Compilation mode at 0 |
-| 28 | Declaration | Next declaration, name source cursor, import or hoisted function entry, remote name source cursor, linked binding | Declaration state |
+| 27 | Compiler context | Code instance, current lexical scope instruction, pending constructor body tokens, scope being checked for a declaration | Compilation mode at 0 |
+| 28 | Declaration | Next declaration, name source cursor, import or hoisted function entry, remote name source cursor, linked binding | Declaration state, variable declaration flag at 24 |
 | 29 | Lexical environment | Parent environment, first binding | |
 | 30 | Binding | Next binding, declaration, referenced value | Value payload and initialized flag at 32 |
-| 31 | Scope setup | Next declaration or binding, environment or initializing declaration, argument list, argument lookup cursor | Operation at 0, with scope opening (0), binding initialization (1), and per-iteration cloning (2), followed by parameter lookup state |
+| 31 | Scope setup | Next declaration or binding, environment or initializing declaration, argument list or next enclosing environment, argument lookup cursor | Operation at 0, with scope opening (0), binding initialization (1), and per-iteration cloning (2), followed by parameter lookup state |
 | 32 | JavaScript function | Entry instruction, captured environment, optional generated code owner, first own property | Async flag at 0 |
 | 33 | Import name | Next import name, declaration | |
 | 34 | Export lookup | Candidate binding, original name source, two comparison cursors, optional import name | Lookup state |
@@ -95,6 +95,7 @@ All payload integers are unsigned unless otherwise specified.
 | 60 | Export alias | Next alias, local or imported name token, exported name token, resolved local binding, hidden import declaration | Namespace re-export flag at 0 |
 | 61 | Export alias validation | Candidate binding or alias, left and right comparison cursors | Validation stage at 0, comparison flag at 1, cursor offsets at 2 and 3, remaining name length at 4 |
 | 62 | Promise combinator | Result promise, next input array item, optional result array | 32-bit input length at 4, next input index at 8, and pending fulfillment count at 12 |
+| 63 | Compiler block metadata | Enclosing scope instruction, first variable declaration occurrence | |
 
 ## Evaluation state
 

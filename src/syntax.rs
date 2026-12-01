@@ -119,10 +119,11 @@ pub(crate) enum Token {
 	For,
 	Increment,
 	Decrement,
+	Var,
 }
 
 impl Token {
-	const ALL: [Self; 62] = [
+	const ALL: [Self; 63] = [
 		Self::End,
 		Self::Name,
 		Self::Number,
@@ -185,6 +186,7 @@ impl Token {
 		Self::For,
 		Self::Increment,
 		Self::Decrement,
+		Self::Var,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -221,6 +223,7 @@ impl Token {
 				| Self::Continue
 				| Self::Do
 				| Self::For
+				| Self::Var
 		)
 	}
 
@@ -251,11 +254,12 @@ impl Token {
 			b"continue" => Self::Continue,
 			b"do" => Self::Do,
 			b"for" => Self::For,
+			b"var" => Self::Var,
 			b"case" | b"class" | b"debugger" | b"delete" | b"enum"
 			| b"extends" | b"implements" | b"in" | b"instanceof"
 			| b"interface" | b"package" | b"private" | b"protected"
 			| b"public" | b"static" | b"super" | b"switch" | b"this"
-			| b"var" | b"with" | b"yield" => Self::Reserved,
+			| b"with" | b"yield" => Self::Reserved,
 			_ => Self::Name,
 		}
 	}

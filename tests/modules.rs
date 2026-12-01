@@ -87,6 +87,34 @@ fn waiting(status: StepStatus) -> ModuleRequestId {
 }
 
 #[test]
+fn a_cyclic_import_reads_an_exported_var_before_the_initializer_runs() {
+	let mut memory = [0; 96 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter
+		.start_named_module(
+			ModuleId(1),
+			"import './consumer.js'; var counter; export var counter = 42; mark(counter);",
+		)
+		.unwrap();
+	interpreter.define_native("mark", BindingId(1)).unwrap();
+	let mut effects = Vec::new();
+	let request = waiting(run(&mut interpreter, &mut effects, 1));
+	interpreter
+		.provide_module(
+			request,
+			ModuleId(2),
+			"import { counter } from './entry.js'; mark(counter);",
+		)
+		.unwrap();
+	let request = waiting(run(&mut interpreter, &mut effects, 1));
+	interpreter
+		.provide_module(request, ModuleId(1), "")
+		.unwrap();
+	assert_eq!(run(&mut interpreter, &mut effects, 1), StepStatus::Complete);
+	assert_eq!(effects, [Value::Undefined, Value::Number(42.0)]);
+}
+
+#[test]
 fn a_cyclic_import_can_call_a_hoisted_export_before_the_exporter_runs() {
 	let mut memory = [0; 64 * 1024];
 	let mut other = [0; 64 * 1024];

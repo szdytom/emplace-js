@@ -1,6 +1,87 @@
 use emplace_js::{Interpreter, ScriptError, StartError, StepStatus, Value};
 
 #[test]
+fn var_hoists_to_the_module_or_function_and_preserves_existing_values() {
+	for source in [
+		"if (n === undefined) { { let other = 2; var n = 40 + other; } } var n; throw n;",
+		"function f(n) { var n; { let other = 2; var n = n + other; } return n; } throw f(40);",
+		"function f(n) { var n; function n() { return 42; } var n; return n(); } throw f(0);",
+		"var n = 2; for (var i = 0, count = 4; i < count; i++) { var n = n + 9; } throw n + i;",
+		"var n = 42; { let n = 800; function f() { var n = 900; } f(); } throw n;",
+		"let n = 40; eval('var n = 900; { var local = n; }'); throw n + 2;",
+		r#"throw Function('n', '"use strict"; { var n = n + 2; } return n;')(40);"#,
+	] {
+		let mut bytes = [0; 96 * 1024];
+		let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert_eq!(
+			run(&mut interpreter, 1),
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
+			"{source}"
+		);
+	}
+}
+
+#[test]
+fn var_conflicts_with_intervening_lexical_declarations_in_either_order() {
+	for source in [
+		"let n; if (false) { var n; }",
+		"if (false) { var n; } let n;",
+		"{ let n; { var n; } }",
+		"{ { var n; } function n() {} }",
+		"for (let n = 0; false;) { var n; }",
+		"function n() {} var n;",
+		"function f() { var n; const n = 0; }",
+		"export var n; export var n;",
+	] {
+		let mut bytes = [0; 48 * 1024];
+		let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert!(
+			matches!(
+				run(&mut interpreter, 1),
+				StepStatus::Failed(ScriptError::Syntax { .. })
+			),
+			"{source}"
+		);
+	}
+}
+
+#[test]
+fn var_declaration_searches_resume_during_compilation_and_initialization() {
+	let mut bytes = [0; 64 * 1024];
+	let mut restored_bytes = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter
+		.start_module(
+			"{ let pad = 2; { let unused = 5; var result = pad + 40; } } throw result;",
+		)
+		.unwrap();
+	let mut boundaries = 0;
+	loop {
+		let status = interpreter.step(1);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			break;
+		}
+		boundaries += 1;
+		assert!(boundaries < 500);
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		let mut restored =
+			Interpreter::restore(&mut restored_bytes, &snapshot).unwrap();
+		assert_eq!(
+			run(&mut restored, 1),
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
+			"boundary {boundaries}"
+		);
+	}
+}
+
+#[test]
 fn typeof_only_suppresses_unresolvable_identifier_references() {
 	let cases = [
 		(
