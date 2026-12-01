@@ -203,12 +203,16 @@ fn date_calendar_converts_components_in_order_across_snapshots() {
 		if (Date.UTC.name !== 'UTC' || Date.UTC.length !== 7 || Date.length !== 7) throw 6;
 		throw 42;
 	"#;
+	check_date_snapshots(source);
+}
+
+fn check_date_snapshots(source: &str) {
 	let mut memory = vec![0; 192 * 1024];
 	let mut destination = vec![0; 192 * 1024];
 	let mut interpreter = Interpreter::new(&mut memory).unwrap();
 	interpreter.start_module(source).unwrap();
 	for boundary in 0..2000 {
-		let status = interpreter.step(17);
+		let status = interpreter.step(19);
 		if status != StepStatus::BudgetExhausted {
 			assert_eq!(
 				status,
@@ -224,5 +228,50 @@ fn date_calendar_converts_components_in_order_across_snapshots() {
 				panic!("restore at boundary {boundary}: {error:?}")
 			});
 	}
-	panic!("date calendar did not finish");
+	panic!("date operation did not finish");
+}
+
+#[test]
+fn date_parsing_uses_utc_and_resumes_primitive_conversion() {
+	let source = r#"
+		let trace = '';
+		const source = {
+			[Symbol.toPrimitive](hint) {
+				trace += hint;
+				return '2000-02-29T24:00:00.000+01:30';
+			}
+		};
+		const time = Date.parse(source);
+		const date = new Date(source);
+		if (trace !== 'stringdefault' || time !== Date.UTC(2000, 2, 1, -1, -30) ||
+		    date.valueOf() !== time || date.toISOString() !== '2000-02-29T22:30:00.000Z') throw 1;
+		if (date.toUTCString() !== 'Tue, 29 Feb 2000 22:30:00 GMT' ||
+		    Date.parse(date.toUTCString()) !== time || Date.parse(date.toString()) !== time ||
+		    Date.parse(date.toISOString()) !== time) throw 2;
+		if (Date.parse('1970') !== 0 || Date.parse('1970-01') !== 0 ||
+		    Date.parse('1970-01-01T00:00') !== 0 || Date.parse('1970T00:00Z') !== 0 ||
+		    Date.parse('1970-01-01T01:00+01:00') !== 0 ||
+		    Date.parse('1970-01-01T00:00-01:00') !== 3600000) throw 3;
+		if (Date.parse('-271821-04-20T00:00:00.000Z') !== -8640000000000000 ||
+		    Date.parse('+275760-09-13T00:00:00.000Z') !== 8640000000000000 ||
+		    Date.parse('-000001-01-01') !== new Date(-1, 0).getTime()) throw 4;
+		for (const invalid of [
+			'-000000-01-01', '1970-13', '1970-01-00',
+			'1970-01-01T24:00:00.001Z', '1970-01-01T00:00:60Z', '1970-01-01T00:00+24:00',
+			'+275760-09-13T00:00:00.001Z', '1970-01-01T00:00Zextra', 'x'.repeat(100)
+		]) {
+			const result = Date.parse(invalid);
+			if (result === result) throw 5;
+		}
+		const numeric = {valueOf() { trace += 'v'; return 42; }};
+		if (new Date(numeric).getTime() !== 42 || new Date(date).getTime() !== time ||
+		    trace !== 'stringdefaultv' || Date.parse.length !== 1 || Date.parse.name !== 'parse')
+			throw 6;
+		try { new Date({[Symbol.toPrimitive]() { return Symbol(); }}); throw 7; }
+		catch (error) { if (error.constructor !== TypeError) throw error; }
+		try { Date.parse(Symbol()); throw 8; }
+		catch (error) { if (error.constructor !== TypeError) throw error; }
+		throw 42;
+	"#;
+	check_date_snapshots(source);
 }

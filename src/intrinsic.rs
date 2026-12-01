@@ -204,6 +204,7 @@ pub(crate) enum Builtin {
 	CollectionMethod,
 	CollectionNext,
 	DateUtc,
+	DateParse,
 }
 
 impl Builtin {
@@ -383,6 +384,7 @@ impl Builtin {
 			172 => Self::CollectionMethod,
 			173 => Self::CollectionNext,
 			174 => Self::DateUtc,
+			175 => Self::DateParse,
 			_ => return None,
 		})
 	}
@@ -561,6 +563,7 @@ impl Builtin {
 				crate::collection::Method::decode(method)?.signature()
 			}
 			Self::DateUtc => ("UTC", 7.0),
+			Self::DateParse => ("parse", 1.0),
 			Self::CollectionNext => {
 				crate::collection::Flavor::decode(method)?;
 				("next", 0.0)
@@ -1054,6 +1057,7 @@ fn property_method(
 		(MATH, b"hypot") => Some(Builtin::Hypot),
 		(DATE, b"now") => Some(Builtin::Now),
 		(DATE, b"UTC") => Some(Builtin::DateUtc),
+		(DATE, b"parse") => Some(Builtin::DateParse),
 		(PROMISE_CONSTRUCTOR, b"resolve") => Some(Builtin::PromiseResolve),
 		(PROMISE_CONSTRUCTOR, b"reject") => Some(Builtin::PromiseReject),
 		(PROMISE_CONSTRUCTOR, b"withResolvers") => {

@@ -6330,6 +6330,41 @@ fn invoke<C>(
 				native::push_operand(heap, frame, job.edges[STACK], operand);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
+		Outcome::ConvertDateInput { value, construct } => {
+			let mut resume = Record::new(Kind::Instruction);
+			resume.data[0] = Op::DateInputValue as u8;
+			resume.edges[1] = frame;
+			let conversion = if construct {
+				Op::ToDatePrimitive
+			} else {
+				Op::ToString
+			};
+			request_conversion(heap, job, resume, conversion, value)?;
+			return Ok(work);
+		}
+		Outcome::DateInput { value, construct } => {
+			if value.data[0] == intrinsic::SYMBOL {
+				raise_runtime(heap, job, TYPE);
+				return Ok(work);
+			}
+			let time = if value.data[0] == intrinsic::TEXT {
+				date::parse(heap, value.edges[1])
+			} else {
+				Value::decode(&value).unwrap().numeric()
+			};
+			job.edges[STACK] = if construct {
+				let value = date::operand(date::object(heap, time)?);
+				native::push_operand(heap, frame, job.edges[STACK], value)
+			} else {
+				native::push_result(
+					heap,
+					frame,
+					job.edges[STACK],
+					Value::Number(time),
+				)
+			};
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
 		Outcome::StartDateCalendar(arguments) => {
 			let state = date::start_calendar(heap, arguments)?;
 			native::set_builtin_cursor(heap, frame, state);
@@ -7657,6 +7692,17 @@ fn execute(
 			job.edges[STACK] = result.edges[0];
 			job.edges[NATIVE] = instruction.edges[1];
 		}
+		Op::DateInputValue => {
+			let slot = job.edges[STACK];
+			let mut value = heap.read(slot);
+			job.edges[STACK] = value.edges[0];
+			value.edges[0] = Id::NONE;
+			intrinsic::detach_receiver(&mut value);
+			heap.write(slot, value);
+			let frame = instruction.edges[1];
+			native::set_builtin_cursor(heap, frame, slot);
+			job.edges[NATIVE] = frame;
+		}
 		Op::DateCalendarValue => {
 			let number = heap.read(job.edges[STACK]);
 			date::calendar_value(
@@ -7884,6 +7930,21 @@ fn execute(
 			{
 				raise_runtime(heap, job, TYPE);
 				return Ok(());
+			}
+		}
+		Op::ToDatePrimitive => {
+			let slot = job.edges[STACK];
+			let input = heap.read(slot);
+			if coerce_object_operand(heap, job, slot, input, Hint::Default)? {
+				return Ok(());
+			}
+			if !crate::coercion::is_primitive(input) {
+				let mut primitive = text::operand(text::ascii(
+					heap,
+					intrinsic::object_tag(heap, input),
+				)?);
+				primitive.edges[0] = input.edges[0];
+				heap.write(slot, primitive);
 			}
 		}
 		Op::ToString => {
@@ -9280,9 +9341,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 											Kind::Coercion,
 										)
 								}
-								Some(Op::ToPropertyKey | Op::ToString) => {
-									is(record.edges[NATIVE], Kind::Coercion)
-								}
+								Some(
+									Op::ToPropertyKey
+									| Op::ToString
+									| Op::ToDatePrimitive,
+								) => is(record.edges[NATIVE], Kind::Coercion),
 								Some(Op::DynamicImport) => {
 									entry.data[compiler::IMPORT_OPTIONS] != 0
 										&& is(

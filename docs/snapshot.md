@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 169 |
+| 8 | 4 | Format version, currently 170 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -175,6 +175,10 @@ All payload integers are unsigned unless otherwise specified.
 | 141 | Date calendar | Optional next argument operand | Component index at 0. Binary64 values at 8 and 16 hold the year and month until the date has been converted, after which they hold the computed day and accumulated time in milliseconds. |
 
 ## Evaluation state
+
+A Date parser or single-value constructor retains its converted operand in
+the native frame. Calendar construction uses the Date calendar record for
+its numeric conversions.
 
 `StartIteration` stores the key enumeration flag at payload byte 1 and
 the asynchronous iteration flag at byte 2. The asynchronous protocol

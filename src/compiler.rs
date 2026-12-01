@@ -302,10 +302,12 @@ pub(crate) enum Op {
 	CollectionInputValue,
 	CollectionForEachValue,
 	DateCalendarValue,
+	DateInputValue,
+	ToDatePrimitive,
 }
 
 impl Op {
-	const ALL: [Self; 178] = [
+	const ALL: [Self; 180] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -484,6 +486,8 @@ impl Op {
 		Self::CollectionInputValue,
 		Self::CollectionForEachValue,
 		Self::DateCalendarValue,
+		Self::DateInputValue,
+		Self::ToDatePrimitive,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -6952,6 +6956,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							| Op::CollectionInputValue
 							| Op::CollectionForEachValue
 							| Op::DateCalendarValue
+							| Op::DateInputValue
 							| Op::StringRawValue
 							| Op::StringAssemblyValue
 							| Op::DataViewValue

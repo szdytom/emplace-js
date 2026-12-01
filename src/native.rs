@@ -337,6 +337,14 @@ pub(crate) enum Outcome {
 		time: f64,
 		method: Option<date::Method>,
 	},
+	ConvertDateInput {
+		value: Record,
+		construct: bool,
+	},
+	DateInput {
+		value: Record,
+		construct: bool,
+	},
 	StartDateCalendar(Id),
 	StepDateCalendar {
 		state: Id,
@@ -2557,34 +2565,54 @@ pub(crate) fn step<C>(
 				}
 			}
 			Builtin::DateUtc => return (date_calendar(frame, true), 1),
+			Builtin::DateParse => {
+				let cursor = heap.get(frame.edges[NAME_CURSOR]);
+				let value = cursor
+					.or_else(|| heap.get(frame.edges[ARGUMENTS]))
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				let outcome = if value.data[0] == intrinsic::TEXT {
+					Outcome::DateInput {
+						value,
+						construct: false,
+					}
+				} else {
+					Outcome::ConvertDateInput {
+						value,
+						construct: false,
+					}
+				};
+				return (outcome, 1);
+			}
 			Builtin::Date => {
 				let constructor = frame.data[CONSTRUCT] != 0;
 				if constructor
-					&& heap
-						.get(frame.edges[ARGUMENTS])
-						.is_some_and(|input| input.edges[0] != Id::NONE)
+					&& let Some(input) = heap.get(frame.edges[ARGUMENTS])
 				{
-					return (date_calendar(frame, false), 1);
-				}
-				if frame.data[LOOKUP_GLOBALS] == 0 {
-					let time = if constructor {
-						match heap.get(frame.edges[ARGUMENTS]) {
-							Some(arg)
-								if arg.data[0] == intrinsic::DATE_OBJECT =>
-							{
-								f64::from_bits(
-									heap.read(arg.edges[1]).number(0),
-								)
-							}
-							Some(arg) if arg.data[0] == intrinsic::SYMBOL => {
-								return (Outcome::NotCallable, 1);
-							}
-							Some(arg) => Value::decode(&arg).unwrap().numeric(),
-							None => (host.clock)() as f64,
+					if input.edges[0] != Id::NONE {
+						return (date_calendar(frame, false), 1);
+					}
+					if input.data[0] == intrinsic::DATE_OBJECT {
+						let time =
+							f64::from_bits(heap.read(input.edges[1]).number(0));
+						return (Outcome::Date { time, method: None }, 1);
+					}
+					let value =
+						heap.get(frame.edges[NAME_CURSOR]).unwrap_or(input);
+					let outcome = if crate::coercion::is_primitive(value) {
+						Outcome::DateInput {
+							value,
+							construct: true,
 						}
 					} else {
-						(host.clock)() as f64
+						Outcome::ConvertDateInput {
+							value,
+							construct: true,
+						}
 					};
+					return (outcome, 1);
+				}
+				if frame.data[LOOKUP_GLOBALS] == 0 {
+					let time = (host.clock)() as f64;
 					frame.set_number(STATE, date::clip(time).to_bits());
 					frame.data[LOOKUP_GLOBALS] = 1;
 					heap.write(frame_id, frame);
@@ -3994,9 +4022,18 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						optional(record.edges[NAME_CURSOR], Kind::ArrayJoin)
 					}
 					INVOKE_BUILTIN
-						if matches!(builtin, Some(Builtin::Date | Builtin::DateUtc)) =>
+						if matches!(builtin, Some(Builtin::Date | Builtin::DateUtc | Builtin::DateParse)
+						) =>
 					{
-						optional(record.edges[NAME_CURSOR], Kind::DateCalendar)
+						let cursor = record.edges[NAME_CURSOR];
+						cursor == Id::NONE || heap.get(cursor).is_some_and(|entry| {
+							match builtin.unwrap() {
+								Builtin::DateParse => entry.kind == Kind::Operand && entry.data[0] == intrinsic::TEXT,
+								Builtin::DateUtc => entry.kind == Kind::DateCalendar,
+								_ => entry.kind == Kind::DateCalendar
+									|| entry.kind == Kind::Operand && crate::coercion::is_primitive(entry),
+							}
+						})
 					}
 					INVOKE_BUILTIN
 						if matches!(

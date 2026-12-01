@@ -1,3 +1,7 @@
+mod parse;
+
+pub(crate) use parse::parse;
+
 use core::fmt::{self, Write};
 
 use crate::heap::{Heap, Id, Kind, Record};
@@ -5,6 +9,11 @@ use crate::{MemoryError, Value, intrinsic, text};
 
 const DAY: i64 = 86_400_000;
 const TIME_LIMIT: f64 = 8_640_000_000_000_000.0;
+const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTHS: [&str; 12] = [
+	"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct",
+	"Nov", "Dec",
+];
 
 #[derive(Clone, Copy)]
 #[repr(u8)]
@@ -23,6 +32,7 @@ pub(crate) enum Method {
 	DateString,
 	TimeString,
 	IsoString,
+	UtcString,
 }
 
 impl Method {
@@ -42,6 +52,7 @@ impl Method {
 			11 => Self::DateString,
 			12 => Self::TimeString,
 			13 => Self::IsoString,
+			14 => Self::UtcString,
 			_ => return None,
 		})
 	}
@@ -62,6 +73,7 @@ impl Method {
 			b"toDateString" => Self::DateString,
 			b"toTimeString" => Self::TimeString,
 			b"toISOString" => Self::IsoString,
+			b"toUTCString" => Self::UtcString,
 			_ => return None,
 		})
 	}
@@ -160,9 +172,10 @@ pub(crate) fn evaluate(
 	if !time.is_finite() {
 		return match method {
 			Method::IsoString => Ok(Outcome::Range),
-			Method::String | Method::DateString | Method::TimeString => {
-				text::ascii(heap, "Invalid Date").map(Outcome::Text)
-			}
+			Method::String
+			| Method::DateString
+			| Method::TimeString
+			| Method::UtcString => text::ascii(heap, "Invalid Date").map(Outcome::Text),
 			_ => Ok(Outcome::Number(Value::Number(f64::NAN))),
 		};
 	}
@@ -204,24 +217,30 @@ fn format(output: &mut Buffer, p: Parts, method: Method) -> fmt::Result {
 			p.month, p.date, p.hours, p.minutes, p.seconds, p.millis
 		);
 	}
+	if matches!(method, Method::UtcString) {
+		write!(
+			output,
+			"{}, {:02} {} ",
+			WEEKDAYS[p.day],
+			p.date,
+			MONTHS[p.month - 1]
+		)?;
+		format_year(output, p.year)?;
+		return write!(
+			output,
+			" {:02}:{:02}:{:02} GMT",
+			p.hours, p.minutes, p.seconds
+		);
+	}
 	if !matches!(method, Method::TimeString) {
-		let days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-		let months = [
-			"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep",
-			"Oct", "Nov", "Dec",
-		];
 		write!(
 			output,
 			"{} {} {:02} ",
-			days[p.day],
-			months[p.month - 1],
+			WEEKDAYS[p.day],
+			MONTHS[p.month - 1],
 			p.date
 		)?;
-		if p.year < 0 {
-			write!(output, "-{:04}", -p.year)?;
-		} else {
-			write!(output, "{:04}", p.year)?;
-		}
+		format_year(output, p.year)?;
 		if matches!(method, Method::DateString) {
 			return Ok(());
 		}
@@ -232,6 +251,14 @@ fn format(output: &mut Buffer, p: Parts, method: Method) -> fmt::Result {
 		"{:02}:{:02}:{:02} GMT+0000 (Coordinated Universal Time)",
 		p.hours, p.minutes, p.seconds
 	)
+}
+
+fn format_year(output: &mut Buffer, year: i64) -> fmt::Result {
+	if year < 0 {
+		write!(output, "-{:04}", -year)
+	} else {
+		write!(output, "{:04}", year)
+	}
 }
 
 pub(crate) fn operand(object: Id) -> Record {
