@@ -156,6 +156,8 @@ pub(crate) enum Kind {
 	GeneratorContext = 128,
 	GeneratorMethod = 129,
 	GeneratorDelegation = 130,
+	AsyncGenerator = 131,
+	AsyncGeneratorRequest = 132,
 }
 
 impl Kind {
@@ -291,6 +293,8 @@ impl Kind {
 			128 => Self::GeneratorContext,
 			129 => Self::GeneratorMethod,
 			130 => Self::GeneratorDelegation,
+			131 => Self::AsyncGenerator,
+			132 => Self::AsyncGeneratorRequest,
 			_ => return None,
 		})
 	}

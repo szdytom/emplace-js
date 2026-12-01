@@ -65,7 +65,8 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 	interpreter.define_native("bridge", BRIDGE).unwrap();
 	interpreter.define_native("checkpoint", CHECKPOINT).unwrap();
 	let source = if throws {
-		"throw 100 + bridge(function () {
+		"async function* execute() {
+		 yield 100 + bridge(function () {
 		   const iterable = { [Symbol.iterator]() {
 		     return {
 		       next() { return { value: undefined }; },
@@ -75,7 +76,9 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		   function fail() { throw 83; }
 		   const target = {};
 		   [, target.value = fail()] = iterable;
-		 });"
+		 });
+		 }
+		 throw (await execute().next()).value;"
 	} else {
 		"const root = globalThis.Object.prototype;
 		 const functionPrototype = Object.getPrototypeOf(bridge);

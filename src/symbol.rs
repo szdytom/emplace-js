@@ -93,6 +93,18 @@ pub(crate) fn set_iterator_prototypes(heap: &mut Heap<'_>, id: Id) {
 	heap.write(root, registry);
 }
 
+pub(crate) fn async_generator_prototype(heap: &Heap<'_>) -> Id {
+	heap.get(heap.symbol_registry())
+		.map_or(Id::NONE, |registry| registry.edges[4])
+}
+
+pub(crate) fn set_async_generator_prototype(heap: &mut Heap<'_>, id: Id) {
+	let root = heap.symbol_registry();
+	let mut registry = heap.read(root);
+	registry.edges[4] = id;
+	heap.write(root, registry);
+}
+
 pub(crate) fn well_known(
 	heap: &mut Heap<'_>,
 	index: usize,
@@ -391,7 +403,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					record.edges[ITERATOR_PROTOTYPES],
 					Kind::IteratorPrototypes,
 				)
-				&& record.edges[4] == Id::NONE
+				&& optional(record.edges[4], Kind::Object)
 		}
 		Kind::SymbolIntern => {
 			is(record.edges[KEY], Kind::Text)

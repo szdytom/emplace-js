@@ -382,6 +382,11 @@ pub(crate) enum Outcome {
 		resume: crate::generator::Resume,
 		value: Record,
 	},
+	ResumeAsyncGenerator {
+		generator: Option<Id>,
+		resume: crate::generator::Resume,
+		value: Record,
+	},
 	StartBufferResize {
 		target: Id,
 		length: u32,
@@ -2010,6 +2015,32 @@ pub(crate) fn step<C>(
 					1,
 				);
 			}
+			builtin @ (Builtin::AsyncGeneratorNext
+			| Builtin::AsyncGeneratorReturn
+			| Builtin::AsyncGeneratorThrow) => {
+				use crate::generator::Resume;
+				let resume = match builtin {
+					Builtin::AsyncGeneratorNext => Resume::Next,
+					Builtin::AsyncGeneratorReturn => Resume::Return,
+					Builtin::AsyncGeneratorThrow => Resume::Throw,
+					_ => unreachable!(),
+				};
+				let generator =
+					heap.get(frame.edges[GLOBAL]).and_then(|receiver| {
+						crate::async_generator::state(heap, receiver)
+					});
+				let value = heap
+					.get(frame.edges[ARGUMENTS])
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				return (
+					Outcome::ResumeAsyncGenerator {
+						generator,
+						resume,
+						value,
+					},
+					1,
+				);
+			}
 			Builtin::Species => {
 				let receiver = heap
 					.get(frame.edges[GLOBAL])
@@ -2378,12 +2409,16 @@ pub(crate) fn step<C>(
 			}
 			builtin @ (Builtin::Function
 			| Builtin::GeneratorFunction
-			| Builtin::AsyncFunction) => {
+			| Builtin::AsyncFunction
+			| Builtin::AsyncGeneratorFunction) => {
 				use generated::FunctionKind;
 				let kind = match builtin {
 					Builtin::Function => FunctionKind::Normal,
 					Builtin::GeneratorFunction => FunctionKind::Generator,
 					Builtin::AsyncFunction => FunctionKind::Async,
+					Builtin::AsyncGeneratorFunction => {
+						FunctionKind::AsyncGenerator
+					}
 					_ => unreachable!(),
 				};
 				return (
@@ -2546,7 +2581,8 @@ pub(crate) fn step<C>(
 				Outcome::Call {
 					code: function.edges[0],
 					scope: function.edges[1],
-					asynchronous: function.data[0] != 0,
+					asynchronous: function.data[0] != 0
+						&& function.data[lexical::GENERATOR_CLOSURE] == 0,
 				},
 				1,
 			);

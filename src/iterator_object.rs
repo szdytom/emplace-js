@@ -346,6 +346,12 @@ pub(crate) fn valid_object(heap: &Heap<'_>, record: Record) -> bool {
 				.get(cursor)
 				.is_some_and(|entry| entry.kind == Kind::GeneratorContext);
 	}
+	if record.data[ITERATOR_MODE] == crate::generator::ASYNC_OBJECT_MODE {
+		return record.data[RUNNING] == 0
+			&& heap
+				.get(cursor)
+				.is_some_and(|entry| entry.kind == Kind::AsyncGenerator);
+	}
 	if record.data[ITERATOR_MODE] == 0 {
 		return cursor == Id::NONE && record.data[RUNNING] == 0;
 	}

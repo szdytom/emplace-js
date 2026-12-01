@@ -12,6 +12,7 @@ mod array_length;
 mod array_output;
 mod array_pop;
 mod array_traversal;
+mod async_generator;
 mod binding_object;
 mod bound;
 mod buffer;
@@ -287,7 +288,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 156;
+const VERSION: u32 = 157;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -724,6 +725,9 @@ impl<'mem> Interpreter<'mem> {
 					}
 					Kind::GeneratorDelegation => {
 						generator_delegation::valid(&heap, record)
+					}
+					Kind::AsyncGenerator | Kind::AsyncGeneratorRequest => {
+						async_generator::valid(&heap, record)
 					}
 					Kind::DateObject => date::valid(record),
 					Kind::Object

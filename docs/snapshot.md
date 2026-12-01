@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 156 |
+| 8 | 4 | Format version, currently 157 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -35,7 +35,7 @@ All payload integers are unsigned unless otherwise specified.
 | 1 | Root | Snapshot registration list, entry evaluation, native names, module graph, pending host completions | Two 64-bit xoroshiro128++ state words at 0 and 8, 64-bit host completion counter at 16 |
 | 2 | Host handle | Object | 64-bit handle serial |
 | 3 | Snapshot registration | Object, next registration | 64-bit snapshot key |
-| 4 | Object | First own property, optional boxed string or symbol, explicit prototype, optional iterator cursor or generator context, optional DataView backing record | Null prototype flag at 0, boxed value type at 1, arguments object flag at 2, iterator mode at 3 (5 for a generator), iterator callback running at 4, optional scalar value at 7, non-extensible flag at 31 |
+| 4 | Object | First own property, optional boxed string or symbol, explicit prototype, optional iterator cursor, generator context or async generator state, optional DataView backing record | Null prototype flag at 0, boxed value type at 1, arguments object flag at 2, iterator mode at 3 (5 for a generator, 6 for an async generator), iterator callback running at 4, optional scalar value at 7, non-extensible flag at 31 |
 | 5 | Weak edge | Target (weak) | |
 | 6 | Source | Next source chunk | Byte count at 0, UTF-8 bytes from 1 |
 | 7 | Lexer | Input cursor, first token, last token, token start cursor, first significant decimal digit cursor | Lexer state |
@@ -48,7 +48,7 @@ All payload integers are unsigned unless otherwise specified.
 | 14 | Global name | Next name, name source, optional object | Global binding state |
 | 15 | Native frame | Argument list, candidate name or reserved host completion, source or argument cursor, candidate cursor or script receiver operand or lexical receiver, reserved result operand | Native frame state |
 | 16 | Code instance | Full source, entry instruction, module subscribers, first import, last import | Identity-present flag at 0, JSON source flag at 1, 64-bit module identity at 8 |
-| 17 | JavaScript activation | Previous activation or async receiver operand or lexical receiver, saved operand stack or async method home object, saved instruction, suspended native frame or async arguments, lexical environment or promise under construction | Activation type at 0, with root (0), function call (1), promise callback (2), async function entry (3), and resumed generator (4). The native frame of a resumed generator retains its generator receiver. |
+| 17 | JavaScript activation | Previous activation, async receiver operand, lexical receiver or async generator state, saved operand stack or async method home object, saved instruction, suspended native frame or async arguments, lexical environment or promise under construction | Activation type at 0, with root (0), function call (1), promise callback (2), async function entry (3), resumed generator (4), and resumed async generator (5). The native frame of a resumed generator retains its generator receiver. |
 | 18 | Module graph | Active task, first parked task, identity cache, load queues, last parked task | 64-bit request ID counter at 0, 32-bit parked and checked counts at 8 and 12, memory recovery phase at 16, 64-bit evaluation revision at 24 |
 | 19 | Cached module | Next module, evaluation | 64-bit module identity at 0 |
 | 20 | Parent module frame | Previous parent frame, parent evaluation | |
@@ -56,7 +56,7 @@ All payload integers are unsigned unless otherwise specified.
 | 22 | Load queues | First pending node, last pending node, first ready node, last ready node | |
 | 23 | Load node | Next node, import | |
 | 24 | Promise | Settled value reference, first pending reaction, last pending reaction, first own property, custom prototype | State at 0, rejection phase at 1, encoded value or error payload, custom prototype flag at 25, non-extensible flag at 31 |
-| 25 | Module task | Current evaluation, static dependency stack or suspended caller, dynamic import, promise reaction or async result promise, next parked task, kept-object list | Task type at 0, with evaluation (0), cleanup (1), promise reaction (2), async function (3), and detached module evaluation (4) |
+| 25 | Module task | Current evaluation, static dependency stack or suspended caller, dynamic import, promise reaction, async result promise or async generator state, next parked task, kept-object list | Task type at 0, with evaluation (0), cleanup (1), promise reaction (2), async function or generator (3), and detached module evaluation (4) |
 | 26 | Host completion | Next completion, pending promise | 64-bit completion ID at 0 |
 | 27 | Compiler context | Code instance, current lexical scope instruction, pending constructor body tokens, scope being checked for a declaration | Compilation mode at 0 |
 | 28 | Declaration | Next declaration, name source cursor, import or hoisted function entry, remote name source cursor, linked import binding or parameter declaration copied into a body variable | Declaration state, variable declaration flag at 24, rest parameter flag at 25, implicit arguments binding flag at 26, destructured parameter binding flag at 27 |
@@ -71,7 +71,7 @@ All payload integers are unsigned unless otherwise specified.
 | 37 | String | First text chunk | 32-bit UTF-16 unit count at 0 and encoded byte count at 4 |
 | 38 | String builder | Input cursor, output string, last output chunk, second string for concatenation | String builder state |
 | 39 | String comparison | Left and right input cursors | Chunk offsets at 0 and 1, length ordering at 2, 32-bit remaining common prefix length at 4 |
-| 40 | Generated code | Active lexer, token, compiler or first parameter source chunk, code owner, captured scope or last parameter source chunk, first directive token or next chunk of converted argument text, remaining argument or first parameter token | Phase at 0, generation mode at 1, converted argument flag at 2, function context flags for direct eval at 3, dynamic function kind at 4 with ordinary (0), generator (1), and async (2) |
+| 40 | Generated code | Active lexer, token, compiler or first parameter source chunk, code owner, captured scope or last parameter source chunk, first directive token or next chunk of converted argument text, remaining argument or first parameter token | Phase at 0, generation mode at 1, converted argument flag at 2, function context flags for direct eval at 3, dynamic function kind at 4 with ordinary (0), generator (1), async (2), and async generator (3) |
 | 41 | Date object | | IEEE 754 binary64 milliseconds at 0 |
 | 42 | Kept object | Next kept object, strong reference to kept object | |
 | 43 | Finalization registry | Cleanup callback operand, first registration link, owning code instance | |
@@ -122,7 +122,7 @@ All payload integers are unsigned unless otherwise specified.
 | 88 | Primitive coercion | Receiver operand, method lookup, returned method or primitive operand, optional `Symbol.toPrimitive` key | Phase at 0, coercion hint at 1 (default, string, or number), method index at 2 |
 | 89 | Own property enumeration | Receiver operand, own-key collector or next key, output array or descriptor object, own-property lookup | Mode at 0 (values, entries, or descriptors), keys-collected flag at 1 |
 | 90 | Symbol | Optional description text, next symbol in the registered or well-known list | Registered flag at 0, one-based well-known symbol index at 1 |
-| 91 | Symbol registry | Registered-symbol list, optional shared `Symbol.prototype`, well-known symbol list, optional iterator prototypes | |
+| 91 | Symbol registry | Registered-symbol list, optional shared `Symbol.prototype`, well-known symbol list, optional iterator prototypes, optional async generator prototype | |
 | 92 | Symbol registry search | Registry key text, current symbol, optional text comparison, initial registered-symbol list head | |
 | 93 | Symbol string conversion | Output builder, current description chunk | Chunk offset at 0, remaining UTF-16 units at 4 |
 | 94 | Object string tag | Receiver operand, optional `Symbol.toStringTag` key, optional property search, optional output builder, current tag chunk | Phase at 0, chunk offset at 1, remaining UTF-16 units at 4 |
@@ -153,7 +153,7 @@ All payload integers are unsigned unless otherwise specified.
 | 119 | Buffer transfer | Source buffer, optional destination builder, current source and destination pages, optional result buffer | Allocation (0), copying (1), or complete (2) phase at byte 0, 32-bit remaining bytes at 4. Completion clears the source and copy cursors. |
 | 120 | Buffer slice | Source buffer, optional argument cursor, constructor or species operand or result buffer, source page or allocation builder, destination page | Phase at byte 0, 32-bit captured byte length at 4, start index at 8, result length at 12, remaining bytes at 16, and source pages to skip at 20. Source and destination byte offsets are at 24 and 25. Completion clears the source and copy cursors. |
 | 121 | Array concatenation | Current source operand, unprocessed arguments, pending constructor, species or length operand, array output, optional array item cursor | Phase at byte 0, flag for an unspread source at byte 1, 64-bit source index at 8, captured source length at 16, and array revision at 24. |
-| 122 | Builtin object | Optional own properties, optional next builtin object, optional prototype, intrinsic instance prototype | Null prototype flag at byte 0, builtin and subtype discriminants at 4 and 5, extensibility flag at 31 as for ordinary objects. The realm stores ArrayBuffer, typed-array, Function, GeneratorFunction, and AsyncFunction constructors in this list. |
+| 122 | Builtin object | Optional own properties, optional next builtin object, optional prototype, intrinsic instance prototype | Null prototype flag at byte 0, builtin and subtype discriminants at 4 and 5, extensibility flag at 31 as for ordinary objects. The realm stores ArrayBuffer, typed-array, Function, GeneratorFunction, AsyncFunction, and AsyncGeneratorFunction constructors in this list. |
 | 123 | Typed array input | Source operand, optional instance prototype or destination page, buffer builder or result view, iterator collection or current input item or page, optional operand awaiting conversion | Phase at byte 0, destination element kind at 1, input kind at 2, source and destination page offsets at 3 and 4. The 32-bit element count, copy position, and source pages to skip are at 8, 12, and 16. The converted binary64 value is at 24. Completion retains only the result view. |
 | 124 | Typed array set | Target view, optional source operand, optional pending value or source clone, optional source and target pages | Phase at byte 0, source and target page offsets at 1 and 2, element kinds at 3 and 4. The 64-bit target index at 8 becomes two 32-bit page skip counts in the copy phase. Captured target length, element count, and element position are 32-bit words at 16, 20, and 24. |
 | 125 | Typed array fill | Target view, optional unprocessed arguments, optional destination page | Phase at byte 0, destination page offset at 1, captured 32-bit length, start and end at 4, 8, and 12, converted binary64 value at 16, 32-bit remaining elements and pages to skip at 24 and 28. |
@@ -162,6 +162,8 @@ All payload integers are unsigned unless otherwise specified.
 | 128 | Generator context | Suspended instruction, suspended operand stack, suspended lexical environment, captured receiver, arguments | State at 0, with suspended-start (0), suspended-yield (1), executing (2) and completed (3). The active job holds the first three references during execution. Completion clears all references. |
 | 129 | Generator method | Optional prototype operand, optional method home object | |
 | 130 | Generator delegation | Enclosing operand stack, iterator protocol state, optional resume value, optional method or iterator result or completion value | Delegation phase at 0 and resume completion at 1, with next (0), return (1) and throw (2). The state stays on the generator's operand stack across a delegated yield. |
+| 131 | Async generator | Generator context, first request, last request, code owner, request dispatcher instruction | Busy flag at 0. The generator's async job processes the requests in order. The dispatcher's next reference points to the instruction that resolves a request's promise. |
+| 132 | Async generator request | Next request, result promise, input operand | Request type at 0, with next (0), return (1), and throw (2). |
 
 ## Evaluation state
 

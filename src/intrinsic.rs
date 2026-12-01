@@ -185,6 +185,10 @@ pub(crate) enum Builtin {
 	GeneratorThrow,
 	GeneratorFunction,
 	AsyncFunction,
+	AsyncGeneratorFunction,
+	AsyncGeneratorNext,
+	AsyncGeneratorReturn,
+	AsyncGeneratorThrow,
 }
 
 impl Builtin {
@@ -345,6 +349,10 @@ impl Builtin {
 			153 => Self::GeneratorThrow,
 			154 => Self::GeneratorFunction,
 			155 => Self::AsyncFunction,
+			156 => Self::AsyncGeneratorFunction,
+			157 => Self::AsyncGeneratorNext,
+			158 => Self::AsyncGeneratorReturn,
+			159 => Self::AsyncGeneratorThrow,
 			_ => return None,
 		})
 	}
@@ -404,6 +412,9 @@ impl Builtin {
 				| Self::GeneratorNext
 				| Self::GeneratorReturn
 				| Self::GeneratorThrow
+				| Self::AsyncGeneratorNext
+				| Self::AsyncGeneratorReturn
+				| Self::AsyncGeneratorThrow
 		)
 	}
 
@@ -518,9 +529,11 @@ impl Builtin {
 			Self::TypedArraySubarray => ("subarray", 2.0),
 			Self::TypedArraySlice => ("slice", 2.0),
 			Self::TypedArrayCopyWithin => ("copyWithin", 2.0),
-			Self::GeneratorNext => ("next", 1.0),
-			Self::GeneratorReturn => ("return", 1.0),
-			Self::GeneratorThrow => ("throw", 1.0),
+			Self::GeneratorNext | Self::AsyncGeneratorNext => ("next", 1.0),
+			Self::GeneratorReturn | Self::AsyncGeneratorReturn => {
+				("return", 1.0)
+			}
+			Self::GeneratorThrow | Self::AsyncGeneratorThrow => ("throw", 1.0),
 			Self::StringIterator | Self::IteratorIdentity => {
 				("[Symbol.iterator]", 0.0)
 			}
@@ -679,6 +692,9 @@ pub(crate) fn materialize(
 		}
 		Some(Builtin::AsyncFunction) => {
 			object::async_function_constructor(heap)?
+		}
+		Some(Builtin::AsyncGeneratorFunction) => {
+			crate::async_generator::constructor(heap)?
 		}
 		_ => return Ok(value),
 	};
@@ -1013,6 +1029,7 @@ pub(crate) fn constructable(heap: &Heap<'_>, value: Record) -> bool {
 				Builtin::Function
 					| Builtin::GeneratorFunction
 					| Builtin::AsyncFunction
+					| Builtin::AsyncGeneratorFunction
 					| Builtin::WeakRef
 					| Builtin::FinalizationRegistry
 					| Builtin::ArrayBuffer

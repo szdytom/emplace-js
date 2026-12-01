@@ -15,7 +15,7 @@ use crate::{
 	array, array_length, buffer, date, export_resolution, finalizer, generated,
 	import_options,
 };
-use crate::{generator, promise, reaction};
+use crate::{async_generator, generator, promise, reaction};
 use crate::{text, thenable, truncated_modulo, weak};
 use core::cmp::Ordering;
 
@@ -83,6 +83,7 @@ const SCRIPT_ACTIVATION: u8 = 1;
 const PROMISE_ACTIVATION: u8 = 2;
 const ASYNC_ACTIVATION: u8 = 3;
 const GENERATOR_ACTIVATION: u8 = 4;
+const ASYNC_GENERATOR_ACTIVATION: u8 = 5;
 
 const NORMAL: u8 = 0;
 const FINISH_COLLECTION: u8 = 1;
@@ -491,6 +492,9 @@ fn return_to_parent(
 ) -> Result<(), MemoryError> {
 	if task.data[0] == module::ASYNC_TASK {
 		let promise = task.edges[module::TASK_IMPORT];
+		if heap.read(promise).kind == Kind::AsyncGenerator {
+			return complete_async_generator(heap, job, promise);
+		}
 		if completed(*job) {
 			let value = heap
 				.get(job.edges[NATIVE])
@@ -1270,6 +1274,18 @@ fn advance<C>(
 					job.edges[STACK],
 				)?;
 				job.edges[ACTIVE] = instruction.edges[0];
+				return Ok(1);
+			}
+			if op == Op::AsyncGeneratorContinue {
+				continue_async_generator(heap, graph, job, *task)?;
+				return Ok(1);
+			}
+			if op == Op::AsyncGeneratorResolve {
+				resolve_async_generator(
+					heap,
+					job,
+					task.edges[module::TASK_IMPORT],
+				)?;
 				return Ok(1);
 			}
 			if op == Op::Await {
@@ -4390,6 +4406,44 @@ fn invoke<C>(
 				}
 			}
 		}
+		Outcome::ResumeAsyncGenerator {
+			generator,
+			resume,
+			value,
+		} => {
+			let promise = if let Some(generator) = generator {
+				let (promise, activate) =
+					async_generator::enqueue(heap, generator, resume, value)?;
+				if activate {
+					let state = heap.read(generator);
+					let mut entry = Record::new(Kind::Evaluation);
+					entry.data[0] = RUN;
+					entry.data[ASYNC_JOB] = 1;
+					entry.edges[CODE] = state.edges[async_generator::CODE];
+					entry.edges[ACTIVE] =
+						state.edges[async_generator::DISPATCH];
+					let entry = heap.allocate(entry)?;
+					module::activate_async(heap, graph, entry, generator)?;
+				}
+				promise
+			} else {
+				let promise = heap.allocate(Record::new(Kind::Promise))?;
+				promise::reject_phase(
+					heap,
+					promise,
+					TYPE,
+					Record::new(Kind::Operand),
+				);
+				promise
+			};
+			job.edges[STACK] = native::push_operand(
+				heap,
+				frame,
+				job.edges[STACK],
+				promise::operand(promise),
+			);
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
 		Outcome::ConstructFromPrototype(target) => {
 			let instance = native::construct_receiver(heap, target)?;
 			job.edges[STACK] =
@@ -6262,6 +6316,11 @@ fn current_receiver(heap: &Heap<'_>, job: &Record) -> Id {
 			let context = native::active_generator(heap, activation.edges[3]);
 			heap.read(context).edges[generator::RECEIVER]
 		}
+		ASYNC_GENERATOR_ACTIVATION => {
+			let context =
+				heap.read(activation.edges[0]).edges[async_generator::CONTEXT];
+			heap.read(context).edges[generator::RECEIVER]
+		}
 		_ => Id::NONE,
 	}
 }
@@ -6319,6 +6378,11 @@ fn current_arguments(heap: &Heap<'_>, job: &Record) -> Id {
 			GENERATOR_ACTIVATION => {
 				let context =
 					native::active_generator(heap, activation.edges[3]);
+				heap.read(context).edges[generator::ARGUMENTS]
+			}
+			ASYNC_GENERATOR_ACTIVATION => {
+				let context = heap.read(activation.edges[0]).edges
+					[async_generator::CONTEXT];
 				heap.read(context).edges[generator::ARGUMENTS]
 			}
 			_ => native::js_arguments(heap, activation.edges[3]),
@@ -6533,6 +6597,12 @@ fn running_generator(heap: &Heap<'_>, job: &Record) -> Option<Id> {
 		.then(|| native::active_generator(heap, activation.edges[3]))
 }
 
+fn running_async_generator(heap: &Heap<'_>, job: &Record) -> Option<Id> {
+	let activation = heap.get(job.edges[ACTIVATION])?;
+	(activation.data[0] == ASYNC_GENERATOR_ACTIVATION)
+		.then_some(activation.edges[0])
+}
+
 fn suspend_generator(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
@@ -6541,13 +6611,198 @@ fn suspend_generator(
 	result: Record,
 ) {
 	let generator = running_generator(heap, job).unwrap();
+	save_generator(heap, job, generator, next, stack);
+	return_from_call(heap, job, Ok(result));
+}
+
+fn save_generator(
+	heap: &mut Heap<'_>,
+	job: &Record,
+	generator: Id,
+	next: Id,
+	stack: Id,
+) {
 	let mut context = heap.read(generator);
 	context.data[0] = generator::YIELDED;
 	context.edges[generator::INSTRUCTION] = next;
 	context.edges[generator::STACK] = stack;
 	context.edges[generator::SCOPE] = current_scope(heap, job);
 	heap.write(generator, context);
-	return_from_call(heap, job, Ok(result));
+}
+
+fn next_async_generator_request(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	generator: Id,
+	dispatch: Id,
+) {
+	async_generator::dequeue(heap, generator);
+	stop(job, RUN);
+	job.data[EXCEPTION] = 0;
+	job.edges[ACTIVE] = dispatch;
+}
+
+fn async_iterator_result(
+	heap: &mut Heap<'_>,
+	value: Record,
+	done: bool,
+) -> Result<Id, MemoryError> {
+	heap.require(6)?;
+	let result = crate::iterator_object::result(heap, value, done)?;
+	heap.allocate(result)
+}
+
+fn resolve_async_iterator_result(
+	heap: &Heap<'_>,
+	job: &mut Record,
+	state: Record,
+	value: Id,
+) {
+	stop(job, RUN);
+	job.data[EXCEPTION] = 0;
+	job.edges[ACTIVE] =
+		heap.read(state.edges[async_generator::DISPATCH]).edges[0];
+	job.edges[STACK] = value;
+}
+
+fn resolve_async_generator(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	generator: Id,
+) -> Result<(), MemoryError> {
+	let state = heap.read(generator);
+	let request = async_generator::request(heap, state).unwrap();
+	let result = heap.read(job.edges[STACK]);
+	let progress = thenable::resolve(
+		heap,
+		request.promise,
+		result,
+		&mut job.edges[NATIVE],
+	)?;
+	let lookup = job.edges[NATIVE];
+	if drive_thenable(heap, job, lookup, lookup, progress)?.is_some() {
+		next_async_generator_request(
+			heap,
+			job,
+			generator,
+			state.edges[async_generator::DISPATCH],
+		);
+	}
+	Ok(())
+}
+
+fn complete_async_generator(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	generator: Id,
+) -> Result<(), MemoryError> {
+	let state = heap.read(generator);
+	let request = async_generator::request(heap, state).unwrap();
+	if completed(*job) {
+		let value = heap
+			.get(job.edges[NATIVE])
+			.unwrap_or_else(|| Record::new(Kind::Operand));
+		let result = async_iterator_result(heap, value, true)?;
+		resolve_async_iterator_result(heap, job, state, result);
+	} else {
+		reject_job_result(heap, request.promise, *job);
+		next_async_generator_request(
+			heap,
+			job,
+			generator,
+			state.edges[async_generator::DISPATCH],
+		);
+	}
+	generator::end(heap, state.edges[async_generator::CONTEXT]);
+	Ok(())
+}
+
+fn continue_async_generator(
+	heap: &mut Heap<'_>,
+	graph: &mut Record,
+	job: &mut Record,
+	task: Record,
+) -> Result<(), MemoryError> {
+	use generator::Resume;
+	let generator_id = task.edges[module::TASK_IMPORT];
+	let state = heap.read(generator_id);
+	let Some(request) = async_generator::request(heap, state) else {
+		async_generator::idle(heap, generator_id);
+		stop(job, COMPLETE);
+		module::resume_async_caller(heap, graph, task);
+		return Ok(());
+	};
+	let context = state.edges[async_generator::CONTEXT];
+	let mut suspended = heap.read(context);
+	let phase = suspended.data[0];
+	let value = heap.read(request.argument);
+	if phase == generator::COMPLETE
+		|| (phase == generator::START
+			&& !matches!(request.resume, Resume::Next))
+	{
+		match request.resume {
+			Resume::Next => {
+				let result = async_iterator_result(
+					heap,
+					Record::new(Kind::Operand),
+					true,
+				)?;
+				resolve_async_iterator_result(heap, job, state, result);
+				return Ok(());
+			}
+			Resume::Throw => {
+				promise::settle_value(heap, request.promise, value, true);
+			}
+			Resume::Return => {
+				await_generator_return(heap, job, value)?;
+				generator::end(heap, context);
+				return Ok(());
+			}
+		}
+		generator::end(heap, context);
+		next_async_generator_request(
+			heap,
+			job,
+			generator_id,
+			state.edges[async_generator::DISPATCH],
+		);
+		return Ok(());
+	}
+	heap.require(if phase == generator::START { 1 } else { 4 })?;
+	let mut activation = Record::new(Kind::Activation);
+	activation.data[0] = ASYNC_GENERATOR_ACTIVATION;
+	activation.edges[0] = generator_id;
+	activation.edges[lexical::ACT_SCOPE] = suspended.edges[generator::SCOPE];
+	job.edges[ACTIVATION] = heap.allocate(activation)?;
+	job.edges[ACTIVE] = suspended.edges[generator::INSTRUCTION];
+	job.edges[STACK] = suspended.edges[generator::STACK];
+	suspended.data[0] = generator::RUNNING;
+	suspended.edges[..3].fill(Id::NONE);
+	heap.write(context, suspended);
+	if phase == generator::YIELDED {
+		match request.resume {
+			Resume::Next => {
+				let mut operand = value;
+				operand.edges[0] = job.edges[STACK];
+				job.edges[STACK] = heap.allocate(operand)?;
+			}
+			Resume::Throw => {
+				raise_operand(heap, job, request.argument, job.edges[STACK]);
+			}
+			Resume::Return => await_generator_return(heap, job, value)?,
+		}
+	}
+	Ok(())
+}
+
+fn await_generator_return(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	value: Record,
+) -> Result<(), MemoryError> {
+	let mut instruction = Record::new(Kind::Instruction);
+	instruction.data[0] = Op::Return as u8;
+	request_conversion(heap, job, instruction, Op::Await, value)
 }
 
 fn resume_generator(
@@ -8016,14 +8271,29 @@ fn execute(
 			context.edges[generator::ARGUMENTS] =
 				native::js_arguments(heap, frame);
 			let function = native::script_function(heap, frame);
-			let result = generator::create(heap, function, context)?;
+			let code = heap.read(function).edges[2];
+			let code = if code == Id::NONE {
+				job.edges[CODE]
+			} else {
+				code
+			};
+			let result = generator::create(heap, function, context, code)?;
 			return_from_call(heap, job, Ok(result));
 			return Ok(());
 		}
 		Op::Yield => {
 			let value = heap.read(job.edges[STACK]);
-			let result = crate::iterator_object::result(heap, value, false)?;
-			suspend_generator(heap, job, next, value.edges[0], result);
+			if let Some(generator) = running_async_generator(heap, job) {
+				let result = async_iterator_result(heap, value, false)?;
+				let state = heap.read(generator);
+				let context = state.edges[async_generator::CONTEXT];
+				save_generator(heap, job, context, next, value.edges[0]);
+				resolve_async_iterator_result(heap, job, state, result);
+			} else {
+				let result =
+					crate::iterator_object::result(heap, value, false)?;
+				suspend_generator(heap, job, next, value.edges[0], result);
+			}
 			return Ok(());
 		}
 		Op::YieldDelegate => {
@@ -8497,6 +8767,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								Some(
 									Op::Await
 									| Op::ReactionResult
+									| Op::AsyncGeneratorResolve
 									| Op::PromiseTryResult,
 								) => is(
 									record.edges[NATIVE],
@@ -8576,6 +8847,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						&& record.edges[2] == Id::NONE
 						&& optional(record.edges[3], Kind::Operand)
 				}
+				ASYNC_GENERATOR_ACTIVATION => {
+					is(record.edges[0], Kind::AsyncGenerator)
+						&& record.edges[1..4]
+							.iter()
+							.all(|&edge| edge == Id::NONE)
+				}
 				SCRIPT_ACTIVATION | PROMISE_ACTIVATION
 				| GENERATOR_ACTIVATION => {
 					optional(record.edges[0], Kind::Activation)
@@ -8617,7 +8894,6 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& record.data[lexical::PROTOTYPE_READONLY] <= 1
 				&& (record.data[lexical::GENERATOR_CLOSURE] == 0
 					|| record.data[lexical::GENERATOR_CLOSURE] == 1
-						&& record.data[0] == 0
 						&& record.data[lexical::ARROW_CLOSURE] == 0
 						&& record.data[lexical::FUNCTION_INTRINSIC] == 0)
 				&& record.data[lexical::CLASS_CLOSURE]

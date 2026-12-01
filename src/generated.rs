@@ -69,6 +69,7 @@ pub(crate) enum FunctionKind {
 	Normal,
 	Generator,
 	Async,
+	AsyncGenerator,
 }
 
 impl FunctionKind {
@@ -77,16 +78,17 @@ impl FunctionKind {
 			0 => Self::Normal,
 			1 => Self::Generator,
 			2 => Self::Async,
+			3 => Self::AsyncGenerator,
 			_ => return None,
 		})
 	}
 
 	pub(crate) fn generator(self) -> bool {
-		matches!(self, Self::Generator)
+		matches!(self, Self::Generator | Self::AsyncGenerator)
 	}
 
 	pub(crate) fn asynchronous(self) -> bool {
-		matches!(self, Self::Async)
+		matches!(self, Self::Async | Self::AsyncGenerator)
 	}
 }
 

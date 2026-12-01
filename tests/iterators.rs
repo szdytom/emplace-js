@@ -214,6 +214,108 @@ fn yield_respects_the_for_initializer_expression_grammar() {
 }
 
 #[test]
+fn async_generators_queue_requests_across_awaits_and_restoration() {
+	assert_snapshot_result(
+		r#"
+		let release;
+		const pending = new Promise(resolve => { release = resolve; });
+		let effects = 0;
+		async function* generate(initial = ++effects) {
+			try {
+				const n = yield pending;
+				yield n + initial;
+			} finally {
+				yield 'final';
+			}
+		}
+		const g = generate();
+		if (effects !== 1 || g[Symbol.asyncIterator]() !== g || g[Symbol.iterator] !== undefined)
+			throw 1;
+		const first = g.next(999);
+		const second = g.next(39);
+		const third = g.return(Promise.resolve(42));
+		const fourth = g.next();
+		release(2);
+		const a = await first;
+		const b = await second;
+		const c = await third;
+		const d = await fourth;
+		if (a.done || a.value !== 2 || b.done || b.value !== 40 ||
+		    c.done || c.value !== 'final' || !d.done || d.value !== 42) throw 2;
+		const e = await g.next();
+		if (!e.done || e.value !== undefined) throw 3;
+		const detached = g.next;
+		try { await detached(); throw 4; }
+		catch (err) { if (err.constructor !== TypeError) throw err; }
+		const blank = generate();
+		try { await blank.throw(19); throw 5; }
+		catch (err) { if (err !== 19 || !(await blank.next()).done) throw err; }
+		const dynamic = generate.constructor('n', "'use strict'; yield n; return n + 2;");
+		if (dynamic.constructor !== generate.constructor) throw 6;
+		const h = dynamic(40);
+		if ((await h.next()).value !== 40) throw 7;
+		throw (await h.next()).value;
+		"#,
+	);
+}
+
+#[test]
+fn async_generator_methods_restore_super_and_catch_rejected_returns() {
+	assert_snapshot_result(
+		r#"
+		class Parent {
+			value() { return this.base; }
+			static value() { return 2; }
+		}
+		class Child extends Parent {
+			base = 40;
+			async *[Symbol.asyncIterator]() {
+				try {
+					yield 0;
+				} catch (e) {
+					if (e !== 9) throw e;
+					yield super.value();
+				}
+			}
+			static async *sum() { yield super.value(); }
+		}
+		const instance = new Child();
+		const g = instance[Symbol.asyncIterator]();
+		if ((await g.next()).value !== 0) throw 1;
+		const recovered = await g.return(Promise.reject(9));
+		if (recovered.done || recovered.value !== 40 || !(await g.next()).done) throw 2;
+		const input = { async *values() { yield 20; yield 20; } };
+		let sum = 0;
+		for await (const value of input.values()) sum += value;
+		throw sum + (await Child.sum().next()).value;
+		"#,
+	);
+}
+
+#[test]
+fn async_generator_result_promises_adopt_inherited_thenables() {
+	assert_snapshot_result(
+		r#"
+		let reads = 0;
+		Object.defineProperty(Object.prototype, 'then', {
+			configurable: true,
+			get() {
+				if (this.done === false && this.value === 40) {
+					reads++;
+					return resolve => resolve(this.value + 2);
+				}
+			}
+		});
+		const g = (async function* () { yield 40; })();
+		const answer = await g.next();
+		delete Object.prototype.then;
+		if (reads !== 1 || !(await g.next()).done) throw 1;
+		throw answer;
+		"#,
+	);
+}
+
+#[test]
 fn array_and_string_iterator_objects_resume_with_live_positions() {
 	let source = r#"
 		const iterate = Symbol.iterator;

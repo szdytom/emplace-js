@@ -874,6 +874,7 @@ pub(crate) fn backed_builtin(value: Record) -> bool {
 					| intrinsic::Builtin::Function
 					| intrinsic::Builtin::GeneratorFunction
 					| intrinsic::Builtin::AsyncFunction
+					| intrinsic::Builtin::AsyncGeneratorFunction
 			)
 		)
 }
@@ -979,7 +980,11 @@ pub(crate) fn function_prototype(
 		return Ok(prototype);
 	}
 	if function.data[lexical::GENERATOR_CLOSURE] != 0 {
-		let parent = crate::generator::instance_prototype(heap)?;
+		let parent = if function.data[0] == 0 {
+			crate::generator::instance_prototype(heap)?
+		} else {
+			crate::async_generator::instance_prototype(heap)?
+		};
 		heap.require(2)?;
 		let prototype = ordinary(with_prototype(heap, parent)?);
 		record.edges[slot] = heap.allocate(prototype)?;
@@ -1070,7 +1075,12 @@ pub(crate) fn prototype(
 	if object.kind == Kind::Function
 		&& object.data[lexical::GENERATOR_CLOSURE] != 0
 	{
-		return crate::generator::function_prototype(heap);
+		return if object.data[0] == 0 {
+			crate::generator::function_prototype(heap)
+		} else {
+			let constructor = crate::async_generator::constructor(heap)?;
+			Ok(builtin_instance_prototype(heap, constructor))
+		};
 	}
 	if object.kind == Kind::Function && object.data[0] != 0 {
 		let constructor = async_function_constructor(heap)?;
@@ -1139,7 +1149,17 @@ pub(crate) fn known_prototype(heap: &Heap<'_>, object: Record) -> Id {
 		if object.kind == Kind::Function
 			&& object.data[lexical::GENERATOR_CLOSURE] != 0
 		{
-			return crate::generator::known_function_prototype(heap);
+			return if object.data[0] == 0 {
+				crate::generator::known_function_prototype(heap)
+			} else {
+				let constructor = find_builtin(
+					heap,
+					intrinsic::Builtin::AsyncGeneratorFunction,
+					0,
+				);
+				heap.get(constructor)
+					.map_or(Id::NONE, |entry| entry.edges[BUILTIN_INSTANCE])
+			};
 		}
 		if object.kind == Kind::Function && object.data[0] != 0 {
 			return heap
@@ -1303,6 +1323,7 @@ fn builtin_index(record: Record) -> Option<u8> {
 		intrinsic::Builtin::Function if variant == 0 => Some(12),
 		intrinsic::Builtin::GeneratorFunction if variant == 0 => Some(13),
 		intrinsic::Builtin::AsyncFunction if variant == 0 => Some(14),
+		intrinsic::Builtin::AsyncGeneratorFunction if variant == 0 => Some(15),
 		_ => None,
 	}
 }

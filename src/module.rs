@@ -826,14 +826,14 @@ pub(crate) fn activate_async(
 	heap: &mut Heap<'_>,
 	graph: &mut Record,
 	job: Id,
-	promise: Id,
+	settlement: Id,
 ) -> Result<(), MemoryError> {
 	let caller = graph.edges[ACTIVE_TASK];
 	let mut task = Record::new(Kind::ModuleTask);
 	task.data[0] = ASYNC_TASK;
 	task.edges[CURRENT] = job;
 	task.edges[PARENTS] = caller;
-	task.edges[TASK_IMPORT] = promise;
+	task.edges[TASK_IMPORT] = settlement;
 	task.edges[KEPT_OBJECTS] = heap.read(caller).edges[KEPT_OBJECTS];
 	graph.edges[ACTIVE_TASK] = heap.allocate(task)?;
 	Ok(())
@@ -1296,7 +1296,13 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					REACTION_TASK => {
 						is(record.edges[TASK_IMPORT], Kind::Reaction)
 					}
-					ASYNC_TASK => is(record.edges[TASK_IMPORT], Kind::Promise),
+					ASYNC_TASK => {
+						is(record.edges[TASK_IMPORT], Kind::Promise)
+							|| is(
+								record.edges[TASK_IMPORT],
+								Kind::AsyncGenerator,
+							)
+					}
 					_ => optional(record.edges[TASK_IMPORT], Kind::Import),
 				}
 				&& optional(record.edges[NEXT_TASK], Kind::ModuleTask)

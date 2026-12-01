@@ -293,10 +293,12 @@ pub(crate) enum Op {
 	YieldDelegate,
 	YieldDelegateResult,
 	GeneratedArgument,
+	AsyncGeneratorContinue,
+	AsyncGeneratorResolve,
 }
 
 impl Op {
-	const ALL: [Self; 170] = [
+	const ALL: [Self; 172] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -467,6 +469,8 @@ impl Op {
 		Self::YieldDelegate,
 		Self::YieldDelegateResult,
 		Self::GeneratedArgument,
+		Self::AsyncGeneratorContinue,
+		Self::AsyncGeneratorResolve,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -1076,6 +1080,11 @@ impl Compiler<'_, '_> {
 					&& self.state.word(FUNCTION_DEPTH) == 0)
 	}
 
+	fn async_generator(&self) -> bool {
+		self.state.data[ASYNC_CONTEXT] != 0
+			&& self.state.data[FUNCTION_CONTEXT] & GENERATOR_CONTEXT != 0
+	}
+
 	fn iteration_target(&self, first: Record) -> Option<(Id, bool)> {
 		let binding = if matches!(
 			Token::decode(first.data[0]),
@@ -1515,19 +1524,23 @@ impl Compiler<'_, '_> {
 			self.state.edges[TOKEN]
 		};
 		let mut name = self.heap.read(name_id);
+		let asynchronous = self.async_method_prefix(name);
+		let name_id = if asynchronous { name.edges[0] } else { name_id };
+		if asynchronous {
+			name = self.heap.read(name_id);
+		}
 		let generator = name.data[0] == Token::Multiply as u8;
-		let asynchronous = !generator && self.async_method_prefix(name);
 		let accessor = if generator || asynchronous {
 			0
 		} else {
 			self.accessor_prefix(name)
 		};
-		let name_id = if generator || asynchronous || accessor != 0 {
+		let name_id = if generator || accessor != 0 {
 			name.edges[0]
 		} else {
 			name_id
 		};
-		if generator || asynchronous || accessor != 0 {
+		if generator || accessor != 0 {
 			name = self.heap.read(name_id);
 		}
 		let symbol = Token::decode(name.data[0]).unwrap();
@@ -2156,7 +2169,9 @@ impl Compiler<'_, '_> {
 			return false;
 		}
 		let next = self.heap.read(token.edges[0]);
-		next.data[1] == 0 && Self::property_name_token(next)
+		next.data[1] == 0
+			&& (Self::property_name_token(next)
+				|| next.data[0] == Token::Multiply as u8)
 	}
 
 	fn accessor_prefix(&self, token: Record) -> u8 {
@@ -4115,7 +4130,6 @@ impl Compiler<'_, '_> {
 			Task::DeclarationName
 				if symbol == Token::Multiply
 					&& arg & lexical::HOISTED_FUNCTION != 0
-					&& arg & lexical::ASYNC_FUNCTION == 0
 					&& task.data[FUNCTION_GENERATOR] == 0 =>
 			{
 				self.consume(token);
@@ -4507,7 +4521,12 @@ impl Compiler<'_, '_> {
 				{
 					return Err(CompileError::Syntax(token.word(4)));
 				}
-				self.append(Op::decode(arg).unwrap())?;
+				let op = Op::decode(arg).unwrap();
+				if op == Op::Return && self.async_generator() {
+					self.heap.require(2)?;
+					self.append(Op::Await)?;
+				}
+				self.append(op)?;
 				if symbol == Token::Semicolon {
 					self.consume(token);
 				}
@@ -4664,6 +4683,9 @@ impl Compiler<'_, '_> {
 						if next.data[0] == Token::Multiply as u8
 							&& next.data[1] == 0
 						{
+							if self.async_generator() {
+								return Err(CompileError::Syntax(next.word(4)));
+							}
 							self.push_expression(
 								0,
 								task.data[EXPRESSION_NO_IN] != 0,
@@ -4685,8 +4707,12 @@ impl Compiler<'_, '_> {
 										| Token::Colon
 								)
 							) {
-							self.heap.require(2)?;
+							let asynchronous = self.async_generator();
+							self.heap.require(2 + u32::from(asynchronous))?;
 							self.append(Op::Push)?;
+							if asynchronous {
+								self.append(Op::Await)?;
+							}
 							self.append(Op::Yield)?;
 							self.pop(task);
 						} else {
@@ -5025,7 +5051,6 @@ impl Compiler<'_, '_> {
 			}
 			Task::FunctionStart
 				if symbol == Token::Multiply
-					&& task.data[FUNCTION_ASYNC] == 0
 					&& task.data[FUNCTION_METHOD] == 0
 					&& task.data[FUNCTION_GENERATOR] == 0 =>
 			{
@@ -5495,7 +5520,6 @@ impl Compiler<'_, '_> {
 			}
 			Task::ObjectKey
 				if symbol == Token::Multiply
-					&& task.data[ASYNC_METHOD] == 0
 					&& task.data[ACCESSOR_METHOD] == 0
 					&& task.data[OBJECT_GENERATOR] == 0 =>
 			{
@@ -5891,6 +5915,10 @@ impl Compiler<'_, '_> {
 			Task::Emit => {
 				let op = Op::decode(task.data[2]).unwrap();
 				if matches!(op, Op::Yield | Op::YieldDelegate) {
+					if op == Op::Yield && self.async_generator() {
+						self.heap.require(2)?;
+						self.append(Op::Await)?;
+					}
 					self.append(op)?;
 					self.pop(task);
 					return Ok(());
