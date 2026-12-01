@@ -248,6 +248,38 @@ fn own_property_queries_and_reflect_has_use_the_correct_lookup_scope() {
 }
 
 #[test]
+fn object_prototype_conversion_uses_the_explicit_receiver() {
+	let source = "
+		const tag = Object.prototype.toString;
+		const object = { answer: 42 };
+		const boxed = Object.prototype.valueOf.call('🎮');
+		if (tag() !== '[object Undefined]' || tag.call(null) !== '[object Null]'
+			|| tag.call(true) !== '[object Boolean]' || tag.call(42) !== '[object Number]') throw 1;
+		if (tag.call(boxed) !== '[object String]' || typeof boxed !== 'object'
+			|| Object.getOwnPropertyDescriptor(boxed, 'length').value !== 2) throw 2;
+		if (tag.call([]) !== '[object Array]' || tag.call(() => 0) !== '[object Function]'
+			|| tag.call(async () => 0) !== '[object AsyncFunction]') throw 3;
+		if (tag.call(new Float16Array(1)) !== '[object Float16Array]'
+			|| tag.call(new ArrayBuffer(1)) !== '[object ArrayBuffer]'
+			|| tag.call(new Date(0)) !== '[object Date]' || tag.call(new TypeError()) !== '[object Error]') throw 4;
+		if (tag.call(Promise.resolve()) !== '[object Promise]' || tag.call(Math) !== '[object Math]'
+			|| tag.call(Reflect) !== '[object Reflect]' || tag.call(JSON) !== '[object JSON]') throw 5;
+		if (object.toString() !== '[object Object]' || object.valueOf() !== object
+			|| Object.prototype.valueOf.call(boxed) !== boxed) throw 6;
+		try { Object.prototype.valueOf.call(null); } catch (error) {
+			if (error instanceof TypeError) throw object.answer;
+		}
+	";
+	let mut memory = [0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	assert_eq!(
+		drive(&mut interpreter),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
 fn object_keys_orders_indices_before_insertion_order_and_survives_snapshots() {
 	let mut memory = [0; 64 * 1024];
 	let mut destination = [0; 64 * 1024];

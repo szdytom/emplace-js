@@ -323,6 +323,21 @@ pub(crate) fn operand(tag: u8, id: Id) -> Record {
 	value
 }
 
+pub(crate) fn object_tag(heap: &Heap<'_>, id: Id) -> &'static str {
+	match Element::decode(heap.read(id).data[ELEMENT]).unwrap() {
+		Element::U8 => "[object Uint8Array]",
+		Element::U8Clamped => "[object Uint8ClampedArray]",
+		Element::I8 => "[object Int8Array]",
+		Element::U16 => "[object Uint16Array]",
+		Element::I16 => "[object Int16Array]",
+		Element::U32 => "[object Uint32Array]",
+		Element::I32 => "[object Int32Array]",
+		Element::F32 => "[object Float32Array]",
+		Element::F64 => "[object Float64Array]",
+		Element::F16 => "[object Float16Array]",
+	}
+}
+
 pub(crate) fn property(heap: &Heap<'_>, owner: Record, name: &[u8]) -> Record {
 	let record = heap.read(owner.edges[1]);
 	if record.kind == Kind::TypedArray && name == b"buffer" {

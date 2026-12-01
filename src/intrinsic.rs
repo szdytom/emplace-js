@@ -92,6 +92,8 @@ pub(crate) enum Builtin {
 	HasOwnProperty,
 	PropertyIsEnumerable,
 	ReflectDeleteProperty,
+	ObjectToString,
+	ObjectValueOf,
 }
 
 impl Builtin {
@@ -160,12 +162,20 @@ impl Builtin {
 			61 => Self::HasOwnProperty,
 			62 => Self::PropertyIsEnumerable,
 			63 => Self::ReflectDeleteProperty,
+			64 => Self::ObjectToString,
+			65 => Self::ObjectValueOf,
 			_ => return None,
 		})
 	}
 
 	pub(crate) fn object_receiver(self) -> bool {
-		matches!(self, Self::HasOwnProperty | Self::PropertyIsEnumerable)
+		matches!(
+			self,
+			Self::HasOwnProperty
+				| Self::PropertyIsEnumerable
+				| Self::ObjectToString
+				| Self::ObjectValueOf
+		)
 	}
 }
 
@@ -400,6 +410,36 @@ pub(crate) fn callable(value: Record) -> bool {
 		SCRIPT_FUNCTION | NATIVE_FUNCTION | BUILTIN_FUNCTION
 	) || value.data[0] == NAMESPACE
 		&& matches!(value.data[1], DATE | PROMISE_CONSTRUCTOR)
+}
+
+pub(crate) fn object_tag(heap: &Heap<'_>, value: Record) -> &'static str {
+	let value = object::boxed_value(heap, value).unwrap_or(value);
+	match value.data[0] {
+		PRIMITIVE => match Value::decode(&value).unwrap() {
+			Value::Undefined => "[object Undefined]",
+			Value::Null => "[object Null]",
+			Value::Boolean(_) => "[object Boolean]",
+			Value::Number(_) => "[object Number]",
+		},
+		TEXT => "[object String]",
+		ARRAY => "[object Array]",
+		SCRIPT_FUNCTION if heap.read(value.edges[1]).data[0] != 0 => {
+			"[object AsyncFunction]"
+		}
+		DATE_OBJECT => "[object Date]",
+		ERROR_OBJECT => "[object Error]",
+		ARRAY_BUFFER => "[object ArrayBuffer]",
+		TYPED_ARRAY => crate::buffer::object_tag(heap, value.edges[1]),
+		PROMISE => "[object Promise]",
+		WEAK_REFERENCE => "[object WeakRef]",
+		REGISTRY => "[object FinalizationRegistry]",
+		MODULE_NAMESPACE => "[object Module]",
+		NAMESPACE if value.data[1] == MATH => "[object Math]",
+		NAMESPACE if value.data[1] == JSON => "[object JSON]",
+		NAMESPACE if value.data[1] == REFLECT => "[object Reflect]",
+		_ if callable(value) => "[object Function]",
+		_ => "[object Object]",
+	}
 }
 
 pub(crate) fn builtin_instance(
@@ -658,9 +698,7 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 							},
 						)
 				}
-				Some(
-					Builtin::HasOwnProperty | Builtin::PropertyIsEnumerable,
-				) => {
+				Some(builtin) if builtin.object_receiver() => {
 					operand.edges[SCRIPT_RECEIVER] == Id::NONE
 						|| heap.get(operand.edges[SCRIPT_RECEIVER]).is_some_and(
 							|owner| owner.kind == crate::heap::Kind::Operand,

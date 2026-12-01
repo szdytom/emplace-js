@@ -2684,6 +2684,12 @@ fn invoke<C>(
 				native::push_operand(heap, frame, job.edges[STACK], value);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
+		Outcome::Ascii(value) => {
+			let value = text::operand(text::ascii(heap, value)?);
+			job.edges[STACK] =
+				native::push_operand(heap, frame, job.edges[STACK], value);
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
 		Outcome::CreateWithPrototype(prototype) => {
 			let object = object::with_prototype(heap, prototype)?;
 			job.edges[STACK] = native::push_operand(

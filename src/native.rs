@@ -319,6 +319,7 @@ pub(crate) enum Outcome {
 	Buffer(buffer::Request),
 	BufferStep(Id),
 	WrapObject(Option<Record>),
+	Ascii(&'static str),
 	CreateWithPrototype(Id),
 	GetObjectPrototype(Record),
 	HasProperty {
@@ -546,21 +547,21 @@ pub(crate) fn step<C>(
 						)
 					) {
 						frame.edges[GLOBAL] = function.edges[1];
-					} else if matches!(
-						Builtin::decode(method),
-						Some(
-							Builtin::WeakDeref
-								| Builtin::Register
-								| Builtin::Unregister
-								| Builtin::ArrayPush
-								| Builtin::ArrayPop
-								| Builtin::PromiseThen
-								| Builtin::PromiseCatch
-								| Builtin::PromiseFinally
-								| Builtin::HasOwnProperty
-								| Builtin::PropertyIsEnumerable
-						)
-					) {
+					} else if Builtin::decode(method)
+						.is_some_and(Builtin::object_receiver)
+						|| matches!(
+							Builtin::decode(method),
+							Some(
+								Builtin::WeakDeref
+									| Builtin::Register
+									| Builtin::Unregister
+									| Builtin::ArrayPush
+									| Builtin::ArrayPop
+									| Builtin::PromiseThen
+									| Builtin::PromiseCatch
+									| Builtin::PromiseFinally
+							)
+						) {
 						frame.edges[GLOBAL] = function.edges[2];
 					} else {
 						frame.data[BUILTIN_DIRECT] = function.data[2];
@@ -1012,6 +1013,36 @@ pub(crate) fn step<C>(
 					},
 					1,
 				);
+			}
+			method @ (Builtin::ObjectToString | Builtin::ObjectValueOf) => {
+				let mut value = heap
+					.get(frame.edges[GLOBAL])
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				let outcome = match method {
+					Builtin::ObjectToString => {
+						Outcome::Ascii(intrinsic::object_tag(heap, value))
+					}
+					_ if value.data[0] == intrinsic::PRIMITIVE
+						&& matches!(
+							Value::decode(&value),
+							Some(Value::Undefined | Value::Null)
+						) =>
+					{
+						Outcome::NotCallable
+					}
+					_ if matches!(
+						value.data[0],
+						intrinsic::PRIMITIVE | intrinsic::TEXT
+					) =>
+					{
+						Outcome::WrapObject(Some(value))
+					}
+					_ => {
+						intrinsic::detach_receiver(&mut value);
+						Outcome::Resolved(value)
+					}
+				};
+				return (outcome, 1);
 			}
 			Builtin::ObjectKeys => {
 				let cursor = frame.edges[NAME_CURSOR];

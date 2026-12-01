@@ -25,7 +25,7 @@ const PROTOTYPE_OWNER: usize = 3;
 const PREVIOUS_PROPERTY: usize = 4;
 const COMPARING: u8 = 1;
 const GLOBAL_OBJECT: usize = 1;
-const OBJECT_PROTOTYPE_SLOTS: u32 = 8;
+const OBJECT_PROTOTYPE_SLOTS: u32 = 12;
 pub(crate) const NON_EXTENSIBLE: usize = 31;
 
 pub(crate) const WRITABLE: u8 = 1;
@@ -114,6 +114,8 @@ pub(crate) fn object_prototype(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 			"propertyIsEnumerable",
 			intrinsic::Builtin::PropertyIsEnumerable,
 		),
+		("toString", intrinsic::Builtin::ObjectToString),
+		("valueOf", intrinsic::Builtin::ObjectValueOf),
 	] {
 		add_intrinsic_property(
 			heap,
