@@ -27,9 +27,11 @@ const COMPARING: u8 = 1;
 const GLOBAL_OBJECT: usize = 1;
 const STRING_PROTOTYPE: usize = 2;
 const FUNCTION_PROTOTYPE_INTRINSIC: usize = 3;
+const ARRAY_PROTOTYPE: usize = 4;
 const OBJECT_PROTOTYPE_SLOTS: u32 = 12;
 const STRING_PROTOTYPE_SLOTS: u32 = 8;
 const FUNCTION_PROTOTYPE_SLOTS: u32 = 15;
+const ARRAY_PROTOTYPE_SLOTS: u32 = 7;
 pub(crate) const NON_EXTENSIBLE: usize = 31;
 
 pub(crate) const WRITABLE: u8 = 1;
@@ -241,6 +243,41 @@ pub(crate) fn function_prototype_intrinsic(
 	Ok(prototype)
 }
 
+pub(crate) fn array_prototype(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
+	if let Some(realm) = heap.get(heap.realm())
+		&& realm.edges[ARRAY_PROTOTYPE] != Id::NONE
+	{
+		return Ok(realm.edges[ARRAY_PROTOTYPE]);
+	}
+	heap.require(
+		ARRAY_PROTOTYPE_SLOTS
+			+ OBJECT_PROTOTYPE_SLOTS * u32::from(heap.realm() == Id::NONE),
+	)?;
+	object_prototype(heap)?;
+	let prototype = crate::array::allocate(heap, 0)?;
+	let mut array = heap.read(prototype);
+	array.data[crate::array::ARRAY_INTRINSIC] = 1;
+	heap.write(prototype, array);
+	for (name, builtin) in [
+		("constructor", intrinsic::Builtin::Array),
+		("pop", intrinsic::Builtin::ArrayPop),
+		("push", intrinsic::Builtin::ArrayPush),
+	] {
+		add_intrinsic_property(
+			heap,
+			prototype,
+			name,
+			intrinsic::callable_value(builtin),
+			WRITABLE | CONFIGURABLE,
+		)?;
+	}
+	let realm_id = heap.realm();
+	let mut realm = heap.read(realm_id);
+	realm.edges[ARRAY_PROTOTYPE] = prototype;
+	heap.write(realm_id, realm);
+	Ok(prototype)
+}
+
 fn add_intrinsic_property(
 	heap: &mut Heap<'_>,
 	owner: Id,
@@ -336,6 +373,13 @@ pub(crate) fn prototype(
 	heap: &mut Heap<'_>,
 	object: Record,
 ) -> Result<Id, MemoryError> {
+	if object.kind == Kind::Array {
+		return if object.data[crate::array::ARRAY_INTRINSIC] == 0 {
+			array_prototype(heap)
+		} else {
+			object_prototype(heap)
+		};
+	}
 	if object.kind == Kind::BoundFunction
 		|| object.kind == Kind::Function
 			&& object.data[lexical::FUNCTION_INTRINSIC] == 0
@@ -350,6 +394,15 @@ pub(crate) fn prototype(
 }
 
 pub(crate) fn known_prototype(heap: &Heap<'_>, object: Record) -> Id {
+	if object.kind == Kind::Array {
+		return heap.get(heap.realm()).map_or(Id::NONE, |realm| {
+			if object.data[crate::array::ARRAY_INTRINSIC] == 0 {
+				realm.edges[ARRAY_PROTOTYPE]
+			} else {
+				realm.edges[0]
+			}
+		});
+	}
 	if matches!(object.kind, Kind::Function | Kind::BoundFunction) {
 		return heap.get(heap.realm()).map_or(Id::NONE, |realm| {
 			if object.data[lexical::FUNCTION_INTRINSIC] == 0 {
@@ -420,6 +473,7 @@ pub(crate) fn valid_realm(heap: &Heap<'_>, realm: Record) -> bool {
 	let global = realm.edges[GLOBAL_OBJECT];
 	let string = realm.edges[STRING_PROTOTYPE];
 	let function = realm.edges[FUNCTION_PROTOTYPE_INTRINSIC];
+	let array = realm.edges[ARRAY_PROTOTYPE];
 	(global == Id::NONE
 		|| global != realm.edges[0]
 			&& heap
@@ -436,6 +490,11 @@ pub(crate) fn valid_realm(heap: &Heap<'_>, realm: Record) -> bool {
 			|| heap.get(function).is_some_and(|value| {
 				value.kind == Kind::Function
 					&& value.data[lexical::FUNCTION_INTRINSIC] == 1
+			}))
+		&& (array == Id::NONE
+			|| heap.get(array).is_some_and(|value| {
+				value.kind == Kind::Array
+					&& value.data[crate::array::ARRAY_INTRINSIC] == 1
 			}))
 		&& heap.get(realm.edges[0]).is_some_and(|prototype| {
 			prototype.kind == Kind::Object
@@ -584,7 +643,7 @@ pub(crate) fn prepare_search(
 	if inherit
 		&& matches!(
 			record.kind,
-			Kind::Object | Kind::Function | Kind::BoundFunction
+			Kind::Object | Kind::Array | Kind::Function | Kind::BoundFunction
 		) {
 		search.edges[PROTOTYPE_OWNER] = object;
 	}
@@ -785,7 +844,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			record.data[NULL_PROTOTYPE] <= 1
 				&& record.data[NON_EXTENSIBLE] <= 1
 				&& optional(record.edges[PROPERTIES], Kind::Property)
-				&& optional(record.edges[PROTOTYPE], Kind::Object)
+				&& (optional(record.edges[PROTOTYPE], Kind::Object)
+					|| is(record.edges[PROTOTYPE], Kind::Array)
+					|| is(record.edges[PROTOTYPE], Kind::Function)
+					|| is(record.edges[PROTOTYPE], Kind::BoundFunction))
 				&& (record.data[NULL_PROTOTYPE] == 0
 					|| record.edges[PROTOTYPE] == Id::NONE)
 				&& match record.data[BOXED] {
@@ -824,6 +886,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& optional(record.edges[PREVIOUS_PROPERTY], Kind::Property)
 				&& (optional(record.edges[PROTOTYPE_OWNER], Kind::Object)
 					|| is(record.edges[PROTOTYPE_OWNER], Kind::Function)
+					|| is(record.edges[PROTOTYPE_OWNER], Kind::Array)
 					|| is(record.edges[PROTOTYPE_OWNER], Kind::BoundFunction))
 				&& match record.data[0] {
 					0 => {

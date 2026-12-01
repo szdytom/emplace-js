@@ -920,9 +920,7 @@ pub(crate) fn step<C>(
 			}
 			Builtin::ObjectCreate => {
 				let outcome = match heap.get(frame.edges[ARGUMENTS]) {
-					Some(value)
-						if value.data[0] == intrinsic::ORDINARY_OBJECT =>
-					{
+					Some(value) if object::stores_properties(value) => {
 						Outcome::CreateWithPrototype(value.edges[1])
 					}
 					Some(value)
@@ -937,13 +935,7 @@ pub(crate) fn step<C>(
 			}
 			Builtin::ObjectGetPrototypeOf => {
 				let outcome = match heap.get(frame.edges[ARGUMENTS]) {
-					Some(value)
-						if matches!(
-							value.data[0],
-							intrinsic::ORDINARY_OBJECT
-								| intrinsic::SCRIPT_FUNCTION
-						) =>
-					{
+					Some(value) if object::stores_properties(value) => {
 						Outcome::GetObjectPrototype(heap.read(value.edges[1]))
 					}
 					Some(value) if intrinsic::callable(value) => {
@@ -1764,7 +1756,7 @@ fn set_prototype_step(
 		intrinsic::ORDINARY_OBJECT => {}
 		_ => return Outcome::NotCallable,
 	}
-	if !null && prototype.data[0] != intrinsic::ORDINARY_OBJECT {
+	if !null && !object::stores_properties(prototype) {
 		return Outcome::NotCallable;
 	}
 	let owner = target.edges[1];
@@ -2034,7 +2026,7 @@ pub(crate) fn create_script_receiver(
 		},
 	)?;
 	let prototype = object::function_prototype(heap, target)?;
-	let receiver = if prototype.data[0] == intrinsic::ORDINARY_OBJECT {
+	let receiver = if object::stores_properties(prototype) {
 		object::ordinary(object::with_prototype(heap, prototype.edges[1])?)
 	} else {
 		object::wrap(heap, None)?
@@ -2373,6 +2365,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						) =>
 					{
 						optional(record.edges[NAME_CURSOR], Kind::Object)
+							|| is(record.edges[NAME_CURSOR], Kind::Array)
+							|| is(record.edges[NAME_CURSOR], Kind::Function)
+							|| is(
+								record.edges[NAME_CURSOR],
+								Kind::BoundFunction,
+							)
 					}
 					INVOKE_BUILTIN
 						if matches!(

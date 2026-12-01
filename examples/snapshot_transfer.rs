@@ -68,6 +68,7 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 	} else {
 		"const root = globalThis.Object.prototype;
 		 const functionPrototype = Object.getPrototypeOf(bridge);
+		 const arrayPrototype = Array.prototype;
 		 class Box {
 		   constructor(...values) { this.value = values[0]; }
 		   ['read']() { return this.value; }
@@ -80,7 +81,7 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		     const read = value?.['read']?.bind(value, 0);
 		     checkpoint();
 		     if (!(saved instanceof Box) || !('value' in object) || Object.getPrototypeOf(Box.prototype) !== root
-		         || functionPrototype !== Function.prototype
+		         || functionPrototype !== Function.prototype || Object.getPrototypeOf([]) !== arrayPrototype
 		         || Object.getOwnPropertyNames(Box.prototype)[1] !== 'read' || value !== object) throw 0;
 		     return read();
 		   }

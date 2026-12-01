@@ -1757,6 +1757,16 @@ fn object_property(
 	} else {
 		object::boxed_string(heap, data)
 	};
+	if target.data[0] == intrinsic::ARRAY
+		&& read
+		&& named(heap, name_instruction(instruction, name), b"length")
+	{
+		let mut value = array::length_operand(heap, target.edges[1]);
+		value.edges[0] = target.edges[0];
+		heap.write(job.edges[STACK], value);
+		job.edges[ACTIVE] = instruction.edges[0];
+		return Ok(());
+	}
 	if let Some(string) = string
 		&& let Some(property) = text::own_property(heap, string, name)
 	{
@@ -1824,14 +1834,6 @@ fn object_property(
 			object::function_prototype(heap, target.edges[1])?
 		} else if let Some(property) = heap.get(property) {
 			object::operand(property)
-		} else if target.data[0] == intrinsic::ARRAY {
-			let (name, length) =
-				intrinsic::read_name(heap, name_instruction(instruction, name));
-			if array::property_name(&name[..length]) {
-				array::property(heap, target.edges[1], &name[..length])
-			} else {
-				Record::new(Kind::Operand)
-			}
 		} else if target.edges[1] == object::existing_global(heap) {
 			let mut result =
 				intrinsic::global(heap, name_instruction(instruction, name))
@@ -2206,15 +2208,9 @@ fn has_property(
 		_ if object::stores_properties(owner) => {
 			if is_array && name_is(heap, b"length") {
 				return Ok(Present(
-					array::property(heap, target, b"length"),
+					array::length_operand(heap, target),
 					object::WRITABLE,
 				));
-			}
-			if !own
-				&& is_array
-				&& (name_is(heap, b"push") || name_is(heap, b"pop"))
-			{
-				return Ok(Present(empty, 0));
 			}
 			if owner.data[0] == intrinsic::SCRIPT_FUNCTION
 				&& name_is(heap, b"prototype")
@@ -2379,6 +2375,10 @@ fn instance_of(
 				&& right.data[1] == intrinsic::Builtin::String as u8
 			{
 				object::string_prototype(heap)?
+			} else if right.data[0] == intrinsic::BUILTIN_FUNCTION
+				&& right.data[1] == intrinsic::Builtin::Array as u8
+			{
+				object::array_prototype(heap)?
 			} else if right.data[0] == intrinsic::SCRIPT_FUNCTION
 				&& lexical::is_constructor(heap.read(right.edges[1]))
 			{
@@ -2396,12 +2396,7 @@ fn instance_of(
 				raise_runtime(heap, job, TYPE);
 				return Ok(());
 			};
-			if (matches!(
-				left.data[0],
-				intrinsic::ORDINARY_OBJECT | intrinsic::SCRIPT_FUNCTION
-			) || intrinsic::is_bound(left))
-				&& requested != Id::NONE
-			{
+			if object::stores_properties(left) && requested != Id::NONE {
 				let cursor = job.edges[NATIVE];
 				let owner = heap.read(if cursor == Id::NONE {
 					left.edges[1]
@@ -2486,6 +2481,10 @@ fn attach_receiver(
 		receiver.edges[0] = Id::NONE;
 		intrinsic::detach_receiver(&mut receiver);
 		value.edges[intrinsic::SCRIPT_RECEIVER] = heap.allocate(receiver)?;
+	} else if intrinsic::uses_array_receiver(*value)
+		&& receiver.data[0] == intrinsic::ARRAY
+	{
+		value.edges[intrinsic::SCRIPT_RECEIVER] = receiver.edges[1];
 	}
 	Ok(())
 }
@@ -4421,6 +4420,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								),
 								Some(Op::InstanceOf) => {
 									is(record.edges[NATIVE], Kind::Object)
+										|| is(record.edges[NATIVE], Kind::Array)
 										|| is(
 											record.edges[NATIVE],
 											Kind::Function,

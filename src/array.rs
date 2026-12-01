@@ -4,6 +4,7 @@ use crate::{MemoryError, Value, intrinsic, syntax, text};
 const HEAD: usize = 0;
 const TAIL: usize = 1;
 pub(crate) const PROPERTIES: usize = 2;
+pub(crate) const ARRAY_INTRINSIC: usize = 4;
 const NEXT: usize = 0;
 const PREVIOUS: usize = 1;
 const VALUE: usize = 2;
@@ -246,24 +247,9 @@ pub(crate) fn resize_step(heap: &mut Heap<'_>, id: Id, length: u32) -> bool {
 	}
 }
 
-pub(crate) fn property_name(name: &[u8]) -> bool {
-	matches!(name, b"length" | b"push" | b"pop")
-}
-
-pub(crate) fn property(heap: &Heap<'_>, id: Id, name: &[u8]) -> Record {
+pub(crate) fn length_operand(heap: &Heap<'_>, id: Id) -> Record {
 	let mut value = Record::new(Kind::Operand);
-	let method = match name {
-		b"push" => intrinsic::Builtin::ArrayPush,
-		b"pop" => intrinsic::Builtin::ArrayPop,
-		b"length" => {
-			Value::Number(f64::from(length(heap, id))).encode(&mut value);
-			return value;
-		}
-		_ => unreachable!(),
-	};
-	value.data[0] = intrinsic::BUILTIN_FUNCTION;
-	value.data[1] = method as u8;
-	value.edges[2] = id;
+	Value::Number(f64::from(length(heap, id))).encode(&mut value);
 	value
 }
 
@@ -361,6 +347,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				next = item.edges[NEXT];
 			}
 			next == Id::NONE
+				&& record.data[ARRAY_INTRINSIC] <= 1
 				&& record.data[crate::object::NON_EXTENSIBLE] <= 1
 				&& previous == record.edges[TAIL]
 				&& optional(record.edges[PROPERTIES], Kind::Property)

@@ -11,6 +11,50 @@ fn run(interpreter: &mut Interpreter<'_>) -> StepStatus {
 }
 
 #[test]
+fn shared_array_prototype_exposes_methods_and_inherited_properties() {
+	let mut memory = [0; 96 * 1024];
+	let mut destination = [0; 96 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module("
+		const proto = Array.prototype;
+		const list = [];
+		const push = proto.push;
+		if (!Array.isArray(proto) || proto instanceof Array || !(list instanceof Array)
+			|| Object.getPrototypeOf(list) !== proto || Object.getPrototypeOf(proto) !== Object.prototype
+			|| proto.constructor !== Array || proto.length !== 0
+			|| Object.hasOwn(list, 'push') || !('push' in list)) throw 0;
+		const descriptor = Object.getOwnPropertyDescriptor(proto, 'push');
+		if (descriptor.value !== push || descriptor.enumerable || !descriptor.writable || !descriptor.configurable)
+			throw 1;
+		proto.answer = function () { return this[0]; };
+		const child = Object.create(proto);
+		if (!(child instanceof Array) || Array.isArray(child) || Object.getPrototypeOf(child) !== proto) throw 2;
+		if (push.call(list, 42) !== 1 || list.answer() !== 42) throw 3;
+		try { push(1); } catch (error) {
+			if (error instanceof TypeError) throw list.pop();
+		}
+	").unwrap();
+	assert_eq!(
+		run(&mut interpreter),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+	while interpreter.collect_step() != emplace_js::Collection::Complete {}
+	let mut snapshot = vec![0; interpreter.snapshot_size()];
+	interpreter.capture(&mut snapshot).unwrap();
+	let mut restored =
+		Interpreter::restore(&mut destination, &snapshot).unwrap();
+	restored
+		.start_module(
+			"if (Object.getPrototypeOf([]) === Array.prototype) throw [42].answer();",
+		)
+		.unwrap();
+	assert_eq!(
+		run(&mut restored),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
 fn spread_copies_arrays_in_evaluation_order_and_materializes_holes() {
 	for source in [
 		"const source = [20,,22]; const result = [0, ...source, source[0] = 900]; if (result.length === 5 && result[2] === undefined) throw result[1] + result[3];",

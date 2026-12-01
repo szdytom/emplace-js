@@ -324,6 +324,10 @@ pub(crate) fn property(
 			let id = object::function_prototype_intrinsic(heap)?;
 			return Ok(object::from_id(heap, id));
 		}
+		if owner.data[1] == Builtin::Array as u8 && name == b"prototype" {
+			let id = object::array_prototype(heap)?;
+			return Ok(object::from_id(heap, id));
+		}
 		if owner.data[1] == Builtin::Number as u8
 			&& let Some(value) = number_constant(name)
 		{
@@ -531,7 +535,6 @@ pub(crate) fn builtin_instance(
 		Builtin::Object if !matches_tag(ORDINARY_OBJECT) => {
 			!matches_tag(MODULE_NAMESPACE)
 		}
-		Builtin::Array => matches_tag(ARRAY),
 		Builtin::ArrayBuffer => matches_tag(ARRAY_BUFFER),
 		Builtin::WeakRef => matches_tag(WEAK_REFERENCE),
 		Builtin::FinalizationRegistry => matches_tag(REGISTRY),
@@ -564,9 +567,18 @@ pub(crate) fn detach_receiver(value: &mut Record) {
 	if value.data[0] == SCRIPT_FUNCTION
 		|| explicit_call(*value).is_some()
 		|| uses_object_receiver(*value)
+		|| uses_array_receiver(*value)
 	{
 		value.edges[SCRIPT_RECEIVER] = Id::NONE;
 	}
+}
+
+pub(crate) fn uses_array_receiver(value: Record) -> bool {
+	value.data[0] == BUILTIN_FUNCTION
+		&& matches!(
+			Builtin::decode(value.data[1]),
+			Some(Builtin::ArrayPush | Builtin::ArrayPop)
+		)
 }
 
 pub(crate) fn uses_object_receiver(value: Record) -> bool {
