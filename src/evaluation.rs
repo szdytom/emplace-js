@@ -1899,7 +1899,18 @@ fn object_property(
 				raise_runtime(heap, job, TYPE);
 				return Ok(());
 			}
-			if assignment {
+			let accessor = instruction.data[compiler::ACCESSOR_MODE];
+			if !assignment && accessor != 0 {
+				object::define_accessor_method(
+					heap,
+					target.edges[1],
+					property,
+					name,
+					value,
+					accessor == compiler::SETTER,
+					object::CONFIGURABLE | object::ENUMERABLE,
+				)?;
+			} else if assignment {
 				object::set_property(
 					heap,
 					target.edges[1],
@@ -2042,7 +2053,20 @@ fn define_class_method(
 		object::Search::Found(property) => property,
 		object::Search::Missing => Id::NONE,
 	};
-	object::set_hidden_property(heap, target, property, name, method)?;
+	let accessor = instruction.data[compiler::ACCESSOR_MODE];
+	if accessor == 0 {
+		object::set_hidden_property(heap, target, property, name, method)?;
+	} else {
+		object::define_accessor_method(
+			heap,
+			target,
+			property,
+			name,
+			method,
+			accessor == compiler::SETTER,
+			object::CONFIGURABLE,
+		)?;
+	}
 	job.edges[STACK] = class_id;
 	job.edges[NATIVE] = Id::NONE;
 	job.edges[ACTIVE] = instruction.edges[0];

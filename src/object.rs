@@ -882,6 +882,27 @@ pub(crate) fn set_accessor_property(
 	Ok(())
 }
 
+pub(crate) fn define_accessor_method(
+	heap: &mut Heap<'_>,
+	owner: Id,
+	property: Id,
+	name: Name,
+	mut method: Record,
+	setter: bool,
+	flags: u8,
+) -> Result<(), MemoryError> {
+	heap.require(2 + u32::from(property == Id::NONE))?;
+	let mut pair = heap
+		.get(property)
+		.and_then(accessor)
+		.map_or_else(|| Record::new(Kind::Accessor), |id| heap.read(id));
+	method.edges[0] = Id::NONE;
+	intrinsic::detach_receiver(&mut method);
+	pair.edges[usize::from(setter)] = heap.allocate(method)?;
+	let id = heap.allocate(pair)?;
+	set_accessor_property(heap, owner, property, name, id, flags)
+}
+
 fn property_or_tail(heap: &Heap<'_>, owner: Id, property: Id) -> Id {
 	if property == Id::NONE {
 		let first = first_property(heap.read(owner));

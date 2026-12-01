@@ -79,8 +79,10 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		 throw 100 + bridge(function () {
 		   for (const value of [object]) {
 		     const read = value?.['read']?.bind(value, undefined);
-		     const descriptor = { get() { return this.value; } };
-		     Object.defineProperty(descriptor, 'configurable', { get() { checkpoint(); return true; } });
+		     const descriptor = {
+		       get() { return this.value; },
+		       get configurable() { checkpoint(); return true; }
+		     };
 		     Object.defineProperty(Box.prototype, 'current', descriptor);
 		     if (!(saved instanceof Box) || !('value' in object) || Object.getPrototypeOf(Box.prototype) !== root
 		         || functionPrototype !== Function.prototype || Object.getPrototypeOf([]) !== arrayPrototype

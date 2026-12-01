@@ -33,6 +33,10 @@ pub(crate) const IMPORT_OPTIONS: usize = 1;
 pub(crate) const LEXICAL_THIS: usize = 3;
 pub(crate) const METHOD: usize = 4;
 pub(crate) const STATIC_METHOD: usize = 2;
+pub(crate) const ACCESSOR_MODE: usize = 3;
+pub(crate) const SETTER: u8 = 2;
+const GETTER: u8 = 1;
+const ACCESSOR_METHOD: usize = 22;
 const ARROW_FUNCTION: usize = 24;
 const DEFAULT_EXPORT: usize = 12;
 const FOR_HEADER: usize = 13;
@@ -1016,13 +1020,23 @@ impl Compiler<'_, '_> {
 		};
 		let mut name = self.heap.read(name_id);
 		let asynchronous = self.async_method_prefix(name);
-		let name_id = if asynchronous { name.edges[0] } else { name_id };
-		if asynchronous {
+		let accessor = if asynchronous {
+			0
+		} else {
+			self.accessor_prefix(name)
+		};
+		let name_id = if asynchronous || accessor != 0 {
+			name.edges[0]
+		} else {
+			name_id
+		};
+		if asynchronous || accessor != 0 {
 			name = self.heap.read(name_id);
 		}
 		let symbol = Token::decode(name.data[0]).unwrap();
 		task.data[CLASS_STATIC] = u8::from(static_method);
 		task.data[CLASS_METHOD_ASYNC] = u8::from(asynchronous);
+		task.data[ACCESSOR_METHOD] = accessor;
 		task.data[CLASS_CONSTRUCTOR_METHOD] = 0;
 		task.data[CLASS_STACK_KEY] = 1;
 		match symbol {
@@ -1081,6 +1095,7 @@ impl Compiler<'_, '_> {
 		} else if matches(b"constructor") {
 			if task.data[CLASS_METHOD_ASYNC] != 0
 				|| task.data[CLASS_HAS_CONSTRUCTOR] != 0
+				|| task.data[ACCESSOR_METHOD] != 0
 			{
 				return Err(CompileError::Syntax(offset));
 			}
@@ -1097,13 +1112,26 @@ impl Compiler<'_, '_> {
 		task: Record,
 		arg: u8,
 	) -> Result<(), MemoryError> {
-		self.push(Task::FunctionStart, 0)?;
-		let function = self.state.edges[TOP];
-		let mut method = self.heap.read(function);
-		method.data[FUNCTION_ASYNC] = task.data[CLASS_METHOD_ASYNC];
-		method.data[FUNCTION_METHOD] = 1;
-		self.heap.write(function, method);
+		self.start_method(
+			task.data[CLASS_METHOD_ASYNC],
+			task.data[ACCESSOR_METHOD],
+		)?;
 		self.replace(id, task, Task::ClassMethod, arg);
+		Ok(())
+	}
+
+	fn start_method(
+		&mut self,
+		asynchronous: u8,
+		accessor: u8,
+	) -> Result<(), MemoryError> {
+		self.push(Task::FunctionStart, 0)?;
+		let id = self.state.edges[TOP];
+		let mut function = self.heap.read(id);
+		function.data[FUNCTION_ASYNC] = asynchronous;
+		function.data[FUNCTION_METHOD] = 1;
+		function.data[ACCESSOR_METHOD] = accessor;
+		self.heap.write(id, function);
 		Ok(())
 	}
 
@@ -1469,17 +1497,14 @@ impl Compiler<'_, '_> {
 
 	fn object_property_value(
 		&mut self,
-		method_async: bool,
+		task: Record,
 	) -> Result<(), CompileError> {
 		let token = self.token();
+		let asynchronous = task.data[ASYNC_METHOD];
+		let accessor = task.data[ACCESSOR_METHOD];
 		if token.data[0] == Token::LeftParen as u8 {
-			self.push(Task::FunctionStart, 0)?;
-			let id = self.state.edges[TOP];
-			let mut function = self.heap.read(id);
-			function.data[FUNCTION_ASYNC] = u8::from(method_async);
-			function.data[FUNCTION_METHOD] = 1;
-			self.heap.write(id, function);
-		} else if method_async {
+			self.start_method(asynchronous, accessor)?;
+		} else if asynchronous != 0 || accessor != 0 {
 			return Err(CompileError::Syntax(token.word(4)));
 		} else {
 			self.expect(Token::Colon)?;
@@ -1493,13 +1518,29 @@ impl Compiler<'_, '_> {
 			return false;
 		}
 		let next = self.heap.read(token.edges[0]);
-		let symbol = Token::decode(next.data[0]).unwrap();
-		next.data[1] == 0
-			&& (symbol.identifier_name()
-				|| matches!(
-					symbol,
-					Token::String | Token::Number | Token::LeftBracket
-				))
+		next.data[1] == 0 && Self::property_name_token(next)
+	}
+
+	fn accessor_prefix(&self, token: Record) -> u8 {
+		if !Self::property_name_token(self.heap.read(token.edges[0])) {
+			return 0;
+		}
+		if syntax::matches_text(self.heap, token, b"get") {
+			GETTER
+		} else if syntax::matches_text(self.heap, token, b"set") {
+			SETTER
+		} else {
+			0
+		}
+	}
+
+	fn property_name_token(token: Record) -> bool {
+		let symbol = Token::decode(token.data[0]).unwrap();
+		symbol.identifier_name()
+			|| matches!(
+				symbol,
+				Token::String | Token::Number | Token::LeftBracket
+			)
 	}
 
 	fn check_import_attribute(
@@ -3393,6 +3434,18 @@ impl Compiler<'_, '_> {
 				self.replace(id, task, Task::FunctionParameters, arg);
 			}
 			Task::FunctionParameters => match (task.data[3], symbol) {
+				_ if task.data[ACCESSOR_METHOD] == GETTER
+					&& symbol != Token::RightParen =>
+				{
+					return Err(CompileError::Syntax(token.word(4)));
+				}
+				_ if task.data[ACCESSOR_METHOD] == SETTER
+					&& (matches!(symbol, Token::Comma | Token::Ellipsis)
+						|| symbol == Token::RightParen
+							&& task.word(8) != 1) =>
+				{
+					return Err(CompileError::Syntax(token.word(4)));
+				}
 				(REST_NAME, Token::Name) => {
 					self.add_parameter(&mut task, token)?;
 					self.heap.write(id, task);
@@ -3624,6 +3677,7 @@ impl Compiler<'_, '_> {
 					let id = self.state.edges[LAST];
 					let mut method = self.heap.read(id);
 					method.data[STATIC_METHOD] = task.data[CLASS_STATIC];
+					method.data[ACCESSOR_MODE] = task.data[ACCESSOR_METHOD];
 					self.heap.write(id, method);
 				}
 				task.edges[3] = Id::NONE;
@@ -3662,7 +3716,8 @@ impl Compiler<'_, '_> {
 			}
 			Task::ObjectKey
 				if symbol == Token::RightBrace
-					&& task.data[ASYNC_METHOD] == 0 =>
+					&& task.data[ASYNC_METHOD] == 0
+					&& task.data[ACCESSOR_METHOD] == 0 =>
 			{
 				self.consume(token);
 				self.replace(id, task, Task::Infix, arg);
@@ -3670,10 +3725,21 @@ impl Compiler<'_, '_> {
 			Task::ObjectKey
 				if symbol == Token::Name
 					&& task.data[ASYNC_METHOD] == 0
+					&& task.data[ACCESSOR_METHOD] == 0
 					&& self.async_method_prefix(token) =>
 			{
 				self.consume(token);
 				task.data[ASYNC_METHOD] = 1;
+				self.heap.write(id, task);
+			}
+			Task::ObjectKey
+				if symbol == Token::Name
+					&& task.data[ACCESSOR_METHOD] == 0
+					&& task.data[ASYNC_METHOD] == 0
+					&& self.accessor_prefix(token) != 0 =>
+			{
+				task.data[ACCESSOR_METHOD] = self.accessor_prefix(token);
+				self.consume(token);
 				self.heap.write(id, task);
 			}
 			Task::ObjectKey if symbol == Token::String => {
@@ -3709,7 +3775,7 @@ impl Compiler<'_, '_> {
 				if task.data[2] != 0 {
 					self.expect(Token::RightBracket)?;
 				}
-				self.object_property_value(task.data[ASYNC_METHOD] != 0)?;
+				self.object_property_value(task)?;
 				self.replace(id, task, Task::ObjectComputedValue, arg);
 			}
 			Task::ObjectKey => {
@@ -3721,11 +3787,12 @@ impl Compiler<'_, '_> {
 				let next = Token::decode(self.token().data[0]).unwrap();
 				if symbol == Token::Name
 					&& task.data[ASYNC_METHOD] == 0
+					&& task.data[ACCESSOR_METHOD] == 0
 					&& matches!(next, Token::Comma | Token::RightBrace)
 				{
 					self.emit_name(Op::ResolveName, token)?;
 				} else {
-					self.object_property_value(task.data[ASYNC_METHOD] != 0)?;
+					self.object_property_value(task)?;
 				}
 				self.replace(id, task, Task::ObjectValue, arg);
 			}
@@ -3741,8 +3808,13 @@ impl Compiler<'_, '_> {
 				} else {
 					self.append(Op::DefineIndex)?;
 				}
+				let instruction_id = self.state.edges[LAST];
+				let mut instruction = self.heap.read(instruction_id);
+				instruction.data[ACCESSOR_MODE] = task.data[ACCESSOR_METHOD];
+				self.heap.write(instruction_id, instruction);
 				task.edges[3] = Id::NONE;
 				task.data[ASYNC_METHOD] = 0;
+				task.data[ACCESSOR_METHOD] = 0;
 				self.consume(token);
 				let next = if symbol == Token::Comma {
 					Task::ObjectKey
@@ -4296,6 +4368,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					optional(record.edges[1], Kind::Instruction)
 						&& optional(record.edges[2], Kind::Instruction)
 						&& optional(record.edges[4], Kind::Declaration)
+						&& record.data[ACCESSOR_METHOD] <= SETTER
 				}
 				Task::ClassBody
 				| Task::ClassMethod
@@ -4306,6 +4379,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						&& optional(record.edges[4], Kind::Declaration)
 						&& record.data[CLASS_STACK_KEY] <= 1
 						&& record.data[CLASS_METHOD_ASYNC] <= 1
+						&& record.data[ACCESSOR_METHOD] <= SETTER
 						&& if task == Task::ClassString {
 							is(record.edges[3], Kind::TextBuilder)
 						} else if task == Task::ClassMethod
@@ -4408,6 +4482,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::DescriptorField) => {
 						is(record.edges[2], Kind::PropertyDefinition)
 					}
+					Some(Op::DefineProperty | Op::DefineIndex) => {
+						record.data[ACCESSOR_MODE] <= SETTER
+					}
 					Some(Op::OptionalEnd) => {
 						is(record.edges[1], Kind::Instruction)
 					}
@@ -4421,6 +4498,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					}
 					Some(Op::DefineClassMethod | Op::DefineClassIndex) => {
 						record.data[STATIC_METHOD] <= 1
+							&& record.data[ACCESSOR_MODE] <= SETTER
 					}
 					_ => true,
 				}

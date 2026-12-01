@@ -196,6 +196,73 @@ fn descriptor_getter_resumes_definition_without_being_called_twice() {
 }
 
 #[test]
+fn object_and_class_declarations_merge_getters_and_setters() {
+	let source = r#"
+		let computed = 0;
+		function key() { computed++; return 'score'; }
+		const object = {
+			get [key()]() { return this.value; },
+			set 'score'(value = 40) { this.value = value; },
+			get 3() { return this.score; },
+			set get(value) { this.score = value; },
+			set() { return 'ordinary method'; },
+			get erased() { return 0; },
+			erased: 1,
+		};
+		object.get = undefined;
+		if (computed !== 1 || object[3] !== 40 || object.set() !== 'ordinary method') throw 1;
+		if (object.erased !== 1 || 'get' in Object.getOwnPropertyDescriptor(object, 'erased')) throw 2;
+		if (!Object.getOwnPropertyDescriptor(object, 'score').enumerable) throw 3;
+		class Box {
+			get score() { return this.value; }
+			set [key()](value) { this.value = value + 1; }
+			static get 'base'() { return 1; }
+			static set 'current'(value) { this.value = value + this.base; }
+		}
+		const box = new Box();
+		box.score = object.score;
+		Box.current = box.score;
+		const d = Object.getOwnPropertyDescriptor(Box.prototype, 'score');
+		if (computed !== 2 || !d.configurable || d.enumerable || typeof d.get !== 'function' || typeof d.set !== 'function') throw 4;
+		throw Box.value;
+	"#;
+	let mut memory = [0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	assert_eq!(
+		drive(&mut interpreter),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
+fn accessor_declarations_check_arity_and_restricted_class_names() {
+	for source in [
+		"const x = { get value(a) {} };",
+		"const x = { set value() {} };",
+		"const x = { set value(a,) {} };",
+		"const x = { set value(a, b) {} };",
+		"const x = { set value(...a) {} };",
+		"const x = { async get value() {} };",
+		"class C { get constructor() {} }",
+		"class C { set 'constructor'(value) {} }",
+		"class C { static get prototype() {} }",
+		"class C { get ['name'](argument) {} }",
+	] {
+		let mut memory = [0; 32 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert!(
+			matches!(
+				drive(&mut interpreter),
+				StepStatus::Failed(ScriptError::Syntax { .. })
+			),
+			"{source}"
+		);
+	}
+}
+
+#[test]
 fn ordinary_objects_read_inherited_properties_and_shadow_them_on_assignment() {
 	let source = "
 		const root = Object['prototype'];

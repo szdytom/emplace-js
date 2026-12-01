@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 54 |
+| 8 | 4 | Format version, currently 55 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -228,6 +228,8 @@ as a method. A setter callback's return value is discarded, leaving the
 assigned value on the operand stack.
 The descriptor-field instruction stores the suspended native frame in its
 second reference and the property definition state in its third reference.
+Object and class property definition instructions use byte 3 for the
+definition type (0 for a data property, 1 for a getter, and 2 for a setter).
 Operand byte 0 identifies a scalar, native function, built-in
 namespace, built-in function, JavaScript function, promise, or module
 namespace, ordinary object, string, Date object, weak reference, or finalization registry, ArrayBuffer, typed array, or ordinary array, or error object with tags 0 through 15. A native function stores its 64-bit binding ID at byte 16. A built-in
