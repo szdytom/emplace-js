@@ -4989,6 +4989,11 @@ fn execute(
 			let id = job.edges[STACK];
 			let mut operand = heap.read(id);
 			intrinsic::detach_receiver(&mut operand);
+			if operand.data[0] == intrinsic::BUILTIN_FUNCTION
+				&& operand.data[1] == intrinsic::Builtin::Eval as u8
+			{
+				operand.data[2] = 0;
+			}
 			heap.write(id, operand);
 		}
 		Op::Push | Op::PushFunction | Op::CreateClass => {

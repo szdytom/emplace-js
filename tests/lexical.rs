@@ -1174,3 +1174,72 @@ fn destructuring_loop_targets_write_existing_bindings_and_members() {
 	}
 	panic!("destructuring loop targets did not finish");
 }
+
+#[test]
+fn comma_expressions_preserve_evaluation_order_and_remove_references() {
+	let source = r#"
+		let x = 0, y = 0;
+		x = 1, x = 2;
+		if (x++, x !== 3) throw 1;
+		let trips = 0;
+		for (x = 0, y = 0; y += 1, x < 3; x++, y += 2) trips++;
+		do { y += 3; } while (x++, false);
+		if (x !== 4 || y !== 13 || trips !== 3) throw 2;
+		const object = {m() { return this; }};
+		object[x = 5, "score"] = y;
+		if (object.score !== 13 || x !== 5 || (0, object.m)() !== undefined) throw 3;
+		if (!delete (0, object.score) || !("score" in object)) throw 4;
+		let enumerated = 0;
+		for (const key in x++, { a: 1, b: 2 }) enumerated++;
+		if (x !== 6 || enumerated !== 2) throw 5;
+		try {
+			(0, eval)("x");
+			throw 6;
+		} catch (error) {
+			if (!(error instanceof SyntaxError)) throw error;
+		}
+		if ((0, eval)('"use strict"; typeof x') !== "undefined") throw 7;
+		function result() { return x++, y + trips + 26; }
+		throw y = 13, result();
+	"#;
+	let mut memory = vec![0; 128 * 1024];
+	let mut destination = vec![0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1000 {
+		let status = interpreter.step(23);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("comma expressions did not finish");
+}
+
+#[test]
+fn comma_expressions_cannot_be_targets_or_unparenthesized_of_sources() {
+	for source in [
+		"let x, y; (x, y) = 1;",
+		"let x; for (x of [], []) {}",
+		"const o = {[0, 1]: 2};",
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		let status = drive(&mut interpreter);
+		assert!(
+			matches!(status, StepStatus::Failed(ScriptError::Syntax { .. })),
+			"{source}: {status:?}"
+		);
+	}
+}

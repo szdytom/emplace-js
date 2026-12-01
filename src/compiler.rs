@@ -23,6 +23,7 @@ const PARAMETER_CONTEXT: usize = 13;
 const EXPONENT_PRECEDENCE: u8 = 20;
 const UNARY_PRECEDENCE: u8 = 21;
 const CONSTRUCTOR_HEAD: u8 = 23;
+const GROUP_SEQUENCE: usize = 2;
 const LOGICAL_KIND: usize = 35;
 const FUNCTION_BODY: u8 = 3;
 pub(crate) const OPTIONAL_NAME: usize = 2;
@@ -2473,6 +2474,13 @@ impl Compiler<'_, '_> {
 		Ok(())
 	}
 
+	fn continue_sequence(&mut self, comma: Record) -> Result<(), MemoryError> {
+		self.heap.require(2)?;
+		self.append(Op::Drop)?;
+		self.consume(comma);
+		self.push(Task::Expression, 0)
+	}
+
 	fn module_terminator(&mut self) -> Result<(), CompileError> {
 		let token = self.token();
 		match Token::decode(token.data[0]).unwrap() {
@@ -3007,6 +3015,17 @@ impl Compiler<'_, '_> {
 				self.push(Task::Expression, 0)?;
 				self.replace(id, task, Task::ControlTest, 0);
 			}
+			Task::ControlTest
+			| Task::DoWhileEnd
+			| Task::ForInitializer
+			| Task::ForUpdate
+			| Task::ForBodyStart
+			| Task::Index
+			| Task::Terminator
+				if symbol == Token::Comma =>
+			{
+				self.continue_sequence(token)?;
+			}
 			Task::ControlTest => {
 				self.expect(Token::RightParen)?;
 				self.heap.require(2)?;
@@ -3080,7 +3099,11 @@ impl Compiler<'_, '_> {
 				self.replace(id, task, Task::IterationSource, arg);
 			}
 			Task::IterationSource => {
-				self.start_iteration_body(id, task, arg)?
+				if symbol == Token::Comma && task.data[FOR_IN] != 0 {
+					self.continue_sequence(token)?;
+				} else {
+					self.start_iteration_body(id, task, arg)?;
+				}
 			}
 			Task::IterationBody => self.finish_iteration(task)?,
 			Task::ForStart if symbol == Token::Semicolon => {
@@ -4660,10 +4683,23 @@ impl Compiler<'_, '_> {
 			Task::CallArgument => {
 				self.finish_call(id, task, arg, task.word(8))?;
 			}
+			Task::Group if symbol == Token::Comma => {
+				self.continue_sequence(token)?;
+				task.data[GROUP_SEQUENCE] = 1;
+				self.heap.write(id, task);
+			}
 			Task::Group => {
 				self.expect(Token::RightParen)?;
 				let operator = self.token();
-				if arg == 0
+				if task.data[GROUP_SEQUENCE] != 0 {
+					if assignment(Token::decode(operator.data[0]).unwrap())
+						.is_some()
+					{
+						return Err(CompileError::Syntax(operator.word(4)));
+					}
+					self.append(Op::GetValue)?;
+					self.replace(id, task, Task::Infix, arg);
+				} else if arg == 0
 					&& let Some(assignment) =
 						assignment(Token::decode(operator.data[0]).unwrap())
 				{
