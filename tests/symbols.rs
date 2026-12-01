@@ -232,3 +232,43 @@ fn exotic_primitive_conversion_preserves_hints_and_getter_side_effects() {
 	"#;
 	assert_snapshot_result(source, 43);
 }
+
+#[test]
+fn object_to_string_reads_custom_tags_once_and_streams_the_text() {
+	let tag = "λ🎮".repeat(145);
+	let source = format!(
+		r#"
+		const tag = Symbol.toStringTag;
+		const stringify = Object.prototype.toString;
+		let reads = 0;
+		const receiver = Object.create({{
+			get [tag]() {{
+				if (this !== receiver) throw 1;
+				reads++;
+				return '{tag}';
+			}}
+		}});
+		if (stringify.call(receiver) !== '[object {tag}]' || reads !== 1) throw 2;
+		const array = [];
+		array[tag] = '';
+		if (stringify.call(array) !== '[object ]') throw 3;
+		array[tag] = {{toString() {{ throw 4; }}}};
+		if (stringify.call(array) !== '[object Array]') throw 5;
+		const fn = function() {{}};
+		fn[tag] = 'Callable';
+		if (stringify.call(fn) !== '[object Callable]') throw 6;
+		try {{ stringify.call({{ get [tag]() {{ throw 7; }} }}); throw 0; }}
+		catch (error) {{ if (error !== 7) throw error; }}
+		Object.defineProperty(Symbol.prototype, tag, {{
+			configurable: true,
+			get() {{ return typeof this; }}
+		}});
+		if (stringify.call(Symbol()) !== '[object object]') throw 8;
+		delete Symbol.prototype[tag];
+		if (stringify.call(Symbol()) !== '[object Object]') throw 9;
+		if (stringify.call(null) !== '[object Null]' || stringify.call(undefined) !== '[object Undefined]') throw 10;
+		throw 42;
+	"#
+	);
+	assert_snapshot_result(&source, 49);
+}

@@ -3108,12 +3108,6 @@ fn invoke<C>(
 				native::push_operand(heap, frame, job.edges[STACK], value);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
-		Outcome::Ascii(value) => {
-			let value = text::operand(text::ascii(heap, value)?);
-			job.edges[STACK] =
-				native::push_operand(heap, frame, job.edges[STACK], value);
-			job.edges[ACTIVE] = instruction.edges[0];
-		}
 		Outcome::CreateWithPrototype(prototype) => {
 			let object = object::with_prototype(heap, prototype)?;
 			job.edges[STACK] = native::push_operand(
@@ -3470,6 +3464,42 @@ fn invoke<C>(
 			let cursor = crate::own_values::start(heap, input, entries)?;
 			native::set_builtin_cursor(heap, frame, cursor);
 			return Ok(work);
+		}
+		Outcome::ObjectTag { input, cursor } => {
+			use crate::object_tag::{self, Step};
+			let result = if cursor == Id::NONE {
+				let key = crate::symbol::existing_well_known(
+					heap,
+					crate::symbol::TO_STRING_TAG,
+				);
+				if key != Id::NONE && object_tag::can_lookup(input) {
+					let cursor = object_tag::start(heap, input, key)?;
+					native::set_builtin_cursor(heap, frame, cursor);
+					return Ok(work);
+				}
+				text::operand(text::ascii(
+					heap,
+					intrinsic::object_tag(heap, input),
+				)?)
+			} else {
+				match object_tag::step(heap, cursor)? {
+					Step::Pending => return Ok(work),
+					Step::ReadGetter { getter, receiver } => {
+						let mut resume = Record::new(Kind::Instruction);
+						resume.data[0] = Op::ObjectTagResult as u8;
+						resume.edges[1] = frame;
+						resume.edges[2] = cursor;
+						call_and_resume(
+							heap, job, resume, getter, receiver, None,
+						)?;
+						return Ok(work);
+					}
+					Step::Done(result) => result,
+				}
+			};
+			job.edges[STACK] =
+				native::push_operand(heap, frame, job.edges[STACK], result);
+			job.edges[ACTIVE] = instruction.edges[0];
 		}
 		Outcome::StepPropertyValues(cursor) => {
 			use crate::own_values::Step;
@@ -4342,6 +4372,12 @@ fn execute(
 				raise_runtime(heap, job, TYPE);
 				return Ok(());
 			}
+			job.edges[STACK] = value.edges[0];
+			job.edges[NATIVE] = instruction.edges[1];
+		}
+		Op::ObjectTagResult => {
+			let value = heap.read(job.edges[STACK]);
+			crate::object_tag::receive(heap, instruction.edges[2], value)?;
 			job.edges[STACK] = value.edges[0];
 			job.edges[NATIVE] = instruction.edges[1];
 		}

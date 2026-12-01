@@ -340,7 +340,6 @@ pub(crate) enum Outcome {
 	Buffer(buffer::Request),
 	BufferStep(Id),
 	WrapObject(Option<Record>),
-	Ascii(&'static str),
 	ConvertString {
 		input: Option<Record>,
 		target: StringTarget,
@@ -383,6 +382,10 @@ pub(crate) enum Outcome {
 		entries: bool,
 	},
 	StepPropertyValues(Id),
+	ObjectTag {
+		input: Record,
+		cursor: Id,
+	},
 	StartStringify(Record),
 	StartArrayJoin {
 		receiver: Record,
@@ -1208,9 +1211,10 @@ pub(crate) fn step<C>(
 					.get(frame.edges[GLOBAL])
 					.unwrap_or_else(|| Record::new(Kind::Operand));
 				let outcome = match method {
-					Builtin::ObjectToString => {
-						Outcome::Ascii(intrinsic::object_tag(heap, value))
-					}
+					Builtin::ObjectToString => Outcome::ObjectTag {
+						input: value,
+						cursor: frame.edges[NAME_CURSOR],
+					},
 					_ if value.data[0] == intrinsic::PRIMITIVE
 						&& matches!(
 							Value::decode(&value),
@@ -2609,6 +2613,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						) =>
 					{
 						optional(record.edges[NAME_CURSOR], Kind::OwnValues)
+					}
+					INVOKE_BUILTIN
+						if matches!(builtin, Some(Builtin::ObjectToString)) =>
+					{
+						optional(record.edges[NAME_CURSOR], Kind::ObjectTag)
 					}
 					INVOKE_BUILTIN
 						if matches!(builtin, Some(Builtin::ObjectIs)) =>

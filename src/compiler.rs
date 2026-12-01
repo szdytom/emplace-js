@@ -177,10 +177,11 @@ pub(crate) enum Op {
 	CoercionResult,
 	ToPropertyKey,
 	OwnValueResult,
+	ObjectTagResult,
 }
 
 impl Op {
-	const ALL: [Self; 98] = [
+	const ALL: [Self; 99] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -279,6 +280,7 @@ impl Op {
 		Self::CoercionResult,
 		Self::ToPropertyKey,
 		Self::OwnValueResult,
+		Self::ObjectTagResult,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -4522,6 +4524,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::OwnValueResult) => {
 						is(record.edges[2], Kind::OwnValues)
 					}
+					Some(Op::ObjectTagResult) => {
+						is(record.edges[2], Kind::ObjectTag)
+					}
 					Some(Op::CoercionResult) => {
 						record.data[1] <= 1
 							&& is(record.edges[2], Kind::Coercion)
@@ -4587,7 +4592,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					is(record.edges[1], Kind::Operand)
 				} else if matches!(
 					Op::decode(record.data[0]),
-					Some(Op::DescriptorField | Op::OwnValueResult)
+					Some(
+						Op::DescriptorField
+							| Op::OwnValueResult
+							| Op::ObjectTagResult
+					)
 				) {
 					is(record.edges[1], Kind::Native)
 				} else if record.data[0] == Op::CoercionResult as u8 {

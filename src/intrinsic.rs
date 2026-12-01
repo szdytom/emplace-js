@@ -262,6 +262,7 @@ impl Builtin {
 			Self::ArrayJoin => ("join", 1.0),
 			Self::ObjectValues => ("values", 1.0),
 			Self::ObjectEntries => ("entries", 1.0),
+			Self::ObjectToString => ("toString", 0.0),
 			Self::ObjectGetOwnPropertySymbols => ("getOwnPropertySymbols", 1.0),
 			Self::ReflectOwnKeys => ("ownKeys", 1.0),
 			Self::Symbol => ("Symbol", 0.0),

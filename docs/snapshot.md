@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 69 |
+| 8 | 4 | Format version, currently 70 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -125,6 +125,7 @@ All payload integers are unsigned unless otherwise specified.
 | 91 | Symbol registry | Registered-symbol list, optional shared `Symbol.prototype`, well-known symbol list | |
 | 92 | Symbol registry search | Registry key text, current symbol, optional text comparison, initial registered-symbol list head | |
 | 93 | Symbol string conversion | Output builder, current description chunk | Chunk offset at 0, remaining UTF-16 units at 4 |
+| 94 | Object string tag | Receiver operand, optional `Symbol.toStringTag` key, optional property search, optional output builder, current tag chunk | Phase at 0, chunk offset at 1, remaining UTF-16 units at 4 |
 
 ## Evaluation state
 

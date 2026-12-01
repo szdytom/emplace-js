@@ -119,6 +119,7 @@ pub(crate) enum Kind {
 	SymbolRegistry = 91,
 	SymbolIntern = 92,
 	SymbolString = 93,
+	ObjectTag = 94,
 }
 
 impl Kind {
@@ -217,6 +218,7 @@ impl Kind {
 			91 => Self::SymbolRegistry,
 			92 => Self::SymbolIntern,
 			93 => Self::SymbolString,
+			94 => Self::ObjectTag,
 			_ => return None,
 		})
 	}

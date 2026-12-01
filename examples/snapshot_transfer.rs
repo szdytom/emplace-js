@@ -88,8 +88,10 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		           const entries = Object.entries({ get text() {
 		             return String({ toString() {
 		               return '' + { [Symbol.toPrimitive](hint) {
-		                 checkpoint();
-		                 return hint === 'default' ? [key].join() : '';
+		                 const tag = Object.prototype.toString.call({
+		                   get [Symbol.toStringTag]() { checkpoint(); return [key].join(); }
+		                 });
+		                 return hint === 'default' && tag === '[object enabled]' ? key : '';
 		               } };
 		             } });
 		           } });
