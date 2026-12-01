@@ -289,6 +289,56 @@ fn object_prototype_conversion_uses_the_explicit_receiver() {
 }
 
 #[test]
+fn bound_functions_prepend_arguments_and_preserve_construction_after_restore() {
+	let source = "
+		function total(first, second, third) {
+			return this.base + first + second + third;
+		}
+		const first = total.bind({base: 1}, 10);
+		const second = Function.prototype.bind.call(first, {base: 900}, 12);
+		if (second(19) !== 42 || second.call({base: 900}, 19) !== 42
+			|| Reflect.apply(second, undefined, [19]) !== 42
+			|| Math.max.bind(null, 20, 42)(10) !== 42
+			|| first === total || first === second
+			|| !(second instanceof Function) || Object.getPrototypeOf(second) !== Function.prototype) throw 1;
+		const receiver = {};
+		function Box(first, second) { this.total = first + second; }
+		const BoundBox = Box.bind(receiver, 20);
+		BoundBox.info = 4;
+		const box = new BoundBox(22);
+		if (BoundBox.info !== 4 || receiver.total !== undefined || Object.hasOwn(BoundBox, 'prototype')
+			|| Object.getPrototypeOf(box) !== Box.prototype || !(box instanceof Box)
+			|| !(box instanceof BoundBox) || box.total !== 42) throw 2;
+		const boundArrow = (a => a).bind(null, box.total);
+		try { new boundArrow(); } catch (error) {
+			if (error instanceof TypeError) throw await Promise.resolve().then(boundArrow);
+		}
+	";
+	let mut memory = [0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	let capture = |interpreter: Interpreter<'_>| {
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		snapshot
+	};
+	for boundary in 0..2500 {
+		let status = interpreter.step(7);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let snapshot = capture(interpreter);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("bound calls did not finish");
+}
+
+#[test]
 fn callable_function_prototype_is_shared_by_guest_and_builtin_functions() {
 	let source = "
 		const proto = Function.prototype;

@@ -46,6 +46,8 @@ const GATHER_SPREAD: u8 = 12;
 const GLOBAL_PROPERTY: u8 = 13;
 const CALL_WITH_THIS: u8 = 14;
 const APPLY_ARGUMENTS: u8 = 15;
+const BIND_FUNCTION: u8 = 16;
+const CALL_BOUND: u8 = 17;
 
 /// Stable identifier of a native implementation.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -296,6 +298,11 @@ pub(crate) enum Outcome {
 		cursor: Id,
 		reflect: bool,
 	},
+	CreateBoundFunction {
+		target: Id,
+		receiver: Id,
+	},
+	StepBoundCall,
 	StartGlobalProperty,
 	FindGlobalProperty {
 		object: Id,
@@ -526,30 +533,28 @@ pub(crate) fn step<C>(
 					}
 					frame.edges[NAME_CURSOR] = target_id;
 					frame.data[PHASE] =
-						if function.data[1] == Builtin::FunctionApply as u8 {
-							APPLY_ARGUMENTS
-						} else {
-							CALL_WITH_THIS
+						match intrinsic::explicit_call(function).unwrap() {
+							Builtin::FunctionApply => APPLY_ARGUMENTS,
+							Builtin::FunctionBind => BIND_FUNCTION,
+							_ => CALL_WITH_THIS,
 						};
+				}
+				intrinsic::BUILTIN_FUNCTION
+					if intrinsic::is_bound(function) =>
+				{
+					if frame.data[CONSTRUCT] != 0
+						&& !intrinsic::constructable(heap, function)
+					{
+						return (Outcome::NotCallable, 1);
+					}
+					frame.edges[NAME_CURSOR] = function.edges[1];
+					frame.data[PHASE] = CALL_BOUND;
 				}
 				intrinsic::BUILTIN_FUNCTION => {
 					let method = function.data[1];
 					if frame.data[CONSTRUCT] != 0
-						&& !matches!(
-							Builtin::decode(method),
-							Some(
-								Builtin::Function
-									| Builtin::WeakRef
-									| Builtin::FinalizationRegistry
-									| Builtin::ArrayBuffer
-									| Builtin::TypedArray
-									| Builtin::Array
-									| Builtin::Object
-									| Builtin::Number
-									| Builtin::String
-									| Builtin::ErrorConstructor
-							)
-						) {
+						&& !intrinsic::constructable(heap, function)
+					{
 						return (Outcome::NotCallable, 1);
 					}
 					if method == Builtin::DateMethod as u8 {
@@ -1518,7 +1523,10 @@ pub(crate) fn step<C>(
 					1,
 				);
 			}
-			Builtin::FunctionCall | Builtin::FunctionApply => unreachable!(),
+			Builtin::FunctionCall
+			| Builtin::FunctionApply
+			| Builtin::FunctionBind
+			| Builtin::BoundFunction => unreachable!(),
 			Builtin::JsonStringify => {
 				let cursor = frame.edges[NAME_CURSOR];
 				if cursor != Id::NONE {
@@ -1581,6 +1589,16 @@ pub(crate) fn step<C>(
 				1,
 			);
 		}
+		BIND_FUNCTION => {
+			return (
+				Outcome::CreateBoundFunction {
+					target: frame.edges[NAME_CURSOR],
+					receiver: frame.edges[ARGUMENTS],
+				},
+				1,
+			);
+		}
+		CALL_BOUND => return (Outcome::StepBoundCall, 1),
 		GLOBAL_PROPERTY => {
 			return (
 				Outcome::FindGlobalProperty {
@@ -1949,20 +1967,55 @@ pub(crate) fn bind_call(
 	stack: &mut Id,
 	arguments: Option<Id>,
 ) -> Result<(), MemoryError> {
-	let mut frame = heap.read(frame_id);
+	let frame = heap.read(frame_id);
 	let mut target = heap.read(frame.edges[NAME_CURSOR]);
 	let receiver = frame.edges[ARGUMENTS];
 	intrinsic::bind_explicit_receiver(heap, &mut target, receiver);
-	target.edges[0] = *stack;
-	*stack = heap.allocate(target)?;
-	frame.edges[ARGUMENTS] = arguments.unwrap_or_else(|| {
+	let arguments = arguments.unwrap_or_else(|| {
 		heap.get(receiver).map_or(Id::NONE, |value| value.edges[0])
 	});
+	dispatch_callable(heap, frame_id, frame, stack, target, arguments)
+}
+
+fn dispatch_callable(
+	heap: &mut Heap<'_>,
+	frame_id: Id,
+	mut frame: Record,
+	stack: &mut Id,
+	mut target: Record,
+	arguments: Id,
+) -> Result<(), MemoryError> {
+	target.edges[0] = *stack;
+	*stack = heap.allocate(target)?;
+	frame.edges[ARGUMENTS] = arguments;
 	frame.edges[NAME_CURSOR] = Id::NONE;
 	frame.edges[GLOBAL_CURSOR] = Id::NONE;
 	frame.data[PHASE] = GATHER;
 	frame.data[BUILTIN_DIRECT] = 0;
 	heap.write(frame_id, frame);
+	Ok(())
+}
+
+pub(crate) fn step_bound_call(
+	heap: &mut Heap<'_>,
+	frame_id: Id,
+	stack: &mut Id,
+) -> Result<(), MemoryError> {
+	let frame = heap.read(frame_id);
+	let cursor = frame.edges[GLOBAL_CURSOR];
+	if cursor == Id::NONE {
+		let cursor = crate::bound::start_call(heap, frame.edges[NAME_CURSOR])?;
+		let mut frame = frame;
+		frame.edges[GLOBAL_CURSOR] = cursor;
+		heap.write(frame_id, frame);
+	} else if let Some((target, arguments)) = crate::bound::call_step(
+		heap,
+		cursor,
+		frame.edges[ARGUMENTS],
+		frame.data[CONSTRUCT] != 0,
+	)? {
+		dispatch_callable(heap, frame_id, frame, stack, target, arguments)?;
+	}
 	Ok(())
 }
 
@@ -2170,7 +2223,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					builtin,
 					Some(Builtin::WeakRef | Builtin::WeakDeref)
 				);
-			record.data[PHASE] <= APPLY_ARGUMENTS
+			record.data[PHASE] <= CALL_BOUND
 				&& record.data[RESUME] <= 3
 				&& if resolving {
 					optional(record.edges[ARGUMENTS], Kind::Environment)
@@ -2367,6 +2420,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								!= Builtin::FunctionCall as u8
 							&& record.data[BUILTIN]
 								!= Builtin::FunctionApply as u8
+							&& record.data[BUILTIN]
+								!= Builtin::FunctionBind as u8
+							&& record.data[BUILTIN]
+								!= Builtin::BoundFunction as u8
 							&& (record.data[BUILTIN]
 								!= Builtin::DateMethod as u8
 								|| date::Method::decode(
@@ -2412,7 +2469,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					GLOBAL_PROPERTY => {
 						is(record.edges[NAME_CURSOR], Kind::PropertySearch)
 					}
-					CALL_WITH_THIS | APPLY_ARGUMENTS => {
+					CALL_WITH_THIS | APPLY_ARGUMENTS | BIND_FUNCTION => {
 						record.data[CONSTRUCT] == 0
 							&& record.data[BUILTIN_DIRECT] <= 1
 							&& record.word(LEFT) == 0
@@ -2421,6 +2478,13 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 									target.kind == Kind::Operand
 										&& intrinsic::callable(target)
 								},
+							)
+					}
+					CALL_BOUND => {
+						record.data[CONSTRUCT] <= 1
+							&& is(
+								record.edges[NAME_CURSOR],
+								Kind::BoundFunction,
 							)
 					}
 					SCRIPT_RETURNED => {
@@ -2439,6 +2503,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						&& optional(
 							record.edges[GLOBAL_CURSOR],
 							Kind::ApplyArguments,
+						)
+					|| phase == CALL_BOUND
+						&& optional(
+							record.edges[GLOBAL_CURSOR],
+							Kind::BoundCall,
 						)
 					|| property_query
 						&& optional(record.edges[GLOBAL_CURSOR], Kind::Operand)

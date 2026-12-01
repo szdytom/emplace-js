@@ -100,6 +100,8 @@ pub(crate) enum Builtin {
 	StringValueOf,
 	FunctionApply,
 	ReflectApply,
+	FunctionBind,
+	BoundFunction,
 }
 
 impl Builtin {
@@ -176,6 +178,8 @@ impl Builtin {
 			69 => Self::StringValueOf,
 			70 => Self::FunctionApply,
 			71 => Self::ReflectApply,
+			72 => Self::FunctionBind,
+			73 => Self::BoundFunction,
 			_ => return None,
 		})
 	}
@@ -302,6 +306,7 @@ pub(crate) fn property(
 		let method = match name {
 			b"call" => Some(Builtin::FunctionCall),
 			b"apply" => Some(Builtin::FunctionApply),
+			b"bind" => Some(Builtin::FunctionBind),
 			_ => None,
 		};
 		if let Some(method) = method {
@@ -443,6 +448,39 @@ pub(crate) fn callable(value: Record) -> bool {
 		&& matches!(value.data[1], DATE | PROMISE_CONSTRUCTOR)
 }
 
+pub(crate) fn is_bound(value: Record) -> bool {
+	value.data[0] == BUILTIN_FUNCTION
+		&& value.data[1] == Builtin::BoundFunction as u8
+}
+
+pub(crate) fn constructable(heap: &Heap<'_>, value: Record) -> bool {
+	match value.data[0] {
+		SCRIPT_FUNCTION => {
+			crate::lexical::is_constructor(heap.read(value.edges[1]))
+		}
+		NAMESPACE => matches!(value.data[1], DATE | PROMISE_CONSTRUCTOR),
+		BUILTIN_FUNCTION if is_bound(value) => {
+			crate::bound::constructable(heap.read(value.edges[1]))
+		}
+		BUILTIN_FUNCTION => matches!(
+			Builtin::decode(value.data[1]),
+			Some(
+				Builtin::Function
+					| Builtin::WeakRef
+					| Builtin::FinalizationRegistry
+					| Builtin::ArrayBuffer
+					| Builtin::TypedArray
+					| Builtin::Array
+					| Builtin::Object
+					| Builtin::Number
+					| Builtin::String
+					| Builtin::ErrorConstructor
+			)
+		),
+		_ => false,
+	}
+}
+
 pub(crate) fn object_tag(heap: &Heap<'_>, value: Record) -> &'static str {
 	let value = object::boxed_value(heap, value).unwrap_or(value);
 	match value.data[0] {
@@ -541,7 +579,11 @@ pub(crate) fn explicit_call(value: Record) -> Option<Builtin> {
 		return None;
 	}
 	match Builtin::decode(value.data[1]) {
-		method @ Some(Builtin::FunctionCall | Builtin::FunctionApply) => method,
+		method @ Some(
+			Builtin::FunctionCall
+			| Builtin::FunctionApply
+			| Builtin::FunctionBind,
+		) => method,
 		_ => None,
 	}
 }
@@ -583,7 +625,7 @@ pub(crate) fn bind_explicit_receiver(
 		target.edges[SCRIPT_RECEIVER] = receiver;
 		return;
 	}
-	if matches!(builtin, Builtin::FunctionCall | Builtin::FunctionApply) {
+	if explicit_call(*target).is_some() {
 		target.edges[SCRIPT_RECEIVER] =
 			if callable(value) { receiver } else { Id::NONE };
 		return;
@@ -692,6 +734,9 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 		TYPED_ARRAY => Some(crate::heap::Kind::TypedArray),
 		ARRAY => Some(crate::heap::Kind::Array),
 		ERROR_OBJECT => Some(crate::heap::Kind::ErrorObject),
+		BUILTIN_FUNCTION if is_bound(operand) => {
+			Some(crate::heap::Kind::BoundFunction)
+		}
 		BUILTIN_FUNCTION
 			if matches!(
 				Builtin::decode(operand.data[1]),
@@ -732,7 +777,11 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 								date.kind == crate::heap::Kind::DateObject
 							}))
 				}
-				Some(Builtin::FunctionCall | Builtin::FunctionApply) => {
+				Some(
+					Builtin::FunctionCall
+					| Builtin::FunctionApply
+					| Builtin::FunctionBind,
+				) => {
 					operand.edges[SCRIPT_RECEIVER] == Id::NONE
 						|| heap.get(operand.edges[SCRIPT_RECEIVER]).is_some_and(
 							|target| {

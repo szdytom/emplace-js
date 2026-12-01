@@ -77,11 +77,12 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		 Math.random();
 		 throw 100 + bridge(function () {
 		   for (const value of [object]) {
+		     const read = value?.['read']?.bind(value, 0);
 		     checkpoint();
 		     if (!(saved instanceof Box) || !('value' in object) || Object.getPrototypeOf(Box.prototype) !== root
 		         || functionPrototype !== Function.prototype
 		         || Object.getOwnPropertyNames(Box.prototype)[1] !== 'read' || value !== object) throw 0;
-		     return value?.['read']?.call(value);
+		     return read();
 		   }
 		 }) + Math.random();"
 	};

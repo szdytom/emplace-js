@@ -29,7 +29,7 @@ const STRING_PROTOTYPE: usize = 2;
 const FUNCTION_PROTOTYPE_INTRINSIC: usize = 3;
 const OBJECT_PROTOTYPE_SLOTS: u32 = 12;
 const STRING_PROTOTYPE_SLOTS: u32 = 8;
-const FUNCTION_PROTOTYPE_SLOTS: u32 = 13;
+const FUNCTION_PROTOTYPE_SLOTS: u32 = 15;
 pub(crate) const NON_EXTENSIBLE: usize = 31;
 
 pub(crate) const WRITABLE: u8 = 1;
@@ -224,6 +224,7 @@ pub(crate) fn function_prototype_intrinsic(
 		("constructor", intrinsic::Builtin::Function),
 		("call", intrinsic::Builtin::FunctionCall),
 		("apply", intrinsic::Builtin::FunctionApply),
+		("bind", intrinsic::Builtin::FunctionBind),
 	] {
 		add_intrinsic_property(
 			heap,
@@ -335,8 +336,9 @@ pub(crate) fn prototype(
 	heap: &mut Heap<'_>,
 	object: Record,
 ) -> Result<Id, MemoryError> {
-	if object.kind == Kind::Function
-		&& object.data[lexical::FUNCTION_INTRINSIC] == 0
+	if object.kind == Kind::BoundFunction
+		|| object.kind == Kind::Function
+			&& object.data[lexical::FUNCTION_INTRINSIC] == 0
 	{
 		return function_prototype_intrinsic(heap);
 	}
@@ -348,7 +350,7 @@ pub(crate) fn prototype(
 }
 
 pub(crate) fn known_prototype(heap: &Heap<'_>, object: Record) -> Id {
-	if object.kind == Kind::Function {
+	if matches!(object.kind, Kind::Function | Kind::BoundFunction) {
 		return heap.get(heap.realm()).map_or(Id::NONE, |realm| {
 			if object.data[lexical::FUNCTION_INTRINSIC] == 0 {
 				realm.edges[FUNCTION_PROTOTYPE_INTRINSIC]
@@ -394,7 +396,7 @@ pub(crate) fn has_prototype(
 pub(crate) fn is_extensible(object: Record) -> bool {
 	match object.kind {
 		Kind::Evaluation => false,
-		Kind::Object | Kind::Array | Kind::Function => {
+		Kind::Object | Kind::Array | Kind::Function | Kind::BoundFunction => {
 			object.data[NON_EXTENSIBLE] == 0
 		}
 		_ => true,
@@ -405,7 +407,7 @@ pub(crate) fn prevent_extensions(heap: &mut Heap<'_>, id: Id) -> bool {
 	let mut object = heap.read(id);
 	match object.kind {
 		Kind::Evaluation => true,
-		Kind::Object | Kind::Array | Kind::Function => {
+		Kind::Object | Kind::Array | Kind::Function | Kind::BoundFunction => {
 			object.data[NON_EXTENSIBLE] = 1;
 			heap.write(id, object);
 			true
@@ -444,6 +446,7 @@ pub(crate) fn valid_realm(heap: &Heap<'_>, realm: Record) -> bool {
 
 pub(crate) fn from_id(heap: &Heap<'_>, object: Id) -> Option<Record> {
 	let tag = match heap.get(object)?.kind {
+		Kind::BoundFunction => return Some(crate::bound::operand(object)),
 		Kind::Object => intrinsic::ORDINARY_OBJECT,
 		Kind::Function => intrinsic::SCRIPT_FUNCTION,
 		Kind::Promise => intrinsic::PROMISE,
@@ -465,6 +468,9 @@ pub(crate) fn from_id(heap: &Heap<'_>, object: Id) -> Option<Record> {
 
 pub(crate) fn operand_id(operand: Record) -> Option<Id> {
 	match operand.data[0] {
+		intrinsic::BUILTIN_FUNCTION if intrinsic::is_bound(operand) => {
+			Some(operand.edges[1])
+		}
 		intrinsic::ORDINARY_OBJECT
 		| intrinsic::SCRIPT_FUNCTION
 		| intrinsic::PROMISE
@@ -482,11 +488,21 @@ pub(crate) fn operand_id(operand: Record) -> Option<Id> {
 
 pub(crate) const FUNCTION_PROPERTIES: usize = 3;
 
+pub(crate) fn stores_properties(value: Record) -> bool {
+	matches!(
+		value.data[0],
+		intrinsic::ORDINARY_OBJECT
+			| intrinsic::ARRAY
+			| intrinsic::SCRIPT_FUNCTION
+	) || intrinsic::is_bound(value)
+}
+
 fn property_slot(record: &Record) -> Option<usize> {
 	match record.kind {
 		Kind::Object => Some(PROPERTIES),
 		Kind::Array => Some(crate::array::PROPERTIES),
 		Kind::Function => Some(FUNCTION_PROPERTIES),
+		Kind::BoundFunction => Some(crate::bound::PROPERTIES),
 		_ => None,
 	}
 }
@@ -565,7 +581,11 @@ pub(crate) fn prepare_search(
 	let mut search = Record::new(Kind::PropertySearch);
 	let record = heap.read(object);
 	search.edges[CANDIDATE] = first_property(record);
-	if inherit && matches!(record.kind, Kind::Object | Kind::Function) {
+	if inherit
+		&& matches!(
+			record.kind,
+			Kind::Object | Kind::Function | Kind::BoundFunction
+		) {
 		search.edges[PROTOTYPE_OWNER] = object;
 	}
 	heap.allocate(search)
@@ -803,7 +823,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			optional(record.edges[CANDIDATE], Kind::Property)
 				&& optional(record.edges[PREVIOUS_PROPERTY], Kind::Property)
 				&& (optional(record.edges[PROTOTYPE_OWNER], Kind::Object)
-					|| is(record.edges[PROTOTYPE_OWNER], Kind::Function))
+					|| is(record.edges[PROTOTYPE_OWNER], Kind::Function)
+					|| is(record.edges[PROTOTYPE_OWNER], Kind::BoundFunction))
 				&& match record.data[0] {
 					0 => {
 						record.edges[LEFT] == Id::NONE

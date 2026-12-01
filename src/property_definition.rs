@@ -341,7 +341,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	let target = record.edges[TARGET];
 	let namespace = is(target, Kind::Evaluation);
 	let fields = record.data[PRESENT];
-	(namespace || is(target, Kind::Object) || is(target, Kind::Function))
+	(namespace
+		|| is(target, Kind::Object)
+		|| is(target, Kind::Function)
+		|| is(target, Kind::BoundFunction))
 		&& is(record.edges[KEY], Kind::Text)
 		&& fields & !(object::DATA_ATTRIBUTES | HAS_VALUE | HAS_GET | HAS_SET)
 			== 0
@@ -356,7 +359,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				heap.get(record.edges[OWNER]).is_some_and(|owner| {
 					matches!(
 						owner.kind,
-						Kind::Object | Kind::Array | Kind::Function
+						Kind::Object
+							| Kind::Array
+							| Kind::Function
+							| Kind::BoundFunction
 					)
 				}) && optional(record.edges[CURSOR], Kind::Property)
 			}

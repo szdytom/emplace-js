@@ -109,6 +109,8 @@ pub(crate) enum Kind {
 	NamespaceKey = 81,
 	Iteration = 82,
 	ApplyArguments = 83,
+	BoundFunction = 84,
+	BoundCall = 85,
 }
 
 impl Kind {
@@ -197,6 +199,8 @@ impl Kind {
 			81 => Self::NamespaceKey,
 			82 => Self::Iteration,
 			83 => Self::ApplyArguments,
+			84 => Self::BoundFunction,
+			85 => Self::BoundCall,
 			_ => return None,
 		})
 	}

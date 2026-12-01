@@ -1151,12 +1151,7 @@ fn advance<C>(
 					&& named(heap, instruction, b"length")
 				{
 					assign_array_length(heap, job, instruction, target, rhs);
-				} else if matches!(
-					target.data[0],
-					intrinsic::ORDINARY_OBJECT
-						| intrinsic::ARRAY
-						| intrinsic::SCRIPT_FUNCTION
-				) {
+				} else if object::stores_properties(target) {
 					object_property(
 						heap,
 						job,
@@ -1183,10 +1178,9 @@ fn advance<C>(
 						)?;
 						return Ok(1);
 					}
-					intrinsic::TEXT
-					| intrinsic::ORDINARY_OBJECT
-					| intrinsic::ARRAY
-					| intrinsic::SCRIPT_FUNCTION => {
+					tag if tag == intrinsic::TEXT
+						|| object::stores_properties(target) =>
+					{
 						object_property(
 							heap,
 							job,
@@ -1509,13 +1503,8 @@ fn index_property(
 	}
 	if index.data[0] != intrinsic::TEXT
 		&& (base.data[0] == intrinsic::TEXT && !write
-			|| matches!(
-				base.data[0],
-				intrinsic::ORDINARY_OBJECT
-					| intrinsic::SCRIPT_FUNCTION
-					| intrinsic::ARRAY
-					| intrinsic::MODULE_NAMESPACE
-			))
+			|| base.data[0] == intrinsic::MODULE_NAMESPACE
+			|| object::stores_properties(base))
 		&& rewrite_property_key(heap, index_id, index)?
 	{
 		return Ok(());
@@ -1534,12 +1523,8 @@ fn index_property(
 			return Ok(());
 		}
 		if base.data[0] == intrinsic::TEXT && !write
-			|| matches!(
-				base.data[0],
-				intrinsic::ORDINARY_OBJECT
-					| intrinsic::SCRIPT_FUNCTION
-					| intrinsic::ARRAY
-			) {
+			|| object::stores_properties(base)
+		{
 			return object_property(
 				heap,
 				job,
@@ -2046,9 +2031,7 @@ fn delete_own_property(
 		return Ok(Some(false));
 	}
 	let deleted = match owner.data[0] {
-		intrinsic::ORDINARY_OBJECT
-		| intrinsic::ARRAY
-		| intrinsic::SCRIPT_FUNCTION => {
+		_ if object::stores_properties(owner) => {
 			if *cursor == Id::NONE {
 				*cursor = object::prepare_search(heap, id, false)?;
 				return Ok(None);
@@ -2220,9 +2203,7 @@ fn has_property(
 		}
 	}
 	let found = match owner.data[0] {
-		intrinsic::ORDINARY_OBJECT
-		| intrinsic::ARRAY
-		| intrinsic::SCRIPT_FUNCTION => {
+		_ if object::stores_properties(owner) => {
 			if is_array && name_is(heap, b"length") {
 				return Ok(Present(
 					array::property(heap, target, b"length"),
@@ -2320,7 +2301,9 @@ fn has_property(
 			}
 		}
 		intrinsic::BUILTIN_FUNCTION | intrinsic::NAMESPACE => {
-			if (name_is(heap, b"call") || name_is(heap, b"apply"))
+			if (name_is(heap, b"call")
+				|| name_is(heap, b"apply")
+				|| name_is(heap, b"bind"))
 				&& intrinsic::callable(owner)
 			{
 				return Ok(if own { Absent } else { Present(empty, 0) });
@@ -2369,6 +2352,13 @@ fn instance_of(
 	let top = job.edges[STACK];
 	let right = heap.read(top);
 	let left = heap.read(right.edges[0]);
+	if intrinsic::is_bound(right) {
+		let target = crate::bound::target(heap.read(right.edges[1]));
+		let mut target = heap.read(target);
+		target.edges[0] = right.edges[0];
+		heap.write(top, target);
+		return Ok(());
+	}
 	if !intrinsic::callable(right) {
 		raise_runtime(heap, job, TYPE);
 		return Ok(());
@@ -2406,10 +2396,11 @@ fn instance_of(
 				raise_runtime(heap, job, TYPE);
 				return Ok(());
 			};
-			if matches!(
+			if (matches!(
 				left.data[0],
 				intrinsic::ORDINARY_OBJECT | intrinsic::SCRIPT_FUNCTION
-			) && requested != Id::NONE
+			) || intrinsic::is_bound(left))
+				&& requested != Id::NONE
 			{
 				let cursor = job.edges[NATIVE];
 				let owner = heap.read(if cursor == Id::NONE {
@@ -2573,6 +2564,16 @@ fn invoke<C>(
 		Outcome::Pending => return Ok(work),
 		Outcome::BindExplicitCall => {
 			native::bind_call(heap, frame, &mut job.edges[STACK], None)?;
+			return Ok(work);
+		}
+		Outcome::CreateBoundFunction { target, receiver } => {
+			let function = crate::bound::create(heap, target, receiver)?;
+			job.edges[STACK] =
+				native::push_operand(heap, frame, job.edges[STACK], function);
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
+		Outcome::StepBoundCall => {
+			native::step_bound_call(heap, frame, &mut job.edges[STACK])?;
 			return Ok(work);
 		}
 		Outcome::ApplyArguments {
@@ -2934,12 +2935,9 @@ fn invoke<C>(
 		}
 		Outcome::StartPropertyDefinition(arguments) => {
 			let Some(owner) = heap.get(arguments).filter(|value| {
-				matches!(
-					value.data[0],
-					intrinsic::ORDINARY_OBJECT
-						| intrinsic::SCRIPT_FUNCTION
-						| intrinsic::MODULE_NAMESPACE
-				)
+				value.data[0] == intrinsic::MODULE_NAMESPACE
+					|| (value.data[0] != intrinsic::ARRAY
+						&& object::stores_properties(*value))
 			}) else {
 				raise_runtime(heap, job, TYPE);
 				return Ok(work);
@@ -2949,14 +2947,10 @@ fn invoke<C>(
 				raise_runtime(heap, job, TYPE);
 				return Ok(work);
 			};
-			let Some(source) = heap.get(key.edges[0]).filter(|value| {
-				matches!(
-					value.data[0],
-					intrinsic::ORDINARY_OBJECT
-						| intrinsic::ARRAY
-						| intrinsic::SCRIPT_FUNCTION
-				)
-			}) else {
+			let Some(source) = heap
+				.get(key.edges[0])
+				.filter(|value| object::stores_properties(*value))
+			else {
 				raise_runtime(heap, job, TYPE);
 				return Ok(work);
 			};
@@ -3964,6 +3958,8 @@ fn execute(
 					Some(intrinsic::Builtin::FunctionCall)
 				} else if named(heap, instruction, b"apply") {
 					Some(intrinsic::Builtin::FunctionApply)
+				} else if named(heap, instruction, b"bind") {
+					Some(intrinsic::Builtin::FunctionBind)
 				} else {
 					None
 				}
@@ -4425,6 +4421,14 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								),
 								Some(Op::InstanceOf) => {
 									is(record.edges[NATIVE], Kind::Object)
+										|| is(
+											record.edges[NATIVE],
+											Kind::Function,
+										)
+										|| is(
+											record.edges[NATIVE],
+											Kind::BoundFunction,
+										)
 								}
 								Some(op)
 									if is_equality(op) || is_relational(op) =>

@@ -53,7 +53,7 @@ pub(crate) fn start(
 			list.edges[CURSOR] = text.edges[0];
 			list.set_number(LENGTH, u64::from(text.word(0)));
 		}
-		intrinsic::ORDINARY_OBJECT | intrinsic::SCRIPT_FUNCTION => {
+		_ if object::stores_properties(source) => {
 			list.data[0] = FIND_LENGTH;
 			list.edges[SOURCE] = id;
 		}
@@ -236,7 +236,9 @@ pub(crate) fn valid(heap: &Heap<'_>, list: Record) -> bool {
 					&& key == Id::NONE
 			}
 			FIND_LENGTH | CONVERT_LENGTH | FIND_INDEX => {
-				(is(source, Kind::Object) || is(source, Kind::Function))
+				(is(source, Kind::Object)
+					|| is(source, Kind::Function)
+					|| is(source, Kind::BoundFunction))
 					&& if list.data[0] == CONVERT_LENGTH {
 						is(cursor, Kind::NumericString) && key == Id::NONE
 					} else {
