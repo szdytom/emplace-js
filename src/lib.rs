@@ -302,7 +302,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 198;
+const VERSION: u32 = 199;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -675,6 +675,7 @@ impl<'mem> Interpreter<'mem> {
 					Kind::BigIntMultiply => {
 						bigint::multiply::valid(&heap, record)
 					}
+					Kind::BigIntPower => bigint::power::valid(&heap, record),
 					Kind::BindingObject => binding_object::valid(&heap, record),
 					Kind::ParameterAccess => lexical::valid(&heap, record),
 					Kind::ArrayLengthChange => {

@@ -1,5 +1,6 @@
 pub(crate) mod format;
 pub(crate) mod multiply;
+pub(crate) mod power;
 
 use core::cmp::Ordering;
 

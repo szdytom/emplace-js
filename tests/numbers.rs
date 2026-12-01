@@ -542,3 +542,42 @@ fn bigint_multiplication_resumes_cross_chunk_products() {
 	}
 	panic!("BigInt multiplication did not finish");
 }
+
+#[test]
+fn bigint_exponentiation_resumes_each_square_and_accumulation() {
+	let source = r#"
+		const big = 0x100000000000000000000000000000000000000000000000000000000000000000000000000000000n;
+		if (0n ** 0n !== 1n || 0n ** big !== 0n || 1n ** big !== 1n ||
+		    (-1n) ** big !== 1n || (-1n) ** (big + 1n) !== -1n ||
+		    (-1234567890123456789n) ** 7n !==
+		    -4371241899268725428364208289519510588539212553598950486912858825153547618526426094549436384682321156604105518810510686881926429n ||
+		    2n ** 1000n != 2 ** 1000 || 2n ** 3n ** 2n !== 512n) throw 1;
+		let assigned = 2n;
+		assigned **= 10n;
+		if (assigned !== 1024n) throw 2;
+		try { 0n ** -1n; throw 3; }
+		catch (error) { if (!(error instanceof RangeError)) throw error; }
+		try { 2n ** 2; throw 4; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		throw Number(3n ** 3n) + 15;
+	"#;
+	let mut memory = vec![0; 256 * 1024];
+	let mut other = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1200 {
+		let status = interpreter.step(43);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, number(42.0));
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut other);
+		interpreter =
+			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("BigInt exponentiation did not finish");
+}

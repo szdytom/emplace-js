@@ -2680,32 +2680,49 @@ fn bigint_operator(
 	}
 	if left_bigint
 		&& right_bigint
-		&& matches!(op, Op::Add | Op::Subtract | Op::Multiply)
+		&& matches!(op, Op::Add | Op::Subtract | Op::Multiply | Op::Exponent)
 	{
 		let cursor = job.edges[NATIVE];
-		let value = if op == Op::Multiply {
-			let a = heap.read(left.edges[1]);
-			let b = heap.read(right.edges[1]);
-			if bigint::is_zero(a) {
-				Some(left.edges[1])
-			} else if bigint::is_zero(b) {
-				Some(right.edges[1])
-			} else if cursor == Id::NONE {
-				job.edges[NATIVE] = bigint::multiply::start(heap, a, b)?;
-				None
-			} else {
-				bigint::multiply::step(heap, cursor, b)?
+		let value = match op {
+			Op::Multiply => {
+				let a = heap.read(left.edges[1]);
+				let b = heap.read(right.edges[1]);
+				if bigint::is_zero(a) {
+					Some(left.edges[1])
+				} else if bigint::is_zero(b) {
+					Some(right.edges[1])
+				} else if cursor == Id::NONE {
+					job.edges[NATIVE] = bigint::multiply::start(heap, a, b)?;
+					None
+				} else {
+					bigint::multiply::step(heap, cursor, b)?
+				}
 			}
-		} else if cursor == Id::NONE {
-			job.edges[NATIVE] = bigint::start_sum(
-				heap,
-				left.edges[1],
-				right.edges[1],
-				op == Op::Subtract,
-			)?;
-			None
-		} else {
-			bigint::sum_step(heap, cursor)?
+			Op::Exponent if cursor == Id::NONE => {
+				match bigint::power::start(heap, left.edges[1], right.edges[1])?
+				{
+					bigint::power::Start::Value(value) => Some(value),
+					bigint::power::Start::Frame(frame) => {
+						job.edges[NATIVE] = frame;
+						None
+					}
+					bigint::power::Start::NegativeExponent => {
+						raise_runtime(heap, job, RANGE);
+						return Ok(true);
+					}
+				}
+			}
+			Op::Exponent => bigint::power::step(heap, cursor)?,
+			_ if cursor == Id::NONE => {
+				job.edges[NATIVE] = bigint::start_sum(
+					heap,
+					left.edges[1],
+					right.edges[1],
+					op == Op::Subtract,
+				)?;
+				None
+			}
+			_ => bigint::sum_step(heap, cursor)?,
 		};
 		if let Some(value) = value {
 			let id = right.edges[0];
@@ -11139,6 +11156,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 											&& is(
 												record.edges[NATIVE],
 												Kind::BigIntMultiply,
+											))
+										|| (op == Op::Exponent
+											&& is(
+												record.edges[NATIVE],
+												Kind::BigIntPower,
 											))
 										|| is(
 											record.edges[NATIVE],

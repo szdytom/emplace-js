@@ -189,6 +189,7 @@ pub(crate) enum Kind {
 	BigIntSum = 161,
 	BigIntFormat = 162,
 	BigIntMultiply = 163,
+	BigIntPower = 164,
 }
 
 impl Kind {
@@ -357,6 +358,7 @@ impl Kind {
 			161 => Self::BigIntSum,
 			162 => Self::BigIntFormat,
 			163 => Self::BigIntMultiply,
+			164 => Self::BigIntPower,
 			_ => return None,
 		})
 	}
