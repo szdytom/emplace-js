@@ -275,3 +275,54 @@ fn date_parsing_uses_utc_and_resumes_primitive_conversion() {
 	"#;
 	check_date_snapshots(source);
 }
+
+#[test]
+fn date_prototype_exposes_methods_and_resumes_ordinary_conversion() {
+	let source = r#"
+		const date = new Date(1);
+		if (Object.getPrototypeOf(date) !== Date.prototype ||
+		    Object.getPrototypeOf(Date.prototype) !== Object.prototype ||
+		    Date.prototype.constructor !== Date || !(date instanceof Date) ||
+		    Date.length !== 7 || Date.now.name !== 'now' || Date.now.length !== 0)
+			throw 1;
+		const method = Object.getOwnPropertyDescriptor(Date.prototype, 'getTime');
+		if (method.value !== date.getTime || !method.writable || method.enumerable ||
+		    !method.configurable || date.valueOf === date.getTime ||
+		    date.getUTCHours === date.getHours || date.getUTCHours.name !== 'getUTCHours')
+			throw 2;
+		const hook = Object.getOwnPropertyDescriptor(Date.prototype, Symbol.toPrimitive);
+		if (hook.configurable !== true || hook.writable !== false ||
+		    hook.enumerable || hook.value.length !== 1 || hook.value.name !== '[Symbol.toPrimitive]')
+			throw 3;
+		try { Date.prototype.getTime.call({}); throw 4; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		try { Date.prototype.toString(); throw 5; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		class Derived extends Date {}
+		const derived = new Derived(13);
+		derived.flag = true;
+		if (Object.getPrototypeOf(derived) !== Derived.prototype ||
+		    !derived.flag || !(derived instanceof Date) || derived.getTime() !== 13)
+			throw 6;
+		let trace = '';
+		const generic = {
+			get toString() {
+				trace += 'g';
+				return function () { trace += 's'; return this === generic ? 'date' : undefined; };
+			},
+			valueOf() { trace += 'v'; return 42; }
+		};
+		if (hook.value.call(generic, 'default') !== 'date' ||
+		    hook.value.call(generic, 'number') !== 42 ||
+		    hook.value.call(generic, 'string') !== 'date' || trace !== 'gsvgs')
+			throw 7;
+		try { hook.value.call(generic, new String('number')); throw 8; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		date.toString = function () { trace += 'd'; return '1970-01-02'; };
+		if (Date.parse(date) !== 86400000 || new Date(date).getTime() !== 1 ||
+		    Date.UTC(new Date(2000)) !== Date.UTC(2000) || trace !== 'gsvgsd')
+			throw 9;
+		throw 42;
+	"#;
+	check_date_snapshots(source);
+}

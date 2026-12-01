@@ -345,6 +345,11 @@ pub(crate) enum Outcome {
 		value: Record,
 		construct: bool,
 	},
+	StartDatePrimitive {
+		receiver: Record,
+		hint: crate::coercion::Hint,
+	},
+	StepDatePrimitive(Id),
 	StartDateCalendar(Id),
 	StepDateCalendar {
 		state: Id,
@@ -739,10 +744,6 @@ pub(crate) fn step<C>(
 				}
 			}
 			match function.data[0] {
-				intrinsic::NAMESPACE if function.data[1] == intrinsic::DATE => {
-					frame.data[BUILTIN] = Builtin::Date as u8;
-					frame.data[PHASE] = INVOKE_BUILTIN;
-				}
 				intrinsic::NAMESPACE
 					if function.data[1] == intrinsic::PROMISE_CONSTRUCTOR
 						&& frame.data[CONSTRUCT] != 0 =>
@@ -2591,9 +2592,8 @@ pub(crate) fn step<C>(
 					if input.edges[0] != Id::NONE {
 						return (date_calendar(frame, false), 1);
 					}
-					if input.data[0] == intrinsic::DATE_OBJECT {
-						let time =
-							f64::from_bits(heap.read(input.edges[1]).number(0));
+					if let Some(backing) = date::backing(heap, input) {
+						let time = date::time(heap, backing);
 						return (Outcome::Date { time, method: None }, 1);
 					}
 					let value =
@@ -2628,12 +2628,34 @@ pub(crate) fn step<C>(
 				);
 			}
 			Builtin::DateMethod => {
-				let Some(date) = heap.get(frame.edges[GLOBAL]) else {
+				let backing = heap
+					.get(frame.edges[GLOBAL])
+					.and_then(|receiver| date::backing(heap, receiver));
+				let Some(backing) = backing else {
 					return (Outcome::NotCallable, 1);
 				};
-				let time = f64::from_bits(date.number(0));
-				let method = date::Method::decode(frame.data[BUILTIN_DIRECT]);
+				let time = date::time(heap, backing);
+				let method = date::method(frame.data[BUILTIN_DIRECT]);
 				return (Outcome::Date { time, method }, 1);
+			}
+			Builtin::DatePrimitive => {
+				let cursor = frame.edges[NAME_CURSOR];
+				if cursor != Id::NONE {
+					return (Outcome::StepDatePrimitive(cursor), 1);
+				}
+				let receiver = heap
+					.get(frame.edges[GLOBAL])
+					.filter(|value| object::stores_properties(*value));
+				let hint = heap
+					.get(frame.edges[ARGUMENTS])
+					.and_then(|value| date::conversion_hint(heap, value));
+				let outcome = match (receiver, hint) {
+					(Some(receiver), Some(hint)) => {
+						Outcome::StartDatePrimitive { receiver, hint }
+					}
+					_ => Outcome::NotCallable,
+				};
+				return (outcome, 1);
 			}
 			builtin @ (Builtin::Function
 			| Builtin::GeneratorFunction
@@ -3929,7 +3951,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								|| record.data[CONSTRUCT] == 1
 									&& is(record.edges[GLOBAL], Kind::Function)
 						} else if phase == INVOKE_BUILTIN {
-							optional(record.edges[GLOBAL], Kind::DateObject)
+							record.edges[GLOBAL] == Id::NONE
 								|| is(record.edges[GLOBAL], Kind::Weak)
 								|| is(record.edges[GLOBAL], Kind::Registry)
 								|| is(record.edges[GLOBAL], Kind::Array)
@@ -4020,6 +4042,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						) =>
 					{
 						optional(record.edges[NAME_CURSOR], Kind::ArrayJoin)
+					}
+					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::DatePrimitive)) => {
+						optional(record.edges[NAME_CURSOR], Kind::Coercion)
 					}
 					INVOKE_BUILTIN
 						if matches!(builtin, Some(Builtin::Date | Builtin::DateUtc | Builtin::DateParse)
@@ -4465,7 +4490,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								!= Builtin::BoundFunction as u8
 							&& (record.data[BUILTIN]
 								!= Builtin::DateMethod as u8
-								|| date::Method::decode(
+								|| date::method(
 									record.data[BUILTIN_DIRECT],
 								)
 								.is_some())

@@ -11,7 +11,6 @@ pub(crate) const PROMISE: u8 = 5;
 pub(crate) const MODULE_NAMESPACE: u8 = 6;
 pub(crate) const ORDINARY_OBJECT: u8 = 7;
 pub(crate) const TEXT: u8 = 8;
-pub(crate) const DATE_OBJECT: u8 = 9;
 pub(crate) const WEAK_REFERENCE: u8 = 10;
 pub(crate) const REGISTRY: u8 = 11;
 pub(crate) const ARRAY_BUFFER: u8 = 12;
@@ -22,7 +21,6 @@ pub(crate) const ERROR_OBJECT: u8 = 15;
 pub(crate) const SYMBOL: u8 = 16;
 
 const MATH: u8 = 1;
-pub(crate) const DATE: u8 = 2;
 pub(crate) const PROMISE_CONSTRUCTOR: u8 = 3;
 const JSON: u8 = 4;
 const REFLECT: u8 = 5;
@@ -205,6 +203,7 @@ pub(crate) enum Builtin {
 	CollectionNext,
 	DateUtc,
 	DateParse,
+	DatePrimitive,
 }
 
 impl Builtin {
@@ -385,6 +384,7 @@ impl Builtin {
 			173 => Self::CollectionNext,
 			174 => Self::DateUtc,
 			175 => Self::DateParse,
+			176 => Self::DatePrimitive,
 			_ => return None,
 		})
 	}
@@ -397,6 +397,7 @@ impl Builtin {
 				| Self::TypedArray
 				| Self::Map
 				| Self::Set
+				| Self::Date
 		)
 	}
 
@@ -429,6 +430,8 @@ impl Builtin {
 				| Self::StringSplit
 				| Self::CollectionMethod
 				| Self::CollectionNext
+				| Self::DateMethod
+				| Self::DatePrimitive
 				| Self::ArrayValues
 				| Self::ArrayKeys
 				| Self::ArrayEntries
@@ -562,6 +565,10 @@ impl Builtin {
 			Self::CollectionMethod => {
 				crate::collection::Method::decode(method)?.signature()
 			}
+			Self::Date => ("Date", 7.0),
+			Self::Now => ("now", 0.0),
+			Self::DateMethod => crate::date::signature(method)?,
+			Self::DatePrimitive => ("[Symbol.toPrimitive]", 1.0),
 			Self::DateUtc => ("UTC", 7.0),
 			Self::DateParse => ("parse", 1.0),
 			Self::CollectionNext => {
@@ -683,10 +690,7 @@ pub(crate) fn global(heap: &Heap<'_>, instruction: Record) -> Option<Record> {
 			operand.data[0] = NAMESPACE;
 			operand.data[1] = MATH;
 		}
-		b"Date" => {
-			operand.data[0] = NAMESPACE;
-			operand.data[1] = DATE;
-		}
+		b"Date" => return Some(callable_value(Builtin::Date)),
 		b"Promise" => return Some(promise_constructor()),
 		b"JSON" => {
 			operand.data[0] = NAMESPACE;
@@ -771,6 +775,7 @@ pub(crate) fn materialize(
 			crate::typed_array::constructor(heap, Some(element))?
 		}
 		Some(Builtin::ArrayBuffer) => object::array_buffer_constructor(heap)?,
+		Some(Builtin::Date) => crate::date::constructor(heap)?,
 		Some(Builtin::Map) => crate::collection::constructor(
 			heap,
 			crate::collection::Flavor::Map,
@@ -803,15 +808,7 @@ pub(crate) fn property(
 ) -> Result<Option<Record>, MemoryError> {
 	let (name, length) = read_name(heap, instruction);
 	let name = &name[..length];
-	if owner.data[0] == NAMESPACE && owner.data[1] == DATE {
-		match name {
-			b"length" => return Ok(Some(number_operand(7.0))),
-			b"name" => {
-				return Ok(Some(text::operand(text::ascii(heap, "Date")?)));
-			}
-			_ => {}
-		}
-	}
+
 	if is_promise_constructor(owner) {
 		match name {
 			b"prototype" => {
@@ -1055,9 +1052,6 @@ fn property_method(
 		(MATH, b"max") => Some(Builtin::Max),
 		(MATH, b"min") => Some(Builtin::Min),
 		(MATH, b"hypot") => Some(Builtin::Hypot),
-		(DATE, b"now") => Some(Builtin::Now),
-		(DATE, b"UTC") => Some(Builtin::DateUtc),
-		(DATE, b"parse") => Some(Builtin::DateParse),
 		(PROMISE_CONSTRUCTOR, b"resolve") => Some(Builtin::PromiseResolve),
 		(PROMISE_CONSTRUCTOR, b"reject") => Some(Builtin::PromiseReject),
 		(PROMISE_CONSTRUCTOR, b"withResolvers") => {
@@ -1109,8 +1103,7 @@ pub(crate) fn callable(value: Record) -> bool {
 	matches!(
 		value.data[0],
 		SCRIPT_FUNCTION | NATIVE_FUNCTION | BUILTIN_FUNCTION
-	) || value.data[0] == NAMESPACE
-		&& matches!(value.data[1], DATE | PROMISE_CONSTRUCTOR)
+	) || value.data[0] == NAMESPACE && value.data[1] == PROMISE_CONSTRUCTOR
 }
 
 pub(crate) fn is_bound(value: Record) -> bool {
@@ -1123,7 +1116,7 @@ pub(crate) fn constructable(heap: &Heap<'_>, value: Record) -> bool {
 		SCRIPT_FUNCTION => {
 			crate::lexical::is_constructor(heap.read(value.edges[1]))
 		}
-		NAMESPACE => matches!(value.data[1], DATE | PROMISE_CONSTRUCTOR),
+		NAMESPACE => value.data[1] == PROMISE_CONSTRUCTOR,
 		BUILTIN_FUNCTION if is_bound(value) => {
 			crate::bound::constructable(heap.read(value.edges[1]))
 		}
@@ -1143,6 +1136,7 @@ pub(crate) fn constructable(heap: &Heap<'_>, value: Record) -> bool {
 					| Builtin::Array
 					| Builtin::Map
 					| Builtin::Set
+					| Builtin::Date
 					| Builtin::Object
 					| Builtin::Number
 					| Builtin::String
@@ -1156,6 +1150,9 @@ pub(crate) fn constructable(heap: &Heap<'_>, value: Record) -> bool {
 pub(crate) fn object_tag(heap: &Heap<'_>, value: Record) -> &'static str {
 	let value = object::boxed_value(heap, value).unwrap_or(value);
 	match value.data[0] {
+		ORDINARY_OBJECT if crate::date::backing(heap, value).is_some() => {
+			"[object Date]"
+		}
 		ORDINARY_OBJECT if object::is_arguments(heap.read(value.edges[1])) => {
 			"[object Arguments]"
 		}
@@ -1171,7 +1168,6 @@ pub(crate) fn object_tag(heap: &Heap<'_>, value: Record) -> &'static str {
 		SCRIPT_FUNCTION if heap.read(value.edges[1]).data[0] != 0 => {
 			"[object AsyncFunction]"
 		}
-		DATE_OBJECT => "[object Date]",
 		ERROR_OBJECT => "[object Error]",
 		WEAK_REFERENCE => "[object WeakRef]",
 		REGISTRY => "[object FinalizationRegistry]",
@@ -1190,12 +1186,7 @@ pub(crate) fn builtin_instance(
 	constructor: Record,
 ) -> Option<bool> {
 	let matches_tag = |tag| instance.data[0] == tag;
-	if constructor.data[0] == NAMESPACE {
-		return Some(match constructor.data[1] {
-			DATE => matches_tag(DATE_OBJECT),
-			_ => return None,
-		});
-	}
+
 	if constructor.data[0] != BUILTIN_FUNCTION {
 		return None;
 	}
@@ -1309,7 +1300,6 @@ pub(crate) fn bind_explicit_receiver(
 		return;
 	}
 	let tag = match builtin {
-		Builtin::DateMethod => DATE_OBJECT,
 		Builtin::WeakDeref => WEAK_REFERENCE,
 		Builtin::Register | Builtin::Unregister => REGISTRY,
 		Builtin::ArrayPush => ARRAY,
@@ -1389,7 +1379,6 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 		MODULE_NAMESPACE => Some(crate::heap::Kind::Evaluation),
 		ORDINARY_OBJECT => Some(crate::heap::Kind::Object),
 		TEXT => Some(crate::heap::Kind::Text),
-		DATE_OBJECT => Some(crate::heap::Kind::DateObject),
 		WEAK_REFERENCE => Some(crate::heap::Kind::Weak),
 		REGISTRY => Some(crate::heap::Kind::Registry),
 		ARRAY_BUFFER => Some(crate::heap::Kind::ArrayBuffer),
@@ -1432,17 +1421,10 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 			NAMESPACE => {
 				matches!(
 					operand.data[1],
-					MATH | DATE | PROMISE_CONSTRUCTOR | JSON | REFLECT
+					MATH | PROMISE_CONSTRUCTOR | JSON | REFLECT
 				)
 			}
 			BUILTIN_FUNCTION => match Builtin::decode(operand.data[1]) {
-				Some(Builtin::DateMethod) => {
-					crate::date::Method::decode(operand.data[3]).is_some()
-						&& (operand.edges[2] == Id::NONE
-							|| heap.get(operand.edges[2]).is_some_and(|date| {
-								date.kind == crate::heap::Kind::DateObject
-							}))
-				}
 				Some(
 					Builtin::FunctionCall
 					| Builtin::FunctionApply
@@ -1465,6 +1447,7 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 							| Builtin::TypedArrayTraversal
 							| Builtin::CollectionMethod
 							| Builtin::CollectionNext
+							| Builtin::DateMethod
 					) || builtin.signature(operand.data[3]).is_some())
 						&& (operand.edges[SCRIPT_RECEIVER] == Id::NONE
 							|| heap

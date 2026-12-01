@@ -2192,6 +2192,15 @@ fn script_construction_prototype(
 	Ok(object::stores_properties(prototype).then_some(prototype.edges[1]))
 }
 
+fn construct_date(
+	heap: &mut Heap<'_>,
+	frame: Id,
+	time: f64,
+) -> Result<Record, MemoryError> {
+	let prototype = script_construction_prototype(heap, frame)?;
+	date::object(heap, time, prototype)
+}
+
 fn request_array_like(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
@@ -6353,7 +6362,7 @@ fn invoke<C>(
 				Value::decode(&value).unwrap().numeric()
 			};
 			job.edges[STACK] = if construct {
-				let value = date::operand(date::object(heap, time)?);
+				let value = construct_date(heap, frame, time)?;
 				native::push_operand(heap, frame, job.edges[STACK], value)
 			} else {
 				native::push_result(
@@ -6363,6 +6372,20 @@ fn invoke<C>(
 					Value::Number(time),
 				)
 			};
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
+		Outcome::StartDatePrimitive { receiver, hint } => {
+			let cursor = crate::coercion::start_ordinary(heap, receiver, hint)?;
+			native::set_builtin_cursor(heap, frame, cursor);
+			return Ok(work);
+		}
+		Outcome::StepDatePrimitive(cursor) => {
+			let Some(value) = continue_coercion(heap, job, frame, cursor)?
+			else {
+				return Ok(work);
+			};
+			job.edges[STACK] =
+				native::push_operand(heap, frame, job.edges[STACK], value);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
 		Outcome::StartDateCalendar(arguments) => {
@@ -6389,7 +6412,7 @@ fn invoke<C>(
 							Value::Number(time),
 						)
 					} else {
-						let value = date::operand(date::object(heap, time)?);
+						let value = construct_date(heap, frame, time)?;
 						native::push_operand(
 							heap,
 							frame,
@@ -6413,7 +6436,7 @@ fn invoke<C>(
 					date::Outcome::Range => None,
 				}
 			} else {
-				Some(date::operand(date::object(heap, time)?))
+				Some(construct_date(heap, frame, time)?)
 			};
 			if let Some(operand) = operand {
 				job.edges[STACK] = native::push_operand(
@@ -8822,14 +8845,6 @@ fn execute(
 				property.data[0] = intrinsic::BUILTIN_FUNCTION;
 				property.data[1] = intrinsic::Builtin::WeakDeref as u8;
 				property.edges[2] = operand.edges[1];
-			} else if operand.data[0] == intrinsic::DATE_OBJECT {
-				let (name, length) = intrinsic::read_name(heap, instruction);
-				if let Some(method) = date::Method::lookup(&name[..length]) {
-					property.data[0] = intrinsic::BUILTIN_FUNCTION;
-					property.data[1] = intrinsic::Builtin::DateMethod as u8;
-					property.data[3] = method as u8;
-					property.edges[2] = operand.edges[1];
-				}
 			} else if let Some(mut value) =
 				intrinsic::property(heap, operand, instruction)?
 			{
@@ -9044,7 +9059,6 @@ pub(crate) fn equal(left: &Record, right: &Record) -> bool {
 		| intrinsic::PROMISE
 		| intrinsic::MODULE_NAMESPACE
 		| intrinsic::ORDINARY_OBJECT
-		| intrinsic::DATE_OBJECT
 		| intrinsic::WEAK_REFERENCE
 		| intrinsic::REGISTRY
 		| intrinsic::ARRAY_BUFFER

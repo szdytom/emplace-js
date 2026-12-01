@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 170 |
+| 8 | 4 | Format version, currently 171 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -35,7 +35,7 @@ All payload integers are unsigned unless otherwise specified.
 | 1 | Root | Snapshot registration list, entry evaluation, native names, module graph, pending host completions | Two 64-bit xoroshiro128++ state words at 0 and 8, 64-bit host completion counter at 16 |
 | 2 | Host handle | Object | 64-bit handle serial |
 | 3 | Snapshot registration | Object, next registration | 64-bit snapshot key |
-| 4 | Object | First own property, optional boxed string or symbol, explicit prototype, optional iterator cursor, generator context or async generator state, optional DataView backing, keyed collection backing, or collection iterator cursor | Null prototype flag at 0, boxed value type at 1, arguments object flag at 2, iterator mode at 3 (5 for a generator, 6 for an async generator), iterator callback running at 4, optional scalar value at 7, non-extensible flag at 31 |
+| 4 | Object | First own property, optional boxed string or symbol, explicit prototype, optional iterator cursor, generator context or async generator state, optional Date backing, DataView backing, keyed collection backing, or collection iterator cursor | Null prototype flag at 0, boxed value type at 1, arguments object flag at 2, iterator mode at 3 (5 for a generator, 6 for an async generator), iterator callback running at 4, optional scalar value at 7, non-extensible flag at 31 |
 | 5 | Weak edge | Target (weak) | |
 | 6 | Source | Next source chunk | Byte count at 0, UTF-8 bytes from 1 |
 | 7 | Lexer | Input cursor, first token, last token, token start cursor, first significant decimal digit cursor or identifier text builder | Lexer state. Identifier modes retain a builder when an escaped name or a raw astral code point needs normalization. |
@@ -72,7 +72,7 @@ All payload integers are unsigned unless otherwise specified.
 | 38 | String builder | Input cursor, output string, last output chunk, second string for concatenation | String builder state |
 | 39 | String comparison | Left and right input cursors | Chunk offsets at 0 and 1, length ordering at 2, 32-bit remaining common prefix length at 4 |
 | 40 | Generated code | Active lexer, token, compiler or first parameter source chunk, code owner, captured scope or last parameter source chunk, first directive token or next chunk of converted argument text, remaining argument or first parameter token | Phase at 0, generation mode at 1, converted argument flag at 2, function context flags for direct eval at 3, dynamic function kind at 4 with ordinary (0), generator (1), async (2), and async generator (3) |
-| 41 | Date object | | IEEE 754 binary64 milliseconds at 0 |
+| 41 | Date time backing | | IEEE 754 binary64 milliseconds at 0 |
 | 42 | Kept object | Next kept object, strong reference to kept object | |
 | 43 | Finalization registry | Cleanup callback operand, first registration link, owning code instance | |
 | 44 | Finalization registration | Weak target or next queued registration, weak unregister token, registration link, owning registry, held operand | Registration state at 0 |
@@ -119,7 +119,7 @@ All payload integers are unsigned unless otherwise specified.
 | 85 | Bound call | Bound function, next argument to copy, first copied argument, last copied argument | |
 | 86 | Accessor | Optional getter operand, optional setter operand | |
 | 87 | Array join | Array-like reader, output text builder, separator operand or converted text, current string chunk, pending element | Phase at 0, chunk offset at 1, separator-needed flag at 2, remaining UTF-16 units at 4 |
-| 88 | Primitive coercion | Receiver operand, method lookup, returned method or primitive operand, optional `Symbol.toPrimitive` key | Phase at 0, coercion hint at 1 (default, string, or number), method index at 2 |
+| 88 | Primitive coercion | Receiver operand, method lookup, returned method or primitive operand, optional `Symbol.toPrimitive` key | Phase at 0, coercion hint at 1 (default, string, or number), method index at 2, ordinary-only flag at 3 |
 | 89 | Own property enumeration | Receiver operand, own-key collector or next key, output array or descriptor object, own-property lookup | Mode at 0 (values, entries, or descriptors), keys-collected flag at 1 |
 | 90 | Symbol | Optional description text, next symbol in the registered or well-known list | Registered flag at 0, one-based well-known symbol index at 1 |
 | 91 | Symbol registry | Registered-symbol list, optional shared `Symbol.prototype`, well-known symbol list, optional iterator prototypes, optional async generator prototype | |
@@ -153,7 +153,7 @@ All payload integers are unsigned unless otherwise specified.
 | 119 | Buffer transfer | Source buffer, optional destination builder, current source and destination pages, optional result buffer | Allocation (0), copying (1), or complete (2) phase at byte 0, 32-bit remaining bytes at 4. Completion clears the source and copy cursors. |
 | 120 | Buffer slice | Source buffer, optional argument cursor, constructor or species operand or result buffer, source page or allocation builder, destination page | Phase at byte 0, 32-bit captured byte length at 4, start index at 8, result length at 12, remaining bytes at 16, and source pages to skip at 20. Source and destination byte offsets are at 24 and 25. Completion clears the source and copy cursors. |
 | 121 | Array concatenation | Current source operand, unprocessed arguments, pending constructor, species or length operand, array output, optional array item cursor | Phase at byte 0, flag for an unspread source at byte 1, 64-bit source index at 8, captured source length at 16, and array revision at 24. |
-| 122 | Builtin object | Optional own properties, optional next builtin object, optional prototype, intrinsic instance prototype, optional collection iterator prototype | Null prototype flag at byte 0, builtin and subtype discriminants at 4 and 5, extensibility flag at 31 as for ordinary objects. The realm stores ArrayBuffer, typed-array, Function, GeneratorFunction, AsyncFunction, AsyncGeneratorFunction, Map, and Set constructors in this list. |
+| 122 | Builtin object | Optional own properties, optional next builtin object, optional prototype, intrinsic instance prototype, optional collection iterator prototype | Null prototype flag at byte 0, builtin and subtype discriminants at 4 and 5, extensibility flag at 31 as for ordinary objects. The realm stores ArrayBuffer, typed-array, Function, GeneratorFunction, AsyncFunction, AsyncGeneratorFunction, Map, Set, and Date constructors in this list. |
 | 123 | Typed array input | Source operand, optional instance prototype or destination page, buffer builder or result view, iterator collection or current input item or page, optional operand awaiting conversion | Phase at byte 0, destination element kind at 1, input kind at 2, source and destination page offsets at 3 and 4. The 32-bit element count, copy position, and source pages to skip are at 8, 12, and 16. The converted binary64 value is at 24. Completion retains only the result view. |
 | 124 | Typed array set | Target view, optional source operand, optional pending value or source clone, optional source and target pages | Phase at byte 0, source and target page offsets at 1 and 2, element kinds at 3 and 4. The 64-bit target index at 8 becomes two 32-bit page skip counts in the copy phase. Captured target length, element count, and element position are 32-bit words at 16, 20, and 24. |
 | 125 | Typed array fill | Target view, optional unprocessed arguments, optional destination page | Phase at byte 0, destination page offset at 1, captured 32-bit length, start and end at 4, 8, and 12, converted binary64 value at 16, 32-bit remaining elements and pages to skip at 24 and 28. |
@@ -468,7 +468,7 @@ iterator collects an owner's own names, skips previously visited names,
 and checks the current descriptor before yielding an enumerable name.
 Operand byte 0 identifies a scalar, native function, built-in
 namespace, built-in function, JavaScript function, promise, or module
-namespace, ordinary object, string, Date object, weak reference, or finalization registry, ArrayBuffer, typed array, ordinary array, error object, or symbol with tags 0 through 16. A native function stores its 64-bit binding ID at byte 16. A built-in
+namespace, ordinary object, string, weak reference, or finalization registry, ArrayBuffer, typed array, ordinary array, error object, or symbol with tags 0 through 16, excluding reserved tag 9. A native function stores its 64-bit binding ID at byte 16. A built-in
 namespace or function uses byte 1 for its discriminant, defined in
 `src/intrinsic.rs`. Fixed-arity Math functions use operand byte 3 for
 the index in the method table in `src/math.rs`. The call opcode stores a 32-bit argument count at

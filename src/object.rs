@@ -931,6 +931,7 @@ pub(crate) fn backed_builtin(value: Record) -> bool {
 					| intrinsic::Builtin::AsyncGeneratorFunction
 					| intrinsic::Builtin::Map
 					| intrinsic::Builtin::Set
+					| intrinsic::Builtin::Date
 			)
 		)
 }
@@ -1382,6 +1383,7 @@ fn builtin_index(record: Record) -> Option<u8> {
 		intrinsic::Builtin::AsyncGeneratorFunction if variant == 0 => Some(15),
 		intrinsic::Builtin::Map if variant == 0 => Some(16),
 		intrinsic::Builtin::Set if variant == 0 => Some(17),
+		intrinsic::Builtin::Date if variant == 0 => Some(18),
 		_ => None,
 	}
 }
@@ -1464,7 +1466,6 @@ pub(crate) fn from_id(heap: &Heap<'_>, object: Id) -> Option<Record> {
 		Kind::Function => intrinsic::SCRIPT_FUNCTION,
 		Kind::Promise => intrinsic::PROMISE,
 		Kind::Evaluation => intrinsic::MODULE_NAMESPACE,
-		Kind::DateObject => intrinsic::DATE_OBJECT,
 		Kind::Weak => intrinsic::WEAK_REFERENCE,
 		Kind::Registry => intrinsic::REGISTRY,
 		Kind::ArrayBuffer => intrinsic::ARRAY_BUFFER,
@@ -1490,7 +1491,6 @@ pub(crate) fn operand_id(operand: Record) -> Option<Id> {
 		| intrinsic::SCRIPT_FUNCTION
 		| intrinsic::PROMISE
 		| intrinsic::MODULE_NAMESPACE
-		| intrinsic::DATE_OBJECT
 		| intrinsic::WEAK_REFERENCE
 		| intrinsic::REGISTRY
 		| intrinsic::ARRAY_BUFFER
@@ -2001,7 +2001,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					|| record.data[BOXED] == 0
 						&& record.data[ARGUMENTS] == 0
 						&& record.edges[3] == Id::NONE
-						&& (is(record.edges[INTERNAL], Kind::DataView)
+						&& (is(record.edges[INTERNAL], Kind::DateObject)
+							|| is(record.edges[INTERNAL], Kind::DataView)
 							|| is(record.edges[INTERNAL], Kind::Collection)
 							|| is(
 								record.edges[INTERNAL],

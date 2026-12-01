@@ -7,6 +7,7 @@ const VALUE: usize = 2;
 const HOOK: usize = 3;
 const HINT: usize = 1;
 const METHOD_INDEX: usize = 2;
+const ORDINARY_ONLY: usize = 3;
 
 const FIND_METHOD: u8 = 0;
 const READ_METHOD: u8 = 1;
@@ -85,18 +86,37 @@ pub(crate) fn result(heap: &Heap<'_>, state: Record) -> Option<Record> {
 
 pub(crate) fn start(
 	heap: &mut Heap<'_>,
+	value: Record,
+	hint: Hint,
+) -> Result<Id, MemoryError> {
+	let hook = symbol::existing_well_known(heap, symbol::TO_PRIMITIVE);
+	start_conversion(heap, value, hint, hook, false)
+}
+
+pub(crate) fn start_ordinary(
+	heap: &mut Heap<'_>,
+	value: Record,
+	hint: Hint,
+) -> Result<Id, MemoryError> {
+	start_conversion(heap, value, hint, Id::NONE, true)
+}
+
+fn start_conversion(
+	heap: &mut Heap<'_>,
 	mut value: Record,
 	hint: Hint,
+	hook: Id,
+	ordinary_only: bool,
 ) -> Result<Id, MemoryError> {
 	heap.require(2)?;
 	value.edges[0] = Id::NONE;
 	intrinsic::detach_receiver(&mut value);
 	let mut conversion = Record::new(Kind::Coercion);
 	conversion.edges[INPUT] = heap.allocate(value)?;
-	conversion.edges[HOOK] =
-		symbol::existing_well_known(heap, symbol::TO_PRIMITIVE);
+	conversion.edges[HOOK] = hook;
 	conversion.data[HINT] = hint as u8;
-	conversion.data[METHOD_INDEX] = if conversion.edges[HOOK] == Id::NONE {
+	conversion.data[ORDINARY_ONLY] = u8::from(ordinary_only);
+	conversion.data[METHOD_INDEX] = if hook == Id::NONE {
 		FIRST_ORDINARY
 	} else {
 		EXOTIC
@@ -151,7 +171,7 @@ fn find_method(
 	if index == EXHAUSTED {
 		return Ok(Step::Invalid);
 	}
-	if index == FIRST_ORDINARY {
+	if index == FIRST_ORDINARY && state.data[ORDINARY_ONLY] == 0 {
 		let value = object::unbox_scalar(heap, receiver);
 		if is_primitive(value) {
 			state.edges[VALUE] = heap.allocate(value)?;
@@ -256,6 +276,8 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 		input.kind == Kind::Operand && object::stores_properties(input)
 	}) && state.data[HINT] <= Hint::Number as u8
 		&& index <= EXHAUSTED
+		&& state.data[ORDINARY_ONLY] <= 1
+		&& (state.data[ORDINARY_ONLY] == 0 || hook == Id::NONE)
 		&& if hook == Id::NONE {
 			index != EXOTIC
 		} else {

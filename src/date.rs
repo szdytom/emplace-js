@@ -4,8 +4,10 @@ pub(crate) use parse::parse;
 
 use core::fmt::{self, Write};
 
+use crate::coercion::Hint;
 use crate::heap::{Heap, Id, Kind, Record};
-use crate::{MemoryError, Value, intrinsic, text};
+use crate::intrinsic::{self, Builtin};
+use crate::{MemoryError, Value, object, symbol, syntax, text};
 
 const DAY: i64 = 86_400_000;
 const TIME_LIMIT: f64 = 8_640_000_000_000_000.0;
@@ -35,48 +37,114 @@ pub(crate) enum Method {
 	UtcString,
 }
 
-impl Method {
-	pub(crate) fn decode(byte: u8) -> Option<Self> {
-		Some(match byte {
-			0 => Self::Time,
-			1 => Self::Year,
-			2 => Self::Month,
-			3 => Self::Date,
-			4 => Self::Day,
-			5 => Self::Hours,
-			6 => Self::Minutes,
-			7 => Self::Seconds,
-			8 => Self::Millis,
-			9 => Self::TimezoneOffset,
-			10 => Self::String,
-			11 => Self::DateString,
-			12 => Self::TimeString,
-			13 => Self::IsoString,
-			14 => Self::UtcString,
-			_ => return None,
-		})
-	}
+const METHODS: &[(&str, Method)] = &[
+	("getDate", Method::Date),
+	("getDay", Method::Day),
+	("getFullYear", Method::Year),
+	("getHours", Method::Hours),
+	("getMilliseconds", Method::Millis),
+	("getMinutes", Method::Minutes),
+	("getMonth", Method::Month),
+	("getSeconds", Method::Seconds),
+	("getTime", Method::Time),
+	("getTimezoneOffset", Method::TimezoneOffset),
+	("getUTCDate", Method::Date),
+	("getUTCDay", Method::Day),
+	("getUTCFullYear", Method::Year),
+	("getUTCHours", Method::Hours),
+	("getUTCMilliseconds", Method::Millis),
+	("getUTCMinutes", Method::Minutes),
+	("getUTCMonth", Method::Month),
+	("getUTCSeconds", Method::Seconds),
+	("toDateString", Method::DateString),
+	("toISOString", Method::IsoString),
+	("toLocaleDateString", Method::DateString),
+	("toLocaleString", Method::String),
+	("toLocaleTimeString", Method::TimeString),
+	("toString", Method::String),
+	("toTimeString", Method::TimeString),
+	("toUTCString", Method::UtcString),
+	("valueOf", Method::Time),
+];
 
-	pub(crate) fn lookup(name: &[u8]) -> Option<Self> {
-		Some(match name {
-			b"getTime" | b"valueOf" => Self::Time,
-			b"getFullYear" | b"getUTCFullYear" => Self::Year,
-			b"getMonth" | b"getUTCMonth" => Self::Month,
-			b"getDate" | b"getUTCDate" => Self::Date,
-			b"getDay" | b"getUTCDay" => Self::Day,
-			b"getHours" | b"getUTCHours" => Self::Hours,
-			b"getMinutes" | b"getUTCMinutes" => Self::Minutes,
-			b"getSeconds" | b"getUTCSeconds" => Self::Seconds,
-			b"getMilliseconds" | b"getUTCMilliseconds" => Self::Millis,
-			b"getTimezoneOffset" => Self::TimezoneOffset,
-			b"toString" => Self::String,
-			b"toDateString" => Self::DateString,
-			b"toTimeString" => Self::TimeString,
-			b"toISOString" => Self::IsoString,
-			b"toUTCString" => Self::UtcString,
-			_ => return None,
-		})
+pub(crate) fn method(tag: u8) -> Option<Method> {
+	METHODS.get(tag as usize).map(|&(_, method)| method)
+}
+
+pub(crate) fn signature(tag: u8) -> Option<(&'static str, f64)> {
+	METHODS.get(tag as usize).map(|&(name, _)| (name, 0.0))
+}
+
+pub(crate) fn constructor(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
+	let existing = object::find_builtin(heap, Builtin::Date, 0);
+	if existing != Id::NONE {
+		return Ok(existing);
 	}
+	let function_prototype = object::function_prototype_intrinsic(heap)?;
+	let parent = object::object_prototype(heap)?;
+	heap.require(
+		object::builtin_slots(heap)
+			+ 18
+			+ 2 * METHODS.len() as u32
+			+ symbol::well_known_slots(heap, symbol::TO_PRIMITIVE),
+	)?;
+	let prototype = object::with_prototype(heap, parent)?;
+	let constructor = object::allocate_builtin(
+		heap,
+		Builtin::Date,
+		0,
+		function_prototype,
+		prototype,
+	)?;
+	object::define_constructor_properties(
+		heap,
+		constructor,
+		prototype,
+		"Date",
+		7.0,
+	)?;
+	for (name, builtin) in [
+		("now", Builtin::Now),
+		("parse", Builtin::DateParse),
+		("UTC", Builtin::DateUtc),
+	] {
+		object::add_intrinsic_property(
+			heap,
+			constructor,
+			name,
+			intrinsic::callable_value(builtin),
+			object::WRITABLE | object::CONFIGURABLE,
+		)?;
+	}
+	object::add_intrinsic_property(
+		heap,
+		prototype,
+		"constructor",
+		object::from_id(heap, constructor).unwrap(),
+		object::WRITABLE | object::CONFIGURABLE,
+	)?;
+	for (index, &(name, _)) in METHODS.iter().enumerate() {
+		let mut method = intrinsic::callable_value(Builtin::DateMethod);
+		method.data[3] = index as u8;
+		object::add_intrinsic_property(
+			heap,
+			prototype,
+			name,
+			method,
+			object::WRITABLE | object::CONFIGURABLE,
+		)?;
+	}
+	let primitive = symbol::well_known(heap, symbol::TO_PRIMITIVE)?;
+	object::set_data_property(
+		heap,
+		prototype,
+		Id::NONE,
+		object::PropertyKey::Symbol(primitive),
+		intrinsic::callable_value(Builtin::DatePrimitive),
+		object::CONFIGURABLE,
+	)?;
+	object::publish_builtin(heap, constructor)?;
+	Ok(constructor)
 }
 
 pub(crate) fn clip(milliseconds: f64) -> f64 {
@@ -90,15 +158,67 @@ pub(crate) fn clip(milliseconds: f64) -> f64 {
 pub(crate) fn object(
 	heap: &mut Heap<'_>,
 	milliseconds: f64,
-) -> Result<Id, MemoryError> {
-	let mut object = Record::new(Kind::DateObject);
-	object.set_number(0, clip(milliseconds).to_bits());
-	heap.allocate(object)
+	prototype: Option<Id>,
+) -> Result<Record, MemoryError> {
+	let prototype = match prototype {
+		Some(prototype) => prototype,
+		None => {
+			let constructor = constructor(heap)?;
+			object::builtin_instance_prototype(heap, constructor)
+		}
+	};
+	heap.require(2)?;
+	let mut time = Record::new(Kind::DateObject);
+	time.set_number(0, clip(milliseconds).to_bits());
+	let time = heap.allocate(time)?;
+	let id = object::with_prototype(heap, prototype)?;
+	let mut instance = heap.read(id);
+	instance.edges[object::INTERNAL] = time;
+	heap.write(id, instance);
+	Ok(object::ordinary(id))
+}
+
+pub(crate) fn backing(heap: &Heap<'_>, receiver: Record) -> Option<Id> {
+	if receiver.data[0] != intrinsic::ORDINARY_OBJECT {
+		return None;
+	}
+	let object = heap
+		.get(receiver.edges[1])
+		.filter(|entry| entry.kind == Kind::Object)?;
+	let state = object.edges[object::INTERNAL];
+	heap.get(state)
+		.is_some_and(|entry| entry.kind == Kind::DateObject)
+		.then_some(state)
+}
+
+pub(crate) fn time(heap: &Heap<'_>, state: Id) -> f64 {
+	f64::from_bits(heap.read(state).number(0))
+}
+
+pub(crate) fn conversion_hint(heap: &Heap<'_>, value: Record) -> Option<Hint> {
+	let name = crate::linking::Name::from_text(heap, value)?;
+	let matches = |candidate| {
+		syntax::span_matches(
+			heap,
+			name.cursor,
+			name.offset,
+			name.length,
+			candidate,
+		)
+	};
+	if matches(b"number") {
+		Some(Hint::Number)
+	} else if matches(b"string") || matches(b"default") {
+		Some(Hint::String)
+	} else {
+		None
+	}
 }
 
 pub(crate) fn valid(object: Record) -> bool {
 	let time = f64::from_bits(object.number(0));
-	time.is_nan() || clip(time).to_bits() == time.to_bits()
+	object.edges.iter().all(|&edge| edge == Id::NONE)
+		&& (time.is_nan() || clip(time).to_bits() == time.to_bits())
 }
 
 struct Parts {
@@ -259,13 +379,6 @@ fn format_year(output: &mut Buffer, year: i64) -> fmt::Result {
 	} else {
 		write!(output, "{:04}", year)
 	}
-}
-
-pub(crate) fn operand(object: Id) -> Record {
-	let mut value = Record::new(Kind::Operand);
-	value.data[0] = intrinsic::DATE_OBJECT;
-	value.edges[1] = object;
-	value
 }
 
 const CALENDAR_ARGUMENT: usize = 0;
