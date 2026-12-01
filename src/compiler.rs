@@ -38,7 +38,9 @@ pub(crate) const SUPER_CALL: usize = 1;
 pub(crate) const EVAL_CONTEXT: usize = 2;
 pub(crate) const HAS_NEW_TARGET: u8 = 1;
 pub(crate) const HAS_SUPER_CALL: u8 = 2;
-pub(crate) const MAX_EVAL_CONTEXT: u8 = HAS_NEW_TARGET | HAS_SUPER_CALL;
+pub(crate) const HAS_SUPER_PROPERTY: u8 = 4;
+pub(crate) const MAX_EVAL_CONTEXT: u8 =
+	HAS_NEW_TARGET | HAS_SUPER_CALL | HAS_SUPER_PROPERTY;
 pub(crate) const STATIC_METHOD: usize = 2;
 pub(crate) const ACCESSOR_MODE: usize = 3;
 pub(crate) const SETTER: u8 = 2;
@@ -80,6 +82,7 @@ const CLASS_METHOD_ASYNC: usize = 6;
 const CLASS_DERIVED: usize = 7;
 const FUNCTION_SUPER_CALL: usize = 7;
 const CALL_SUPER: usize = 15;
+const COMPUTED_SUPER: usize = 17;
 const QUOTED_IMPORT_NAME: u8 = 0;
 const QUOTED_EXPORT_SOURCE: u8 = 1;
 const QUOTED_EXPORT_NAME: u8 = 2;
@@ -234,10 +237,12 @@ pub(crate) enum Op {
 	ReadSuperConstructor,
 	BindSuperReceiver,
 	NewTarget,
+	OpenSuperProperty,
+	ResolveSuperProperty,
 }
 
 impl Op {
-	const ALL: [Self; 134] = [
+	const ALL: [Self; 136] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -372,6 +377,8 @@ impl Op {
 		Self::ReadSuperConstructor,
 		Self::BindSuperReceiver,
 		Self::NewTarget,
+		Self::OpenSuperProperty,
+		Self::ResolveSuperProperty,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -1226,6 +1233,9 @@ impl Compiler<'_, '_> {
 			self.state.data[FUNCTION_CONTEXT];
 		if !arrow {
 			self.state.data[FUNCTION_CONTEXT] = HAS_NEW_TARGET;
+			if task.data[FUNCTION_METHOD] != 0 {
+				self.state.data[FUNCTION_CONTEXT] |= HAS_SUPER_PROPERTY;
+			}
 			if task.data[FUNCTION_SUPER_CALL] != 0 {
 				self.state.data[FUNCTION_CONTEXT] |= HAS_SUPER_CALL;
 			}
@@ -4097,6 +4107,40 @@ impl Compiler<'_, '_> {
 						self.replace(id, task, Task::Constructor, arg);
 					}
 					Token::Reserved
+						if self.state.data[FUNCTION_CONTEXT]
+							& HAS_SUPER_PROPERTY
+							!= 0
+							&& syntax::matches_text(
+								self.heap, token, b"super",
+							)
+							&& matches!(
+								Token::decode(
+									self.heap.read(token.edges[0]).data[0]
+								),
+								Some(Token::Dot | Token::LeftBracket),
+							) =>
+					{
+						self.consume(token);
+						let delimiter = self.token();
+						let computed =
+							delimiter.data[0] == Token::LeftBracket as u8;
+						self.heap.require(1 + u32::from(computed))?;
+						let open = self.append(Op::OpenSuperProperty)?;
+						let mut instruction = self.heap.read(open);
+						instruction.data[1] = u8::from(computed);
+						self.heap.write(open, instruction);
+						self.consume(delimiter);
+						let next = if computed {
+							task.data[COMPUTED_SUPER] = 1;
+							self.push(Task::Expression, 0)?;
+							Task::Index
+						} else {
+							Task::Property
+						};
+						self.replace(id, task, next, arg);
+						return Ok(());
+					}
+					Token::Reserved
 						if arg < CONSTRUCTOR_HEAD
 							&& self.state.data[FUNCTION_CONTEXT]
 								& HAS_SUPER_CALL
@@ -4937,10 +4981,21 @@ impl Compiler<'_, '_> {
 			Task::Index => {
 				self.expect(Token::RightBracket)?;
 				let operator = self.token();
-				if arg == 0
-					&& assignment(Token::decode(operator.data[0]).unwrap())
-						.is_some()
-				{
+				let assignment = (arg == 0)
+					.then(|| {
+						assignment(Token::decode(operator.data[0]).unwrap())
+					})
+					.flatten();
+				if task.data[COMPUTED_SUPER] != 0 {
+					self.heap.require(
+						1 + assignment.as_ref().map_or(1, |op| {
+							op.start_slots(Task::IndexAssignment)
+						}),
+					)?;
+					self.append(Op::ResolveSuperProperty)?;
+					task.data[COMPUTED_SUPER] = 0;
+				}
+				if assignment.is_some() {
 					if task.edges[4] != Id::NONE {
 						return Err(CompileError::Syntax(operator.word(4)));
 					}
@@ -5581,6 +5636,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							&& record.data[IMPORT_OPTIONS] <= 1
 					}
 					Some(Op::ImportMeta) => is(record.edges[2], Kind::Code),
+					Some(Op::OpenSuperProperty) => record.data[1] <= 1,
 					Some(Op::Call | Op::Construct) => {
 						optional(record.edges[2], Kind::Code)
 							&& record.data[SUPER_CALL]

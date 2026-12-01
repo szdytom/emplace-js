@@ -30,6 +30,7 @@ pub(crate) const CLASS_CLOSURE: usize = 3;
 pub(crate) const FUNCTION_INTRINSIC: usize = 4;
 pub(crate) const CAPTURED_THIS: usize = 4;
 pub(crate) const FUNCTION_PROTOTYPE: usize = CAPTURED_THIS;
+const HOME_OBJECT: usize = 4;
 
 pub(crate) fn is_constructor(function: Record) -> bool {
 	function.data[0] == 0
@@ -87,9 +88,10 @@ pub(crate) fn capture_receiver(
 	heap: &mut Heap<'_>,
 	receiver: Id,
 	new_target: Id,
+	home: Id,
 	remaining_slots: u32,
 ) -> Result<Id, MemoryError> {
-	if new_target == Id::NONE
+	if (new_target == Id::NONE && home == Id::NONE)
 		|| heap
 			.get(receiver)
 			.is_some_and(|entry| entry.kind == Kind::LexicalReceiver)
@@ -98,16 +100,17 @@ pub(crate) fn capture_receiver(
 		return Ok(receiver);
 	}
 	heap.require(remaining_slots + 1)?;
-	heap.allocate(lexical_receiver(receiver, new_target, Id::NONE))
+	heap.allocate(lexical_receiver(receiver, new_target, Id::NONE, home))
 }
 
 pub(crate) fn lexical_receiver(
 	receiver: Id,
 	new_target: Id,
 	derived_class: Id,
+	home: Id,
 ) -> Record {
 	let mut context = Record::new(Kind::LexicalReceiver);
-	context.edges = [receiver, new_target, derived_class, Id::NONE, Id::NONE];
+	context.edges = [receiver, new_target, derived_class, home, Id::NONE];
 	context
 }
 
@@ -121,6 +124,48 @@ pub(crate) fn captured_new_target(heap: &Heap<'_>, receiver: Id) -> Id {
 	heap.get(receiver)
 		.filter(|entry| entry.kind == Kind::LexicalReceiver)
 		.map_or(Id::NONE, |entry| entry.edges[1])
+}
+
+pub(crate) fn captured_home(heap: &Heap<'_>, receiver: Id) -> Id {
+	heap.get(receiver)
+		.filter(|entry| entry.kind == Kind::LexicalReceiver)
+		.map_or(Id::NONE, |entry| entry.edges[3])
+}
+
+pub(crate) fn method_home(heap: &Heap<'_>, function: Record) -> Id {
+	if function.data[CLASS_CLOSURE] != 0 {
+		return heap.get(function.edges[FUNCTION_PROTOTYPE]).map_or(
+			Id::NONE,
+			|prototype| {
+				if prototype.kind == Kind::ClassHeritage {
+					crate::class::instance_prototype(heap, prototype).edges[1]
+				} else {
+					prototype.edges[1]
+				}
+			},
+		);
+	}
+	if function.data[METHOD_CLOSURE] != 0 {
+		function.edges[HOME_OBJECT]
+	} else {
+		Id::NONE
+	}
+}
+
+pub(crate) fn assign_method_home(
+	heap: &mut Heap<'_>,
+	method: Record,
+	owner: Id,
+) {
+	if method.data[0] == intrinsic::SCRIPT_FUNCTION {
+		let mut function = heap.read(method.edges[1]);
+		if function.data[METHOD_CLOSURE] != 0
+			&& function.edges[HOME_OBJECT] == Id::NONE
+		{
+			function.edges[HOME_OBJECT] = owner;
+			heap.write(method.edges[1], function);
+		}
+	}
 }
 
 pub(crate) fn uninitialized_receiver(heap: &Heap<'_>, receiver: Id) -> bool {
@@ -165,16 +210,19 @@ pub(crate) fn valid_receiver(heap: &Heap<'_>, record: Record) -> bool {
 		|| heap
 			.get(record.edges[0])
 			.is_some_and(|entry| entry.kind == Kind::Operand))
-		&& heap.get(record.edges[1]).is_some_and(|entry| {
-			entry.kind == Kind::Function && is_constructor(entry)
-		})
+		&& (record.edges[1] == Id::NONE
+			|| heap.get(record.edges[1]).is_some_and(|entry| {
+				entry.kind == Kind::Function && is_constructor(entry)
+			}))
 		&& (record.edges[2] == Id::NONE
 			|| heap.get(record.edges[2]).is_some_and(|entry| {
 				entry.kind == Kind::Function
 					&& crate::class::heritage(heap, entry)
 						.is_some_and(crate::class::has_explicit_constructor)
 			}))
-		&& record.edges[3..].iter().all(|&edge| edge == Id::NONE)
+		&& (record.edges[3] == Id::NONE
+			|| object::from_id(heap, record.edges[3]).is_some())
+		&& record.edges[4] == Id::NONE
 }
 
 pub(crate) fn prepare_scope(

@@ -887,6 +887,75 @@ fn derived_receiver_is_shared_with_arrows_and_direct_eval() {
 }
 
 #[test]
+fn super_property_reads_preserve_the_home_object_and_actual_receiver() {
+	let source = r#"
+		class Base {
+			get value() { return this.number; }
+			read(n) { return this.number + n; }
+			static read(n) { return this.number + n; }
+		}
+		class Child extends Base {
+			constructor() { super(); this.number = 40; }
+			getValue() { return super.value; }
+			call(key) { return super[key](2); }
+			static call() { return eval('super.read(2)'); }
+			async arrow() { await 0; return () => super.read(2); }
+		}
+		const child = new Child();
+		Child.number = 40;
+		if (child.getValue() !== 40 || child.call('read') !== 42 || Child.call() !== 42) throw 1;
+		const escaped = await child.arrow();
+		if (escaped() !== 42) throw 2;
+		const key = Symbol();
+		const home = {
+			read() {
+				return super[(Object.setPrototypeOf(home, replacement), key)];
+			},
+			remove() { return delete super.value; }
+		};
+		const replacement = { get [key]() { return this.value; } };
+		const receiver = { value: 42, read: home.read };
+		if (receiver.read() !== 42) throw 3;
+		try { home.remove(); throw 4; }
+		catch (error) { if (!(error instanceof ReferenceError)) throw error; }
+		let evaluated = false;
+		class Before extends Base {
+			constructor() { super[(evaluated = true)]; }
+		}
+		try { new Before(); throw 5; }
+		catch (error) { if (!(error instanceof ReferenceError) || evaluated) throw error; }
+		Object.setPrototypeOf(home, null);
+		const empty = { read() { return super[(evaluated = true)]; } };
+		Object.setPrototypeOf(empty, null);
+		try { empty.read(); throw 6; }
+		catch (error) { if (!(error instanceof TypeError) || !evaluated) throw error; }
+		throw 42;
+	"#;
+	let mut memory = vec![0; 256 * 1024];
+	let mut destination = vec![0; 256 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1500 {
+		let status = interpreter.step(23);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter =
+			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}");
+			});
+	}
+	panic!("super property evaluation did not finish");
+}
+
+#[test]
 fn new_target_requires_a_function_context_and_the_literal_property_name() {
 	for source in [
 		"new.target;",

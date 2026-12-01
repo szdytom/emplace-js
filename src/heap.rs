@@ -131,6 +131,7 @@ pub(crate) enum Kind {
 	RealmExtras = 103,
 	ClassHeritage = 104,
 	LexicalReceiver = 105,
+	SuperReference = 106,
 }
 
 impl Kind {
@@ -241,6 +242,7 @@ impl Kind {
 			103 => Self::RealmExtras,
 			104 => Self::ClassHeritage,
 			105 => Self::LexicalReceiver,
+			106 => Self::SuperReference,
 			_ => return None,
 		})
 	}

@@ -2510,7 +2510,9 @@ pub(crate) fn create_script_receiver(
 	let mut frame = heap.read(id);
 	let target = frame.edges[GLOBAL];
 	let receiver = if derived {
-		lexical::lexical_receiver(Id::NONE, target, frame.edges[NAME_CURSOR])
+		let class = frame.edges[NAME_CURSOR];
+		let home = lexical::method_home(heap, heap.read(class));
+		lexical::lexical_receiver(Id::NONE, target, class, home)
 	} else {
 		let lazy_prototype =
 			heap.read(target).edges[lexical::FUNCTION_PROTOTYPE] == Id::NONE;
@@ -2575,6 +2577,10 @@ pub(crate) fn js_arguments(heap: &Heap<'_>, frame: Id) -> Id {
 
 pub(crate) fn js_receiver(heap: &Heap<'_>, frame: Id) -> Id {
 	heap.read(frame).edges[GLOBAL_CURSOR]
+}
+
+pub(crate) fn method_home(heap: &Heap<'_>, frame: Id) -> Id {
+	lexical::method_home(heap, heap.read(heap.read(frame).edges[NAME_CURSOR]))
 }
 
 pub(crate) fn construction_target(heap: &Heap<'_>, id: Id) -> Id {

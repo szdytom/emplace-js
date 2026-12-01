@@ -1356,7 +1356,8 @@ fn advance<C>(
 					tag if matches!(
 						tag,
 						intrinsic::TEXT | intrinsic::SYMBOL
-					) || object::stores_properties(target) =>
+					) || object::stores_properties(target)
+						|| target.kind == Kind::SuperReference =>
 					{
 						object_property(
 							heap,
@@ -1781,6 +1782,32 @@ fn index_property(
 	let index_id = if write { value.edges[0] } else { top };
 	let index = heap.read(index_id);
 	let base = heap.read(index.edges[0]);
+	if base.kind == Kind::SuperReference {
+		if write || base.edges[1] == Id::NONE {
+			raise_runtime(heap, job, TYPE);
+		} else if !coerce_object_operand(
+			heap,
+			job,
+			index_id,
+			index,
+			Hint::String,
+		)? {
+			if let Some(key) = PropertyKey::from_operand(heap, index) {
+				return object_property(
+					heap,
+					job,
+					index.edges[0],
+					instruction,
+					op,
+					key,
+				);
+			}
+			if !rewrite_property_key(heap, index_id, index)? {
+				raise_runtime(heap, job, TYPE);
+			}
+		}
+		return Ok(());
+	}
 	if base.data[0] == intrinsic::PRIMITIVE
 		&& matches!(Value::decode(&base), Some(Value::Undefined | Value::Null))
 	{
@@ -2252,7 +2279,21 @@ fn object_property(
 	key: impl Into<PropertyKey>,
 ) -> Result<(), MemoryError> {
 	let key = key.into();
-	let target = heap.read(target_id);
+	let input = heap.read(target_id);
+	let (target, receiver) = if input.kind == Kind::SuperReference {
+		let Some(mut target) = object::from_id(heap, input.edges[1]) else {
+			raise_runtime(heap, job, TYPE);
+			return Ok(());
+		};
+		target.edges[0] = input.edges[0];
+		let mut receiver = heap
+			.get(input.edges[2])
+			.unwrap_or_else(|| Record::new(Kind::Operand));
+		receiver.edges[0] = input.edges[0];
+		(target, receiver)
+	} else {
+		(input, input)
+	};
 	let frame = job.edges[NATIVE];
 	let read = matches!(op, Op::GetProperty | Op::GetIndex);
 	let assignment = matches!(op, Op::SetProperty | Op::SetIndex);
@@ -2338,7 +2379,7 @@ fn object_property(
 				heap,
 				job,
 				getter,
-				target,
+				receiver,
 				instruction.edges[0],
 				true,
 			);
@@ -2376,7 +2417,7 @@ fn object_property(
 		} else {
 			Record::new(Kind::Operand)
 		};
-		attach_receiver(heap, &mut value, target)?;
+		attach_receiver(heap, &mut value, receiver)?;
 		value.edges[0] = target.edges[0];
 		heap.write(id, value);
 	} else {
@@ -2432,6 +2473,7 @@ fn object_property(
 			}
 		}
 		if matches!(op, Op::DefineProperty | Op::DefineIndex) {
+			lexical::assign_method_home(heap, value, target.edges[1]);
 			job.edges[STACK] = target_id;
 		} else {
 			intrinsic::detach_receiver(&mut value);
@@ -2790,6 +2832,7 @@ fn define_class_method(
 			object::CONFIGURABLE,
 		)?;
 	}
+	lexical::assign_method_home(heap, method, target);
 	job.edges[STACK] = class_id;
 	job.edges[NATIVE] = Id::NONE;
 	job.edges[ACTIVE] = instruction.edges[0];
@@ -2809,6 +2852,10 @@ fn delete_property_operation(
 	} else {
 		operand
 	};
+	if owner.kind == Kind::SuperReference {
+		raise_runtime(heap, job, REFERENCE);
+		return Ok(());
+	}
 	if owner.data[0] == intrinsic::PRIMITIVE
 		&& matches!(Value::decode(&owner), Some(Value::Null | Value::Undefined))
 	{
@@ -5050,6 +5097,19 @@ fn current_new_target(heap: &Heap<'_>, job: &Record) -> Id {
 	lexical::captured_new_target(heap, current_receiver(heap, job))
 }
 
+fn current_method_home(heap: &Heap<'_>, job: &Record) -> Id {
+	let captured = lexical::captured_home(heap, current_receiver(heap, job));
+	if captured != Id::NONE {
+		return captured;
+	}
+	heap.get(job.edges[ACTIVATION])
+		.map_or(Id::NONE, |activation| match activation.data[0] {
+			SCRIPT_ACTIVATION => native::method_home(heap, activation.edges[3]),
+			ASYNC_ACTIVATION => activation.edges[1],
+			_ => Id::NONE,
+		})
+}
+
 fn capture_receiver(
 	heap: &mut Heap<'_>,
 	job: &Record,
@@ -5059,6 +5119,7 @@ fn capture_receiver(
 		heap,
 		current_receiver(heap, job),
 		current_new_target(heap, job),
+		current_method_home(heap, job),
 		remaining_slots,
 	)
 }
@@ -5100,6 +5161,7 @@ fn start_async_call(
 	let mut activation = Record::new(Kind::Activation);
 	activation.data[0] = ASYNC_ACTIVATION;
 	activation.edges[0] = native::js_receiver(heap, frame);
+	activation.edges[1] = native::method_home(heap, frame);
 	activation.edges[3] = native::js_arguments(heap, frame);
 	activation.edges[lexical::ACT_SCOPE] = scope;
 	let mut job = Record::new(Kind::Evaluation);
@@ -5947,6 +6009,30 @@ fn execute(
 			parent.edges[0] = job.edges[STACK];
 			job.edges[STACK] = heap.allocate(parent)?;
 		}
+		Op::OpenSuperProperty => {
+			let receiver = current_receiver(heap, job);
+			if lexical::uninitialized_receiver(heap, receiver) {
+				raise_runtime(heap, job, REFERENCE);
+				return Ok(());
+			}
+			let home = current_method_home(heap, job);
+			let mut reference = Record::new(Kind::SuperReference);
+			reference.edges[0] = job.edges[STACK];
+			reference.edges[1] = if instruction.data[1] != 0 {
+				home
+			} else {
+				object::prototype(heap, heap.read(home))?
+			};
+			reference.edges[2] = lexical::receiver_value(heap, receiver);
+			job.edges[STACK] = heap.allocate(reference)?;
+		}
+		Op::ResolveSuperProperty => {
+			let id = heap.read(job.edges[STACK]).edges[0];
+			let mut reference = heap.read(id);
+			reference.edges[1] =
+				object::prototype(heap, heap.read(reference.edges[1]))?;
+			heap.write(id, reference);
+		}
 		Op::BindSuperReceiver => {
 			let receiver = current_receiver(heap, job);
 			let instance = heap.read(job.edges[STACK]);
@@ -6521,6 +6607,7 @@ pub(crate) fn valid_stack_slot(heap: &Heap<'_>, id: Id) -> bool {
 					| Kind::Handler
 					| Kind::Iteration
 					| Kind::BindingObject
+					| Kind::SuperReference
 			)
 		})
 }
@@ -6530,6 +6617,13 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	let optional = |id, kind| id == Id::NONE || is(id, kind);
 	let stack = |id| valid_stack_slot(heap, id);
 	match record.kind {
+		Kind::SuperReference => {
+			stack(record.edges[0])
+				&& (record.edges[1] == Id::NONE
+					|| object::from_id(heap, record.edges[1]).is_some())
+				&& optional(record.edges[2], Kind::Operand)
+				&& record.edges[3..].iter().all(|&edge| edge == Id::NONE)
+		}
 		Kind::Evaluation => {
 			let active = record.edges[ACTIVE];
 			let correct_phase = match record.data[0] {
@@ -6809,9 +6903,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				0 => record.edges[..4].iter().all(|&edge| edge == Id::NONE),
 				ASYNC_ACTIVATION => {
 					lexical::is_receiver(heap, record.edges[0])
-						&& record.edges[1..3]
-							.iter()
-							.all(|&edge| edge == Id::NONE)
+						&& (record.edges[1] == Id::NONE
+							|| object::from_id(heap, record.edges[1]).is_some())
+						&& record.edges[2] == Id::NONE
 						&& optional(record.edges[3], Kind::Operand)
 				}
 				SCRIPT_ACTIVATION | PROMISE_ACTIVATION => {
@@ -6857,6 +6951,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						record.edges[lexical::CAPTURED_THIS],
 						Kind::Operand,
 					)
+				} else if record.data[lexical::METHOD_CLOSURE] != 0 {
+					record.edges[4] == Id::NONE
+						|| object::from_id(heap, record.edges[4]).is_some()
 				} else {
 					record.edges[lexical::CAPTURED_THIS] == Id::NONE
 				}

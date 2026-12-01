@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 117 |
+| 8 | 4 | Format version, currently 118 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -48,7 +48,7 @@ All payload integers are unsigned unless otherwise specified.
 | 14 | Global name | Next name, name source, optional object | Global binding state |
 | 15 | Native frame | Argument list, candidate name or reserved host completion, source or argument cursor, candidate cursor or script receiver operand or lexical receiver, reserved result operand | Native frame state |
 | 16 | Code instance | Full source, entry instruction, module subscribers, first import, last import | Identity-present flag at 0, JSON source flag at 1, 64-bit module identity at 8 |
-| 17 | JavaScript activation | Previous activation or async receiver operand or lexical receiver, saved operand stack, saved instruction, suspended native frame or async arguments, lexical environment or promise under construction | Activation type at 0, with root (0), function call (1), promise callback (2), and async function entry (3) |
+| 17 | JavaScript activation | Previous activation or async receiver operand or lexical receiver, saved operand stack or async method home object, saved instruction, suspended native frame or async arguments, lexical environment or promise under construction | Activation type at 0, with root (0), function call (1), promise callback (2), and async function entry (3) |
 | 18 | Module graph | Active task, first parked task, identity cache, load queues, last parked task | 64-bit request ID counter at 0, 32-bit parked and checked counts at 8 and 12, memory recovery phase at 16, 64-bit evaluation revision at 24 |
 | 19 | Cached module | Next module, evaluation | 64-bit module identity at 0 |
 | 20 | Parent module frame | Previous parent frame, parent evaluation | |
@@ -63,7 +63,7 @@ All payload integers are unsigned unless otherwise specified.
 | 29 | Lexical environment | Parent environment, first binding | |
 | 30 | Binding | Next binding, declaration, referenced value or remaining arguments, optional arguments object under construction | Value payload and initialized flag at 32. A pending arguments binding stores the number of copied arguments at 8. |
 | 31 | Scope setup | Next declaration or binding, environment or initializing declaration, argument list or next enclosing environment, argument or parameter binding cursor, partial rest array | Operation at 0, with scope opening (0), binding initialization (1), and per-iteration cloning (2), followed by parameter lookup state |
-| 32 | JavaScript function | Entry instruction, captured environment, optional generated code owner, first own property, captured arrow receiver or lexical receiver record, or constructor prototype operand or class heritage | Async, arrow, method, and class flags at 0 through 3, shared function prototype flag at 4, non-extensible flag at 31 |
+| 32 | JavaScript function | Entry instruction, captured environment, optional generated code owner, first own property, captured arrow receiver, method home object, constructor prototype operand, or class heritage | Async, arrow, method, and class flags at 0 through 3, shared function prototype flag at 4, non-extensible flag at 31 |
 | 33 | Import name | Next import name, declaration | |
 | 34 | Explicit export lookup | Candidate binding or alias, original name source, two comparison cursors | Lookup state |
 | 35 | Own property | Next property in insertion order, name source or symbol, referenced value or accessor, last property on the first entry | Value payload, 32-bit name length at 24, chunk offset at 28, disabled writable, enumerable, and configurable flags at 29, accessor flag at 30, symbol-key flag at 31, canonical array index or maximum 32-bit value at 32 |
@@ -136,7 +136,8 @@ All payload integers are unsigned unless otherwise specified.
 | 102 | Array traversal | Receiver operand, optional argument list, optional pending length or element operand, optional reduction accumulator or string comparison, optional own array item cursor | Built-in at 0, phase at 1, 64-bit offset from the start of traversal at 8, captured length at 16, observed array revision at 24. The built-in selects the direction of traversal. |
 | 103 | Additional intrinsic prototypes | Optional `Array.prototype`, optional `Promise.prototype` | |
 | 104 | Class heritage | Derived instance prototype operand, superclass constructor or null operand | Explicit constructor flag at 0 |
-| 105 | Lexical receiver | Optional receiver operand, original construction target, optional class whose derived constructor owns the binding | |
+| 105 | Lexical receiver | Optional receiver operand, optional original construction target, optional class whose derived constructor owns the binding, optional home object | |
+| 106 | Super property reference | Previous stack slot, method home object pending a computed key or resolved prototype, optional actual receiver operand | |
 
 ## Evaluation state
 
@@ -168,7 +169,9 @@ Payload byte 1 marks a `Construct` instruction that passes its caller's
 construction target to `super()`. `BindSuperReceiver` initializes the
 derived constructor's receiver after the superclass returns. The constructor,
 its arrows, and strict direct eval calls share that receiver binding. Function
-context flags allow `new.target` (bit 0) and `super()` (bit 1).
+context flags allow `new.target` (bit 0), `super()` (bit 1), and super property
+references (bit 2). A computed reference checks the receiver before evaluating
+the key and resolves the home object's prototype afterward.
 
 `ArrayPopContinue` keeps the native call frame and the source span for
 `length`. Payload byte 1 selects the next phase and the retained index
