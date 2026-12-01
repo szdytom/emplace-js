@@ -23,6 +23,7 @@ const OBJECT_INDICES: u8 = 2;
 const OTHER_KEYS: u8 = 3;
 const VIRTUAL: u8 = 4;
 const SYMBOL_KEYS: u8 = 5;
+const SYMBOL_CONSTRUCTOR_NAMES: u8 = 6;
 
 #[derive(Clone, Copy)]
 #[repr(u8)]
@@ -92,6 +93,12 @@ pub(crate) fn start(
 	if matches!(mode, Mode::Symbols) {
 		state.data[0] = SYMBOL_KEYS;
 		state.edges[CURSOR] = first_property(heap, state);
+		return heap.allocate(state);
+	}
+	if intrinsic::is_symbol_constructor(input)
+		&& !matches!(mode, Mode::Enumerable)
+	{
+		state.data[0] = SYMBOL_CONSTRUCTOR_NAMES;
 		return heap.allocate(state);
 	}
 	let primitive = object::boxed_value(heap, input).unwrap_or(input);
@@ -257,6 +264,24 @@ pub(crate) fn step(
 			}
 			state.edges[CURSOR] = object::next_property(property);
 		}
+		SYMBOL_CONSTRUCTOR_NAMES => {
+			let index = state.word(INDEX) as usize;
+			let own = ["length", "name", "prototype", "for", "keyFor"];
+			let name = if index < own.len() {
+				own.get(index).copied()
+			} else {
+				crate::symbol::WELL_KNOWN_DESCRIPTIONS
+					.get(index - own.len())
+					.map(|description| &description[7..])
+			};
+			let Some(name) = name else {
+				return Ok(Some(object::from_id(heap, result).unwrap()));
+			};
+			heap.require(3)?;
+			let name = text::ascii(heap, name)?;
+			array::append(heap, result, Some(text::operand(name)))?;
+			state.set_word(INDEX, index as u32 + 1);
+		}
 		_ => unreachable!(),
 	}
 	heap.write(id, state);
@@ -293,6 +318,14 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 			SYMBOL_KEYS => {
 				mode(state).include_symbols()
 					&& optional(state.edges[CURSOR], Kind::Property)
+			}
+			SYMBOL_CONSTRUCTOR_NAMES => {
+				matches!(mode(state), Mode::Names | Mode::All)
+					&& state.edges[OWNER] == Id::NONE
+					&& state.edges[CURSOR] == Id::NONE
+					&& state.word(INDEX)
+						<= 5 + crate::symbol::WELL_KNOWN_DESCRIPTIONS.len()
+							as u32
 			}
 			VIRTUAL => {
 				state.data[VIRTUAL_KEY] != 0

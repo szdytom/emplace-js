@@ -261,7 +261,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 66;
+const VERSION: u32 = 67;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -561,6 +561,7 @@ impl<'mem> Interpreter<'mem> {
 		let mut has_registry = false;
 		let mut has_reaction = false;
 		let mut has_symbol_intern = false;
+		let mut well_known_symbols = 0;
 		for index in 2..=count {
 			let id = Id::new(index);
 			if let Some(record) = heap.get(id) {
@@ -674,6 +675,7 @@ impl<'mem> Interpreter<'mem> {
 				has_registry |= record.kind == Kind::Registry;
 				has_reaction |= record.kind == Kind::Reaction;
 				has_symbol_intern |= record.kind == Kind::SymbolIntern;
+				well_known_symbols += u32::from(symbol::is_well_known(record));
 				match record.kind {
 					Kind::Realm => {
 						if !heap.attach_realm(id) {
@@ -703,7 +705,7 @@ impl<'mem> Interpreter<'mem> {
 			return Err(SnapshotError::Malformed);
 		}
 		if (has_symbol_intern && heap.symbol_registry() == Id::NONE)
-			|| !symbol::valid_registry(&heap)
+			|| !symbol::valid_registry(&heap, well_known_symbols)
 		{
 			return Err(SnapshotError::Malformed);
 		}

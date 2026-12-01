@@ -6,17 +6,76 @@ use crate::{MemoryError, object, syntax, text};
 const DESCRIPTION: usize = 0;
 const NEXT_SYMBOL: usize = 1;
 const REGISTERED: usize = 0;
+const WELL_KNOWN: usize = 1;
 const REGISTRY_HEAD: usize = 0;
 const PROTOTYPE: usize = 1;
+const WELL_KNOWN_HEAD: usize = 2;
 
 const KEY: usize = 0;
 const CANDIDATE: usize = 1;
 const COMPARE: usize = 2;
+const START_HEAD: usize = 3;
 
 const WRITER: usize = 0;
 const CHUNK: usize = 1;
 const OFFSET: usize = 0;
 const REMAINING: usize = 4;
+
+pub(crate) const WELL_KNOWN_DESCRIPTIONS: [&str; 13] = [
+	"Symbol.asyncIterator",
+	"Symbol.hasInstance",
+	"Symbol.isConcatSpreadable",
+	"Symbol.iterator",
+	"Symbol.match",
+	"Symbol.matchAll",
+	"Symbol.replace",
+	"Symbol.search",
+	"Symbol.species",
+	"Symbol.split",
+	"Symbol.toPrimitive",
+	"Symbol.toStringTag",
+	"Symbol.unscopables",
+];
+
+pub(crate) fn well_known_index(name: &[u8]) -> Option<usize> {
+	WELL_KNOWN_DESCRIPTIONS
+		.iter()
+		.position(|description| &description.as_bytes()[7..] == name)
+}
+
+pub(crate) fn is_well_known(symbol: Record) -> bool {
+	symbol.kind == Kind::Symbol && symbol.data[WELL_KNOWN] != 0
+}
+
+pub(crate) fn well_known(
+	heap: &mut Heap<'_>,
+	index: usize,
+) -> Result<Id, MemoryError> {
+	let tag = index as u8 + 1;
+	let root = heap.symbol_registry();
+	let head = heap
+		.get(root)
+		.map_or(Id::NONE, |registry| registry.edges[WELL_KNOWN_HEAD]);
+	let mut next = head;
+	while let Some(symbol) = heap.get(next) {
+		if symbol.data[WELL_KNOWN] == tag {
+			return Ok(next);
+		}
+		next = symbol.edges[NEXT_SYMBOL];
+	}
+	heap.require(3 + u32::from(root == Id::NONE))?;
+	let root = registry(heap)?;
+	let mut symbol = Record::new(Kind::Symbol);
+	symbol.data[WELL_KNOWN] = tag;
+	symbol.edges[DESCRIPTION] =
+		text::ascii(heap, WELL_KNOWN_DESCRIPTIONS[index])?;
+	symbol.edges[NEXT_SYMBOL] = head;
+	let id = heap.allocate(symbol)?;
+	let mut registry = heap.read(root);
+	registry.edges[WELL_KNOWN_HEAD] = id;
+	heap.write(root, registry);
+	Ok(id)
+}
 
 pub(crate) fn operand(id: Id) -> Record {
 	let mut value = Record::new(Kind::Operand);
@@ -121,6 +180,7 @@ pub(crate) fn start_intern(
 	let mut search = Record::new(Kind::SymbolIntern);
 	search.edges[KEY] = key;
 	search.edges[CANDIDATE] = heap.read(root).edges[REGISTRY_HEAD];
+	search.edges[START_HEAD] = search.edges[CANDIDATE];
 	heap.allocate(search)
 }
 
@@ -134,10 +194,17 @@ pub(crate) fn intern(
 	let Some(symbol) = heap.get(candidate) else {
 		let root = heap.symbol_registry();
 		let mut registry = heap.read(root);
+		let head = registry.edges[REGISTRY_HEAD];
+		if head != search.edges[START_HEAD] {
+			search.edges[START_HEAD] = head;
+			search.edges[CANDIDATE] = head;
+			heap.write(id, search);
+			return Ok(None);
+		}
 		let mut symbol = Record::new(Kind::Symbol);
 		symbol.data[REGISTERED] = 1;
 		symbol.edges[DESCRIPTION] = key;
-		symbol.edges[NEXT_SYMBOL] = registry.edges[REGISTRY_HEAD];
+		symbol.edges[NEXT_SYMBOL] = head;
 		let id = heap.allocate(symbol)?;
 		registry.edges[REGISTRY_HEAD] = id;
 		heap.write(root, registry);
@@ -219,7 +286,32 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			symbol.kind == Kind::Symbol && symbol.data[REGISTERED] == 1
 		})
 	};
+	let well_known = |id| heap.get(id).is_some_and(is_well_known);
 	match record.kind {
+		Kind::Symbol if record.data[WELL_KNOWN] != 0 => {
+			let index = usize::from(record.data[WELL_KNOWN] - 1);
+			record.data[REGISTERED] == 0
+				&& WELL_KNOWN_DESCRIPTIONS.get(index).is_some_and(|name| {
+					heap.get(record.edges[DESCRIPTION]).is_some_and(|text| {
+						text.kind == Kind::Text
+							&& syntax::has_span(
+								heap,
+								text.edges[0],
+								0,
+								name.len() as u32,
+							)
+							&& syntax::span_matches(
+								heap,
+								text.edges[0],
+								0,
+								text.word(4),
+								name.as_bytes(),
+							)
+					})
+				})
+				&& (record.edges[NEXT_SYMBOL] == Id::NONE
+					|| well_known(record.edges[NEXT_SYMBOL]))
+		}
 		Kind::Symbol if record.data[REGISTERED] == 0 => {
 			optional(record.edges[DESCRIPTION], Kind::Text)
 				&& record.edges[NEXT_SYMBOL] == Id::NONE
@@ -234,11 +326,16 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			(record.edges[REGISTRY_HEAD] == Id::NONE
 				|| registered(record.edges[REGISTRY_HEAD]))
 				&& optional(record.edges[PROTOTYPE], Kind::Object)
+				&& (record.edges[WELL_KNOWN_HEAD] == Id::NONE
+					|| well_known(record.edges[WELL_KNOWN_HEAD]))
+				&& record.edges[3..].iter().all(|&id| id == Id::NONE)
 		}
 		Kind::SymbolIntern => {
 			is(record.edges[KEY], Kind::Text)
 				&& (record.edges[CANDIDATE] == Id::NONE
 					|| registered(record.edges[CANDIDATE]))
+				&& (record.edges[START_HEAD] == Id::NONE
+					|| registered(record.edges[START_HEAD]))
 				&& (record.edges[COMPARE] == Id::NONE
 					|| record.edges[CANDIDATE] != Id::NONE
 						&& is(record.edges[COMPARE], Kind::TextCompare))
@@ -257,10 +354,28 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	}
 }
 
-pub(crate) fn valid_registry(heap: &Heap<'_>) -> bool {
+pub(crate) fn valid_registry(heap: &Heap<'_>, known_count: u32) -> bool {
 	let Some(registry) = heap.get(heap.symbol_registry()) else {
-		return true;
+		return known_count == 0;
 	};
+	let mut known = registry.edges[WELL_KNOWN_HEAD];
+	let mut seen = 0u16;
+	while let Some(symbol) = heap.get(known) {
+		let Some(tag) = symbol.data[WELL_KNOWN].checked_sub(1) else {
+			return false;
+		};
+		let Some(bit) = 1u16.checked_shl(u32::from(tag)) else {
+			return false;
+		};
+		if seen & bit != 0 {
+			return false;
+		}
+		seen |= bit;
+		known = symbol.edges[NEXT_SYMBOL];
+	}
+	if seen.count_ones() != known_count {
+		return false;
+	}
 	let mut next = registry.edges[REGISTRY_HEAD];
 	for _ in 0..heap.end() {
 		let Some(symbol) = heap.get(next) else {

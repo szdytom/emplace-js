@@ -4,8 +4,8 @@ const RESULT: StepStatus =
 	StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
 
 fn assert_snapshot_result(source: &str, budget: u64) {
-	let mut memory = vec![0; 128 * 1024];
-	let mut destination = vec![0; 128 * 1024];
+	let mut memory = vec![0; 256 * 1024];
+	let mut destination = vec![0; 256 * 1024];
 	let mut interpreter = Interpreter::new(&mut memory).unwrap();
 	interpreter.start_module(source).unwrap();
 	for boundary in 0..1000 {
@@ -153,4 +153,33 @@ fn reflect_own_keys_groups_indices_names_and_symbols_in_order() {
 		throw 42;
 	"#;
 	assert_snapshot_result(source, 19);
+}
+
+#[test]
+fn well_known_symbols_are_stable_immutable_and_distinct_from_the_registry() {
+	let source = r#"
+		const names = [
+			'asyncIterator', 'hasInstance', 'isConcatSpreadable', 'iterator',
+			'match', 'matchAll', 'replace', 'search', 'species', 'split',
+			'toPrimitive', 'toStringTag', 'unscopables'
+		];
+		const markers = {};
+		for (const name of names) {
+			const value = Symbol[name];
+			const description = 'Symbol.' + name;
+			if (typeof value !== 'symbol' || value.description !== description || Symbol.keyFor(value) !== undefined) throw 1;
+			if (Symbol.for(description) === value || Symbol(description) === value || Object.hasOwn(markers, value)) throw 2;
+			const desc = Object.getOwnPropertyDescriptor(Symbol, name);
+			if (desc.value !== value || desc.writable || desc.enumerable || desc.configurable) throw 3;
+			if (Reflect.deleteProperty(Symbol, name)) throw 4;
+			markers[value] = name;
+		}
+		if (markers[Symbol.iterator] !== 'iterator' || markers[Symbol.toPrimitive] !== 'toPrimitive') throw 5;
+		if (Reflect.ownKeys(Symbol).length !== 18 || Object.getOwnPropertySymbols(Symbol).length !== 0) throw 6;
+		if (Object.keys(Symbol).length !== 0 || Object.getOwnPropertyNames(Symbol)[8] !== 'iterator') throw 7;
+		try { Symbol.iterator = 1; throw 8; } catch (e) { if (!(e instanceof TypeError)) throw e; }
+		try { delete Symbol.iterator; throw 9; } catch (e) { if (!(e instanceof TypeError)) throw e; }
+		throw 42;
+	"#;
+	assert_snapshot_result(source, 59);
 }

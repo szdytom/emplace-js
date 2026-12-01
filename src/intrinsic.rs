@@ -406,8 +406,16 @@ pub(crate) fn property(
 		if owner.data[1] == Builtin::String as u8 && name == b"prototype" {
 			return Ok(Some(object::ordinary(object::string_prototype(heap)?)));
 		}
-		if owner.data[1] == Builtin::Symbol as u8 && name == b"prototype" {
-			return Ok(Some(object::ordinary(crate::symbol::prototype(heap)?)));
+		if owner.data[1] == Builtin::Symbol as u8 {
+			if name == b"prototype" {
+				return Ok(Some(object::ordinary(crate::symbol::prototype(
+					heap,
+				)?)));
+			}
+			if let Some(index) = crate::symbol::well_known_index(name) {
+				let id = crate::symbol::well_known(heap, index)?;
+				return Ok(Some(crate::symbol::operand(id)));
+			}
 		}
 		if owner.data[1] == Builtin::Function as u8 && name == b"prototype" {
 			let id = object::function_prototype_intrinsic(heap)?;
@@ -442,16 +450,25 @@ fn is_math(owner: Record) -> bool {
 	owner.data[0] == NAMESPACE && owner.data[1] == MATH
 }
 
-pub(crate) fn is_math_constant(
+pub(crate) fn is_fixed_constant(
 	heap: &Heap<'_>,
 	owner: Record,
 	instruction: Record,
 ) -> bool {
-	if !is_math(owner) {
-		return false;
+	if is_math(owner) {
+		let (name, length) = read_name(heap, instruction);
+		return math::constant(&name[..length]).is_some();
 	}
-	let (name, length) = read_name(heap, instruction);
-	math::constant(&name[..length]).is_some()
+	if is_symbol_constructor(owner) {
+		let (name, length) = read_name(heap, instruction);
+		return name[..length] == *b"prototype"
+			|| crate::symbol::well_known_index(&name[..length]).is_some();
+	}
+	false
+}
+
+pub(crate) fn is_symbol_constructor(owner: Record) -> bool {
+	owner.data[0] == BUILTIN_FUNCTION && owner.data[1] == Builtin::Symbol as u8
 }
 
 fn number_operand(number: f64) -> Record {
@@ -465,9 +482,7 @@ fn property_method(
 	object: Record,
 	instruction: Record,
 ) -> Option<Builtin> {
-	if object.data[0] == BUILTIN_FUNCTION
-		&& object.data[1] == Builtin::Symbol as u8
-	{
+	if is_symbol_constructor(object) {
 		let (name, length) = read_name(heap, instruction);
 		return match &name[..length] {
 			b"for" => Some(Builtin::SymbolFor),

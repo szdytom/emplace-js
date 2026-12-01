@@ -2248,7 +2248,7 @@ fn delete_own_property(
 		return Ok(Some(index >= buffer::element_count(heap.read(id))));
 	}
 	if let Some(name) = name
-		&& intrinsic::is_math_constant(
+		&& intrinsic::is_fixed_constant(
 			heap,
 			owner,
 			name_instruction(Record::new(Kind::Instruction), name),
@@ -2625,7 +2625,7 @@ pub(crate) fn has_property(
 			let instruction =
 				name_instruction(Record::new(Kind::Instruction), name);
 			let flags = if name_is(heap, b"prototype")
-				|| intrinsic::is_math_constant(heap, owner, instruction)
+				|| intrinsic::is_fixed_constant(heap, owner, instruction)
 			{
 				0
 			} else if name_is(heap, b"length") || name_is(heap, b"name") {
