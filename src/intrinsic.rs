@@ -126,6 +126,7 @@ pub(crate) enum Builtin {
 	ArrayIteratorNext,
 	StringIteratorNext,
 	IteratorIdentity,
+	TypedArrayValues,
 }
 
 impl Builtin {
@@ -227,6 +228,7 @@ impl Builtin {
 			94 => Self::ArrayIteratorNext,
 			95 => Self::StringIteratorNext,
 			96 => Self::IteratorIdentity,
+			97 => Self::TypedArrayValues,
 			_ => return None,
 		})
 	}
@@ -253,6 +255,7 @@ impl Builtin {
 				| Self::ArrayIteratorNext
 				| Self::StringIteratorNext
 				| Self::IteratorIdentity
+				| Self::TypedArrayValues
 		)
 	}
 
@@ -293,7 +296,7 @@ impl Builtin {
 			Self::SymbolValueOf => ("valueOf", 0.0),
 			Self::SymbolDescription => ("get description", 0.0),
 			Self::SymbolToPrimitive => ("[Symbol.toPrimitive]", 1.0),
-			Self::ArrayValues => ("values", 0.0),
+			Self::ArrayValues | Self::TypedArrayValues => ("values", 0.0),
 			Self::ArrayKeys => ("keys", 0.0),
 			Self::ArrayEntries => ("entries", 0.0),
 			Self::StringIterator | Self::IteratorIdentity => {

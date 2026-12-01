@@ -156,15 +156,16 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
 	rest
 }
 
-pub(crate) fn take_value(heap: &mut Heap<'_>, id: Id, rest: Id) -> Id {
+pub(crate) fn value(heap: &Heap<'_>, id: Id) -> Record {
+	heap.read(heap.read(id).edges[SOURCE])
+}
+
+pub(crate) fn take_value(heap: &mut Heap<'_>, id: Id, loop_body: bool) -> Id {
 	let mut state = heap.read(id);
 	let slot = state.edges[SOURCE];
-	let mut value = heap.read(slot);
-	value.edges[0] = rest;
-	heap.write(slot, value);
 	state.edges[SOURCE] = Id::NONE;
 	state.data[0] = NEXT_READY;
-	state.data[BODY_ACTIVE] = 1;
+	state.data[BODY_ACTIVE] = u8::from(loop_body);
 	heap.write(id, state);
 	slot
 }

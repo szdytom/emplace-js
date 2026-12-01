@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 73 |
+| 8 | 4 | Format version, currently 74 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -105,7 +105,7 @@ All payload integers are unsigned unless otherwise specified.
 | 71 | Promise resolving-function cell | Target promise | Shared claimed flag at 0 |
 | 72 | Thenable lookup | Target promise, receiver object, current property or namespace export resolution, current property owner | Completion flag at 0 |
 | 73 | Realm | Shared `Object.prototype`, optional global object, optional `String.prototype`, optional `Function.prototype`, optional `Array.prototype` | |
-| 74 | Spread | Next array item or source chunk, destination array | Source index at 0, source length at 4, string input flag at 8, chunk offset at 9 |
+| 74 | Spread | Iterator protocol state, destination array | Iterator acquired flag at 0 |
 | 75 | Own-key enumeration | Optional owner, result array, current array item or property, lowest remaining index property, optional key builder | Phase at 0, key mode at 1 (enumerable names, all names, symbols, or all keys), virtual name kind at 2, next index at 4, UTF-16 length of a string input or element count of a typed array at 8 |
 | 76 | JSON serialization | Output text builder, top traversal frame | |
 | 77 | JSON traversal frame | Parent, value operand, ancestor or array cursor, enumeration or property lookup or queued child, string source chunk | Phase at 0, quote offset at 1, index or comma state at 4, remaining UTF-16 units at 8 |

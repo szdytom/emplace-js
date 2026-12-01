@@ -190,3 +190,52 @@ fn abrupt_for_of_exit_closes_the_iterator_and_preserves_completion_order() {
 	"#;
 	assert_snapshot_result(source);
 }
+
+#[test]
+fn spread_consumes_iterators_in_argument_and_literal_evaluation_order() {
+	let source = r#"
+		const method = Symbol.iterator;
+		let effects = '';
+		const iterable = {
+			[method]() {
+				let index = 0;
+				effects += 'start;';
+				return {
+					next() {
+						const n = index++;
+						effects += 'next;';
+						return {
+							get done() { effects += 'done;'; return n === 2; },
+							get value() { effects += 'value;'; return n + 20; }
+						};
+					}
+				};
+			}
+		};
+		function after() { effects += 'after;'; return 1; }
+		const spread = [9, ...iterable, after()];
+		const expected = 'start;next;done;value;next;done;value;next;done;after;';
+		if (spread.join() !== '9,20,21,1' || effects !== expected) throw 1;
+		function sum(a, b, c) { return a + b + c; }
+		if (sum(...iterable, after()) !== 42 || effects !== expected + expected) throw 2;
+		function Constructor(a, b, c) { this.sum = sum(a, b, c); }
+		if (new Constructor(...iterable, after()).sum !== 42) throw 3;
+		const typed = new Uint8Array(2);
+		typed[0] = 40;
+		typed[1] = 2;
+		if (typed[method] !== typed.values || [...typed].join() !== '40,2') throw 4;
+		let total = 0;
+		for (const item of typed) total += item;
+		if (total !== 42) throw 5;
+		let calls = 0;
+		try {
+			const result = [...{ [method]() { return {
+				next() { return { get value() { throw 6; } }; },
+				return() { calls++; return {}; }
+			}; } }, after()];
+			throw 7;
+		} catch (error) { if (error !== 6 || calls !== 0) throw error; }
+		throw 42;
+	"#;
+	assert_snapshot_result(source);
+}

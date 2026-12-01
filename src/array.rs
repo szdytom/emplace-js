@@ -1,5 +1,5 @@
 use crate::heap::{Heap, Id, Kind, Record};
-use crate::{MemoryError, Value, intrinsic, syntax, text};
+use crate::{MemoryError, Value, intrinsic, iterator_protocol, symbol};
 
 const HEAD: usize = 0;
 const TAIL: usize = 1;
@@ -10,12 +10,9 @@ const PREVIOUS: usize = 1;
 const VALUE: usize = 2;
 const INDEX: usize = 24;
 const REVISION: usize = 8;
-const SPREAD_CURSOR: usize = 0;
+const SPREAD_PROTOCOL: usize = 0;
 const SPREAD_TARGET: usize = 1;
-const SPREAD_INDEX: usize = 0;
-const SPREAD_LENGTH: usize = 4;
-const SPREAD_TEXT: usize = 8;
-const SPREAD_OFFSET: usize = 9;
+const SPREAD_ITERATING: usize = 0;
 
 pub(crate) fn allocate(
 	heap: &mut Heap<'_>,
@@ -74,56 +71,35 @@ pub(crate) fn previous_item(item: Record) -> Id {
 
 pub(crate) fn start_spread(
 	heap: &mut Heap<'_>,
-	source: Record,
+	input: Id,
 	target: Id,
 ) -> Result<Id, MemoryError> {
-	heap.require(1 + u32::from(target == Id::NONE))?;
+	heap.require(
+		2 + u32::from(target == Id::NONE)
+			+ symbol::well_known_slots(heap, symbol::ITERATOR),
+	)?;
 	let mut spread = Record::new(Kind::ArraySpread);
-	let from_text = source.kind == Kind::Text;
-	spread.data[SPREAD_TEXT] = u8::from(from_text);
-	spread.edges[SPREAD_CURSOR] = if from_text {
-		source.edges[0]
-	} else {
-		first_item(source)
-	};
+	spread.edges[SPREAD_PROTOCOL] = iterator_protocol::start(heap, input)?;
 	spread.edges[SPREAD_TARGET] = if target == Id::NONE {
 		allocate(heap, 0)?
 	} else {
 		target
 	};
-	spread.set_word(SPREAD_LENGTH, source.word(0));
 	heap.allocate(spread)
 }
 
-pub(crate) fn spread_step(
-	heap: &mut Heap<'_>,
-	id: Id,
-) -> Result<Option<Id>, MemoryError> {
-	let mut spread = heap.read(id);
-	let index = spread.word(SPREAD_INDEX);
-	let target = spread.edges[SPREAD_TARGET];
-	if index == spread.word(SPREAD_LENGTH) {
-		return Ok(Some(target));
-	}
-	let cursor = spread.edges[SPREAD_CURSOR];
-	let (next, offset, width, value) = if spread.data[SPREAD_TEXT] != 0 {
-		heap.require(3)?;
-		text::take_code_point(
-			heap,
-			cursor,
-			spread.data[SPREAD_OFFSET],
-			spread.word(SPREAD_LENGTH) - index,
-		)?
-	} else {
-		let (next, value) = take_at(heap, cursor, index);
-		(next, 0, 1, value)
-	};
-	append(heap, target, Some(value))?;
-	spread.edges[SPREAD_CURSOR] = next;
-	spread.data[SPREAD_OFFSET] = offset;
-	spread.set_word(SPREAD_INDEX, index + width);
-	heap.write(id, spread);
-	Ok(None)
+pub(crate) fn spread_state(record: Record) -> (Id, Id, bool) {
+	(
+		record.edges[SPREAD_PROTOCOL],
+		record.edges[SPREAD_TARGET],
+		record.data[SPREAD_ITERATING] == 0,
+	)
+}
+
+pub(crate) fn spread_begin(heap: &mut Heap<'_>, frame: Id) {
+	let mut spread = heap.read(frame);
+	spread.data[SPREAD_ITERATING] = 1;
+	heap.write(frame, spread);
 }
 
 pub(crate) fn replace_item(heap: &mut Heap<'_>, id: Id, value: Record) {
@@ -365,33 +341,13 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& record.word(0) != u32::MAX
 		}
 		Kind::ArraySpread => {
-			let cursor = record.edges[SPREAD_CURSOR];
-			let valid_cursor = match record.data[SPREAD_TEXT] {
-				0 => {
-					optional(cursor, Kind::ArrayItem)
-						&& record.data[SPREAD_OFFSET] == 0
-				}
-				1 => {
-					syntax::valid_cursor(
-						heap,
-						cursor,
-						record.data[SPREAD_OFFSET],
-					) && (record.word(SPREAD_INDEX)
-						== record.word(SPREAD_LENGTH))
-						== (cursor == Id::NONE)
-				}
-				_ => false,
-			};
-			valid_cursor
-				&& heap.get(record.edges[SPREAD_TARGET]).is_some_and(|target| {
-					target.kind == Kind::Array
-						&& record
-							.word(SPREAD_LENGTH)
-							.checked_sub(record.word(SPREAD_INDEX))
-							.is_some_and(|remaining| {
-								target.word(0).checked_add(remaining).is_some()
-							})
-				})
+			heap.get(record.edges[SPREAD_PROTOCOL])
+				.is_some_and(|state| state.kind == Kind::IteratorProtocol)
+				&& heap
+					.get(record.edges[SPREAD_TARGET])
+					.is_some_and(|target| target.kind == Kind::Array)
+				&& record.edges[2..].iter().all(|&edge| edge == Id::NONE)
+				&& record.data[SPREAD_ITERATING] <= 1
 		}
 		_ => unreachable!(),
 	}

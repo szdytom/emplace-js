@@ -347,6 +347,9 @@ pub(crate) fn property(heap: &Heap<'_>, owner: Record, name: &[u8]) -> Record {
 	if record.kind == Kind::TypedArray && name == b"buffer" {
 		return operand(intrinsic::ARRAY_BUFFER, record.edges[0]);
 	}
+	if record.kind == Kind::TypedArray && name == b"values" {
+		return intrinsic::callable_value(intrinsic::Builtin::TypedArrayValues);
+	}
 	let number = match (record.kind, name) {
 		(Kind::ArrayBuffer, b"byteLength") => Some(record.word(LENGTH)),
 		(Kind::TypedArray, b"length") => Some(record.word(LENGTH)),

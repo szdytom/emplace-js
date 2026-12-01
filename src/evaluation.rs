@@ -1540,35 +1540,47 @@ fn spread_array(
 	instruction: Record,
 	op: Op,
 ) -> Result<(), MemoryError> {
+	use crate::iterator_protocol::{self, Step};
+
 	let top = job.edges[STACK];
 	let source = heap.read(top);
 	let frame = job.edges[NATIVE];
 	if frame == Id::NONE {
-		if !matches!(source.data[0], intrinsic::ARRAY | intrinsic::TEXT) {
-			raise_runtime(heap, job, TYPE);
-			return Ok(());
-		}
 		let target = if op == Op::SpreadArray {
 			heap.read(source.edges[0]).edges[1]
 		} else {
 			Id::NONE
 		};
-		let source = heap.read(source.edges[1]);
-		if target != Id::NONE
-			&& source
-				.word(0)
-				.checked_add(array::length(heap, target))
-				.is_none()
-		{
-			raise_runtime(heap, job, RANGE);
-			return Ok(());
-		}
-		job.edges[NATIVE] = array::start_spread(heap, source, target)?;
+		job.edges[NATIVE] = array::start_spread(heap, top, target)?;
 		return Ok(());
 	}
-	let Some(destination) = array::spread_step(heap, frame)? else {
-		return Ok(());
-	};
+	let (state, destination, acquiring) = array::spread_state(heap.read(frame));
+	match drive_iterator_protocol(heap, job, state, frame, acquiring)? {
+		None => return Ok(()),
+		Some(Step::Ready) => {
+			array::spread_begin(heap, frame);
+			return Ok(());
+		}
+		Some(Step::Value) => {
+			if array::length(heap, destination) == u32::MAX {
+				raise_runtime(heap, job, RANGE);
+				return Ok(());
+			}
+			array::append(
+				heap,
+				destination,
+				Some(iterator_protocol::value(heap, state)),
+			)?;
+			iterator_protocol::take_value(heap, state, false);
+			return Ok(());
+		}
+		Some(Step::Invalid) => {
+			raise_runtime(heap, job, TYPE);
+			return Ok(());
+		}
+		Some(Step::Done) => {}
+		_ => unreachable!(),
+	}
 	if op == Op::SpreadArray {
 		job.edges[STACK] = source.edges[0];
 	} else {
@@ -1646,6 +1658,32 @@ fn index_property(
 		}
 		if base.data[0] == intrinsic::MODULE_NAMESPACE && !write {
 			return namespace_property(heap, job, base, instruction, key);
+		}
+		if !write
+			&& matches!(
+				base.data[0],
+				intrinsic::TYPED_ARRAY | intrinsic::ARRAY_BUFFER
+			)
+			&& text::index_key(heap, index).is_none()
+		{
+			let mut result = if base.data[0] == intrinsic::TYPED_ARRAY
+				&& key.is_well_known(heap, crate::symbol::ITERATOR)
+			{
+				intrinsic::callable_value(intrinsic::Builtin::TypedArrayValues)
+			} else if let Some(name) = key.name() {
+				let (bytes, length) = intrinsic::read_name(
+					heap,
+					name_instruction(instruction, name),
+				);
+				buffer::property(heap, base, &bytes[..length])
+			} else {
+				Record::new(Kind::Operand)
+			};
+			attach_receiver(heap, &mut result, base)?;
+			result.edges[0] = base.edges[0];
+			heap.write(top, result);
+			job.edges[ACTIVE] = instruction.edges[0];
+			return Ok(());
 		}
 		if !write
 			&& matches!(
@@ -2177,13 +2215,14 @@ fn drive_iterator_protocol(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
 	state: Id,
+	frame: Id,
 	acquiring: bool,
 ) -> Result<Option<crate::iterator_protocol::Step>, MemoryError> {
 	use crate::iterator_protocol::{self, Key, Step};
 	let action = iterator_protocol::step(heap, state, acquiring);
 	let mut resume = Record::new(Kind::Instruction);
 	resume.data[0] = Op::IteratorProtocolResult as u8;
-	resume.edges[1] = if acquiring { state } else { Id::NONE };
+	resume.edges[1] = frame;
 	resume.edges[2] = state;
 	match action {
 		Step::Call { method, receiver } => {
@@ -2784,6 +2823,16 @@ pub(crate) fn has_property(
 			} else {
 				Absent
 			}
+		}
+		intrinsic::TYPED_ARRAY
+			if !own
+				&& property_key
+					.is_well_known(heap, crate::symbol::ITERATOR) =>
+		{
+			Present(
+				intrinsic::callable_value(intrinsic::Builtin::TypedArrayValues),
+				0,
+			)
 		}
 		_ => Absent,
 	};
@@ -4551,8 +4600,6 @@ fn execute(
 			let source = heap.read(input);
 			let iterator = if instruction.data[compiler::ENUMERATE_KEYS] != 0 {
 				crate::for_in::start(heap, job.edges[STACK])?
-			} else if source.data[0] == intrinsic::TYPED_ARRAY {
-				crate::iteration::start(heap, source)?.unwrap()
 			} else {
 				let state = job.edges[NATIVE];
 				if state == Id::NONE {
@@ -4560,7 +4607,7 @@ fn execute(
 						crate::iterator_protocol::start(heap, input)?;
 					return Ok(());
 				}
-				match drive_iterator_protocol(heap, job, state, true)? {
+				match drive_iterator_protocol(heap, job, state, state, true)? {
 					None => return Ok(()),
 					Some(Step::Invalid) => {
 						raise_runtime(heap, job, TYPE);
@@ -4587,12 +4634,22 @@ fn execute(
 			if let Some(state) = crate::iteration::protocol(heap.read(iterator))
 			{
 				iterator_protocol::leave_body(heap, state);
-				match drive_iterator_protocol(heap, job, state, false)? {
+				match drive_iterator_protocol(
+					heap,
+					job,
+					state,
+					Id::NONE,
+					false,
+				)? {
 					None => return Ok(()),
 					Some(Step::Done) => next = instruction.edges[1],
 					Some(Step::Value) => {
-						job.edges[STACK] =
-							iterator_protocol::take_value(heap, state, handler);
+						let slot =
+							iterator_protocol::take_value(heap, state, true);
+						let mut value = heap.read(slot);
+						value.edges[0] = handler;
+						heap.write(slot, value);
+						job.edges[STACK] = slot;
 					}
 					Some(Step::Invalid) => {
 						raise_runtime(heap, job, TYPE);
@@ -4620,6 +4677,7 @@ fn execute(
 				heap,
 				job,
 				instruction.edges[2],
+				Id::NONE,
 				false,
 			)? {
 				None => {}
@@ -4871,6 +4929,7 @@ fn execute(
 			) {
 				let (name, length) = intrinsic::read_name(heap, instruction);
 				property = buffer::property(heap, operand, &name[..length]);
+				attach_receiver(heap, &mut property, operand)?;
 				property.edges[0] = operand.edges[0];
 			} else if matches!(
 				operand.data[0],

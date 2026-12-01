@@ -1110,9 +1110,12 @@ pub(crate) fn step<C>(
 			builtin @ (Builtin::ArrayValues
 			| Builtin::ArrayKeys
 			| Builtin::ArrayEntries
+			| Builtin::TypedArrayValues
 			| Builtin::StringIterator) => {
 				let mode = match builtin {
-					Builtin::ArrayValues => iterator_object::Mode::Values,
+					Builtin::ArrayValues | Builtin::TypedArrayValues => {
+						iterator_object::Mode::Values
+					}
 					Builtin::ArrayKeys => iterator_object::Mode::Keys,
 					Builtin::ArrayEntries => iterator_object::Mode::Entries,
 					_ => iterator_object::Mode::String,
@@ -1120,6 +1123,11 @@ pub(crate) fn step<C>(
 				let input = heap
 					.get(frame.edges[GLOBAL])
 					.unwrap_or_else(|| Record::new(Kind::Operand));
+				if matches!(builtin, Builtin::TypedArrayValues)
+					&& input.data[0] != intrinsic::TYPED_ARRAY
+				{
+					return (Outcome::NotCallable, 1);
+				}
 				return (Outcome::StartBuiltinIterator { mode, input }, 1);
 			}
 			builtin @ (Builtin::ArrayIteratorNext
