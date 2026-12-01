@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 171 |
+| 8 | 4 | Format version, currently 172 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -173,6 +173,7 @@ All payload integers are unsigned unless otherwise specified.
 | 139 | Collection input | Result operand, iterable operand or iterator protocol, optional adder operand, optional iterator item or value, optional Map key operand | Construction phase at 0 and collection type at 1. The iterator close handler stays on the operand stack while a Map pair is read or either adder runs. |
 | 140 | Collection cursor | Optional source collection operand, optional candidate entry, optional callback operand | Collection type at 0, iterator projection or callback mode at 1, 64-bit next insertion position at 8 and observed collection revision at 16. Iterator completion clears the references. |
 | 141 | Date calendar | Optional next argument operand | Component index at 0. Binary64 values at 8 and 16 hold the year and month until the date has been converted, after which they hold the computed day and accumulated time in milliseconds. |
+| 142 | Date setter | Date time backing, optional next argument, optional fourth converted numeric operand | Method and consumed argument count at 0 and 1, initial binary64 time at 4, and the first three converted numbers at 12, 20, and 28. |
 
 ## Evaluation state
 

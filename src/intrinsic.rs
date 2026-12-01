@@ -204,6 +204,7 @@ pub(crate) enum Builtin {
 	DateUtc,
 	DateParse,
 	DatePrimitive,
+	DateSetter,
 }
 
 impl Builtin {
@@ -385,6 +386,7 @@ impl Builtin {
 			174 => Self::DateUtc,
 			175 => Self::DateParse,
 			176 => Self::DatePrimitive,
+			177 => Self::DateSetter,
 			_ => return None,
 		})
 	}
@@ -432,6 +434,7 @@ impl Builtin {
 				| Self::CollectionNext
 				| Self::DateMethod
 				| Self::DatePrimitive
+				| Self::DateSetter
 				| Self::ArrayValues
 				| Self::ArrayKeys
 				| Self::ArrayEntries
@@ -569,6 +572,7 @@ impl Builtin {
 			Self::Now => ("now", 0.0),
 			Self::DateMethod => crate::date::signature(method)?,
 			Self::DatePrimitive => ("[Symbol.toPrimitive]", 1.0),
+			Self::DateSetter => crate::date::setter::signature(method)?,
 			Self::DateUtc => ("UTC", 7.0),
 			Self::DateParse => ("parse", 1.0),
 			Self::CollectionNext => {
@@ -1448,6 +1452,7 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 							| Builtin::CollectionMethod
 							| Builtin::CollectionNext
 							| Builtin::DateMethod
+							| Builtin::DateSetter
 					) || builtin.signature(operand.data[3]).is_some())
 						&& (operand.edges[SCRIPT_RECEIVER] == Id::NONE
 							|| heap

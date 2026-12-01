@@ -350,6 +350,12 @@ pub(crate) enum Outcome {
 		hint: crate::coercion::Hint,
 	},
 	StepDatePrimitive(Id),
+	StartDateSetter {
+		backing: Id,
+		method: u8,
+		arguments: Id,
+	},
+	StepDateSetter(Id),
 	StartDateCalendar(Id),
 	StepDateCalendar {
 		state: Id,
@@ -793,6 +799,7 @@ pub(crate) fn step<C>(
 						Builtin::decode(method),
 						Some(
 							Builtin::DateMethod
+								| Builtin::DateSetter
 								| Builtin::DataViewMethod
 								| Builtin::ArrayBufferGetter
 								| Builtin::TypedArrayGetter
@@ -2638,6 +2645,26 @@ pub(crate) fn step<C>(
 				let method = date::method(frame.data[BUILTIN_DIRECT]);
 				return (Outcome::Date { time, method }, 1);
 			}
+			Builtin::DateSetter => {
+				let cursor = frame.edges[NAME_CURSOR];
+				if cursor != Id::NONE {
+					return (Outcome::StepDateSetter(cursor), 1);
+				}
+				let backing = heap
+					.get(frame.edges[GLOBAL])
+					.and_then(|receiver| date::backing(heap, receiver));
+				let Some(backing) = backing else {
+					return (Outcome::NotCallable, 1);
+				};
+				return (
+					Outcome::StartDateSetter {
+						backing,
+						method: frame.data[BUILTIN_DIRECT],
+						arguments: frame.edges[ARGUMENTS],
+					},
+					1,
+				);
+			}
 			Builtin::DatePrimitive => {
 				let cursor = frame.edges[NAME_CURSOR];
 				if cursor != Id::NONE {
@@ -4042,6 +4069,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						) =>
 					{
 						optional(record.edges[NAME_CURSOR], Kind::ArrayJoin)
+					}
+					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::DateSetter)) => {
+						date::setter::signature(record.data[BUILTIN_DIRECT]).is_some()
+							&& optional(record.edges[NAME_CURSOR], Kind::DateSetter)
 					}
 					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::DatePrimitive)) => {
 						optional(record.edges[NAME_CURSOR], Kind::Coercion)

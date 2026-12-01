@@ -326,3 +326,47 @@ fn date_prototype_exposes_methods_and_resumes_ordinary_conversion() {
 	"#;
 	check_date_snapshots(source);
 }
+
+#[test]
+fn date_setters_resume_coercion_and_commit_against_the_original_time() {
+	let source = r#"
+		const d = new Date('2000-01-02T01:02:03.004Z');
+		let calls = '';
+		const n = (name, number) => ({
+			valueOf() { calls += name; return number; }
+		});
+		const changed = d.setUTCHours({
+			valueOf() {
+				calls += 'h';
+				d.setTime(0);
+				return -1;
+			}
+		}, n('m', 61), n('s', -2), n('u', 1500));
+		if (calls !== 'hmsu' || changed !== d.valueOf() ||
+		    d.toISOString() !== '2000-01-02T00:00:59.500Z') throw 1;
+		d.setFullYear(99);
+		d.setUTCMonth(12, 0);
+		d.setDate(0);
+		if (d.toISOString() !== '0099-11-30T00:00:59.500Z' ||
+		    d.setUTCHours.length !== 4 || d.setFullYear.length !== 3 ||
+		    d.setUTCDate === d.setDate || d.setUTCDate.name !== 'setUTCDate') throw 2;
+		if (d.setTime(-0.5) !== 0 || 1 / d.getTime() !== Infinity ||
+		    d.setMilliseconds(-1) !== -1) throw 3;
+		d.setTime(NaN);
+		const invalid = d.setMinutes(n('a', 0), {
+			valueOf() { calls += 'b'; d.setTime(10); return 0; }
+		}, n('c', 0));
+		if (invalid === invalid || d.valueOf() !== 10 || calls !== 'hmsuabc') throw 4;
+		d.setTime(NaN);
+		if (d.setUTCFullYear(2000) !== Date.UTC(2000)) throw 5;
+		try { d.setSeconds(n('d', 0), Symbol()); throw 6; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		try { Date.prototype.setDate.call({}, n('e', 2)); throw 7; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		if (calls !== 'hmsuabcd' || d.getTime() !== Date.UTC(2000)) throw 8;
+		const missing = d.setHours();
+		if (missing === missing || d.getTime() === d.getTime()) throw 9;
+		throw 42;
+	"#;
+	check_date_snapshots(source);
+}

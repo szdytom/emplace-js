@@ -293,7 +293,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 171;
+const VERSION: u32 = 172;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -754,6 +754,7 @@ impl<'mem> Interpreter<'mem> {
 						collection::iterator::valid(&heap, record)
 					}
 					Kind::DateCalendar => date::valid_calendar(&heap, record),
+					Kind::DateSetter => date::setter::valid(&heap, record),
 					Kind::CollectionInput => {
 						collection_input::valid(&heap, record)
 					}

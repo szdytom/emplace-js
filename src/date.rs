@@ -1,4 +1,5 @@
 mod parse;
+pub(crate) mod setter;
 
 pub(crate) use parse::parse;
 
@@ -85,7 +86,7 @@ pub(crate) fn constructor(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 	heap.require(
 		object::builtin_slots(heap)
 			+ 18
-			+ 2 * METHODS.len() as u32
+			+ 2 * (METHODS.len() as u32 + setter::COUNT)
 			+ symbol::well_known_slots(heap, symbol::TO_PRIMITIVE),
 	)?;
 	let prototype = object::with_prototype(heap, parent)?;
@@ -126,6 +127,18 @@ pub(crate) fn constructor(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 	for (index, &(name, _)) in METHODS.iter().enumerate() {
 		let mut method = intrinsic::callable_value(Builtin::DateMethod);
 		method.data[3] = index as u8;
+		object::add_intrinsic_property(
+			heap,
+			prototype,
+			name,
+			method,
+			object::WRITABLE | object::CONFIGURABLE,
+		)?;
+	}
+	for index in 0..setter::COUNT as u8 {
+		let (name, _) = setter::signature(index).unwrap();
+		let mut method = intrinsic::callable_value(Builtin::DateSetter);
+		method.data[3] = index;
 		object::add_intrinsic_property(
 			heap,
 			prototype,

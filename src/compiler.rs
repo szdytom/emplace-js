@@ -304,10 +304,11 @@ pub(crate) enum Op {
 	DateCalendarValue,
 	DateInputValue,
 	ToDatePrimitive,
+	DateSetterValue,
 }
 
 impl Op {
-	const ALL: [Self; 180] = [
+	const ALL: [Self; 181] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -488,6 +489,7 @@ impl Op {
 		Self::DateCalendarValue,
 		Self::DateInputValue,
 		Self::ToDatePrimitive,
+		Self::DateSetterValue,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -6665,6 +6667,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::StringIndexValue) => {
 						is(record.edges[2], Kind::StringIndex)
 					}
+					Some(Op::DateSetterValue) => {
+						is(record.edges[2], Kind::DateSetter)
+					}
 					Some(Op::DateCalendarValue) => {
 						is(record.edges[2], Kind::DateCalendar)
 					}
@@ -6956,6 +6961,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							| Op::CollectionInputValue
 							| Op::CollectionForEachValue
 							| Op::DateCalendarValue
+							| Op::DateSetterValue
 							| Op::DateInputValue
 							| Op::StringRawValue
 							| Op::StringAssemblyValue

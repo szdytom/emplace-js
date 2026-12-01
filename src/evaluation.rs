@@ -6388,6 +6388,36 @@ fn invoke<C>(
 				native::push_operand(heap, frame, job.edges[STACK], value);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
+		Outcome::StartDateSetter {
+			backing,
+			method,
+			arguments,
+		} => {
+			let state = date::setter::start(heap, backing, method, arguments)?;
+			native::set_builtin_cursor(heap, frame, state);
+			return Ok(work);
+		}
+		Outcome::StepDateSetter(state) => {
+			match date::setter::step(heap, state) {
+				date::CalendarStep::Number(value) => {
+					let mut resume = Record::new(Kind::Instruction);
+					resume.data[0] = Op::DateSetterValue as u8;
+					resume.edges[1] = frame;
+					resume.edges[2] = state;
+					request_conversion(heap, job, resume, Op::Positive, value)?;
+					return Ok(work);
+				}
+				date::CalendarStep::Done(time) => {
+					job.edges[STACK] = native::push_result(
+						heap,
+						frame,
+						job.edges[STACK],
+						Value::Number(time),
+					);
+					job.edges[ACTIVE] = instruction.edges[0];
+				}
+			}
+		}
 		Outcome::StartDateCalendar(arguments) => {
 			let state = date::start_calendar(heap, arguments)?;
 			native::set_builtin_cursor(heap, frame, state);
@@ -7725,6 +7755,14 @@ fn execute(
 			let frame = instruction.edges[1];
 			native::set_builtin_cursor(heap, frame, slot);
 			job.edges[NATIVE] = frame;
+		}
+		Op::DateSetterValue => {
+			job.edges[STACK] = date::setter::receive(
+				heap,
+				instruction.edges[2],
+				job.edges[STACK],
+			);
+			job.edges[NATIVE] = instruction.edges[1];
 		}
 		Op::DateCalendarValue => {
 			let number = heap.read(job.edges[STACK]);
