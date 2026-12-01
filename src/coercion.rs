@@ -23,7 +23,10 @@ pub(crate) enum Step {
 }
 
 pub(crate) fn is_primitive(value: Record) -> bool {
-	matches!(value.data[0], intrinsic::PRIMITIVE | intrinsic::TEXT)
+	matches!(
+		value.data[0],
+		intrinsic::PRIMITIVE | intrinsic::TEXT | intrinsic::SYMBOL
+	)
 }
 
 pub(crate) fn result(heap: &Heap<'_>, state: Record) -> Option<Record> {
@@ -35,12 +38,18 @@ pub(crate) fn start(
 	mut value: Record,
 	string_first: bool,
 ) -> Result<Id, MemoryError> {
-	heap.require(2)?;
+	let symbol = object::boxed_value(heap, value)
+		.filter(|primitive| primitive.data[0] == intrinsic::SYMBOL);
+	heap.require(2 + u32::from(symbol.is_some()))?;
 	value.edges[0] = Id::NONE;
 	intrinsic::detach_receiver(&mut value);
 	let mut conversion = Record::new(Kind::Coercion);
 	conversion.edges[INPUT] = heap.allocate(value)?;
 	conversion.data[STRING_FIRST] = u8::from(string_first);
+	if let Some(symbol) = symbol {
+		conversion.data[0] = PRIMITIVE;
+		conversion.edges[VALUE] = heap.allocate(symbol)?;
+	}
 	heap.allocate(conversion)
 }
 

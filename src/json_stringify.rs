@@ -32,6 +32,7 @@ pub(crate) enum Step {
 
 pub(crate) fn omitted(value: Record) -> bool {
 	intrinsic::callable(value)
+		|| value.data[0] == intrinsic::SYMBOL
 		|| value.data[0] == intrinsic::PRIMITIVE
 			&& Value::decode(&value) == Some(Value::Undefined)
 }
@@ -139,7 +140,9 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 	let cursor = entry.edges[CURSOR];
 	match entry.data[0] {
 		SERIALIZE_VALUE => {
-			let scalar = object::boxed_value(heap, value).unwrap_or(value);
+			let scalar = object::boxed_value(heap, value)
+				.filter(|primitive| primitive.data[0] != intrinsic::SYMBOL)
+				.unwrap_or(value);
 			if scalar.data[0] == intrinsic::TEXT {
 				text::write_ascii(heap, writer, b"\"")?;
 				start_quote(heap, &mut entry, scalar, QUOTED_STRING);

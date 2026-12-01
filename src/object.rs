@@ -10,6 +10,7 @@ const BOXED_TEXT: usize = 1;
 const PROTOTYPE: usize = 2;
 const BOXED_SCALAR: u8 = 1;
 const BOXED_STRING: u8 = 2;
+const BOXED_SYMBOL: u8 = 3;
 const NEXT: usize = 0;
 const KEY: usize = 1;
 const VALUE: usize = 2;
@@ -65,6 +66,11 @@ pub(crate) fn wrap(
 			object.data[BOXED] = BOXED_STRING;
 			object.edges[BOXED_TEXT] = value.edges[1];
 			object.edges[PROTOTYPE] = string_prototype(heap)?;
+		} else if value.data[0] == intrinsic::SYMBOL {
+			object.data[BOXED] = BOXED_SYMBOL;
+			object.edges[BOXED_TEXT] = value.edges[1];
+			heap.require(1 + crate::symbol::prototype_slots(heap))?;
+			object.edges[PROTOTYPE] = crate::symbol::prototype(heap)?;
 		} else {
 			object.data[BOXED] = BOXED_SCALAR;
 			Value::decode(&value).unwrap().encode(&mut object);
@@ -138,6 +144,7 @@ pub(crate) fn boxed_value(heap: &Heap<'_>, operand: Record) -> Option<Record> {
 			Some(primitive)
 		}
 		BOXED_STRING => Some(crate::text::operand(object.edges[BOXED_TEXT])),
+		BOXED_SYMBOL => Some(crate::symbol::operand(object.edges[BOXED_TEXT])),
 		_ => None,
 	}
 }
@@ -341,7 +348,7 @@ pub(crate) fn array_prototype(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 	Ok(prototype)
 }
 
-fn add_intrinsic_property(
+pub(crate) fn add_intrinsic_property(
 	heap: &mut Heap<'_>,
 	owner: Id,
 	name: &str,
@@ -470,6 +477,7 @@ pub(crate) fn operand_prototype(
 			intrinsic::MODULE_NAMESPACE => Id::NONE,
 			intrinsic::NAMESPACE => object_prototype(heap)?,
 			intrinsic::TEXT if box_strings => string_prototype(heap)?,
+			intrinsic::SYMBOL if box_strings => crate::symbol::prototype(heap)?,
 			_ => return Ok(None),
 		}
 	};
@@ -1048,6 +1056,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							)
 					}
 					BOXED_STRING => is(record.edges[BOXED_TEXT], Kind::Text),
+					BOXED_SYMBOL => is(record.edges[BOXED_TEXT], Kind::Symbol),
 					_ => false,
 				}
 		}

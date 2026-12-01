@@ -36,6 +36,7 @@ mod promise;
 mod property_definition;
 mod property_keys;
 mod reaction;
+mod symbol;
 mod syntax;
 mod text;
 mod thenable;
@@ -260,7 +261,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 63;
+const VERSION: u32 = 64;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -559,6 +560,7 @@ impl<'mem> Interpreter<'mem> {
 		}
 		let mut has_registry = false;
 		let mut has_reaction = false;
+		let mut has_symbol_intern = false;
 		for index in 2..=count {
 			let id = Id::new(index);
 			if let Some(record) = heap.get(id) {
@@ -570,6 +572,10 @@ impl<'mem> Interpreter<'mem> {
 					Kind::ArrayJoin => array_join::valid(&heap, record),
 					Kind::Coercion => coercion::valid(&heap, record),
 					Kind::OwnValues => own_values::valid(&heap, record),
+					Kind::Symbol
+					| Kind::SymbolRegistry
+					| Kind::SymbolIntern
+					| Kind::SymbolString => symbol::valid(&heap, record),
 					Kind::ApplyArguments => {
 						apply_arguments::valid(&heap, record)
 					}
@@ -667,9 +673,15 @@ impl<'mem> Interpreter<'mem> {
 				}
 				has_registry |= record.kind == Kind::Registry;
 				has_reaction |= record.kind == Kind::Reaction;
+				has_symbol_intern |= record.kind == Kind::SymbolIntern;
 				match record.kind {
 					Kind::Realm => {
 						if !heap.attach_realm(id) {
+							return Err(SnapshotError::Malformed);
+						}
+					}
+					Kind::SymbolRegistry => {
+						if !heap.attach_symbol_registry(id) {
 							return Err(SnapshotError::Malformed);
 						}
 					}
@@ -688,6 +700,11 @@ impl<'mem> Interpreter<'mem> {
 			}
 		}
 		if has_registry && heap.cleanup() == Id::NONE {
+			return Err(SnapshotError::Malformed);
+		}
+		if (has_symbol_intern && heap.symbol_registry() == Id::NONE)
+			|| !symbol::valid_registry(&heap)
+		{
 			return Err(SnapshotError::Malformed);
 		}
 		let priority = reaction::priority(&heap);

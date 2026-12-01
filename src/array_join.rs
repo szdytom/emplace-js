@@ -16,6 +16,12 @@ const COPY_SEPARATOR: u8 = 1;
 const COERCE: u8 = 2;
 const COPY_ELEMENT: u8 = 3;
 
+pub(crate) enum Step {
+	Pending,
+	Done(Record),
+	Invalid,
+}
+
 fn as_text(heap: &mut Heap<'_>, value: Record) -> Result<Id, MemoryError> {
 	let value = object::boxed_value(heap, value).unwrap_or(value);
 	if let Some(id) = text::primitive_text(heap, value)? {
@@ -52,16 +58,13 @@ fn copy(state: &mut Record, source: Record, phase: u8) {
 	state.set_word(REMAINING, source.word(0));
 }
 
-pub(crate) fn step(
-	heap: &mut Heap<'_>,
-	id: Id,
-) -> Result<Option<Record>, MemoryError> {
+pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 	let mut state = heap.read(id);
 	match state.data[0] {
 		NEXT => match apply_arguments::advance(heap, state.edges[INPUT])? {
-			Sequence::Pending => return Ok(None),
+			Sequence::Pending => return Ok(Step::Pending),
 			Sequence::Done => {
-				return Ok(Some(text::output(heap, state.edges[OUTPUT])));
+				return Ok(Step::Done(text::output(heap, state.edges[OUTPUT])));
 			}
 			Sequence::Element(value) => {
 				state.edges[ELEMENT] = value;
@@ -76,6 +79,11 @@ pub(crate) fn step(
 		},
 		COERCE => {
 			let value = heap.read(state.edges[ELEMENT]);
+			if object::boxed_value(heap, value).unwrap_or(value).data[0]
+				== intrinsic::SYMBOL
+			{
+				return Ok(Step::Invalid);
+			}
 			if value.data[0] == intrinsic::PRIMITIVE
 				&& matches!(
 					Value::decode(&value),
@@ -112,7 +120,7 @@ pub(crate) fn step(
 		_ => unreachable!(),
 	}
 	heap.write(id, state);
-	Ok(None)
+	Ok(Step::Pending)
 }
 
 pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {

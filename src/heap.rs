@@ -115,6 +115,10 @@ pub(crate) enum Kind {
 	ArrayJoin = 87,
 	Coercion = 88,
 	OwnValues = 89,
+	Symbol = 90,
+	SymbolRegistry = 91,
+	SymbolIntern = 92,
+	SymbolString = 93,
 }
 
 impl Kind {
@@ -209,6 +213,10 @@ impl Kind {
 			87 => Self::ArrayJoin,
 			88 => Self::Coercion,
 			89 => Self::OwnValues,
+			90 => Self::Symbol,
+			91 => Self::SymbolRegistry,
+			92 => Self::SymbolIntern,
+			93 => Self::SymbolString,
 			_ => return None,
 		})
 	}
@@ -302,6 +310,7 @@ pub(crate) struct Heap<'mem> {
 	cleanup: Id,
 	reactions: Id,
 	realm: Id,
+	symbol_registry: Id,
 	color: u8,
 	cursor: u32,
 	phase: Phase,
@@ -328,6 +337,7 @@ impl<'mem> Heap<'mem> {
 			cleanup: Id::NONE,
 			reactions: Id::NONE,
 			realm: Id::NONE,
+			symbol_registry: Id::NONE,
 			color: 0,
 			cursor: 0,
 			phase: Phase::Idle,
@@ -351,6 +361,7 @@ impl<'mem> Heap<'mem> {
 			cleanup: self.cleanup,
 			reactions: self.reactions,
 			realm: self.realm,
+			symbol_registry: self.symbol_registry,
 			color: self.color,
 			cursor: self.cursor,
 			phase: self.phase,
@@ -498,6 +509,19 @@ impl<'mem> Heap<'mem> {
 		}
 		self.realm = realm;
 		self.pin(realm, true);
+		true
+	}
+
+	pub(crate) fn symbol_registry(&self) -> Id {
+		self.symbol_registry
+	}
+
+	pub(crate) fn attach_symbol_registry(&mut self, registry: Id) -> bool {
+		if self.symbol_registry != Id::NONE {
+			return false;
+		}
+		self.symbol_registry = registry;
+		self.pin(registry, true);
 		true
 	}
 

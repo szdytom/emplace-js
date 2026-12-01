@@ -289,6 +289,14 @@ fn same_name(heap: &Heap<'_>, global: &Record, name: &str) -> bool {
 	)
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum StringTarget {
+	String,
+	Wrapper,
+	Symbol,
+	RegisteredSymbol,
+}
+
 pub(crate) enum Outcome {
 	Pending,
 	GatherSpread,
@@ -335,9 +343,12 @@ pub(crate) enum Outcome {
 	Ascii(&'static str),
 	ConvertString {
 		input: Option<Record>,
-		boxed: bool,
+		target: StringTarget,
 		coercion: Id,
 	},
+	StartSymbolString(Id),
+	StepSymbolString(Id),
+	StepSymbolIntern(Id),
 	CreateWithPrototype(Id),
 	GetPrototypeOf {
 		input: Record,
@@ -933,7 +944,12 @@ pub(crate) fn step<C>(
 						);
 						Outcome::WrapObject(primitive.then_some(value))
 					}
-					Some(value) if value.data[0] == intrinsic::TEXT => {
+					Some(value)
+						if matches!(
+							value.data[0],
+							intrinsic::TEXT | intrinsic::SYMBOL
+						) =>
+					{
 						Outcome::WrapObject(Some(value))
 					}
 					Some(value) => Outcome::Resolved(value),
@@ -984,18 +1000,89 @@ pub(crate) fn step<C>(
 					1,
 				);
 			}
-			Builtin::String => {
+			builtin @ (Builtin::String
+			| Builtin::Symbol
+			| Builtin::SymbolFor) => {
+				let cursor = frame.edges[NAME_CURSOR];
+				match heap.get(cursor).map(|record| record.kind) {
+					Some(Kind::SymbolString) => {
+						return (Outcome::StepSymbolString(cursor), 1);
+					}
+					Some(Kind::SymbolIntern) => {
+						return (Outcome::StepSymbolIntern(cursor), 1);
+					}
+					_ => {}
+				}
 				let input = heap
 					.get(frame.edges[ARGUMENTS])
 					.map(|value| object::unbox_scalar(heap, value));
+				let (input, target) = match builtin {
+					Builtin::Symbol => (
+						input.filter(|value| {
+							value.data[0] != intrinsic::PRIMITIVE
+								|| Value::decode(value)
+									!= Some(Value::Undefined)
+						}),
+						StringTarget::Symbol,
+					),
+					Builtin::SymbolFor => (
+						Some(
+							input.unwrap_or_else(|| Record::new(Kind::Operand)),
+						),
+						StringTarget::RegisteredSymbol,
+					),
+					_ if frame.data[CONSTRUCT] != 0 => {
+						(input, StringTarget::Wrapper)
+					}
+					_ => (input, StringTarget::String),
+				};
 				return (
 					Outcome::ConvertString {
 						input,
-						boxed: frame.data[CONSTRUCT] != 0,
-						coercion: frame.edges[NAME_CURSOR],
+						target,
+						coercion: cursor,
 					},
 					1,
 				);
+			}
+			Builtin::SymbolKeyFor => {
+				let symbol = heap
+					.get(frame.edges[ARGUMENTS])
+					.filter(|value| value.data[0] == intrinsic::SYMBOL);
+				return (
+					symbol.map_or(Outcome::NotCallable, |value| {
+						Outcome::Resolved(crate::symbol::registry_key(
+							heap,
+							value.edges[1],
+						))
+					}),
+					1,
+				);
+			}
+			builtin @ (Builtin::SymbolValueOf
+			| Builtin::SymbolDescription
+			| Builtin::SymbolToString) => {
+				let cursor = frame.edges[NAME_CURSOR];
+				if cursor != Id::NONE {
+					return (Outcome::StepSymbolString(cursor), 1);
+				}
+				let Some(value) = heap
+					.get(frame.edges[GLOBAL])
+					.map(|value| {
+						object::boxed_value(heap, value).unwrap_or(value)
+					})
+					.filter(|value| value.data[0] == intrinsic::SYMBOL)
+				else {
+					return (Outcome::NotCallable, 1);
+				};
+				let outcome = match builtin {
+					Builtin::SymbolValueOf => Outcome::Resolved(value),
+					Builtin::SymbolDescription => Outcome::Resolved(
+						crate::symbol::description(heap, value.edges[1]),
+					),
+					_ => Outcome::StartSymbolString(value.edges[1]),
+				};
+				return (outcome, 1);
 			}
 			Builtin::StringToString | Builtin::StringValueOf => {
 				let outcome = heap
@@ -1133,7 +1220,9 @@ pub(crate) fn step<C>(
 					}
 					_ if matches!(
 						value.data[0],
-						intrinsic::PRIMITIVE | intrinsic::TEXT
+						intrinsic::PRIMITIVE
+							| intrinsic::TEXT
+							| intrinsic::SYMBOL
 					) =>
 					{
 						Outcome::WrapObject(Some(value))
@@ -1291,6 +1380,13 @@ pub(crate) fn step<C>(
 				let separator = heap
 					.get(frame.edges[ARGUMENTS])
 					.unwrap_or_else(|| Record::new(Kind::Operand));
+				if object::boxed_value(heap, separator)
+					.unwrap_or(separator)
+					.data[0]
+					== intrinsic::SYMBOL
+				{
+					return (Outcome::NotCallable, 1);
+				}
 				return (
 					Outcome::StartArrayJoin {
 						receiver,
@@ -1834,6 +1930,9 @@ fn to_number(
 	if object::stores_properties(value) {
 		return Err(Outcome::StartNumberCoercion(value));
 	}
+	if value.data[0] == intrinsic::SYMBOL {
+		return Err(Outcome::NotCallable);
+	}
 	if value.data[0] != intrinsic::TEXT {
 		return Ok(Value::decode(&value).unwrap_or(Value::Undefined).numeric());
 	}
@@ -1878,9 +1977,7 @@ fn set_prototype_step(
 	};
 	let null = prototype.data[0] == intrinsic::PRIMITIVE
 		&& Value::decode(&prototype) == Some(Value::Null);
-	if !null
-		&& matches!(prototype.data[0], intrinsic::PRIMITIVE | intrinsic::TEXT)
-	{
+	if !null && crate::coercion::is_primitive(prototype) {
 		return Outcome::NotCallable;
 	}
 	let reflect = frame.data[BUILTIN] == Builtin::ReflectSetPrototypeOf as u8;
@@ -1895,7 +1992,7 @@ fn set_prototype_step(
 	};
 	match target.data[0] {
 		intrinsic::MODULE_NAMESPACE => return finish(null),
-		intrinsic::TEXT if !reflect => return finish(true),
+		intrinsic::TEXT | intrinsic::SYMBOL if !reflect => return finish(true),
 		intrinsic::PRIMITIVE if !reflect => {
 			return finish(!matches!(
 				Value::decode(&target),
@@ -1953,7 +2050,7 @@ fn extensibility(
 		operation,
 		Builtin::ObjectIsExtensible | Builtin::ReflectIsExtensible
 	);
-	if matches!(input.data[0], intrinsic::PRIMITIVE | intrinsic::TEXT) {
+	if crate::coercion::is_primitive(input) {
 		if reflect {
 			return Outcome::NotCallable;
 		}
@@ -2295,10 +2392,7 @@ pub(crate) fn deliver(
 		Ok(value)
 			if frame.data[PHASE] == INVOKE_SCRIPT
 				&& frame.data[CONSTRUCT] != 0
-				&& matches!(
-					value.data[0],
-					intrinsic::PRIMITIVE | intrinsic::TEXT
-				) =>
+				&& crate::coercion::is_primitive(value) =>
 		{
 			(1, heap.read(frame.edges[GLOBAL_CURSOR]))
 		}
@@ -2464,9 +2558,29 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						optional(record.edges[NAME_CURSOR], Kind::ArrayJoin)
 					}
 					INVOKE_BUILTIN
-						if matches!(builtin, Some(Builtin::String)) =>
+						if matches!(
+							builtin,
+							Some(
+								Builtin::String
+									| Builtin::Symbol
+									| Builtin::SymbolFor
+									| Builtin::SymbolToString
+							)
+						) =>
 					{
-						optional(record.edges[NAME_CURSOR], Kind::Coercion)
+						let cursor = record.edges[NAME_CURSOR];
+						match builtin.unwrap() {
+							Builtin::String => {
+								optional(cursor, Kind::Coercion)
+									|| is(cursor, Kind::SymbolString)
+							}
+							Builtin::SymbolFor => {
+								optional(cursor, Kind::Coercion)
+									|| is(cursor, Kind::SymbolIntern)
+							}
+							Builtin::Symbol => optional(cursor, Kind::Coercion),
+							_ => optional(cursor, Kind::SymbolString),
+						}
 					}
 					INVOKE_BUILTIN
 						if matches!(builtin, Some(Builtin::Number)) =>

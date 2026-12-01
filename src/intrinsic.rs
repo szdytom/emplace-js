@@ -19,6 +19,7 @@ pub(crate) const TYPED_ARRAY: u8 = 13;
 pub(crate) const ARRAY: u8 = 14;
 pub(crate) const SPREAD_ARGUMENT: usize = 6;
 pub(crate) const ERROR_OBJECT: u8 = 15;
+pub(crate) const SYMBOL: u8 = 16;
 
 const MATH: u8 = 1;
 pub(crate) const DATE: u8 = 2;
@@ -109,6 +110,12 @@ pub(crate) enum Builtin {
 	ArrayJoin,
 	ObjectValues,
 	ObjectEntries,
+	Symbol,
+	SymbolFor,
+	SymbolKeyFor,
+	SymbolToString,
+	SymbolValueOf,
+	SymbolDescription,
 }
 
 impl Builtin {
@@ -194,6 +201,12 @@ impl Builtin {
 			78 => Self::ArrayJoin,
 			79 => Self::ObjectValues,
 			80 => Self::ObjectEntries,
+			81 => Self::Symbol,
+			82 => Self::SymbolFor,
+			83 => Self::SymbolKeyFor,
+			84 => Self::SymbolToString,
+			85 => Self::SymbolValueOf,
+			86 => Self::SymbolDescription,
 			_ => return None,
 		})
 	}
@@ -207,6 +220,9 @@ impl Builtin {
 				| Self::ObjectValueOf
 				| Self::ObjectIsPrototypeOf
 				| Self::ArrayJoin
+				| Self::SymbolToString
+				| Self::SymbolValueOf
+				| Self::SymbolDescription
 				| Self::StringToString
 				| Self::StringValueOf
 		)
@@ -239,6 +255,12 @@ impl Builtin {
 			Self::ArrayJoin => ("join", 1.0),
 			Self::ObjectValues => ("values", 1.0),
 			Self::ObjectEntries => ("entries", 1.0),
+			Self::Symbol => ("Symbol", 0.0),
+			Self::SymbolFor => ("for", 1.0),
+			Self::SymbolKeyFor => ("keyFor", 1.0),
+			Self::SymbolToString => ("toString", 0.0),
+			Self::SymbolValueOf => ("valueOf", 0.0),
+			Self::SymbolDescription => ("get description", 0.0),
 			_ => return None,
 		})
 	}
@@ -315,6 +337,7 @@ pub(crate) fn global(heap: &Heap<'_>, instruction: Record) -> Option<Record> {
 			operand.data[1] = Builtin::Number as u8;
 		}
 		b"String" => return Some(callable_value(Builtin::String)),
+		b"Symbol" => return Some(callable_value(Builtin::Symbol)),
 		b"undefined" => Value::Undefined.encode(&mut operand),
 		b"Infinity" => Value::Number(f64::INFINITY).encode(&mut operand),
 		b"NaN" => Value::Number(f64::NAN).encode(&mut operand),
@@ -377,6 +400,9 @@ pub(crate) fn property(
 		if owner.data[1] == Builtin::String as u8 && name == b"prototype" {
 			return Ok(Some(object::ordinary(object::string_prototype(heap)?)));
 		}
+		if owner.data[1] == Builtin::Symbol as u8 && name == b"prototype" {
+			return Ok(Some(object::ordinary(crate::symbol::prototype(heap)?)));
+		}
 		if owner.data[1] == Builtin::Function as u8 && name == b"prototype" {
 			let id = object::function_prototype_intrinsic(heap)?;
 			return Ok(object::from_id(heap, id));
@@ -433,6 +459,16 @@ fn property_method(
 	object: Record,
 	instruction: Record,
 ) -> Option<Builtin> {
+	if object.data[0] == BUILTIN_FUNCTION
+		&& object.data[1] == Builtin::Symbol as u8
+	{
+		let (name, length) = read_name(heap, instruction);
+		return match &name[..length] {
+			b"for" => Some(Builtin::SymbolFor),
+			b"keyFor" => Some(Builtin::SymbolKeyFor),
+			_ => None,
+		};
+	}
 	if object.data[0] == BUILTIN_FUNCTION
 		&& object.data[1] == Builtin::Object as u8
 	{
@@ -589,6 +625,7 @@ pub(crate) fn object_tag(heap: &Heap<'_>, value: Record) -> &'static str {
 			Value::Number(_) => "[object Number]",
 		},
 		TEXT => "[object String]",
+		SYMBOL => "[object Symbol]",
 		ARRAY => "[object Array]",
 		SCRIPT_FUNCTION if heap.read(value.edges[1]).data[0] != 0 => {
 			"[object AsyncFunction]"
@@ -795,7 +832,9 @@ pub(crate) fn math_argument_chunk(
 	while work < MATH_ARGUMENT_CHUNK && next != Id::NONE {
 		let argument = heap.read(next);
 		let value = object::unbox_scalar(heap, argument);
-		if value.data[0] == TEXT || object::stores_properties(value) {
+		if matches!(value.data[0], TEXT | SYMBOL)
+			|| object::stores_properties(value)
+		{
 			break;
 		}
 		next = argument.edges[0];
@@ -825,6 +864,7 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 		TYPED_ARRAY => Some(crate::heap::Kind::TypedArray),
 		ARRAY => Some(crate::heap::Kind::Array),
 		ERROR_OBJECT => Some(crate::heap::Kind::ErrorObject),
+		SYMBOL => Some(crate::heap::Kind::Symbol),
 		BUILTIN_FUNCTION if is_bound(operand) => {
 			Some(crate::heap::Kind::BoundFunction)
 		}

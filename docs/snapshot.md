@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 63 |
+| 8 | 4 | Format version, currently 64 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -35,7 +35,7 @@ All payload integers are unsigned unless otherwise specified.
 | 1 | Root | Snapshot registration list, entry evaluation, native names, module graph, pending host completions | Two 64-bit xoroshiro128++ state words at 0 and 8, 64-bit host completion counter at 16 |
 | 2 | Host handle | Object | 64-bit handle serial |
 | 3 | Snapshot registration | Object, next registration | 64-bit snapshot key |
-| 4 | Object | First own property, optional boxed string, explicit prototype | Null prototype flag at 0, boxed value type at 1, arguments object flag at 2, optional scalar value at 7, non-extensible flag at 31 |
+| 4 | Object | First own property, optional boxed string or symbol, explicit prototype | Null prototype flag at 0, boxed value type at 1, arguments object flag at 2, optional scalar value at 7, non-extensible flag at 31 |
 | 5 | Weak edge | Target (weak) | |
 | 6 | Source | Next source chunk | Byte count at 0, UTF-8 bytes from 1 |
 | 7 | Lexer | Input cursor, first token, last token, token start cursor, first significant decimal digit cursor | Lexer state |
@@ -121,6 +121,10 @@ All payload integers are unsigned unless otherwise specified.
 | 87 | Array join | Array-like reader, output text builder, separator text, current string chunk, pending element | Phase at 0, chunk offset at 1, separator-needed flag at 2, remaining UTF-16 units at 4 |
 | 88 | Primitive coercion | Receiver operand, method lookup, returned method or primitive operand | Phase at 0, string-first hint at 1, method index at 2 |
 | 89 | Own property value enumeration | Receiver operand, own-name collector or next key, output array, own-property lookup | Entry-pair flag at 0, names-collected flag at 1 |
+| 90 | Symbol | Optional description text, next registered symbol | Registered flag at 0 |
+| 91 | Symbol registry | Registered-symbol list, optional shared `Symbol.prototype` | |
+| 92 | Symbol registry search | Registry key text, current symbol, optional text comparison | |
+| 93 | Symbol string conversion | Output builder, current description chunk | Chunk offset at 0, remaining UTF-16 units at 4 |
 
 ## Evaluation state
 
@@ -246,7 +250,7 @@ iterator collects an owner's own names, skips previously visited names,
 and checks the current descriptor before yielding an enumerable name.
 Operand byte 0 identifies a scalar, native function, built-in
 namespace, built-in function, JavaScript function, promise, or module
-namespace, ordinary object, string, Date object, weak reference, or finalization registry, ArrayBuffer, typed array, or ordinary array, or error object with tags 0 through 15. A native function stores its 64-bit binding ID at byte 16. A built-in
+namespace, ordinary object, string, Date object, weak reference, or finalization registry, ArrayBuffer, typed array, ordinary array, error object, or symbol with tags 0 through 16. A native function stores its 64-bit binding ID at byte 16. A built-in
 namespace or function uses byte 1 for its discriminant, defined in
 `src/intrinsic.rs`. Fixed-arity Math functions use operand byte 3 for
 the index in the method table in `src/math.rs`. The call opcode stores a 32-bit argument count at

@@ -1179,8 +1179,10 @@ fn advance<C>(
 						)?;
 						return Ok(1);
 					}
-					tag if tag == intrinsic::TEXT
-						|| object::stores_properties(target) =>
+					tag if matches!(
+						tag,
+						intrinsic::TEXT | intrinsic::SYMBOL
+					) || object::stores_properties(target) =>
 					{
 						object_property(
 							heap,
@@ -1264,7 +1266,7 @@ fn coerce_operator_operands(
 	let top = job.edges[STACK];
 	let right = heap.read(top);
 	let primitive_peer = |operand: Record| {
-		operand.data[0] == intrinsic::TEXT
+		matches!(operand.data[0], intrinsic::TEXT | intrinsic::SYMBOL)
 			|| operand.data[0] == intrinsic::PRIMITIVE
 				&& matches!(
 					Value::decode(&operand),
@@ -1272,18 +1274,36 @@ fn coerce_operator_operands(
 				)
 	};
 	let loose_equality = is_loose_equality(op);
-	if !unary {
-		let left = heap.read(right.edges[0]);
+	let left = (!unary).then(|| heap.read(right.edges[0]));
+	if let Some(left) = left {
 		if (!loose_equality || primitive_peer(right))
 			&& coerce_object_operand(heap, job, right.edges[0], left, false)?
 		{
+			return Ok(true);
+		}
+		if left.data[0] == intrinsic::SYMBOL
+			&& !loose_equality
+			&& op != Op::Add
+			&& !is_relational(op)
+		{
+			raise_runtime(heap, job, TYPE);
 			return Ok(true);
 		}
 		if loose_equality && !primitive_peer(left) {
 			return Ok(false);
 		}
 	}
-	coerce_object_operand(heap, job, top, right, false)
+	if coerce_object_operand(heap, job, top, right, false)? {
+		return Ok(true);
+	}
+	if !loose_equality
+		&& (right.data[0] == intrinsic::SYMBOL
+			|| left.is_some_and(|value| value.data[0] == intrinsic::SYMBOL))
+	{
+		raise_runtime(heap, job, TYPE);
+		return Ok(true);
+	}
+	Ok(false)
 }
 
 fn coerce_object_operand(
@@ -1547,7 +1567,8 @@ fn index_property(
 		);
 	}
 	if index.data[0] != intrinsic::TEXT
-		&& (base.data[0] == intrinsic::TEXT && !write
+		&& (matches!(base.data[0], intrinsic::TEXT | intrinsic::SYMBOL)
+			&& !write
 			|| base.data[0] == intrinsic::MODULE_NAMESPACE
 			|| object::stores_properties(base))
 		&& rewrite_property_key(heap, index_id, index)?
@@ -1567,7 +1588,7 @@ fn index_property(
 			assign_array_length(heap, job, instruction, base, value);
 			return Ok(());
 		}
-		if base.data[0] == intrinsic::TEXT && !write
+		if matches!(base.data[0], intrinsic::TEXT | intrinsic::SYMBOL) && !write
 			|| object::stores_properties(base)
 		{
 			return object_property(
@@ -1858,10 +1879,10 @@ fn object_property(
 	let property = if function_prototype {
 		Id::NONE
 	} else if frame == Id::NONE {
-		let owner = if primitive_string {
-			object::string_prototype(heap)?
-		} else {
-			target.edges[1]
+		let owner = match target.data[0] {
+			intrinsic::TEXT => object::string_prototype(heap)?,
+			intrinsic::SYMBOL => crate::symbol::prototype(heap)?,
+			_ => target.edges[1],
 		};
 		job.edges[NATIVE] =
 			object::prepare_search(heap, owner, read || assignment)?;
@@ -2375,7 +2396,7 @@ fn property_membership(
 	let owner = heap.read(top);
 	let key_id = owner.edges[0];
 	let key = heap.read(key_id);
-	if matches!(owner.data[0], intrinsic::PRIMITIVE | intrinsic::TEXT) {
+	if crate::coercion::is_primitive(owner) {
 		raise_runtime(heap, job, TYPE);
 		return Ok(());
 	}
@@ -2675,61 +2696,59 @@ fn instance_of(
 		raise_runtime(heap, job, TYPE);
 		return Ok(());
 	}
-	let found =
-		if matches!(left.data[0], intrinsic::PRIMITIVE | intrinsic::TEXT) {
-			false
-		} else if let Some(result) =
-			intrinsic::builtin_instance(heap, left, right)
+	let found = if crate::coercion::is_primitive(left) {
+		false
+	} else if let Some(result) = intrinsic::builtin_instance(heap, left, right)
+	{
+		result
+	} else {
+		let requested = if right.data[0] == intrinsic::BUILTIN_FUNCTION
+			&& right.data[1] == intrinsic::Builtin::Object as u8
 		{
-			result
-		} else {
-			let requested = if right.data[0] == intrinsic::BUILTIN_FUNCTION
-				&& right.data[1] == intrinsic::Builtin::Object as u8
-			{
-				object::object_prototype(heap)?
-			} else if right.data[0] == intrinsic::BUILTIN_FUNCTION
-				&& right.data[1] == intrinsic::Builtin::String as u8
-			{
-				object::string_prototype(heap)?
-			} else if right.data[0] == intrinsic::BUILTIN_FUNCTION
-				&& right.data[1] == intrinsic::Builtin::Array as u8
-			{
-				object::array_prototype(heap)?
-			} else if right.data[0] == intrinsic::SCRIPT_FUNCTION
-				&& lexical::is_constructor(heap.read(right.edges[1]))
-			{
-				let prototype =
-					object::function_prototype(heap, right.edges[1])?;
-				if matches!(
-					prototype.data[0],
-					intrinsic::PRIMITIVE | intrinsic::TEXT
-				) {
-					raise_runtime(heap, job, TYPE);
-					return Ok(());
-				}
-				object::operand_id(prototype).unwrap_or(Id::NONE)
-			} else {
+			object::object_prototype(heap)?
+		} else if right.data[0] == intrinsic::BUILTIN_FUNCTION
+			&& right.data[1] == intrinsic::Builtin::String as u8
+		{
+			object::string_prototype(heap)?
+		} else if right.data[0] == intrinsic::BUILTIN_FUNCTION
+			&& right.data[1] == intrinsic::Builtin::Symbol as u8
+		{
+			crate::symbol::prototype(heap)?
+		} else if right.data[0] == intrinsic::BUILTIN_FUNCTION
+			&& right.data[1] == intrinsic::Builtin::Array as u8
+		{
+			object::array_prototype(heap)?
+		} else if right.data[0] == intrinsic::SCRIPT_FUNCTION
+			&& lexical::is_constructor(heap.read(right.edges[1]))
+		{
+			let prototype = object::function_prototype(heap, right.edges[1])?;
+			if crate::coercion::is_primitive(prototype) {
 				raise_runtime(heap, job, TYPE);
 				return Ok(());
-			};
-			if object::stores_properties(left) && requested != Id::NONE {
-				let cursor = job.edges[NATIVE];
-				let owner = heap.read(if cursor == Id::NONE {
-					left.edges[1]
-				} else {
-					cursor
-				});
-				let next = object::prototype(heap, owner)?;
-				if next != Id::NONE && next != requested {
-					job.edges[NATIVE] = next;
-					return Ok(());
-				}
-				next == requested
-			} else {
-				intrinsic::callable(left)
-					&& object::is_object_prototype(heap, requested)
 			}
+			object::operand_id(prototype).unwrap_or(Id::NONE)
+		} else {
+			raise_runtime(heap, job, TYPE);
+			return Ok(());
 		};
+		if object::stores_properties(left) && requested != Id::NONE {
+			let cursor = job.edges[NATIVE];
+			let owner = heap.read(if cursor == Id::NONE {
+				left.edges[1]
+			} else {
+				cursor
+			});
+			let next = object::prototype(heap, owner)?;
+			if next != Id::NONE && next != requested {
+				job.edges[NATIVE] = next;
+				return Ok(());
+			}
+			next == requested
+		} else {
+			intrinsic::callable(left)
+				&& object::is_object_prototype(heap, requested)
+		}
+	};
 	write_scalar(heap, top, left.edges[0], Value::Boolean(found));
 	job.edges[ACTIVE] = instruction.edges[0];
 	job.edges[NATIVE] = Id::NONE;
@@ -2911,10 +2930,7 @@ fn invoke<C>(
 				let source = heap
 					.get(source)
 					.unwrap_or_else(|| Record::new(Kind::Operand));
-				if matches!(
-					source.data[0],
-					intrinsic::PRIMITIVE | intrinsic::TEXT
-				) {
+				if crate::coercion::is_primitive(source) {
 					if !reflect
 						&& source.data[0] == intrinsic::PRIMITIVE
 						&& matches!(
@@ -3094,10 +3110,7 @@ fn invoke<C>(
 			cursor,
 		} => {
 			let mut found = false;
-			if !matches!(
-				candidate.data[0],
-				intrinsic::PRIMITIVE | intrinsic::TEXT
-			) {
+			if !crate::coercion::is_primitive(candidate) {
 				if receiver.data[0] == intrinsic::PRIMITIVE
 					&& matches!(
 						Value::decode(&receiver),
@@ -3131,9 +3144,19 @@ fn invoke<C>(
 		}
 		Outcome::ConvertString {
 			mut input,
-			boxed,
+			target,
 			coercion,
 		} => {
+			use native::StringTarget;
+			if let Some(symbol) =
+				input.filter(|value| value.data[0] == intrinsic::SYMBOL)
+				&& matches!(target, StringTarget::String)
+			{
+				let cursor =
+					crate::symbol::start_string(heap, symbol.edges[1])?;
+				native::set_builtin_cursor(heap, frame, cursor);
+				return Ok(work);
+			}
 			if let Some(object) =
 				input.filter(|value| !crate::coercion::is_primitive(*value))
 			{
@@ -3153,6 +3176,11 @@ fn invoke<C>(
 				};
 				input = Some(primitive);
 			}
+			if input.is_some_and(|value| value.data[0] == intrinsic::SYMBOL) {
+				raise_runtime(heap, job, TYPE);
+				return Ok(work);
+			}
+			let boxed = matches!(target, StringTarget::Wrapper);
 			if boxed {
 				let text_slots = input.map_or(1, |value| {
 					2 * u32::from(value.data[0] != intrinsic::TEXT)
@@ -3161,12 +3189,40 @@ fn invoke<C>(
 			}
 			let text = match input {
 				Some(value) => text::primitive_text(heap, value)?.unwrap(),
+				None if matches!(target, StringTarget::Symbol) => Id::NONE,
 				None => text::ascii(heap, "")?,
 			};
-			let mut value = text::operand(text);
-			if boxed {
-				value = object::wrap(heap, Some(value))?;
-			}
+			let value = match target {
+				StringTarget::String => text::operand(text),
+				StringTarget::Wrapper => {
+					object::wrap(heap, Some(text::operand(text)))?
+				}
+				StringTarget::Symbol => crate::symbol::create(heap, text)?,
+				StringTarget::RegisteredSymbol => {
+					let cursor = crate::symbol::start_intern(heap, text)?;
+					native::set_builtin_cursor(heap, frame, cursor);
+					return Ok(work);
+				}
+			};
+			job.edges[STACK] =
+				native::push_operand(heap, frame, job.edges[STACK], value);
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
+		Outcome::StartSymbolString(symbol) => {
+			let cursor = crate::symbol::start_string(heap, symbol)?;
+			native::set_builtin_cursor(heap, frame, cursor);
+			return Ok(work);
+		}
+		operation @ (Outcome::StepSymbolString(cursor)
+		| Outcome::StepSymbolIntern(cursor)) => {
+			let result = if matches!(operation, Outcome::StepSymbolString(_)) {
+				crate::symbol::stringify(heap, cursor)?
+			} else {
+				crate::symbol::intern(heap, cursor)?
+			};
+			let Some(value) = result else {
+				return Ok(work);
+			};
 			job.edges[STACK] =
 				native::push_operand(heap, frame, job.edges[STACK], value);
 			job.edges[ACTIVE] = instruction.edges[0];
@@ -3192,7 +3248,7 @@ fn invoke<C>(
 							Some(Value::Undefined | Value::Null)
 						)
 				}
-				intrinsic::TEXT => !box_primitives,
+				intrinsic::TEXT | intrinsic::SYMBOL => !box_primitives,
 				_ => false,
 			};
 			if invalid {
@@ -3264,9 +3320,10 @@ fn invoke<C>(
 			key,
 			mut cursor,
 		} => {
-			let Some(owner) = heap.get(owner).filter(|owner| {
-				!matches!(owner.data[0], intrinsic::PRIMITIVE | intrinsic::TEXT)
-			}) else {
+			let Some(owner) = heap
+				.get(owner)
+				.filter(|owner| !crate::coercion::is_primitive(*owner))
+			else {
 				raise_runtime(heap, job, TYPE);
 				return Ok(work);
 			};
@@ -3414,8 +3471,13 @@ fn invoke<C>(
 			return Ok(work);
 		}
 		Outcome::StepArrayJoin(cursor) => {
-			let Some(result) = crate::array_join::step(heap, cursor)? else {
-				return Ok(work);
+			let result = match crate::array_join::step(heap, cursor)? {
+				crate::array_join::Step::Pending => return Ok(work),
+				crate::array_join::Step::Invalid => {
+					raise_runtime(heap, job, TYPE);
+					return Ok(work);
+				}
+				crate::array_join::Step::Done(result) => result,
 			};
 			job.edges[STACK] =
 				native::push_operand(heap, frame, job.edges[STACK], result);
@@ -4454,6 +4516,7 @@ fn execute(
 					}
 				}
 				intrinsic::TEXT => "string",
+				intrinsic::SYMBOL => "symbol",
 				_ if intrinsic::callable(operand) => "function",
 				_ => "object",
 			};
@@ -4769,7 +4832,8 @@ fn equal(left: &Record, right: &Record) -> bool {
 		| intrinsic::ARRAY_BUFFER
 		| intrinsic::TYPED_ARRAY
 		| intrinsic::ARRAY
-		| intrinsic::ERROR_OBJECT => left.edges[1] == right.edges[1],
+		| intrinsic::ERROR_OBJECT
+		| intrinsic::SYMBOL => left.edges[1] == right.edges[1],
 		_ => unreachable!(),
 	}
 }
