@@ -2128,12 +2128,27 @@ fn invoke<C>(
 			);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
-		Outcome::ErrorObject { class, message } => {
-			let id = error::allocate(heap, class, message)?;
+		Outcome::ErrorObject {
+			class,
+			message,
+			errors,
+		} => {
+			let id = error::allocate(heap, class, message, errors)?;
 			let operand = object::from_id(heap, id).unwrap();
 			job.edges[STACK] =
 				native::push_operand(heap, frame, job.edges[STACK], operand);
 			job.edges[ACTIVE] = instruction.edges[0];
+		}
+		Outcome::BeginAggregate { length, items } => {
+			let array = array::allocate(heap, 0)?;
+			native::begin_aggregate(heap, frame, array, length, items);
+			return Ok(work);
+		}
+		Outcome::AppendAggregate { value, next } => {
+			let target = native::aggregate_target(heap, frame);
+			array::append(heap, target, Some(value))?;
+			native::advance_aggregate(heap, frame, next);
+			return Ok(work);
 		}
 		Outcome::ArrayBegin { length, items } => {
 			let array = array::allocate(heap, length)?;
@@ -2758,6 +2773,12 @@ fn execute(
 					property = text::operand(message);
 				} else if named(heap, instruction, b"constructor") {
 					property = class.constructor();
+				} else if class == error::Class::Aggregate
+					&& named(heap, instruction, b"errors")
+				{
+					property =
+						object::from_id(heap, error.edges[error::ERRORS])
+							.unwrap();
 				}
 				property.edges[0] = operand.edges[0];
 			} else if operand.data[0] == intrinsic::BUILTIN_FUNCTION
@@ -2768,7 +2789,13 @@ fn execute(
 					property = text::operand(text::ascii(heap, class.name())?);
 					property.edges[0] = operand.edges[0];
 				} else if named(heap, instruction, b"length") {
-					Value::Number(1.0).encode(&mut property);
+					let arity =
+						if operand.data[3] == error::Class::Aggregate as u8 {
+							2.0
+						} else {
+							1.0
+						};
+					Value::Number(arity).encode(&mut property);
 				}
 			} else if matches!(
 				operand.data[0],

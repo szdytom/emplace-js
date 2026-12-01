@@ -1,6 +1,8 @@
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::{MemoryError, Value, evaluation, intrinsic, text};
 
+pub(crate) const ERRORS: usize = 1;
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 #[repr(u8)]
 pub(crate) enum Class {
@@ -11,10 +13,11 @@ pub(crate) enum Class {
 	Syntax,
 	Type,
 	Uri,
+	Aggregate,
 }
 
 impl Class {
-	const ALL: [Self; 7] = [
+	const ALL: [Self; 8] = [
 		Self::Error,
 		Self::Eval,
 		Self::Range,
@@ -22,6 +25,7 @@ impl Class {
 		Self::Syntax,
 		Self::Type,
 		Self::Uri,
+		Self::Aggregate,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -43,6 +47,7 @@ impl Class {
 			Self::Syntax => "SyntaxError",
 			Self::Type => "TypeError",
 			Self::Uri => "URIError",
+			Self::Aggregate => "AggregateError",
 		}
 	}
 
@@ -64,6 +69,7 @@ pub(crate) fn allocate(
 	heap: &mut Heap<'_>,
 	class: Class,
 	message: Record,
+	errors: Id,
 ) -> Result<Id, MemoryError> {
 	let missing = message.data[0] == intrinsic::PRIMITIVE
 		&& Value::decode(&message) == Some(Value::Undefined);
@@ -75,6 +81,7 @@ pub(crate) fn allocate(
 	let mut error = Record::new(Kind::ErrorObject);
 	error.data[0] = evaluation::error_phase(class);
 	error.data[1] = class as u8;
+	error.edges[ERRORS] = errors;
 	if !missing {
 		error.edges[0] =
 			if let Some(message) = text::primitive_text(heap, message)? {
@@ -94,7 +101,18 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	{
 		return false;
 	}
-	match Class::decode(record.data[1]) {
+	let class = Class::decode(record.data[1]);
+	if class == Some(Class::Aggregate) {
+		if heap
+			.get(record.edges[ERRORS])
+			.is_none_or(|entry| entry.kind != Kind::Array)
+		{
+			return false;
+		}
+	} else if record.edges[ERRORS] != Id::NONE {
+		return false;
+	}
+	match class {
 		Some(class) => evaluation::error_phase(class) == record.data[0],
 		None => {
 			record.data[1] == 0

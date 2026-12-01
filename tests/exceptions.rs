@@ -16,6 +16,36 @@ fn drive(interpreter: &mut Interpreter<'_>) -> StepStatus {
 }
 
 #[test]
+fn aggregate_errors_copy_array_inputs_in_resumable_steps() {
+	let mut memory = [0; 64 * 1024];
+	let mut destination = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(
+		"const input = [20, , 22, 0, 0, 0, 0];
+		 const error = new AggregateError(input, 'combined');
+		 input[0] = 900;
+		 if (error.name === 'AggregateError' && error.constructor === AggregateError &&
+		     error.message === 'combined' && error.errors !== input &&
+		     error.errors.length === 7 && error.errors[1] === undefined)
+		    throw error.errors[0] + error.errors[2];"
+	).unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for _ in 0..500 {
+		let status = interpreter.step(11);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		let mut restored =
+			Interpreter::restore(&mut destination, &image).unwrap();
+		assert_eq!(drive(&mut restored), expected);
+	}
+	panic!("AggregateError did not finish");
+}
+
+#[test]
 fn catch_receives_values_and_runtime_errors_and_restores_scope() {
 	for source in [
 		"try { throw 41; } catch (n) { throw n + 1; }",
