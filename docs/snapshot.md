@@ -43,7 +43,7 @@ All payload integers are unsigned unless otherwise specified.
 | 8 | Token | Next token, source cursor | Token state |
 | 9 | Compiler | Current token, first instruction, last instruction, top task, compiler context | 32-bit function nesting depth at 0 |
 | 10 | Compiler task | Next task, pending branch, loop start | Task state |
-| 11 | Instruction | Next instruction, branch or function entry target or name cursor | Opcode at 0, value or call metadata |
+| 11 | Instruction | Next instruction, branch or function entry target or name cursor, lexical code owner for calls and dynamic imports | Opcode at 0, value or call metadata |
 | 12 | Evaluation | Code instance, active phase, operand stack, JavaScript activation, native frame or thrown operand | Phase at 0, memory recovery phase at 1, exception or await state at 3, error offset at 4 or thrown value |
 | 13 | Operand | Next operand, referenced value | Value or callable |
 | 14 | Global name | Next name, name source, optional object | Global binding state |
@@ -203,7 +203,9 @@ payload at bytes 4 through 15. Pending host completions remain linked
 from the root across restoration. The host controls if or when to
 repeat the associated operation.
 The dynamic import opcode uses the same span fields as name resolution
-with the span pointing to the quoted module specifier.
+with the span pointing to the quoted module specifier. The lexical code
+owner supplies the referrer identity even inside a function invoked
+from another module. Generated code inherits this identity at creation.
 
 Pending promises retain their reactions in registration order. Settlement
 appends the entire list to the pinned ready queue. A callback runs as a

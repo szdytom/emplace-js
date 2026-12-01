@@ -49,10 +49,13 @@ pub(crate) fn start(
 	source: Id,
 	mode: Mode,
 	scope: Id,
+	referrer: Record,
 ) -> Result<Id, MemoryError> {
 	heap.require(3)?;
 	let mut code = Record::new(Kind::Code);
 	code.edges[0] = source;
+	code.data[0] = referrer.data[0];
+	code.set_number(8, referrer.number(8));
 	let mut state = Record::new(Kind::Generated);
 	state.edges[ACTIVE] =
 		heap.allocate(syntax::start(source, mode != Mode::Function))?;

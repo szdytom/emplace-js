@@ -588,6 +588,9 @@ impl Compiler<'_, '_> {
 	fn emit_name(&mut self, op: Op, token: Record) -> Result<(), MemoryError> {
 		let id = self.emit(op, token.edges[1], Value::Undefined)?;
 		let mut instruction = self.heap.read(id);
+		if op == Op::DynamicImport {
+			instruction.edges[2] = self.scope_context().edges[OWNER];
+		}
 		instruction.data[1] = token.data[2];
 		instruction.set_word(16, token.word(8));
 		instruction.set_word(24, token.word(4));
@@ -609,6 +612,7 @@ impl Compiler<'_, '_> {
 			Op::Call
 		})?;
 		let mut instruction = self.heap.read(call);
+		instruction.edges[2] = self.scope_context().edges[OWNER];
 		instruction.set_word(20, count);
 		self.heap.write(call, instruction);
 		task.data[3] = 0;
@@ -1519,6 +1523,13 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& (record.data[0] != Op::LogicalGate as u8
 					|| record.data[1] <= 2)
 				&& optional(record.edges[0], Kind::Instruction)
+				&& match Op::decode(record.data[0]) {
+					Some(Op::DynamicImport) => is(record.edges[2], Kind::Code),
+					Some(Op::Call | Op::Construct) => {
+						optional(record.edges[2], Kind::Code)
+					}
+					_ => true,
+				}
 				&& if matches!(
 					Op::decode(record.data[0]),
 					Some(

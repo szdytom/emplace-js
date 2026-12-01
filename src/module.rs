@@ -411,7 +411,6 @@ fn import_span(
 pub(crate) fn dynamic_import(
 	heap: &mut Heap<'_>,
 	graph: &mut Record,
-	owner: Id,
 	instruction: Record,
 	rest: Id,
 ) -> Result<Id, MemoryError> {
@@ -419,7 +418,7 @@ pub(crate) fn dynamic_import(
 	let promise = heap.allocate(Record::new(Kind::Promise))?;
 	let mut import = import_span(
 		heap,
-		owner,
+		instruction.edges[2],
 		instruction.edges[1],
 		instruction.data[1],
 		instruction.word(16),

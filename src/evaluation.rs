@@ -725,7 +725,6 @@ fn advance<C>(
 				job.edges[STACK] = module::dynamic_import(
 					heap,
 					graph,
-					job.edges[CODE],
 					instruction,
 					job.edges[STACK],
 				)?;
@@ -1229,12 +1228,16 @@ fn invoke<C>(
 			return Ok(work);
 		}
 		Outcome::StartGenerated { source, mode } => {
+			let referrer = heap
+				.get(instruction.edges[2])
+				.unwrap_or_else(|| heap.read(job.edges[CODE]));
 			native::begin_generated(
 				heap,
 				frame,
 				source,
 				current_scope(heap, job),
 				mode,
+				referrer,
 			)?;
 			return Ok(work);
 		}

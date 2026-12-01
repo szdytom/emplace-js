@@ -1027,9 +1027,11 @@ pub(crate) fn begin_generated(
 	source: Id,
 	scope: Id,
 	mode: generated::Mode,
+	referrer: Record,
 ) -> Result<(), MemoryError> {
 	let mut native = heap.read(frame);
-	native.edges[NAME_CURSOR] = generated::start(heap, source, mode, scope)?;
+	native.edges[NAME_CURSOR] =
+		generated::start(heap, source, mode, scope, referrer)?;
 	native.data[PHASE] = GENERATING;
 	heap.write(frame, native);
 	Ok(())

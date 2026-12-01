@@ -133,6 +133,50 @@ fn a_cyclic_import_can_call_a_hoisted_export_before_the_exporter_runs() {
 }
 
 #[test]
+fn dynamic_import_uses_the_lexical_referrer_in_exported_callbacks() {
+	for body in [
+		"return import('./leaf.js');",
+		r#"return eval("import('./leaf.js')");"#,
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut other = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		let mut effects = Vec::new();
+		interpreter.start_named_module(
+			ModuleId(1),
+			"import { load } from './dep.js'; const leaf = await Promise.resolve().then(load); throw leaf.answer;",
+		).unwrap();
+		let dependency = waiting(run(&mut interpreter, &mut effects, 1));
+		interpreter
+			.provide_module(
+				dependency,
+				ModuleId(2),
+				&format!("export function load() {{ {body} }}"),
+			)
+			.unwrap();
+		let leaf = waiting(run(&mut interpreter, &mut effects, 1));
+		let request = interpreter.pending_module_load().unwrap();
+		assert_eq!(request.referrer, Some(ModuleId(2)));
+		assert_eq!(request.specifier_bytes().collect::<Vec<_>>(), b"./leaf.js");
+
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		let mut restored = Interpreter::restore(&mut other, &image).unwrap();
+		let request = restored.pending_module_load().unwrap();
+		assert_eq!(request.id, leaf);
+		assert_eq!(request.referrer, Some(ModuleId(2)));
+		assert_eq!(request.mode, ModuleLoadMode::Restore);
+		restored
+			.provide_module(leaf, ModuleId(3), "export const answer = 42;")
+			.unwrap();
+		assert_eq!(
+			run(&mut restored, &mut effects, 1),
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
+		);
+	}
+}
+
+#[test]
 fn linking_loads_the_graph_before_running_any_module_body() {
 	let mut memory = [0; 32 * 1024];
 	let mut other = [0; 32 * 1024];
