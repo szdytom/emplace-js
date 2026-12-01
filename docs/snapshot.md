@@ -71,7 +71,7 @@ All payload integers are unsigned unless otherwise specified.
 | 36 | Property lookup | Candidate property, two comparison cursors | Phase at 0, comparison offsets at 1 and 2, 32-bit remaining length at 4 |
 | 37 | String | First text chunk | 32-bit UTF-16 unit count at 0 and encoded byte count at 4 |
 | 38 | String builder | Input cursor, output string, last output chunk, second string for concatenation | String builder state |
-| 39 | String comparison | Left and right input cursors | Chunk offsets at 0 and 1, 32-bit remaining byte count at 4 |
+| 39 | String comparison | Left and right input cursors | Chunk offsets at 0 and 1, length ordering at 2, 32-bit remaining common prefix length at 4 |
 | 40 | Generated code | Active lexer, token, compiler or first parameter source chunk, code owner, captured scope or last parameter source chunk, first directive token or input source chunk, remaining argument or first parameter token | Phase at 0, generation mode at 1, argument-copy flag at 2 |
 | 41 | Date object | | IEEE 754 binary64 milliseconds at 0 |
 | 42 | Kept object | Next kept object, strong reference to kept object | |

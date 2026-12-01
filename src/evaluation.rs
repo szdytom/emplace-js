@@ -13,6 +13,7 @@ use crate::{
 use crate::{array, buffer, date, finalizer, generated, import_options};
 use crate::{promise, reaction};
 use crate::{text, truncated_modulo, weak};
+use core::cmp::Ordering;
 
 pub(crate) const JOB: usize = 1;
 pub(crate) const CODE: usize = 0;
@@ -996,21 +997,25 @@ fn advance<C>(
 					_ => {}
 				}
 			}
-			if op == Op::Add {
+			if op == Op::Add || is_equality(op) || is_relational(op) {
 				let right = heap.read(job.edges[STACK]);
 				let left = heap.read(right.edges[0]);
-				if left.data[0] == intrinsic::TEXT
-					&& right.data[0] == intrinsic::TEXT
-				{
-					concat_text(heap, job, instruction, left, right)?;
-					return Ok(1);
-				}
-			}
-			if is_equality(op) {
-				let right = heap.read(job.edges[STACK]);
-				let left = heap.read(right.edges[0]);
-				if left.data[0] == intrinsic::TEXT
-					&& right.data[0] == intrinsic::TEXT
+				let left_tag = left.data[0];
+				let right_tag = right.data[0];
+				if op == Op::Add {
+					if (left_tag == intrinsic::TEXT
+						&& matches!(
+							right_tag,
+							intrinsic::TEXT | intrinsic::PRIMITIVE
+						))
+						|| (right_tag == intrinsic::TEXT
+							&& left_tag == intrinsic::PRIMITIVE)
+					{
+						concat_text(heap, job, instruction, left, right)?;
+						return Ok(1);
+					}
+				} else if left_tag == intrinsic::TEXT
+					&& right_tag == intrinsic::TEXT
 				{
 					compare_text(heap, job, instruction, op, left, right)?;
 					return Ok(1);
@@ -1039,6 +1044,7 @@ fn numeric_operator(op: Op) -> Option<bool> {
 		| Op::LeftShift
 		| Op::RightShift
 		| Op::UnsignedRightShift => Some(false),
+		op if is_relational(op) || is_loose_equality(op) => Some(false),
 		_ => None,
 	}
 }
@@ -1088,16 +1094,26 @@ fn coerce_numeric_text(
 	};
 	let top = job.edges[STACK];
 	let right = heap.read(top);
-	let (id, operand) = if !unary
-		&& let left = heap.read(right.edges[0])
+	let left = (!unary).then(|| heap.read(right.edges[0]));
+	let (id, operand, other) = if let Some(left) = left
 		&& left.data[0] == intrinsic::TEXT
 	{
-		(right.edges[0], left)
+		(right.edges[0], left, Some(right))
 	} else if right.data[0] == intrinsic::TEXT {
-		(top, right)
+		(top, right, left)
 	} else {
 		return Ok(false);
 	};
+	if is_loose_equality(op)
+		&& !other.is_some_and(|value| {
+			value.data[0] == intrinsic::PRIMITIVE
+				&& matches!(
+					Value::decode(&value),
+					Some(Value::Number(_) | Value::Boolean(_))
+				)
+		}) {
+		return Ok(false);
+	}
 	if job.edges[NATIVE] == Id::NONE {
 		job.edges[NATIVE] = syntax::start_numeric(heap, operand.edges[1])?;
 	} else {
@@ -1330,7 +1346,10 @@ fn concat_text(
 ) -> Result<(), MemoryError> {
 	let frame = job.edges[NATIVE];
 	if frame == Id::NONE {
-		job.edges[NATIVE] = text::concat(heap, left.edges[1], right.edges[1])?;
+		heap.require(if left.data[0] == right.data[0] { 2 } else { 4 })?;
+		let first = text::primitive_text(heap, left)?.unwrap();
+		let second = text::primitive_text(heap, right)?.unwrap();
+		job.edges[NATIVE] = text::concat(heap, first, second)?;
 		return Ok(());
 	}
 	match text::step(heap, frame)? {
@@ -1360,27 +1379,34 @@ fn compare_text(
 	let frame = job.edges[NATIVE];
 	let a = heap.read(left.edges[1]);
 	let b = heap.read(right.edges[1]);
-	let equal = if left.edges[1] == right.edges[1]
-		|| a.word(4) == 0 && b.word(4) == 0
+	let left_len = a.word(4);
+	let right_len = b.word(4);
+	let order = if left.edges[1] == right.edges[1] {
+		Ordering::Equal
+	} else if left_len == 0
+		|| right_len == 0
+		|| is_equality(op) && left_len != right_len
 	{
-		true
-	} else if a.word(4) != b.word(4) {
-		false
+		left_len.cmp(&right_len)
 	} else if frame == Id::NONE {
 		job.edges[NATIVE] = text::compare_start(heap, a, b)?;
 		return Ok(());
-	} else if let Some(equal) = text::compare_step(heap, frame) {
-		equal
+	} else if let Some(order) = text::compare_step(heap, frame) {
+		order
 	} else {
 		return Ok(());
 	};
+	let result = match op {
+		Op::Less => order.is_lt(),
+		Op::LessEqual => order.is_le(),
+		Op::Greater => order.is_gt(),
+		Op::GreaterEqual => order.is_ge(),
+		Op::StrictEqual | Op::LooseEqual => order.is_eq(),
+		Op::StrictNotEqual | Op::LooseNotEqual => order.is_ne(),
+		_ => unreachable!(),
+	};
 	let id = right.edges[0];
-	write_scalar(
-		heap,
-		id,
-		left.edges[0],
-		Value::Boolean(equal == matches!(op, Op::StrictEqual | Op::LooseEqual)),
-	);
+	write_scalar(heap, id, left.edges[0], Value::Boolean(result));
 	job.edges[STACK] = id;
 	job.edges[ACTIVE] = instruction.edges[0];
 	job.edges[NATIVE] = Id::NONE;
@@ -2479,12 +2505,17 @@ fn truthy(heap: &Heap<'_>, operand: &Record) -> bool {
 }
 
 fn is_equality(op: Op) -> bool {
+	matches!(op, Op::StrictEqual | Op::StrictNotEqual) || is_loose_equality(op)
+}
+
+fn is_loose_equality(op: Op) -> bool {
+	matches!(op, Op::LooseEqual | Op::LooseNotEqual)
+}
+
+fn is_relational(op: Op) -> bool {
 	matches!(
 		op,
-		Op::StrictEqual
-			| Op::StrictNotEqual
-			| Op::LooseEqual
-			| Op::LooseNotEqual
+		Op::Less | Op::LessEqual | Op::Greater | Op::GreaterEqual
 	)
 }
 
@@ -2661,8 +2692,15 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 										Kind::PropertySearch,
 									)
 								}
-								Some(op) if is_equality(op) => {
+								Some(op)
+									if is_equality(op) || is_relational(op) =>
+								{
 									is(record.edges[NATIVE], Kind::TextCompare)
+										|| (numeric_operator(op).is_some()
+											&& is(
+												record.edges[NATIVE],
+												Kind::NumericString,
+											))
 								}
 								Some(Op::Add) => {
 									is(record.edges[NATIVE], Kind::TextBuilder)

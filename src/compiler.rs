@@ -840,10 +840,10 @@ impl Compiler<'_, '_> {
 			} else {
 				match text::compare_step(self.heap, comparison) {
 					None => return Ok(()),
-					Some(true) => {
+					Some(core::cmp::Ordering::Equal) => {
 						return Err(CompileError::Syntax(task.word(8)));
 					}
-					Some(false) => task.edges[4] = Id::NONE,
+					Some(_) => task.edges[4] = Id::NONE,
 				}
 			}
 			attribute.edges[module::NEXT_ATTRIBUTE] =

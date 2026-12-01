@@ -1,5 +1,6 @@
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::{MemoryError, Value, intrinsic, syntax};
+use core::cmp::Ordering;
 use core::fmt::{self, Write};
 
 const INPUT: usize = 0;
@@ -13,6 +14,7 @@ const DIGITS: usize = 2;
 const RAW: usize = 3;
 const REMAINING: usize = 4;
 const POINT: usize = 8;
+const LENGTH_ORDER: usize = 2;
 
 const NORMAL: u8 = 0;
 const ESCAPE: u8 = 1;
@@ -432,22 +434,33 @@ pub(crate) fn compare_start(
 	let mut record = Record::new(Kind::TextCompare);
 	record.edges[0] = left.edges[0];
 	record.edges[1] = right.edges[0];
-	record.set_word(4, left.word(4));
+	let left = left.word(4);
+	let right = right.word(4);
+	record.set_word(4, left.min(right));
+	record.data[LENGTH_ORDER] = match left.cmp(&right) {
+		Ordering::Equal => 0,
+		Ordering::Less => 1,
+		Ordering::Greater => 2,
+	};
 	heap.allocate(record)
 }
 
-pub(crate) fn compare_step(heap: &mut Heap<'_>, id: Id) -> Option<bool> {
+pub(crate) fn compare_step(heap: &mut Heap<'_>, id: Id) -> Option<Ordering> {
 	let mut state = heap.read(id);
 	let left = state.word(4);
 	if left == 0 {
-		return Some(true);
+		return Some(match state.data[LENGTH_ORDER] {
+			0 => Ordering::Equal,
+			1 => Ordering::Less,
+			_ => Ordering::Greater,
+		});
 	}
 	let (a, a_next, a_offset) =
 		syntax::read_source(heap, state.edges[0], state.data[0]);
 	let (b, b_next, b_offset) =
 		syntax::read_source(heap, state.edges[1], state.data[1]);
 	if a != b {
-		return Some(false);
+		return Some(a.cmp(&b));
 	}
 	state.edges[0] = a_next;
 	state.edges[1] = b_next;
@@ -592,7 +605,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& record.data[RAW] <= 1
 		}
 		Kind::TextCompare => {
-			syntax::valid_cursor(heap, record.edges[0], record.data[0])
+			record.data[LENGTH_ORDER] <= 2
+				&& syntax::valid_cursor(heap, record.edges[0], record.data[0])
 				&& syntax::valid_cursor(heap, record.edges[1], record.data[1])
 				&& syntax::has_span(
 					heap,

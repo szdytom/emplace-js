@@ -125,7 +125,9 @@ fn the_lexer_handles_hashbang_and_unicode_spacing_across_source_chunks() {
 #[test]
 fn string_decoding_and_comparison_resume_from_snapshots() {
 	let prefix = "😀αxyz".repeat(20);
-	let source = format!("throw '{prefix}\\x61' === '{prefix}a';");
+	let source = format!(
+		"const left = '{prefix}\\x61'; throw left === '{prefix}a' && left < '{prefix}ab';"
+	);
 	let mut memory = [0; 64 * 1024];
 	let mut other = [0; 64 * 1024];
 	let mut interpreter = Interpreter::new(&mut memory).unwrap();
@@ -201,4 +203,26 @@ fn a_long_string_index_scan_can_resume_after_restoration() {
 		}
 	}
 	panic!("evaluation did not finish");
+}
+#[test]
+fn string_binary_operators_apply_primitive_coercion_and_utf16_ordering() {
+	for source in [
+		r#"throw "score: " + 42 === "score: 42";"#,
+		r#"throw (null + ": " + true) === "null: true";"#,
+		r#"throw ("zero:" + -0 + "," + undefined) === "zero:0,undefined";"#,
+		r#"throw "10" < "2" && !("10" < 2) && (10 > "2");"#,
+		r#"throw "" <= "" && "" < "x" && "a" < "ab" && "ab" > "a" && "zz" > "aaa";"#,
+		r#"throw "\uD800" < "\uE000" && "\uD800" > "\uD7FF";"#,
+		r#"throw " 0x2a " == 42 && false == "" && !("42" === 42);"#,
+		r#"throw "0" != null && undefined != "" && "not a number" != 0;"#,
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert_eq!(
+			drive(&mut interpreter),
+			StepStatus::Failed(ScriptError::Thrown(Value::Boolean(true))),
+			"{source}"
+		);
+	}
 }
