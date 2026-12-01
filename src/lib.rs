@@ -10,6 +10,7 @@ mod array_build;
 mod array_concat;
 mod array_join;
 mod array_length;
+mod array_mutation;
 mod array_output;
 mod array_pop;
 mod array_traversal;
@@ -300,7 +301,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 193;
+const VERSION: u32 = 194;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -663,6 +664,7 @@ impl<'mem> Interpreter<'mem> {
 					}
 					Kind::UriConversion => uri::valid(&heap, record),
 					Kind::ArrayBuild => array_build::valid(&heap, record),
+					Kind::ArrayMutation => array_mutation::valid(&heap, record),
 					Kind::BindingObject => binding_object::valid(&heap, record),
 					Kind::ParameterAccess => lexical::valid(&heap, record),
 					Kind::ArrayLengthChange => {

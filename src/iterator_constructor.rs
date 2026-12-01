@@ -45,48 +45,25 @@ pub(crate) fn install_base_properties(
 			object::CONFIGURABLE,
 		)?;
 	}
-	let mut names = [0; 128];
-	let mut length = 0;
-	for (name, _, _) in prototype_methods() {
-		let end = length + name.len();
-		names[length..end].copy_from_slice(name.as_bytes());
-		length = end;
-	}
-	let names = core::str::from_utf8(&names[..length]).unwrap();
-	let mut cursor = syntax::store_source(heap, names, 0)?;
-	let mut offset = 0;
-	for (name, method, variant) in prototype_methods() {
-		let mut value = intrinsic::callable_value(method);
-		value.data[3] = variant;
-		let key = linking::Name {
-			cursor,
-			offset,
-			length: name.len() as u32,
-		};
-		object::set_data_property(
-			heap,
-			base,
-			Id::NONE,
-			key,
-			value,
-			object::WRITABLE | object::CONFIGURABLE,
-		)?;
-		for _ in 0..name.len() {
-			(_, cursor, offset) = syntax::read_source(heap, cursor, offset);
-		}
-	}
-	Ok(())
+	object::add_packed_intrinsics(
+		heap,
+		base,
+		prototype_methods().map(|(name, method, variant)| {
+			let mut value = intrinsic::callable_value(method);
+			value.data[3] = variant;
+			(name, value)
+		}),
+	)
 }
 
 pub(crate) fn base_property_slots() -> u32 {
-	let (count, bytes) = prototype_methods()
-		.fold((0, 0), |(count, bytes), (name, _, _)| {
-			(count + 1, bytes + name.len())
-		});
-	9 + count + bytes.div_ceil(syntax::CHUNK_BYTES) as u32
+	9 + object::packed_intrinsic_slots(
+		prototype_methods().map(|(name, _, _)| name),
+	)
 }
 
-fn prototype_methods() -> impl Iterator<Item = (&'static str, Builtin, u8)> {
+fn prototype_methods()
+-> impl Iterator<Item = (&'static str, Builtin, u8)> + Clone {
 	crate::iterator_consumer::METHODS
 		.iter()
 		.map(|&(name, method)| (name, Builtin::IteratorConsumer, method as u8))

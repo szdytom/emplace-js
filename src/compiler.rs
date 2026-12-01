@@ -315,10 +315,11 @@ pub(crate) enum Op {
 	SetOperationValue,
 	ParseIntRadix,
 	ArrayBuildValue,
+	ArrayMutationValue,
 }
 
 impl Op {
-	const ALL: [Self; 191] = [
+	const ALL: [Self; 192] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -510,6 +511,7 @@ impl Op {
 		Self::SetOperationValue,
 		Self::ParseIntRadix,
 		Self::ArrayBuildValue,
+		Self::ArrayMutationValue,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -6709,6 +6711,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::ArrayBuildValue) => {
 						is(record.edges[2], Kind::ArrayBuild)
 					}
+					Some(Op::ArrayMutationValue) => {
+						is(record.edges[2], Kind::ArrayMutation)
+					}
 					Some(Op::IteratorConsumerValue) => {
 						is(record.edges[2], Kind::IteratorConsumer)
 					}
@@ -7022,6 +7027,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							| Op::SetOperationValue
 							| Op::ParseIntRadix
 							| Op::ArrayBuildValue
+							| Op::ArrayMutationValue
 							| Op::BuiltinInputValue
 							| Op::StringRawValue
 							| Op::StringAssemblyValue

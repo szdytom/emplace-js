@@ -2296,6 +2296,9 @@ fn schedule_array_like_request(
 		Request::Element { receiver, index } => {
 			(receiver, Op::GetIndex, Some(index_key(index)))
 		}
+		Request::DeleteElement { receiver, index } => {
+			(receiver, Op::DeleteIndex, Some(index_key(index)))
+		}
 		Request::SetElement {
 			mut receiver,
 			index,
@@ -5943,6 +5946,43 @@ fn invoke<C>(
 				native::push_operand(heap, frame, job.edges[STACK], value);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
+		Outcome::StartArrayMutation {
+			method,
+			receiver,
+			arguments,
+		} => {
+			let state = crate::array_mutation::start(
+				heap, method, receiver, arguments,
+			)?;
+			native::set_builtin_cursor(heap, frame, state);
+			return Ok(work);
+		}
+		Outcome::StepArrayMutation(state) => {
+			use crate::array_mutation::{self, Step};
+			match array_mutation::step(heap, state) {
+				Step::Request(request) => {
+					request_array_like(
+						heap,
+						job,
+						frame,
+						state,
+						Op::ArrayMutationValue,
+						request,
+					)?;
+					return Ok(work);
+				}
+				Step::Pending => return Ok(work),
+				Step::Done(value) => {
+					job.edges[STACK] = native::push_operand(
+						heap,
+						frame,
+						job.edges[STACK],
+						value,
+					);
+					job.edges[ACTIVE] = instruction.edges[0];
+				}
+			}
+		}
 		Outcome::StepArrayConcat(cursor) => {
 			use crate::array_concat::{self, Step};
 			match array_concat::step(heap, cursor)? {
@@ -8891,6 +8931,14 @@ fn execute(
 		}
 		Op::ArrayBuildValue => {
 			job.edges[STACK] = crate::array_build::receive(
+				heap,
+				instruction.edges[2],
+				job.edges[STACK],
+			);
+			job.edges[NATIVE] = instruction.edges[1];
+		}
+		Op::ArrayMutationValue => {
+			job.edges[STACK] = crate::array_mutation::receive(
 				heap,
 				instruction.edges[2],
 				job.edges[STACK],

@@ -98,7 +98,6 @@ const STRING_PROTOTYPE_SLOTS: u32 = 3
 	+ (STRING_METHODS.len() + STRING_NAME_BYTES.div_ceil(syntax::CHUNK_BYTES))
 		as u32;
 const FUNCTION_PROTOTYPE_SLOTS: u32 = 23;
-const ARRAY_PROTOTYPE_SLOTS: u32 = 52;
 const PROMISE_PROTOTYPE_SLOTS: u32 = 12;
 const DATA_VIEW_PROTOTYPE_SLOTS: u32 =
 	12 + 2 * crate::data_view::METHODS.len() as u32;
@@ -559,12 +558,43 @@ pub(crate) fn async_function_constructor(
 }
 
 pub(crate) fn array_prototype(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
+	use crate::intrinsic::Builtin;
+
+	const METHODS: &[(&str, Builtin)] = &[
+		("constructor", Builtin::Array),
+		("join", Builtin::ArrayJoin),
+		("toString", Builtin::ArrayToString),
+		("pop", Builtin::ArrayPop),
+		("push", Builtin::ArrayPush),
+		("entries", Builtin::ArrayEntries),
+		("keys", Builtin::ArrayKeys),
+		("values", Builtin::ArrayValues),
+		("every", Builtin::ArrayEvery),
+		("some", Builtin::ArraySome),
+		("forEach", Builtin::ArrayForEach),
+		("reduce", Builtin::ArrayReduce),
+		("reduceRight", Builtin::ArrayReduceRight),
+		("includes", Builtin::ArrayIncludes),
+		("indexOf", Builtin::ArrayIndexOf),
+		("lastIndexOf", Builtin::ArrayLastIndexOf),
+		("find", Builtin::ArrayFind),
+		("findIndex", Builtin::ArrayFindIndex),
+		("findLast", Builtin::ArrayFindLast),
+		("findLastIndex", Builtin::ArrayFindLastIndex),
+		("at", Builtin::ArrayAt),
+		("concat", Builtin::ArrayConcat),
+		("slice", Builtin::ArraySlice),
+		("map", Builtin::ArrayMap),
+		("filter", Builtin::ArrayFilter),
+		("fill", Builtin::ArrayFill),
+		("copyWithin", Builtin::ArrayCopyWithin),
+	];
 	let existing = extra_intrinsic(heap, ARRAY_PROTOTYPE);
 	if existing != Id::NONE {
 		return Ok(existing);
 	}
 	heap.require(
-		ARRAY_PROTOTYPE_SLOTS
+		2 + packed_intrinsic_slots(METHODS.iter().map(|&(name, _)| name))
 			+ crate::symbol::well_known_slots(heap, crate::symbol::ITERATOR)
 			+ OBJECT_PROTOTYPE_SLOTS * u32::from(heap.realm() == Id::NONE)
 			+ u32::from(realm_extras(heap) == Id::NONE),
@@ -574,41 +604,13 @@ pub(crate) fn array_prototype(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 	let mut array = heap.read(prototype);
 	array.data[crate::array::ARRAY_INTRINSIC] = 1;
 	heap.write(prototype, array);
-	for (name, builtin) in [
-		("constructor", intrinsic::Builtin::Array),
-		("join", intrinsic::Builtin::ArrayJoin),
-		("toString", intrinsic::Builtin::ArrayToString),
-		("pop", intrinsic::Builtin::ArrayPop),
-		("push", intrinsic::Builtin::ArrayPush),
-		("entries", intrinsic::Builtin::ArrayEntries),
-		("keys", intrinsic::Builtin::ArrayKeys),
-		("values", intrinsic::Builtin::ArrayValues),
-		("every", intrinsic::Builtin::ArrayEvery),
-		("some", intrinsic::Builtin::ArraySome),
-		("forEach", intrinsic::Builtin::ArrayForEach),
-		("reduce", intrinsic::Builtin::ArrayReduce),
-		("reduceRight", intrinsic::Builtin::ArrayReduceRight),
-		("includes", intrinsic::Builtin::ArrayIncludes),
-		("indexOf", intrinsic::Builtin::ArrayIndexOf),
-		("lastIndexOf", intrinsic::Builtin::ArrayLastIndexOf),
-		("find", intrinsic::Builtin::ArrayFind),
-		("findIndex", intrinsic::Builtin::ArrayFindIndex),
-		("findLast", intrinsic::Builtin::ArrayFindLast),
-		("findLastIndex", intrinsic::Builtin::ArrayFindLastIndex),
-		("at", intrinsic::Builtin::ArrayAt),
-		("concat", intrinsic::Builtin::ArrayConcat),
-		("slice", intrinsic::Builtin::ArraySlice),
-		("map", intrinsic::Builtin::ArrayMap),
-		("filter", intrinsic::Builtin::ArrayFilter),
-	] {
-		add_intrinsic_property(
-			heap,
-			prototype,
-			name,
-			intrinsic::callable_value(builtin),
-			WRITABLE | CONFIGURABLE,
-		)?;
-	}
+	add_packed_intrinsics(
+		heap,
+		prototype,
+		METHODS
+			.iter()
+			.map(|&(name, builtin)| (name, intrinsic::callable_value(builtin))),
+	)?;
 	let key = crate::symbol::well_known(heap, crate::symbol::ITERATOR)?;
 	set_data_property(
 		heap,
@@ -898,6 +900,51 @@ pub(crate) fn add_intrinsic_property(
 		length: name.len() as u32,
 	};
 	set_data_property(heap, owner, Id::NONE, key, value, attributes)
+}
+
+pub(crate) fn packed_intrinsic_slots(
+	names: impl Iterator<Item = &'static str>,
+) -> u32 {
+	let (count, bytes) = names.fold((0, 0), |(count, bytes), name| {
+		(count + 1, bytes + name.len())
+	});
+	count + bytes.div_ceil(syntax::CHUNK_BYTES) as u32
+}
+
+pub(crate) fn add_packed_intrinsics(
+	heap: &mut Heap<'_>,
+	owner: Id,
+	methods: impl Iterator<Item = (&'static str, Record)> + Clone,
+) -> Result<(), MemoryError> {
+	let mut names = [0; 512];
+	let mut length = 0;
+	for (name, _) in methods.clone() {
+		let end = length + name.len();
+		names[length..end].copy_from_slice(name.as_bytes());
+		length = end;
+	}
+	let names = core::str::from_utf8(&names[..length]).unwrap();
+	let mut cursor = syntax::store_source(heap, names, 0)?;
+	let mut offset = 0;
+	for (name, value) in methods {
+		let key = Name {
+			cursor,
+			offset,
+			length: name.len() as u32,
+		};
+		set_data_property(
+			heap,
+			owner,
+			Id::NONE,
+			key,
+			value,
+			WRITABLE | CONFIGURABLE,
+		)?;
+		for _ in 0..name.len() {
+			(_, cursor, offset) = syntax::read_source(heap, cursor, offset);
+		}
+	}
+	Ok(())
 }
 
 pub(crate) fn define_constructor_properties(

@@ -568,6 +568,12 @@ pub(crate) enum Outcome {
 		variadic: bool,
 	},
 	StepArrayBuild(Id),
+	StartArrayMutation {
+		method: crate::array_mutation::Method,
+		receiver: Record,
+		arguments: Id,
+	},
+	StepArrayMutation(Id),
 	StartCollection {
 		flavor: crate::collection::Flavor,
 		input: Id,
@@ -2387,6 +2393,31 @@ pub(crate) fn step<C>(
 					}
 				};
 				return (outcome, 1);
+			}
+			builtin @ (Builtin::ArrayFill | Builtin::ArrayCopyWithin) => {
+				let cursor = frame.edges[NAME_CURSOR];
+				if cursor != Id::NONE {
+					return (Outcome::StepArrayMutation(cursor), 1);
+				}
+				let Some(receiver) = heap
+					.get(frame.edges[GLOBAL])
+					.filter(|&value| !object::is_nullish(value))
+				else {
+					return (Outcome::NotCallable, 1);
+				};
+				let method = if matches!(builtin, Builtin::ArrayFill) {
+					crate::array_mutation::Method::Fill
+				} else {
+					crate::array_mutation::Method::CopyWithin
+				};
+				return (
+					Outcome::StartArrayMutation {
+						method,
+						receiver,
+						arguments: frame.edges[ARGUMENTS],
+					},
+					1,
+				);
 			}
 			method @ (Builtin::ArrayEvery
 			| Builtin::ArraySome
@@ -4680,6 +4711,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					}
 					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::ArrayFrom | Builtin::ArrayOf)) => {
 						optional(record.edges[NAME_CURSOR], Kind::ArrayBuild)
+					}
+					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::ArrayFill | Builtin::ArrayCopyWithin)) => {
+						optional(record.edges[NAME_CURSOR], Kind::ArrayMutation)
 					}
 					INVOKE_BUILTIN
 						if builtin.is_some_and(Builtin::array_traversal) =>

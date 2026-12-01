@@ -1355,3 +1355,40 @@ fn derived_arrays_and_mutated_prototypes_preserve_indexed_and_named_state() {
 	"#;
 	check_traversal_snapshots(source, "array prototypes");
 }
+
+#[test]
+fn array_fill_and_copy_within_resume_ordered_mutations_and_overlap() {
+	let source = r#"
+		const sparse = [4, , 8, 9];
+		if (sparse.copyWithin(1, 0, 3) !== sparse || sparse[0] !== 4 ||
+		    sparse[1] !== 4 || Object.hasOwn(sparse, 2) || sparse[3] !== 8) throw 1;
+		const locked = [, 4];
+		Object.defineProperty(locked, 1, {configurable: false});
+		try { locked.copyWithin(1, 0, 1); throw 2; }
+		catch (error) { if (!(error instanceof TypeError) || locked[1] !== 4) throw error; }
+		let trace = '';
+		const input = Object.create({get 0() { trace += 'read;'; return 42; }});
+		Object.defineProperty(input, 'length', {get() {
+			trace += 'length;'; return { valueOf() { trace += 'number;'; return 4; } };
+		}});
+		Object.defineProperty(input, 2, {set(value) { trace += 'write' + value + ';'; }});
+		const to = {valueOf() { trace += 'target;'; return -2.5; }};
+		const from = {valueOf() { trace += 'start;'; return 0; }};
+		const end = {valueOf() { trace += 'end;'; return 1; }};
+		if (Array.prototype.copyWithin.call(input, to, from, end) !== input ||
+		    trace !== 'length;number;target;start;end;read;write42;') throw 3;
+		const value = {valueOf() { throw 4; }};
+		const fill = {get length() { trace += 'size;'; return 3; },
+			set 1(v) { if (v !== value) throw 5; trace += 'set;'; }};
+		if (Array.prototype.fill.call(fill, value, -2) !== fill || fill[2] !== value ||
+		    Object.hasOwn(fill, 0) || !trace.endsWith('size;set;')) throw 6;
+		if ([1, 2, 3].fill(42, -Infinity, 1).join(',') !== '42,2,3') throw 7;
+		const huge = { length: 9007199254740991, 0: 42 };
+		Array.prototype.copyWithin.call(huge, -1, 0, 1);
+		if (huge[9007199254740990] !== 42) throw 8;
+		try { Array.prototype.fill.call('a', 'b'); throw 9; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		throw 42;
+	"#;
+	check_traversal_snapshots(source, "Array.fill and copyWithin");
+}

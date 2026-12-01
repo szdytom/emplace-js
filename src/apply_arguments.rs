@@ -127,6 +127,10 @@ pub(crate) enum Request {
 		index: u64,
 		value: Record,
 	},
+	DeleteElement {
+		receiver: Record,
+		index: u64,
+	},
 	Present {
 		receiver: Record,
 		index: u64,

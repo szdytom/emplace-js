@@ -238,6 +238,8 @@ pub(crate) enum Builtin {
 	ObjectFromEntries,
 	ArrayFrom,
 	ArrayOf,
+	ArrayFill,
+	ArrayCopyWithin,
 }
 
 impl Builtin {
@@ -453,6 +455,8 @@ impl Builtin {
 			208 => Self::ObjectFromEntries,
 			209 => Self::ArrayFrom,
 			210 => Self::ArrayOf,
+			211 => Self::ArrayFill,
+			212 => Self::ArrayCopyWithin,
 			_ => return None,
 		})
 	}
@@ -538,6 +542,8 @@ impl Builtin {
 				| Self::ArrayConcat
 				| Self::ArrayFrom
 				| Self::ArrayOf
+				| Self::ArrayFill
+				| Self::ArrayCopyWithin
 				| Self::Species
 				| Self::TypedArrayGetter
 				| Self::TypedArrayJoin
@@ -782,6 +788,8 @@ impl Builtin {
 			Self::ArrayConcat => ("concat", 1.0),
 			Self::ArrayFrom => ("from", 1.0),
 			Self::ArrayOf => ("of", 0.0),
+			Self::ArrayFill => ("fill", 1.0),
+			Self::ArrayCopyWithin => ("copyWithin", 2.0),
 			Self::TypedArrayIntrinsic => ("TypedArray", 0.0),
 			Self::Species => ("get [Symbol.species]", 0.0),
 			Self::TypedArrayGetter => {

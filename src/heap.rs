@@ -181,6 +181,7 @@ pub(crate) enum Kind {
 	SetLike = 153,
 	UriConversion = 154,
 	ArrayBuild = 155,
+	ArrayMutation = 156,
 }
 
 impl Kind {
@@ -341,6 +342,7 @@ impl Kind {
 			153 => Self::SetLike,
 			154 => Self::UriConversion,
 			155 => Self::ArrayBuild,
+			156 => Self::ArrayMutation,
 			_ => return None,
 		})
 	}
