@@ -163,6 +163,95 @@ fn template_literals_reject_invalid_escapes_and_unterminated_substitutions() {
 }
 
 #[test]
+fn tagged_templates_cache_frozen_arrays_and_pass_uncoerced_values() {
+	let source = r#"
+		let visits = '';
+		const key = Symbol();
+		const target = {
+			get tag() {
+				visits += 'g';
+				return function (strings, value) {
+					if (this !== target || value !== key) throw 1;
+					visits += 'c';
+					return strings;
+				};
+			}
+		};
+		async function render() {
+			return target.tag`a\n${(visits += 'e', await Promise.resolve(key))}\u{1F600}`;
+		}
+		const first = await render();
+		const again = await render();
+		if (visits !== 'gecgec' || first !== again || first.raw !== again.raw) throw 2;
+		if (first.length !== 2 || first[0] !== 'a\n' || first[1] !== '😀') throw 3;
+		if (first.raw.length !== 2 || first.raw[0] !== 'a\\n' || first.raw[1] !== '\\u{1F600}') throw 4;
+		const raw = Object.getOwnPropertyDescriptor(first, 'raw');
+		const element = Object.getOwnPropertyDescriptor(first, '0');
+		if (raw.writable || raw.enumerable || raw.configurable || element.writable || !element.enumerable || element.configurable) throw 5;
+		if (Object.isExtensible(first) || Object.isExtensible(first.raw)) throw 6;
+		try { first.raw[0] = ''; throw 7; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		try { first.length = 0; throw 8; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		function tag(parts) { return parts; }
+		const invalid = tag`\8${key}\xQ0`;
+		if (invalid[0] !== undefined || invalid[1] !== undefined || !Object.hasOwn(invalid, '0')) throw 9;
+		if (invalid.raw[0] !== '\\8' || invalid.raw[1] !== '\\xQ0') throw 10;
+		if (tag`same` === tag`same` || eval('tag`same`') === eval('tag`same`')) throw 11;
+		const newline = tag`one<CRLF>two`;
+		if (newline[0] !== 'one\ntwo' || newline.raw[0] !== 'one\ntwo') throw 12;
+		function Maker() { this.value = 42; }
+		function make() { return Maker; }
+		const instance = new make`create`();
+		throw instance.value;
+	"#
+	.replace("<CRLF>", "\r\n");
+	let mut memory = [0; 192 * 1024];
+	let mut destination = [0; 192 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(&source).unwrap();
+	for boundary in 0..3000 {
+		let status = interpreter.step(17);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}");
+			});
+	}
+	panic!("tagged template evaluation did not finish");
+}
+
+#[test]
+fn optional_chains_cannot_be_used_directly_as_template_tags() {
+	for source in [
+		"const x = {}; x?.f`body`;",
+		"const x = {}; x?.`body`;",
+		"const x = {}; x?.f\n`body`;",
+		"null?.f\n`body`;",
+	] {
+		let mut memory = [0; 32 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert!(
+			matches!(
+				drive(&mut interpreter),
+				StepStatus::Failed(ScriptError::Syntax { .. })
+			),
+			"{source}"
+		);
+	}
+}
+
+#[test]
 fn suspended_string_conversion_preserves_lookup_order_and_callback_results() {
 	let source = r#"
 		let count = 0;

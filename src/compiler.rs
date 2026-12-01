@@ -256,10 +256,11 @@ pub(crate) enum Op {
 	StartTemplate,
 	AppendTemplate,
 	FinishTemplate,
+	TemplateObject,
 }
 
 impl Op {
-	const ALL: [Self; 146] = [
+	const ALL: [Self; 147] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -406,6 +407,7 @@ impl Op {
 		Self::StartTemplate,
 		Self::AppendTemplate,
 		Self::FinishTemplate,
+		Self::TemplateObject,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -543,10 +545,13 @@ enum Task {
 	ClassStaticBlock,
 	TemplateSegment,
 	TemplateSubstitution,
+	TaggedTemplateCooked,
+	TaggedTemplateRaw,
+	TaggedTemplateSubstitution,
 }
 
 impl Task {
-	const ALL: [Self; 127] = [
+	const ALL: [Self; 130] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -674,6 +679,9 @@ impl Task {
 		Self::ClassStaticBlock,
 		Self::TemplateSegment,
 		Self::TemplateSubstitution,
+		Self::TaggedTemplateCooked,
+		Self::TaggedTemplateRaw,
+		Self::TaggedTemplateSubstitution,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -1973,12 +1981,34 @@ impl Compiler<'_, '_> {
 			self.heap,
 			token,
 			kind.template_substitution(),
+			false,
 		)?;
 		task.data[2] = kind as u8;
 		task.data[3] = u8::from(continued);
 		task.set_word(4, token.word(4));
 		self.consume(token);
 		self.replace(id, task, Task::TemplateSegment, arg);
+		Ok(())
+	}
+
+	fn start_tagged_segment(
+		&mut self,
+		id: Id,
+		mut task: Record,
+		arg: u8,
+		token: Record,
+	) -> Result<(), MemoryError> {
+		let kind = Token::decode(token.data[0]).unwrap();
+		task.edges[4] = text::template_segment(
+			self.heap,
+			token,
+			kind.template_substitution(),
+			false,
+		)?;
+		task.edges[3] = self.state.edges[TOKEN];
+		task.data[2] = kind as u8;
+		self.consume(token);
+		self.replace(id, task, Task::TaggedTemplateCooked, arg);
 		Ok(())
 	}
 
@@ -4531,9 +4561,16 @@ impl Compiler<'_, '_> {
 					self.replace(id, task, Task::Infix, arg);
 				}
 			}
-			Task::TemplateSubstitution => match symbol {
+			target @ (Task::TemplateSubstitution
+			| Task::TaggedTemplateSubstitution) => match symbol {
 				Token::TemplateMiddle | Token::TemplateTail => {
-					self.start_template_segment(id, task, arg, token, true)?
+					if target == Task::TaggedTemplateSubstitution {
+						self.start_tagged_segment(id, task, arg, token)?;
+					} else {
+						self.start_template_segment(
+							id, task, arg, token, true,
+						)?;
+					}
 				}
 				Token::Comma => {
 					self.heap.require(2)?;
@@ -4543,6 +4580,60 @@ impl Compiler<'_, '_> {
 				}
 				_ => return Err(CompileError::Syntax(token.word(4))),
 			},
+			Task::TaggedTemplateCooked => {
+				task.edges[2] = match text::step(self.heap, task.edges[4])? {
+					text::Build::Running => return Ok(()),
+					text::Build::Invalid => Id::NONE,
+					text::Build::Done(cooked) => cooked,
+				};
+				let token = self.heap.read(task.edges[3]);
+				let kind = Token::decode(task.data[2]).unwrap();
+				task.edges[4] = text::template_segment(
+					self.heap,
+					token,
+					kind.template_substitution(),
+					true,
+				)?;
+				task.edges[3] = Id::NONE;
+				self.replace(id, task, Task::TaggedTemplateRaw, arg);
+			}
+			Task::TaggedTemplateRaw => {
+				let raw = match text::step(self.heap, task.edges[4])? {
+					text::Build::Running => return Ok(()),
+					text::Build::Invalid => unreachable!(),
+					text::Build::Done(raw) => raw,
+				};
+				let more = Token::decode(task.data[2])
+					.unwrap()
+					.template_substitution();
+				self.heap.require(2)?;
+				crate::template::append_fragment(
+					self.heap,
+					task.edges[1],
+					task.edges[2],
+					raw,
+				)?;
+				task.edges[2] = Id::NONE;
+				task.edges[4] = Id::NONE;
+				if more {
+					task.set_word(8, task.word(8) + 1);
+					self.push(Task::Expression, 0)?;
+					self.replace(
+						id,
+						task,
+						Task::TaggedTemplateSubstitution,
+						arg,
+					);
+				} else {
+					let call = self.append(Op::Call)?;
+					let mut instruction = self.heap.read(call);
+					instruction.set_word(20, task.word(8));
+					instruction.edges[2] = self.scope_context().edges[OWNER];
+					self.heap.write(call, instruction);
+					task.edges[1] = Id::NONE;
+					self.replace(id, task, Task::Infix, arg);
+				}
+			}
 			Task::ArrowLookahead | Task::AsyncArrowLookahead => {
 				self.arrow_lookahead(id, task)?
 			}
@@ -5255,6 +5346,23 @@ impl Compiler<'_, '_> {
 				self.start_optional_chain(id, task, arg, token)?;
 			}
 			Task::Infix
+				if matches!(
+					symbol,
+					Token::TemplateLiteral | Token::TemplateHead
+				) =>
+			{
+				if task.edges[4] != Id::NONE {
+					return Err(CompileError::Syntax(token.word(4)));
+				}
+				self.heap.require(4)?;
+				let site =
+					self.heap.allocate(Record::new(Kind::TemplateSite))?;
+				self.emit(Op::TemplateObject, site, Value::Undefined)?;
+				task.edges[1] = site;
+				task.set_word(8, 1);
+				self.start_tagged_segment(id, task, arg, token)?;
+			}
+			Task::Infix
 				if task.edges[4] != Id::NONE
 					&& !matches!(
 						symbol,
@@ -5792,6 +5900,34 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							)
 						}
 				}
+				Task::TaggedTemplateCooked
+				| Task::TaggedTemplateRaw
+				| Task::TaggedTemplateSubstitution => {
+					is(record.edges[1], Kind::TemplateSite)
+						&& record.word(8) > 0
+						&& matches!(
+							Token::decode(record.data[2]),
+							Some(
+								Token::TemplateLiteral
+									| Token::TemplateHead
+									| Token::TemplateMiddle
+									| Token::TemplateTail
+							)
+						)
+						&& optional(record.edges[2], Kind::Text)
+						&& (task != Task::TaggedTemplateCooked
+							|| record.edges[2] == Id::NONE)
+						&& (if task == Task::TaggedTemplateCooked {
+							is(record.edges[3], Kind::Token)
+						} else {
+							record.edges[3] == Id::NONE
+						})
+						&& (if task == Task::TaggedTemplateSubstitution {
+							record.edges[4] == Id::NONE
+						} else {
+							is(record.edges[4], Kind::TextBuilder)
+						})
+				}
 				Task::JsonModuleEnd => is(record.edges[1], Kind::Declaration),
 				Task::JsonParseEnd => record.edges[1] == Id::NONE,
 				Task::CheckFunctionDirectives => {
@@ -6192,6 +6328,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						})
 				} else if record.data[0] == Op::PushText as u8 {
 					is(record.edges[1], Kind::Text)
+				} else if record.data[0] == Op::TemplateObject as u8 {
+					is(record.edges[1], Kind::TemplateSite)
 				} else {
 					optional(record.edges[1], Kind::Instruction)
 				}

@@ -50,6 +50,7 @@ pub(crate) fn template_segment(
 	heap: &mut Heap<'_>,
 	token: Record,
 	substitution: bool,
+	raw: bool,
 ) -> Result<Id, MemoryError> {
 	let (_, cursor, offset) =
 		syntax::read_source(heap, token.edges[1], token.data[2]);
@@ -58,7 +59,7 @@ pub(crate) fn template_segment(
 		cursor,
 		offset,
 		token.word(8) - 2 - u32::from(substitution),
-		false,
+		raw,
 	)?;
 	let mut builder = heap.read(id);
 	builder.data[TEMPLATE] = 1;

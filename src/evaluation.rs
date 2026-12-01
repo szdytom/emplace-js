@@ -6340,6 +6340,15 @@ fn execute(
 			value.edges[0] = frame.edges[0];
 			heap.write(id, value);
 		}
+		Op::TemplateObject => {
+			let Some(mut value) =
+				crate::template::object(heap, instruction.edges[1])?
+			else {
+				return Ok(());
+			};
+			value.edges[0] = job.edges[STACK];
+			job.edges[STACK] = heap.allocate(value)?;
+		}
 		Op::This => {
 			let receiver = current_receiver(heap, job);
 			if lexical::uninitialized_receiver(heap, receiver) {
