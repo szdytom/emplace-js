@@ -960,6 +960,9 @@ fn index_property(
 			instruction.edges[0],
 		);
 	}
+	if base.data[0] == intrinsic::TEXT && !write {
+		return text_index(heap, job, base, index, instruction.edges[0]);
+	}
 	if base.data[0] == intrinsic::MODULE_NAMESPACE
 		&& !write
 		&& index.data[0] == intrinsic::TEXT
@@ -1015,6 +1018,40 @@ fn index_property(
 	Ok(())
 }
 
+fn text_index(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	base: Record,
+	key: Record,
+	next: Id,
+) -> Result<(), MemoryError> {
+	let string = heap.read(base.edges[1]);
+	let frame = job.edges[NATIVE];
+	let mut value = if frame != Id::NONE {
+		let Some(unit) = text::access(heap, frame) else {
+			return Ok(());
+		};
+		text::operand(text::single_unit(heap, unit)?)
+	} else if let Some(index) =
+		text::index_key(heap, key).filter(|&index| index < string.word(0))
+	{
+		job.edges[NATIVE] = text::start_access(heap, string, index)?;
+		return Ok(());
+	} else if key.data[0] == intrinsic::TEXT && {
+		let key = heap.read(key.edges[1]);
+		syntax::span_matches(heap, key.edges[0], 0, key.word(4), b"length")
+	} {
+		text::length_operand(string)
+	} else {
+		Record::new(Kind::Operand)
+	};
+	value.edges[0] = base.edges[0];
+	heap.write(job.edges[STACK], value);
+	job.edges[ACTIVE] = next;
+	job.edges[NATIVE] = Id::NONE;
+	Ok(())
+}
+
 fn array_index(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
@@ -1031,7 +1068,7 @@ fn array_index(
 	};
 	let frame = job.edges[NATIVE];
 	if frame == Id::NONE {
-		if let Some(index) = array::array_index(index) {
+		if let Some(index) = text::index_key(heap, index) {
 			job.edges[NATIVE] =
 				array::start_search(heap, base.edges[1], index)?;
 			return Ok(());
@@ -1943,8 +1980,8 @@ fn execute(
 					instruction.word(16),
 					b"length",
 				) {
-				let value = heap.read(operand.edges[1]);
-				Value::Number(f64::from(value.word(0))).encode(&mut property);
+				property = text::length_operand(heap.read(operand.edges[1]));
+				property.edges[0] = operand.edges[0];
 			} else if let Some(method) =
 				intrinsic::property(heap, operand, instruction)
 			{
@@ -2202,6 +2239,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								}
 								Some(Op::GetIndex | Op::SetIndex) => {
 									is(record.edges[NATIVE], Kind::ExportSearch)
+										|| is(
+											record.edges[NATIVE],
+											Kind::TextAccess,
+										)
 										|| is(
 											record.edges[NATIVE],
 											Kind::ByteAccess,

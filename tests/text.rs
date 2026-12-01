@@ -152,3 +152,53 @@ fn string_decoding_and_comparison_resume_from_snapshots() {
 	}
 	panic!("evaluation did not finish");
 }
+
+#[test]
+fn indexed_strings_expose_individual_utf16_units() {
+	for source in [
+		r#"const s = "α😀"; throw s["length"] === 3 && s[0] === "α" && s["1"] === "\uD83D" && s[2] === "\uDE00";"#,
+		r#"const s = "\uD800"; throw s[-0] === "\uD800" && s["-0"] === undefined && s["00"] === undefined && s[1] === undefined;"#,
+		r#"try { "x"[0] = "y"; } catch (error) { throw error.name === "TypeError"; }"#,
+		r#"const a = [5]; const b = new Uint16Array(1); b["0"] = 9; throw a["0"] === 5 && b["0"] === 9;"#,
+	] {
+		let mut bytes = [0; 48 * 1024];
+		let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert_eq!(
+			drive(&mut interpreter),
+			StepStatus::Failed(ScriptError::Thrown(Value::Boolean(true))),
+			"{source}"
+		);
+	}
+}
+
+#[test]
+fn a_long_string_index_scan_can_resume_after_restoration() {
+	let text = "α😀".repeat(50);
+	let source = format!(r#"throw "{text}"[130] === "\uD83D";"#);
+	let mut bytes = [0; 64 * 1024];
+	let mut other = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter.start_module(&source).unwrap();
+	let expected =
+		StepStatus::Failed(ScriptError::Thrown(Value::Boolean(true)));
+	for boundary in 0..2500 {
+		if boundary % 17 == 0 {
+			let mut image = vec![0; interpreter.snapshot_size()];
+			interpreter.capture(&mut image).unwrap();
+			let mut restored = Interpreter::restore(&mut other, &image)
+				.unwrap_or_else(|error| {
+					panic!("restore at work step {boundary}: {error:?}")
+				});
+			assert_eq!(drive(&mut restored), expected, "work step {boundary}");
+		}
+		match interpreter.step(1) {
+			StepStatus::BudgetExhausted => {}
+			status => {
+				assert_eq!(status, expected);
+				return;
+			}
+		}
+	}
+	panic!("evaluation did not finish");
+}

@@ -84,6 +84,7 @@ pub(crate) enum Kind {
 	ErrorObject = 56,
 	Reaction = 57,
 	ReactionQueue = 58,
+	TextAccess = 59,
 }
 
 impl Kind {
@@ -147,6 +148,7 @@ impl Kind {
 			56 => Self::ErrorObject,
 			57 => Self::Reaction,
 			58 => Self::ReactionQueue,
+			59 => Self::TextAccess,
 			_ => return None,
 		})
 	}

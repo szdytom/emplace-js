@@ -572,9 +572,10 @@ impl<'mem> Interpreter<'mem> {
 					Kind::Object | Kind::Property | Kind::PropertySearch => {
 						object::valid(&heap, record)
 					}
-					Kind::Text | Kind::TextBuilder | Kind::TextCompare => {
-						text::valid(&heap, record)
-					}
+					Kind::Text
+					| Kind::TextBuilder
+					| Kind::TextCompare
+					| Kind::TextAccess => text::valid(&heap, record),
 					Kind::Generated => generated::valid(&heap, record),
 					Kind::Evaluation
 					| Kind::Operand

@@ -22,14 +22,6 @@ pub(crate) fn length(heap: &Heap<'_>, id: Id) -> u32 {
 	heap.read(id).word(0)
 }
 
-pub(crate) fn array_index(value: Record) -> Option<u32> {
-	let Some(Value::Number(number)) = Value::decode(&value) else {
-		return None;
-	};
-	let integer = number as u32;
-	(integer != u32::MAX && number == f64::from(integer)).then_some(integer)
-}
-
 pub(crate) fn array_length(value: f64) -> Option<u32> {
 	let integer = value as u32;
 	(value == f64::from(integer)).then_some(integer)

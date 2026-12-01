@@ -91,6 +91,7 @@ All payload integers are unsigned unless otherwise specified.
 | 56 | Error object | | Error phase at 0 and source offset at 4 when present |
 | 57 | Promise reaction | Next reaction, source promise, destination promise or awaiting task, fulfillment callback, rejection callback | Reaction type at 0, with callback (0), await (1), forwarding (2), and adoption (3) |
 | 58 | Promise reaction queue | First ready reaction, last ready reaction, selected awaiting task | |
+| 59 | String index access | Current text chunk | Chunk offset at 0 and remaining UTF-16 units at 4 |
 
 ## Evaluation state
 

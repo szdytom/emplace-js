@@ -357,13 +357,11 @@ pub(crate) fn start_access(
 	index: Record,
 ) -> Result<Id, MemoryError> {
 	let view = heap.read(object);
-	let Some(Value::Number(digit)) = Value::decode(&index) else {
+	let Some(index) = crate::text::index_key(heap, index)
+		.filter(|&index| index < view.word(LENGTH))
+	else {
 		return Ok(Id::NONE);
 	};
-	let index = digit as u32;
-	if digit != f64::from(index) || index >= view.word(LENGTH) {
-		return Ok(Id::NONE);
-	}
 	let element = Element::decode(view.data[ELEMENT]).unwrap();
 	let position = view.word(OFFSET) + element.bytes() * index;
 	let buffer = heap.read(view.edges[0]);

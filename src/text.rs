@@ -1,5 +1,5 @@
 use crate::heap::{Heap, Id, Kind, Record};
-use crate::{MemoryError, intrinsic, syntax};
+use crate::{MemoryError, Value, intrinsic, syntax};
 
 const INPUT: usize = 0;
 const OUTPUT: usize = 1;
@@ -331,6 +331,94 @@ pub(crate) fn compare_step(heap: &mut Heap<'_>, id: Id) -> Option<bool> {
 	None
 }
 
+pub(crate) fn index_key(heap: &Heap<'_>, operand: Record) -> Option<u32> {
+	if operand.data[0] != intrinsic::TEXT {
+		let Some(Value::Number(number)) = Value::decode(&operand) else {
+			return None;
+		};
+		let integer = number as u32;
+		return (integer != u32::MAX && number == f64::from(integer))
+			.then_some(integer);
+	}
+	let key = heap.read(operand.edges[1]);
+	let length = key.word(4);
+	if !(1..=10).contains(&length) {
+		return None;
+	}
+	let mut id = key.edges[0];
+	let mut offset = 0;
+	let mut index = 0u32;
+	for position in 0..length {
+		let (byte, next, next_offset) = syntax::read_source(heap, id, offset);
+		if !byte.is_ascii_digit() || position == 0 && byte == b'0' && length > 1
+		{
+			return None;
+		}
+		index = index.checked_mul(10)?.checked_add(u32::from(byte - b'0'))?;
+		id = next;
+		offset = next_offset;
+	}
+	(index < u32::MAX).then_some(index)
+}
+
+pub(crate) fn start_access(
+	heap: &mut Heap<'_>,
+	string: Record,
+	index: u32,
+) -> Result<Id, MemoryError> {
+	let mut access = Record::new(Kind::TextAccess);
+	access.edges[0] = string.edges[0];
+	access.set_word(4, index);
+	heap.allocate(access)
+}
+
+pub(crate) fn access(heap: &mut Heap<'_>, id: Id) -> Option<u16> {
+	let mut access = heap.read(id);
+	let (first, mut next, mut offset) =
+		syntax::read_source(heap, access.edges[0], access.data[0]);
+	let (mut unit, remaining) = match first {
+		0..=0x7f => (u16::from(first), 0),
+		0xc2..=0xdf => (u16::from(first & 0x1f), 1),
+		_ => (u16::from(first & 0x0f), 2),
+	};
+	for _ in 0..remaining {
+		let (byte, after, after_offset) =
+			syntax::read_source(heap, next, offset);
+		unit = (unit << 6) | u16::from(byte & 0x3f);
+		next = after;
+		offset = after_offset;
+	}
+	if access.word(4) == 0 {
+		return Some(unit);
+	}
+	access.edges[0] = next;
+	access.data[0] = offset;
+	access.set_word(4, access.word(4) - 1);
+	heap.write(id, access);
+	None
+}
+
+pub(crate) fn single_unit(
+	heap: &mut Heap<'_>,
+	unit: u16,
+) -> Result<Id, MemoryError> {
+	heap.require(2)?;
+	let mut source = Record::new(Kind::Source);
+	let length = write_unit(&mut source.data[1..], u32::from(unit));
+	source.data[0] = length as u8;
+	let mut text = Record::new(Kind::Text);
+	text.edges[0] = heap.allocate(source)?;
+	text.set_word(0, 1);
+	text.set_word(4, length as u32);
+	heap.allocate(text)
+}
+
+pub(crate) fn length_operand(string: Record) -> Record {
+	let mut value = Record::new(Kind::Operand);
+	Value::Number(f64::from(string.word(0))).encode(&mut value);
+	value
+}
+
 pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	let is = |id, kind| heap.get(id).is_some_and(|entry| entry.kind == kind);
 	let optional = |id, kind| id == Id::NONE || is(id, kind);
@@ -373,6 +461,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					record.data[1],
 					record.word(4),
 				)
+		}
+		Kind::TextAccess => {
+			record.edges[0] != Id::NONE
+				&& syntax::valid_cursor(heap, record.edges[0], record.data[0])
 		}
 		_ => unreachable!(),
 	}
