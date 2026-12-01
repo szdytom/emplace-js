@@ -83,6 +83,8 @@ pub(crate) enum Builtin {
 	JsonStringify,
 	ObjectGetOwnPropertyDescriptor,
 	ReflectGetOwnPropertyDescriptor,
+	ObjectDefineProperty,
+	ReflectDefineProperty,
 }
 
 impl Builtin {
@@ -142,6 +144,8 @@ impl Builtin {
 			52 => Self::JsonStringify,
 			53 => Self::ObjectGetOwnPropertyDescriptor,
 			54 => Self::ReflectGetOwnPropertyDescriptor,
+			55 => Self::ObjectDefineProperty,
+			56 => Self::ReflectDefineProperty,
 			_ => return None,
 		})
 	}
@@ -282,6 +286,7 @@ fn property_method(
 			b"setPrototypeOf" => Some(Builtin::ObjectSetPrototypeOf),
 			b"hasOwn" => Some(Builtin::ObjectHasOwn),
 			b"keys" => Some(Builtin::ObjectKeys),
+			b"defineProperty" => Some(Builtin::ObjectDefineProperty),
 			b"getOwnPropertyDescriptor" => {
 				Some(Builtin::ObjectGetOwnPropertyDescriptor)
 			}
@@ -338,6 +343,7 @@ fn property_method(
 		(REFLECT, b"getPrototypeOf") => Some(Builtin::ObjectGetPrototypeOf),
 		(REFLECT, b"setPrototypeOf") => Some(Builtin::ReflectSetPrototypeOf),
 		(REFLECT, b"has") => Some(Builtin::ReflectHas),
+		(REFLECT, b"defineProperty") => Some(Builtin::ReflectDefineProperty),
 		(REFLECT, b"getOwnPropertyDescriptor") => {
 			Some(Builtin::ReflectGetOwnPropertyDescriptor)
 		}

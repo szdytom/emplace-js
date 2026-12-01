@@ -1803,6 +1803,7 @@ fn object_property(
 	let target = heap.read(target_id);
 	let frame = job.edges[NATIVE];
 	let read = matches!(op, Op::GetProperty | Op::GetIndex);
+	let assignment = matches!(op, Op::SetProperty | Op::SetIndex);
 	let function_prototype = target.data[0] == intrinsic::SCRIPT_FUNCTION
 		&& lexical::is_constructor(heap.read(target.edges[1]))
 		&& syntax::span_matches(
@@ -1823,7 +1824,7 @@ fn object_property(
 		Id::NONE
 	} else if frame == Id::NONE {
 		job.edges[NATIVE] =
-			object::prepare_search(heap, target.edges[1], read)?;
+			object::prepare_search(heap, target.edges[1], read || assignment)?;
 		return Ok(());
 	} else {
 		match object::search(heap, frame, name)? {
@@ -1872,6 +1873,17 @@ fn object_property(
 		if function_prototype {
 			object::assign_function_prototype(heap, target.edges[1], value)?;
 		} else {
+			let mut property = property;
+			if assignment && let Some(current) = heap.get(property) {
+				if object::attributes(current) & object::WRITABLE == 0 {
+					raise_runtime(heap, job, TYPE);
+					return Ok(());
+				}
+				let owner = object::search_owner(heap, frame);
+				if owner != Id::NONE && owner != target.edges[1] {
+					property = Id::NONE;
+				}
+			}
 			object::set_property(heap, target.edges[1], property, name, value)?;
 		}
 		if matches!(op, Op::DefineProperty | Op::DefineIndex) {
@@ -2086,11 +2098,10 @@ fn has_property(
 				object::Search::Pending => Pending,
 				object::Search::Found(id) => {
 					let property = heap.read(id);
-					let flags = object::WRITABLE
-						| object::CONFIGURABLE
-						| (object::ENUMERABLE
-							* u8::from(object::enumerable(property)));
-					Present(object::operand(property), flags)
+					Present(
+						object::operand(property),
+						object::attributes(property),
+					)
 				}
 				object::Search::Missing
 					if target == object::existing_global(heap) =>
@@ -2601,6 +2612,74 @@ fn invoke<C>(
 			native::set_builtin_cursor(heap, frame, cursor);
 			return Ok(work);
 		}
+		Outcome::StartPropertyDefinition(arguments) => {
+			let Some(owner) = heap.get(arguments).filter(|value| {
+				matches!(
+					value.data[0],
+					intrinsic::ORDINARY_OBJECT
+						| intrinsic::SCRIPT_FUNCTION
+						| intrinsic::MODULE_NAMESPACE
+				)
+			}) else {
+				raise_runtime(heap, job, TYPE);
+				return Ok(work);
+			};
+			let key_id = owner.edges[0];
+			let Some(key) = heap.get(key_id) else {
+				raise_runtime(heap, job, TYPE);
+				return Ok(work);
+			};
+			let Some(source) = heap.get(key.edges[0]).filter(|value| {
+				matches!(
+					value.data[0],
+					intrinsic::ORDINARY_OBJECT
+						| intrinsic::ARRAY
+						| intrinsic::SCRIPT_FUNCTION
+				)
+			}) else {
+				raise_runtime(heap, job, TYPE);
+				return Ok(work);
+			};
+			if key.data[0] != intrinsic::TEXT {
+				if !rewrite_property_key(heap, key_id, key)? {
+					raise_runtime(heap, job, TYPE);
+				}
+				return Ok(work);
+			}
+			let state = crate::property_definition::start(
+				heap,
+				owner.edges[1],
+				key.edges[1],
+				source.edges[1],
+			)?;
+			native::set_builtin_cursor(heap, frame, state);
+			return Ok(work);
+		}
+		Outcome::StepPropertyDefinition { state, reflect } => {
+			use crate::property_definition::{self, Step};
+			match property_definition::step(heap, state)? {
+				Step::Pending => return Ok(work),
+				Step::Done(false) if !reflect => raise_runtime(heap, job, TYPE),
+				Step::Done(ok) => {
+					let result = if reflect {
+						let mut value = Record::new(Kind::Operand);
+						Value::Boolean(ok).encode(&mut value);
+						value
+					} else {
+						property_definition::target(heap, state)
+					};
+					job.edges[STACK] = native::push_operand(
+						heap,
+						frame,
+						job.edges[STACK],
+						result,
+					);
+					job.edges[ACTIVE] = instruction.edges[0];
+				}
+				Step::Invalid => raise_runtime(heap, job, TYPE),
+				Step::Uninitialized => raise_runtime(heap, job, REFERENCE),
+			}
+		}
 		Outcome::StepPropertyKeys(cursor) => {
 			let Some(result) = crate::property_keys::step(heap, cursor)? else {
 				return Ok(work);
@@ -3024,6 +3103,10 @@ fn global_property(
 		job.edges[STACK] =
 			native::push_operand(heap, frame, job.edges[STACK], operand);
 	} else if let Some(property) = existing {
+		if object::attributes(heap.read(property)) & object::WRITABLE == 0 {
+			raise_runtime(heap, job, TYPE);
+			return Ok(true);
+		}
 		let assigned = if op == Op::UpdateName {
 			let old = Value::decode(&value.unwrap()).unwrap().numeric();
 			let mode = instruction.data[compiler::UPDATE_MODE];
@@ -3692,7 +3775,7 @@ fn write_scalar(heap: &mut Heap<'_>, id: Id, rest: Id, value: Value) {
 	heap.write(id, operand);
 }
 
-fn truthy(heap: &Heap<'_>, operand: &Record) -> bool {
+pub(crate) fn truthy(heap: &Heap<'_>, operand: &Record) -> bool {
 	match operand.data[0] {
 		intrinsic::PRIMITIVE => Value::decode(operand).unwrap().truthy(),
 		intrinsic::TEXT => heap.read(operand.edges[1]).word(0) != 0,

@@ -330,6 +330,11 @@ pub(crate) enum Outcome {
 	StepPropertyKeys(Id),
 	StartStringify(Record),
 	StepStringify(Id),
+	StartPropertyDefinition(Id),
+	StepPropertyDefinition {
+		state: Id,
+		reflect: bool,
+	},
 	StartNumberConversion(Id),
 	StartTextComparison {
 		left: Id,
@@ -918,6 +923,22 @@ pub(crate) fn step<C>(
 			}
 			Builtin::ObjectSetPrototypeOf | Builtin::ReflectSetPrototypeOf => {
 				return (set_prototype_step(heap, frame_id, frame), 1);
+			}
+			definition @ (Builtin::ObjectDefineProperty
+			| Builtin::ReflectDefineProperty) => {
+				let state = frame.edges[NAME_CURSOR];
+				let outcome = if state == Id::NONE {
+					Outcome::StartPropertyDefinition(frame.edges[ARGUMENTS])
+				} else {
+					Outcome::StepPropertyDefinition {
+						state,
+						reflect: matches!(
+							definition,
+							Builtin::ReflectDefineProperty
+						),
+					}
+				};
+				return (outcome, 1);
 			}
 			property @ (Builtin::ObjectHasOwn
 			| Builtin::ReflectHas
@@ -1954,6 +1975,20 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						if matches!(builtin, Some(Builtin::ObjectKeys)) =>
 					{
 						optional(record.edges[NAME_CURSOR], Kind::PropertyKeys)
+					}
+					INVOKE_BUILTIN
+						if matches!(
+							builtin,
+							Some(
+								Builtin::ObjectDefineProperty
+									| Builtin::ReflectDefineProperty
+							)
+						) =>
+					{
+						optional(
+							record.edges[NAME_CURSOR],
+							Kind::PropertyDefinition,
+						)
 					}
 					INVOKE_BUILTIN
 						if matches!(builtin, Some(Builtin::JsonStringify)) =>

@@ -15,7 +15,7 @@ const VALUE: usize = 2;
 const LAST_PROPERTY: usize = 3;
 const LENGTH: usize = 24;
 const OFFSET: usize = 28;
-const NON_ENUMERABLE: usize = 29;
+const DISABLED_ATTRIBUTES: usize = 29;
 const ARRAY_INDEX: usize = 32;
 
 const CANDIDATE: usize = 0;
@@ -303,7 +303,15 @@ pub(crate) fn next_property(property: Record) -> Id {
 }
 
 pub(crate) fn enumerable(property: Record) -> bool {
-	property.data[NON_ENUMERABLE] == 0
+	attributes(property) & ENUMERABLE != 0
+}
+
+pub(crate) fn attributes(property: Record) -> u8 {
+	DATA_ATTRIBUTES ^ property.data[DISABLED_ATTRIBUTES]
+}
+
+pub(crate) fn search_owner(heap: &Heap<'_>, search: Id) -> Id {
+	heap.read(search).edges[PROTOTYPE_OWNER]
 }
 
 pub(crate) fn property_index(property: Record) -> u32 {
@@ -444,6 +452,24 @@ pub(crate) fn set_hidden_property(
 	name: Name,
 	value: Record,
 ) -> Result<(), MemoryError> {
+	set_data_property(
+		heap,
+		owner,
+		property,
+		name,
+		value,
+		WRITABLE | CONFIGURABLE,
+	)
+}
+
+pub(crate) fn set_data_property(
+	heap: &mut Heap<'_>,
+	owner: Id,
+	property: Id,
+	name: Name,
+	value: Record,
+	flags: u8,
+) -> Result<(), MemoryError> {
 	set_property(heap, owner, property, name, value)?;
 	let id = if property == Id::NONE {
 		let first = first_property(heap.read(owner));
@@ -453,7 +479,7 @@ pub(crate) fn set_hidden_property(
 		property
 	};
 	let mut entry = heap.read(id);
-	entry.data[NON_ENUMERABLE] = 1;
+	entry.data[DISABLED_ATTRIBUTES] = DATA_ATTRIBUTES ^ flags;
 	heap.write(id, entry);
 	Ok(())
 }
@@ -516,7 +542,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			let value = operand(record);
 			optional(record.edges[NEXT], Kind::Property)
 				&& optional(record.edges[LAST_PROPERTY], Kind::Property)
-				&& record.data[NON_ENUMERABLE] <= 1
+				&& record.data[DISABLED_ATTRIBUTES] & !DATA_ATTRIBUTES == 0
 				&& (record.word(LENGTH) != 0 || record.edges[KEY] == Id::NONE)
 				&& syntax::has_span(
 					heap,

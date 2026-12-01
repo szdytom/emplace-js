@@ -103,6 +103,7 @@ pub(crate) enum Kind {
 	PropertyKeys = 75,
 	JsonStringify = 76,
 	JsonFrame = 77,
+	PropertyDefinition = 78,
 }
 
 impl Kind {
@@ -185,6 +186,7 @@ impl Kind {
 			75 => Self::PropertyKeys,
 			76 => Self::JsonStringify,
 			77 => Self::JsonFrame,
+			78 => Self::PropertyDefinition,
 			_ => return None,
 		})
 	}

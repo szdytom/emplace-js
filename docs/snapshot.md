@@ -1,6 +1,6 @@
 # Snapshot format
 
-Version 27 is an implementation format for this development version of Emplace
+Version 28 is an implementation format for this development version of Emplace
 JS. A snapshot contains an explicit little-endian encoding of state. All
 offsets below are byte offsets. Reserved bytes must be zero.
 
@@ -9,7 +9,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 27 |
+| 8 | 4 | Format version, currently 28 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -67,7 +67,7 @@ All payload integers are unsigned unless otherwise specified.
 | 32 | JavaScript function | Entry instruction, captured environment, optional generated code owner, first own property, captured arrow receiver or constructor prototype operand | Async, arrow, method, and class flags at 0 through 3 |
 | 33 | Import name | Next import name, declaration | |
 | 34 | Explicit export lookup | Candidate binding or alias, original name source, two comparison cursors | Lookup state |
-| 35 | Own property | Next property in insertion order, name source, referenced value, last property on the first entry | Value payload, 32-bit name length at 24, chunk offset at 28, non-enumerable flag at 29, canonical array index or maximum 32-bit value at 32 |
+| 35 | Own property | Next property in insertion order, name source, referenced value, last property on the first entry | Value payload, 32-bit name length at 24, chunk offset at 28, disabled writable, enumerable, and configurable flags at 29, canonical array index or maximum 32-bit value at 32 |
 | 36 | Property lookup | Candidate property, two comparison cursors, object whose prototype is next to search | Phase at 0, comparison offsets at 1 and 2, 32-bit remaining length at 4 |
 | 37 | String | First text chunk | 32-bit UTF-16 unit count at 0 and encoded byte count at 4 |
 | 38 | String builder | Input cursor, output string, last output chunk, second string for concatenation | String builder state |
@@ -110,6 +110,7 @@ All payload integers are unsigned unless otherwise specified.
 | 75 | Own-key enumeration | Optional owner, result array, current array item or property, lowest remaining index property, optional key builder | Phase at 0, next index at 4, UTF-16 length of a string input at 8 |
 | 76 | JSON serialization | Output text builder, top traversal frame | |
 | 77 | JSON traversal frame | Parent, value operand, ancestor or array cursor, enumeration or property lookup or queued child, string source chunk | Phase at 0, quote offset at 1, index or comma state at 4, remaining UTF-16 units at 8 |
+| 78 | Data property definition | Target, key text, current descriptor owner or existing property, supplied value operand, property or lookup cursor | Phase at 0, supplied fields at 1, enabled attributes at 2 |
 
 ## Evaluation state
 

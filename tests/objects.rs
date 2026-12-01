@@ -305,6 +305,41 @@ fn descriptors_report_ordinary_class_array_and_string_attributes() {
 }
 
 #[test]
+fn data_definitions_default_attributes_and_preserve_restricted_values() {
+	let mut memory = [0; 64 * 1024];
+	let mut destination = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module("const parent = {};
+		if (Object.defineProperty(parent, 'locked', {value: 'a long value across several chunks for SameValue comparison'}) !== parent) throw 0;
+		if (!Reflect.defineProperty(parent, 'locked', {value: 'a long value across several chunks for SameValue comparison'})
+			|| Reflect.defineProperty(parent, 'locked', {value: 'a long value across several chunks for SameValue comparisoo'})
+			|| Reflect.defineProperty(parent, 'locked', {writable: true}) || Reflect.defineProperty(parent, 'locked', {enumerable: true})) throw 0;
+		const child = Object.create(parent);
+		try { child.locked = 1; throw 0; } catch (err) { if (!(err instanceof TypeError)) throw 0; }
+		const flags = Object.getOwnPropertyDescriptor(parent, 'locked');
+		if (flags.enumerable || flags.writable || flags.configurable || Object.hasOwn(child, 'locked') || Object.keys(parent).length !== 0) throw 0;
+		const options = Object.create({enumerable: true, value: 42, writable: true});
+		Object.defineProperty(child, 'answer', options);
+		if (Object.keys(child)[0] === 'answer') throw child.answer;").unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in 0..1000 {
+		let status = interpreter.step(9);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		let mut restored = Interpreter::restore(&mut destination, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+		assert_eq!(drive(&mut restored), expected);
+	}
+	panic!("property definition did not finish");
+}
+
+#[test]
 fn prototype_mutation_rejects_cycles_and_restores_during_the_check() {
 	let source = "
 		const target = {};
