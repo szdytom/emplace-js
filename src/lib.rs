@@ -123,6 +123,14 @@ fn truncated_modulo(value: f64, bits: u32) -> u32 {
 	reduced.rem_euclid(modulus) as u32
 }
 
+fn exponentiate(base: f64, exponent: f64) -> f64 {
+	if exponent.is_nan() || (base.abs() == 1.0 && exponent.is_infinite()) {
+		f64::NAN
+	} else {
+		libm::pow(base, exponent)
+	}
+}
+
 /// A JavaScript parse failure or an uncaught exception.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ScriptError {

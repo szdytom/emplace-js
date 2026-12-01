@@ -1039,6 +1039,7 @@ fn numeric_operator(op: Op) -> Option<bool> {
 		| Op::Multiply
 		| Op::Divide
 		| Op::Remainder
+		| Op::Exponent
 		| Op::BitAnd
 		| Op::BitOr
 		| Op::BitXor
@@ -2631,6 +2632,7 @@ fn binary(op: Op, left: Value, right: Value) -> Value {
 		Op::Multiply => Value::Number(a * b),
 		Op::Divide => Value::Number(a / b),
 		Op::Remainder => Value::Number(a % b),
+		Op::Exponent => Value::Number(crate::exponentiate(a, b)),
 		Op::Less => Value::Boolean(a < b),
 		Op::LessEqual => Value::Boolean(a <= b),
 		Op::Greater => Value::Boolean(a > b),

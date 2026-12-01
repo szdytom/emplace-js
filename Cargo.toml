@@ -7,3 +7,6 @@ description = "A stepping JavaScript interpreter for embedded Rust applications"
 [features]
 default = ["std"]
 std = []
+
+[dependencies]
+libm = { version = "0.2.16", default-features = false }

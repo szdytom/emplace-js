@@ -18,6 +18,7 @@ const FUNCTION_DEPTH: usize = 0;
 const FINALLY_DEPTH: usize = 4;
 const LOOP_DEPTH: usize = 8;
 const ASYNC_CONTEXT: usize = 12;
+const EXPONENT_PRECEDENCE: u8 = 20;
 const UNARY_PRECEDENCE: u8 = 21;
 const CONSTRUCTOR_HEAD: u8 = 23;
 const LOGICAL_KIND: usize = 35;
@@ -111,10 +112,11 @@ pub(crate) enum Op {
 	LeftShift,
 	RightShift,
 	UnsignedRightShift,
+	Exponent,
 }
 
 impl Op {
-	const ALL: [Self; 71] = [
+	const ALL: [Self; 72] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -186,6 +188,7 @@ impl Op {
 		Self::LeftShift,
 		Self::RightShift,
 		Self::UnsignedRightShift,
+		Self::Exponent,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -2598,7 +2601,8 @@ impl Compiler<'_, '_> {
 				if let Some((op, precedence)) = infix(symbol)
 					&& precedence >= arg
 				{
-					self.push(Task::Expression, precedence + 1)?;
+					let right = precedence + u8::from(op != Op::Exponent);
+					self.push(Task::Expression, right)?;
 					self.consume(token);
 					task.data[2] = op as u8;
 					self.replace(id, task, Task::Emit, arg);
@@ -2607,10 +2611,26 @@ impl Compiler<'_, '_> {
 				}
 			}
 			Task::Emit => {
-				self.append(Op::decode(task.data[2]).unwrap())?;
+				let op = Op::decode(task.data[2]).unwrap();
+				if symbol == Token::Exponent
+					&& matches!(
+						op,
+						Op::Positive
+							| Op::Negative
+							| Op::Not
+							| Op::BitNot
+							| Op::Void
+							| Op::Await
+					) {
+					return Err(CompileError::Syntax(token.word(4)));
+				}
+				self.append(op)?;
 				self.replace(id, task, Task::Infix, arg);
 			}
 			Task::TypeOf => {
+				if symbol == Token::Exponent {
+					return Err(CompileError::Syntax(token.word(4)));
+				}
 				let end = self.state.edges[LAST];
 				let first = self.heap.read(task.edges[1]).edges[0];
 				self.append(Op::TypeOf)?;
@@ -2657,6 +2677,7 @@ fn infix(token: Token) -> Option<(Op, u8)> {
 		Token::Multiply => (Op::Multiply, 19),
 		Token::Divide => (Op::Divide, 19),
 		Token::Remainder => (Op::Remainder, 19),
+		Token::Exponent => (Op::Exponent, EXPONENT_PRECEDENCE),
 		_ => return None,
 	})
 }

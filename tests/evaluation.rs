@@ -1,6 +1,43 @@
 use emplace_js::{Interpreter, ScriptError, StartError, StepStatus, Value};
 
 #[test]
+fn exponentiation_is_right_associative_and_handles_ecmascript_number_edges() {
+	for source in [
+		"throw 2 ** 3 ** 2 === 512 && 2 * 3 ** 2 === 18;",
+		"throw 16 ** 0.5 === 4 && 2 ** -3 === 0.125 && 2 ** '-2' === 0.25;",
+		"throw (-2) ** 3 === -8 && 1 / ((-0) ** 3) === -Infinity;",
+		"throw Number.isNaN((-1) ** Infinity) && Number.isNaN(1 ** NaN) && NaN ** 0 === 1;",
+		"let n = 2; throw ++n ** 2 === 9 && n++ ** 2 === 9;",
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert_eq!(
+			run(&mut interpreter, 1),
+			StepStatus::Failed(ScriptError::Thrown(Value::Boolean(true))),
+			"{source}"
+		);
+	}
+	for source in [
+		"-2 ** 3;",
+		"0 + typeof 2 ** 3;",
+		"2 ** -3 ** 4;",
+		"await 2 ** 3;",
+	] {
+		let mut memory = [0; 32 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert!(
+			matches!(
+				run(&mut interpreter, 1),
+				StepStatus::Failed(ScriptError::Syntax { .. })
+			),
+			"{source}"
+		);
+	}
+}
+
+#[test]
 fn object_and_number_constructors_preserve_primitive_and_object_semantics() {
 	for source in [
 		"const a = {}; throw Object(a) === a && new Object(a) === a;",

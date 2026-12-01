@@ -133,10 +133,11 @@ pub(crate) enum Token {
 	RightShift,
 	UnsignedRightShift,
 	With,
+	Exponent,
 }
 
 impl Token {
-	const ALL: [Self; 71] = [
+	const ALL: [Self; 72] = [
 		Self::End,
 		Self::Name,
 		Self::Number,
@@ -208,6 +209,7 @@ impl Token {
 		Self::RightShift,
 		Self::UnsignedRightShift,
 		Self::With,
+		Self::Exponent,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -860,8 +862,8 @@ pub(crate) fn step(
 			b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'$' => {
 				begin(&mut state, IDENTIFIER)
 			}
-			b'/' | b'<' | b'>' | b'=' | b'!' | b'&' | b'|' | b'?' | b'+'
-			| b'-' => {
+			b'/' | b'*' | b'<' | b'>' | b'=' | b'!' | b'&' | b'|' | b'?'
+			| b'+' | b'-' => {
 				begin(&mut state, PUNCTUATOR);
 				state.data[WORD] = ch;
 				advance(heap, &mut state);
@@ -889,7 +891,6 @@ pub(crate) fn step(
 					b',' => Token::Comma,
 					b'.' => Token::Dot,
 					b':' => Token::Colon,
-					b'*' => Token::Multiply,
 					b'%' => Token::Remainder,
 					b'^' => Token::BitXor,
 					b'~' => Token::BitNot,
@@ -967,6 +968,10 @@ pub(crate) fn step(
 					advance(heap, &mut state);
 					state.data[MODE] = BLOCK_COMMENT;
 				}
+				(b'*', 1, Some(b'*')) => {
+					advance(heap, &mut state);
+					finish_token(heap, &mut state, Token::Exponent)?;
+				}
 				(b'&', 1, Some(b'&')) => {
 					advance(heap, &mut state);
 					finish_token(heap, &mut state, Token::LogicalAnd)?;
@@ -1006,6 +1011,7 @@ pub(crate) fn step(
 				_ => {
 					let token = match (first, size) {
 						(b'/', _) => Token::Divide,
+						(b'*', _) => Token::Multiply,
 						(b'<', 1) => Token::Less,
 						(b'>', 1) => Token::Greater,
 						(b'<', 2) => Token::LeftShift,
