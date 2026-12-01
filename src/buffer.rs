@@ -13,6 +13,7 @@ const PROTOTYPE: usize = 3;
 const CUSTOM_PROTOTYPE: usize = 14;
 const MAXIMUM: usize = 8;
 const RESIZABLE: usize = 12;
+const DETACHED: usize = 13;
 const RESIZE_BUFFER: usize = 0;
 const RESIZE_FIRST: usize = 1;
 const RESIZE_LAST: usize = 2;
@@ -21,6 +22,15 @@ const RESIZE_REMAINING: usize = 8;
 const GROW: u8 = 0;
 const SHRINK: u8 = 1;
 const RESIZE_DONE: u8 = 2;
+const TRANSFER_SOURCE: usize = 0;
+const TRANSFER_BUILDER: usize = 1;
+const TRANSFER_FROM: usize = 2;
+const TRANSFER_TO: usize = 3;
+const TRANSFER_RESULT: usize = 4;
+const TRANSFER_REMAINING: usize = 4;
+const TRANSFER_ALLOCATE: u8 = 0;
+const TRANSFER_COPY: u8 = 1;
+const TRANSFER_DONE: u8 = 2;
 
 pub(crate) const ACCESSORS: &[(&str, &str)] = &[
 	("byteLength", "get byteLength"),
@@ -182,13 +192,12 @@ fn to_half(number: f64) -> u16 {
 	}
 }
 
-fn to_index(operand: Option<Record>) -> Option<u32> {
+fn to_index(operand: Option<Record>) -> Option<u64> {
 	let number = operand
 		.as_ref()
 		.and_then(Value::decode)
 		.map_or(0.0, Value::numeric);
 	crate::coercion::to_index(number)
-		.and_then(|index| u32::try_from(index).ok())
 }
 
 #[derive(Clone, Copy)]
@@ -217,41 +226,50 @@ pub(crate) fn request(heap: &Heap<'_>, args: Id, element: Element) -> Request {
 	{
 		let buffer = first.edges[1];
 		let backing = heap.read(buffer);
-		let bytes = byte_length(backing);
 		let offset = heap.get(first.edges[0]);
 		let Some(byte_offset) = to_index(offset) else {
 			return Request::Range;
 		};
-		let size = element.bytes();
-		if byte_offset > bytes || !byte_offset.is_multiple_of(size) {
+		let size = u64::from(element.bytes());
+		if !byte_offset.is_multiple_of(size) {
 			return Request::Range;
 		}
-		let available = bytes - byte_offset;
-		let length = offset.and_then(|entry| heap.get(entry.edges[0]));
-		let count = if length.is_none_or(|value| {
-			value.data[0] == intrinsic::PRIMITIVE
-				&& Value::decode(&value) == Some(Value::Undefined)
-		}) {
-			if resizable(backing) {
-				None
-			} else if !available.is_multiple_of(size) {
-				return Request::Range;
-			} else {
-				Some(available / size)
-			}
-		} else {
-			let Some(count) = to_index(length) else {
+		let length =
+			offset
+				.and_then(|entry| heap.get(entry.edges[0]))
+				.filter(|value| {
+					value.data[0] != intrinsic::PRIMITIVE
+						|| Value::decode(value) != Some(Value::Undefined)
+				});
+		let explicit = if let Some(length) = length {
+			let Some(count) = to_index(Some(length)) else {
 				return Request::Range;
 			};
-			if count > available / size {
+			Some(count)
+		} else {
+			None
+		};
+		if detached(backing) {
+			return Request::Type;
+		}
+		let Some(available) =
+			u64::from(byte_length(backing)).checked_sub(byte_offset)
+		else {
+			return Request::Range;
+		};
+		let count = match explicit {
+			Some(count) if count <= available / size => Some(count as u32),
+			Some(_) => return Request::Range,
+			None if resizable(backing) => None,
+			None if !available.is_multiple_of(size) => {
 				return Request::Range;
 			}
-			Some(count)
+			None => Some((available / size) as u32),
 		};
 		return Request::View(View {
 			buffer,
 			element,
-			offset: byte_offset,
+			offset: byte_offset as u32,
 			length: count,
 		});
 	}
@@ -261,7 +279,7 @@ pub(crate) fn request(heap: &Heap<'_>, args: Id, element: Element) -> Request {
 	let Some(count) = to_index(argument) else {
 		return Request::Range;
 	};
-	match count.checked_mul(element.bytes()) {
+	match u32::try_from(count * u64::from(element.bytes())).ok() {
 		Some(length) => Request::Allocate {
 			length,
 			element: Some(element),
@@ -432,6 +450,111 @@ pub(crate) fn resize_step(
 	Ok(true)
 }
 
+pub(crate) fn start_transfer(
+	heap: &mut Heap<'_>,
+	source: Id,
+	length: u32,
+	maximum: Option<u32>,
+) -> Result<Id, MemoryError> {
+	heap.require(3)?;
+	let mut state = Record::new(Kind::BufferTransfer);
+	state.edges[TRANSFER_SOURCE] = source;
+	state.edges[TRANSFER_BUILDER] = start(heap, length, None, None, maximum)?;
+	heap.allocate(state)
+}
+
+pub(crate) fn transfer_step(
+	heap: &mut Heap<'_>,
+	id: Id,
+) -> Result<Option<Record>, MemoryError> {
+	let mut transfer = heap.read(id);
+	let source_id = transfer.edges[TRANSFER_SOURCE];
+	match transfer.data[0] {
+		TRANSFER_ALLOCATE => {
+			let source = heap.read(source_id);
+			let builder = transfer.edges[TRANSFER_BUILDER];
+			let target_id = heap.read(builder).edges[0];
+			let mut target = heap.read(target_id);
+			if byte_length(source) == byte_length(target) {
+				target.edges[..2].copy_from_slice(&source.edges[..2]);
+				target.set_word(4, source.word(4));
+				heap.write(target_id, target);
+				return Ok(Some(finish_transfer(
+					heap, id, source_id, target_id,
+				)));
+			}
+			if step(heap, builder)?.is_none() {
+				return Ok(None);
+			}
+			let target = heap.read(target_id);
+			let copy = byte_length(source).min(byte_length(target));
+			transfer.edges[TRANSFER_BUILDER] = Id::NONE;
+			transfer.edges[TRANSFER_RESULT] = target_id;
+			if copy != 0 {
+				transfer.edges[TRANSFER_FROM] = source.edges[0];
+				transfer.edges[TRANSFER_TO] = target.edges[0];
+			}
+			transfer.set_word(TRANSFER_REMAINING, copy);
+			transfer.data[0] = TRANSFER_COPY;
+			heap.write(id, transfer);
+			Ok(None)
+		}
+		TRANSFER_COPY => {
+			let remaining = transfer.word(TRANSFER_REMAINING);
+			let target_id = transfer.edges[TRANSFER_RESULT];
+			if remaining == 0 {
+				return Ok(Some(finish_transfer(
+					heap, id, source_id, target_id,
+				)));
+			}
+			let from = heap.read(transfer.edges[TRANSFER_FROM]);
+			let to_id = transfer.edges[TRANSFER_TO];
+			let mut to = heap.read(to_id);
+			let length = remaining.min(PAGE) as usize;
+			to.data[..length].copy_from_slice(&from.data[..length]);
+			heap.write(to_id, to);
+			let remaining = remaining - length as u32;
+			transfer.edges[TRANSFER_FROM] = if remaining == 0 {
+				Id::NONE
+			} else {
+				from.edges[0]
+			};
+			transfer.edges[TRANSFER_TO] = if remaining == 0 {
+				Id::NONE
+			} else {
+				to.edges[0]
+			};
+			transfer.set_word(TRANSFER_REMAINING, remaining);
+			heap.write(id, transfer);
+			Ok(None)
+		}
+		TRANSFER_DONE => Ok(Some(operand(
+			intrinsic::ARRAY_BUFFER,
+			transfer.edges[TRANSFER_RESULT],
+		))),
+		_ => unreachable!(),
+	}
+}
+
+fn finish_transfer(
+	heap: &mut Heap<'_>,
+	id: Id,
+	source_id: Id,
+	target_id: Id,
+) -> Record {
+	let mut source = heap.read(source_id);
+	source.edges[..2].fill(Id::NONE);
+	source.set_word(LENGTH, 0);
+	source.set_word(4, 0);
+	source.data[DETACHED] = 1;
+	heap.write(source_id, source);
+	let mut complete = Record::new(Kind::BufferTransfer);
+	complete.data[0] = TRANSFER_DONE;
+	complete.edges[TRANSFER_RESULT] = target_id;
+	heap.write(id, complete);
+	operand(intrinsic::ARRAY_BUFFER, target_id)
+}
+
 pub(crate) fn create_view(
 	heap: &mut Heap<'_>,
 	view: View,
@@ -454,7 +577,11 @@ pub(crate) fn operand(tag: u8, id: Id) -> Record {
 }
 
 fn view_count(heap: &Heap<'_>, view: Record) -> Option<u32> {
-	view_count_at(view, byte_length(heap.read(view.edges[0])))
+	let buffer = heap.read(view.edges[0]);
+	if detached(buffer) {
+		return None;
+	}
+	view_count_at(view, byte_length(buffer))
 }
 
 fn view_count_at(view: Record, bytes: u32) -> Option<u32> {
@@ -487,8 +614,12 @@ pub(crate) fn byte_length(buffer: Record) -> u32 {
 pub(crate) fn accessor(buffer: Record, accessor: u8) -> Value {
 	match accessor {
 		0 => Value::Number(f64::from(byte_length(buffer))),
-		1 => Value::Boolean(false),
-		2 => Value::Number(f64::from(maximum(buffer))),
+		1 => Value::Boolean(detached(buffer)),
+		2 => Value::Number(f64::from(if detached(buffer) {
+			0
+		} else {
+			maximum(buffer)
+		})),
 		3 => Value::Boolean(resizable(buffer)),
 		_ => unreachable!(),
 	}
@@ -500,6 +631,10 @@ pub(crate) fn maximum(buffer: Record) -> u32 {
 
 pub(crate) fn resizable(buffer: Record) -> bool {
 	buffer.data[RESIZABLE] != 0
+}
+
+pub(crate) fn detached(buffer: Record) -> bool {
+	buffer.data[DETACHED] != 0
 }
 
 pub(crate) fn prototype_override(buffer: Record) -> Option<Id> {
@@ -669,7 +804,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			count <= byte_length(record).div_ceil(PAGE)
 				&& valid_pages(heap, record.edges[0], record.edges[1], count)
 				&& record.data[RESIZABLE] <= 1
-				&& if resizable(record) {
+				&& record.data[DETACHED] <= 1
+				&& if detached(record) {
+					byte_length(record) == 0
+				} else if resizable(record) {
 					byte_length(record) <= maximum(record)
 				} else {
 					byte_length(record) == maximum(record)
@@ -690,6 +828,45 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			is(record.edges[0], Kind::ArrayBuffer)
 				&& (record.data[ELEMENT] == 0
 					|| Element::decode(record.data[ELEMENT]).is_some())
+		}
+		Kind::BufferTransfer => {
+			let source = record.edges[TRANSFER_SOURCE];
+			let builder = record.edges[TRANSFER_BUILDER];
+			let from = record.edges[TRANSFER_FROM];
+			let to = record.edges[TRANSFER_TO];
+			let result = record.edges[TRANSFER_RESULT];
+			let remaining = record.word(TRANSFER_REMAINING);
+			match record.data[0] {
+				TRANSFER_ALLOCATE => {
+					is(source, Kind::ArrayBuffer)
+						&& is(builder, Kind::BufferBuilder)
+						&& result == Id::NONE
+						&& from == Id::NONE
+						&& to == Id::NONE
+						&& remaining == 0
+				}
+				TRANSFER_COPY => {
+					is(source, Kind::ArrayBuffer)
+						&& is(result, Kind::ArrayBuffer)
+						&& builder == Id::NONE
+						&& remaining
+							<= byte_length(heap.read(source))
+								.min(byte_length(heap.read(result)))
+						&& if remaining == 0 {
+							from == Id::NONE && to == Id::NONE
+						} else {
+							is(from, Kind::Bytes) && is(to, Kind::Bytes)
+						}
+				}
+				TRANSFER_DONE => {
+					is(result, Kind::ArrayBuffer)
+						&& record.edges[..TRANSFER_RESULT]
+							.iter()
+							.all(|&edge| edge == Id::NONE)
+						&& remaining == 0
+				}
+				_ => false,
+			}
 		}
 		Kind::BufferResize => {
 			if record.data[0] == RESIZE_DONE {

@@ -355,6 +355,12 @@ pub(crate) enum Outcome {
 		length: u32,
 	},
 	StepBufferResize(Id),
+	StartBufferTransfer {
+		source: Id,
+		length: u32,
+		maximum: Option<u32>,
+	},
+	StepBufferTransfer(Id),
 	ReadBufferMaximum(Record),
 	StartDataView {
 		target: Id,
@@ -1867,16 +1873,12 @@ pub(crate) fn step<C>(
 				return (Outcome::Return(Value::Boolean(view)), 1);
 			}
 			Builtin::ArrayBufferGetter => {
-				let Some(input) = heap
-					.get(frame.edges[GLOBAL])
-					.filter(|input| input.data[0] == intrinsic::ARRAY_BUFFER)
+				let Some((_, backing)) = array_buffer_receiver(heap, frame)
 				else {
 					return (Outcome::NotCallable, 1);
 				};
-				let value = buffer::accessor(
-					heap.read(input.edges[1]),
-					frame.data[BUILTIN_DIRECT],
-				);
+				let value =
+					buffer::accessor(backing, frame.data[BUILTIN_DIRECT]);
 				return (Outcome::Return(value), 1);
 			}
 			Builtin::ArrayBufferResize => {
@@ -1887,11 +1889,9 @@ pub(crate) fn step<C>(
 				{
 					return (Outcome::StepBufferResize(cursor), 1);
 				}
-				let Some(target) = heap
-					.get(frame.edges[GLOBAL])
-					.filter(|input| input.data[0] == intrinsic::ARRAY_BUFFER)
-					.map(|input| input.edges[1])
-					.filter(|id| buffer::resizable(heap.read(*id)))
+				let Some((target, backing)) =
+					array_buffer_receiver(heap, frame)
+						.filter(|&(_, backing)| buffer::resizable(backing))
 				else {
 					return (Outcome::NotCallable, 1);
 				};
@@ -1902,15 +1902,68 @@ pub(crate) fn step<C>(
 					Ok(value) => crate::coercion::to_index(value),
 					Err(outcome) => return (outcome, 1),
 				};
-				let Some(length) = length.filter(|&len| {
-					len <= u64::from(buffer::maximum(heap.read(target)))
-				}) else {
+				let Some(length) = length else {
 					return (Outcome::ArrayRange, 1);
 				};
+				if buffer::detached(backing) {
+					return (Outcome::NotCallable, 1);
+				}
+				if length > u64::from(buffer::maximum(backing)) {
+					return (Outcome::ArrayRange, 1);
+				}
 				return (
 					Outcome::StartBufferResize {
 						target,
 						length: length as u32,
+					},
+					1,
+				);
+			}
+			method @ (Builtin::ArrayBufferTransfer
+			| Builtin::ArrayBufferTransferToFixed) => {
+				let cursor = frame.edges[NAME_CURSOR];
+				if heap
+					.get(cursor)
+					.is_some_and(|state| state.kind == Kind::BufferTransfer)
+				{
+					return (Outcome::StepBufferTransfer(cursor), 1);
+				}
+				let Some((source, backing)) =
+					array_buffer_receiver(heap, frame)
+				else {
+					return (Outcome::NotCallable, 1);
+				};
+				let argument = heap
+					.get(frame.edges[ARGUMENTS])
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				let length = if argument.data[0] == intrinsic::PRIMITIVE
+					&& Value::decode(&argument) == Some(Value::Undefined)
+				{
+					u64::from(buffer::byte_length(backing))
+				} else {
+					let length = match to_number(heap, cursor, argument) {
+						Ok(value) => crate::coercion::to_index(value),
+						Err(outcome) => return (outcome, 1),
+					};
+					let Some(length) = length else {
+						return (Outcome::ArrayRange, 1);
+					};
+					length
+				};
+				if buffer::detached(backing) {
+					return (Outcome::NotCallable, 1);
+				}
+				let maximum = (matches!(method, Builtin::ArrayBufferTransfer)
+					&& buffer::resizable(backing))
+				.then(|| buffer::maximum(backing));
+				if length > u64::from(maximum.unwrap_or(u32::MAX)) {
+					return (Outcome::ArrayRange, 1);
+				}
+				return (
+					Outcome::StartBufferTransfer {
+						source,
+						length: length as u32,
+						maximum,
 					},
 					1,
 				);
@@ -2402,6 +2455,18 @@ fn to_number(
 		return Ok(Value::decode(&value).unwrap_or(Value::Undefined).numeric());
 	}
 	Err(Outcome::StartNumberConversion(value.edges[1]))
+}
+
+fn array_buffer_receiver(
+	heap: &Heap<'_>,
+	frame: Record,
+) -> Option<(Id, Record)> {
+	let input = heap.get(frame.edges[GLOBAL])?;
+	if input.data[0] != intrinsic::ARRAY_BUFFER {
+		return None;
+	}
+	let id = input.edges[1];
+	Some((id, heap.read(id)))
 }
 
 fn array_buffer_step(
@@ -3581,6 +3646,18 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						) =>
 					{
 						is(record.edges[NAME_CURSOR], Kind::BufferResize)
+							|| number_cursor(record.edges[NAME_CURSOR])
+					}
+					INVOKE_BUILTIN
+						if matches!(
+							builtin,
+							Some(
+								Builtin::ArrayBufferTransfer
+									| Builtin::ArrayBufferTransferToFixed
+							)
+						) =>
+					{
+						is(record.edges[NAME_CURSOR], Kind::BufferTransfer)
 							|| number_cursor(record.edges[NAME_CURSOR])
 					}
 					INVOKE_BUILTIN => {

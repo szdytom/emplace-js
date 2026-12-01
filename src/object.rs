@@ -45,7 +45,7 @@ const PROMISE_PROTOTYPE_SLOTS: u32 = 12;
 const DATA_VIEW_PROTOTYPE_SLOTS: u32 =
 	12 + 2 * crate::data_view::METHODS.len() as u32;
 const ARRAY_BUFFER_PROTOTYPE_SLOTS: u32 =
-	8 + 4 * crate::buffer::ACCESSORS.len() as u32;
+	12 + 4 * crate::buffer::ACCESSORS.len() as u32;
 pub(crate) const NON_EXTENSIBLE: usize = 31;
 
 pub(crate) const WRITABLE: u8 = 1;
@@ -610,13 +610,22 @@ pub(crate) fn array_buffer_prototype(
 		getter.data[3] = accessor as u8;
 		add_intrinsic_getter(heap, prototype, name, getter)?;
 	}
-	add_intrinsic_property(
-		heap,
-		prototype,
-		"resize",
-		intrinsic::callable_value(intrinsic::Builtin::ArrayBufferResize),
-		WRITABLE | CONFIGURABLE,
-	)?;
+	for (name, builtin) in [
+		("resize", intrinsic::Builtin::ArrayBufferResize),
+		("transfer", intrinsic::Builtin::ArrayBufferTransfer),
+		(
+			"transferToFixedLength",
+			intrinsic::Builtin::ArrayBufferTransferToFixed,
+		),
+	] {
+		add_intrinsic_property(
+			heap,
+			prototype,
+			name,
+			intrinsic::callable_value(builtin),
+			WRITABLE | CONFIGURABLE,
+		)?;
+	}
 	let tag = crate::symbol::well_known(heap, crate::symbol::TO_STRING_TAG)?;
 	let value = crate::text::operand(crate::text::ascii(heap, "ArrayBuffer")?);
 	set_data_property(

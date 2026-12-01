@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 132 |
+| 8 | 4 | Format version, currently 133 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -78,7 +78,7 @@ All payload integers are unsigned unless otherwise specified.
 | 44 | Finalization registration | Weak target or next queued registration, weak unregister token, registration link, owning registry, held operand | Registration state at 0 |
 | 45 | Registration link | Previous link, next link, registration | |
 | 46 | Cleanup queue | First queued registration, last queued registration | |
-| 47 | ArrayBuffer | First buffer page, last buffer page, first own property, optional custom prototype | 32-bit byte length at 0, committed page count at 4, maximum byte length at 8, resizable flag at 12, custom-prototype flag at 14, non-extensible flag at 31 |
+| 47 | ArrayBuffer | First buffer page, last buffer page, first own property, optional custom prototype | 32-bit byte length at 0, committed page count at 4, maximum byte length at 8, resizable flag at 12, detached flag at 13, custom-prototype flag at 14, non-extensible flag at 31 |
 | 48 | Buffer page | Next buffer page | 32 bytes at 0 |
 | 49 | Typed array | Backing buffer | 32-bit fixed element count and byte offset at 0 and 4, element kind at 8, length-tracking flag at 9 |
 | 50 | Buffer builder | Partially allocated buffer | 32-bit remaining page count at 0, optional view element kind at 8 |
@@ -150,6 +150,7 @@ All payload integers are unsigned unless otherwise specified.
 | 116 | DataView | Viewed ArrayBuffer | 32-bit fixed byte length at 0 and byte offset at 4, length-tracking flag at 8 |
 | 117 | DataView operation | Buffer being constructed over or DataView backing record, next argument operand, optional byte access cursor | Operation at 0, phase at 1, length-tracking flag at 2, converted position at 8 as binary64 until validated and then as a 64-bit integer, optional binary64 length or value at 16, 32-bit captured buffer length at 24 |
 | 118 | Buffer resize | Target buffer, first staged page or current retained page, optional last staged page | Growth (0), shrink (1), or complete (2) phase at byte 0, 32-bit target length at 4 and remaining page steps at 8. Completion clears the references. |
+| 119 | Buffer transfer | Source buffer, optional destination builder, current source and destination pages, optional result buffer | Allocation (0), copying (1), or complete (2) phase at byte 0, 32-bit remaining bytes at 4. Completion clears the source and copy cursors. |
 
 ## Evaluation state
 
@@ -335,6 +336,10 @@ option value when conversion is pending. Growth stages zeroed pages on
 a separate list until it can link them into the buffer. Shrinking locates
 the final retained page and clears any truncated bytes in it before
 committing the new length. Views read bounds from the backing buffer.
+Transfer moves the existing pages when the length is unchanged. With
+a different length it allocates the destination and copies one page at
+a time. Completion clears the source's page references and marks it
+detached after the result contains all retained bytes.
 
 A DataView constructor or numeric method retains pending arguments and
 the converted position during coercion. A derived DataView construction

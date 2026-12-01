@@ -117,6 +117,9 @@ fn scalar(value: Value) -> Record {
 
 fn view_length(heap: &Heap<'_>, view: Record) -> Option<u32> {
 	let buffer = heap.read(view.edges[0]);
+	if buffer::detached(buffer) {
+		return None;
+	}
 	let available =
 		buffer::byte_length(buffer).checked_sub(view.word(OFFSET))?;
 	if view.data[AUTO_LENGTH] != 0 {
@@ -185,6 +188,9 @@ pub(crate) fn step(
 			state.set_number(POSITION, position);
 			match operation {
 				Operation::Construct => {
+					if buffer::detached(target) {
+						return Ok(Step::TypeError);
+					}
 					let length = buffer::byte_length(target);
 					state.set_word(CAPTURED_LENGTH, length);
 					let length = u64::from(length);
@@ -225,10 +231,13 @@ pub(crate) fn step(
 				)) else {
 					return Ok(Step::RangeError);
 				};
-				if position + length > u64::from(state.word(CAPTURED_LENGTH))
-					|| position + length
-						> u64::from(buffer::byte_length(target))
-				{
+				if position + length > u64::from(state.word(CAPTURED_LENGTH)) {
+					return Ok(Step::RangeError);
+				}
+				if buffer::detached(target) {
+					return Ok(Step::TypeError);
+				}
+				if position + length > u64::from(buffer::byte_length(target)) {
 					return Ok(Step::RangeError);
 				}
 				let inherited = if new_target == Id::NONE {

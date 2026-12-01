@@ -266,6 +266,86 @@ fn buffer_growth_resumes_with_new_memory_without_replaying_coercion() {
 }
 
 #[test]
+fn array_buffer_transfer_preserves_bytes_and_detaches_original_views() {
+	let mut bytes = [0; 128 * 1024];
+	let mut destination = [0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter.start_module("
+		class Buffer extends ArrayBuffer {}
+		let calls = 0;
+		const source = new Buffer(4097, {maxByteLength: 4128});
+		const typed = new Uint8Array(source);
+		const original = new DataView(source);
+		original.setUint8(0, 40); original.setUint8(64, 2);
+		try { source.transfer(4129); throw 1; }
+		catch (e) { if (e.constructor !== RangeError || source.detached) throw e; }
+		const grown = source.transfer({valueOf() { calls++; return 4101.9; }});
+		if (grown === source || Object.getPrototypeOf(grown) !== ArrayBuffer.prototype ||
+		    !grown.resizable || grown.maxByteLength !== 4128 || grown.byteLength !== 4101 ||
+		    !source.detached || source.maxByteLength !== 0 || !source.resizable ||
+		    source.byteLength !== 0 || typed.length !== 0 || typed[0] !== undefined ||
+		    !ArrayBuffer.isView(typed) || original.buffer !== source) throw 2;
+		try { original.byteLength; throw 3; }
+		catch (e) { if (e.constructor !== TypeError) throw e; }
+		try { new DataView(source); throw 4; }
+		catch (e) { if (e.constructor !== TypeError) throw e; }
+		try { new Uint16Array(source); throw 5; }
+		catch (e) { if (e.constructor !== TypeError) throw e; }
+		try { source.resize({valueOf() { calls++; return 0; }}); throw 6; }
+		catch (e) { if (e.constructor !== TypeError) throw e; }
+		try { source.transfer(-1); throw 7; }
+		catch (e) { if (e.constructor !== RangeError) throw e; }
+		const moved = grown.transfer();
+		const fixed = moved.transferToFixedLength(4200);
+		const view = new DataView(fixed);
+		if (!grown.detached || !moved.detached || fixed.resizable ||
+		    fixed.maxByteLength !== 4200 || view.getUint8(4100) !== 0 ||
+		    view.getUint8(4199) !== 0 || calls !== 2 ||
+		    fixed.transfer.length !== 0 || fixed.transferToFixedLength.length !== 0) throw 8;
+		throw view.getUint8(0) + view.getUint8(64);
+	").unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in 0..1800 {
+		let status = interpreter.step(37);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		let mut restored = Interpreter::restore(&mut destination, &image)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+		assert_eq!(drive(&mut restored, 3), expected);
+	}
+	panic!("array buffer transfer did not finish");
+}
+
+#[test]
+fn transferring_rechecks_detachment_after_user_conversion() {
+	let mut bytes = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter.start_module("
+		const source = new ArrayBuffer(70);
+		new DataView(source).setUint8(0, 42);
+		let destination;
+		try {
+			source.transfer({valueOf() { destination = source.transfer(1); return 70; }});
+			throw 1;
+		} catch (e) {
+			if (e.constructor !== TypeError) throw e;
+		}
+		if (source.detached && destination.byteLength === 1)
+		    throw new DataView(destination).getUint8(0);
+	").unwrap();
+	assert_eq!(
+		drive(&mut interpreter, 1),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
 fn float16_uses_round_to_nearest_even_and_preserves_subnormals() {
 	let mut bytes = [0; 64 * 1024];
 	let mut interpreter = Interpreter::new(&mut bytes).unwrap();

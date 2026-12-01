@@ -140,7 +140,7 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		                               backing.resize(64 + extra);
 		                               return view.byteLength - 65;
 		                             }});
-		                             return view.getUint32(31);
+		                             return new DataView(backing.transfer()).getUint32(31);
 		                           } };
 		                           return Number(`${String.raw({raw: [{toString() {
 		                             switch ('1') {

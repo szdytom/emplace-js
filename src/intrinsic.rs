@@ -164,6 +164,8 @@ pub(crate) enum Builtin {
 	ArrayBufferIsView,
 	ArrayBufferGetter,
 	ArrayBufferResize,
+	ArrayBufferTransfer,
+	ArrayBufferTransferToFixed,
 }
 
 impl Builtin {
@@ -303,6 +305,8 @@ impl Builtin {
 			132 => Self::ArrayBufferIsView,
 			133 => Self::ArrayBufferGetter,
 			134 => Self::ArrayBufferResize,
+			135 => Self::ArrayBufferTransfer,
+			136 => Self::ArrayBufferTransferToFixed,
 			_ => return None,
 		})
 	}
@@ -344,6 +348,8 @@ impl Builtin {
 				| Self::DataViewMethod
 				| Self::ArrayBufferGetter
 				| Self::ArrayBufferResize
+				| Self::ArrayBufferTransfer
+				| Self::ArrayBufferTransferToFixed
 		)
 	}
 
@@ -470,6 +476,8 @@ impl Builtin {
 			Self::ArrayBuffer => ("ArrayBuffer", 1.0),
 			Self::ArrayBufferIsView => ("isView", 1.0),
 			Self::ArrayBufferResize => ("resize", 1.0),
+			Self::ArrayBufferTransfer => ("transfer", 0.0),
+			Self::ArrayBufferTransferToFixed => ("transferToFixedLength", 0.0),
 			Self::ArrayBufferGetter => {
 				(crate::buffer::ACCESSORS.get(method as usize)?.1, 0.0)
 			}

@@ -144,6 +144,7 @@ pub(crate) enum Kind {
 	DataView = 116,
 	DataViewOperation = 117,
 	BufferResize = 118,
+	BufferTransfer = 119,
 }
 
 impl Kind {
@@ -267,6 +268,7 @@ impl Kind {
 			116 => Self::DataView,
 			117 => Self::DataViewOperation,
 			118 => Self::BufferResize,
+			119 => Self::BufferTransfer,
 			_ => return None,
 		})
 	}

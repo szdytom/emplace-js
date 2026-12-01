@@ -5395,6 +5395,23 @@ fn invoke<C>(
 			);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
+		Outcome::StartBufferTransfer {
+			source,
+			length,
+			maximum,
+		} => {
+			let state = buffer::start_transfer(heap, source, length, maximum)?;
+			native::set_builtin_cursor(heap, frame, state);
+			return Ok(work);
+		}
+		Outcome::StepBufferTransfer(state) => {
+			let Some(result) = buffer::transfer_step(heap, state)? else {
+				return Ok(work);
+			};
+			job.edges[STACK] =
+				native::push_operand(heap, frame, job.edges[STACK], result);
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
 		Outcome::BufferStep(builder) => {
 			let Some(operand) = buffer::step(heap, builder)? else {
 				return Ok(work);
