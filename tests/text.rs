@@ -104,6 +104,74 @@ fn string_index_coercions_resume_without_replaying_receiver_or_index() {
 }
 
 #[test]
+fn string_ranges_apply_relative_or_clamped_utf16_bounds() {
+	let mut bytes = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter
+		.start_module(
+			r#"
+		let effects = '';
+		const receiver = { toString() { effects += 'r'; return 'α😀ω'; } };
+		const start = { valueOf() { effects += 's'; return -2.9; } };
+		const end = { valueOf() { effects += 'e'; return -1; } };
+		if (String.prototype.slice.call(receiver, start, end) !== '\uDE00' ||
+		    effects !== 'rse' || 'abcdef'.substring(4.9, 1.1) !== 'bcd' ||
+		    'abc'.substring(-Infinity, -2) !== '' ||
+		    'abc'.substring(0, undefined) !== 'abc' ||
+		    'abc'.slice(3, 1) !== '' || 'abc'.slice(-Infinity, Infinity) !== 'abc' ||
+		    'abc'.slice(NaN, null) !== '' || String.prototype.slice.length !== 2 ||
+		    String.prototype.substring.length !== 2) throw false;
+		try { String.prototype.slice.call(null, start); throw false; }
+		catch (e) { if (e.constructor !== TypeError || effects !== 'rse') throw e; }
+		try { 'abc'.substring(Symbol(), end); throw false; }
+		catch (e) { if (e.constructor === TypeError) throw effects === 'rse'; }
+	"#,
+		)
+		.unwrap();
+	assert_eq!(
+		drive(&mut interpreter),
+		StepStatus::Failed(ScriptError::Thrown(Value::Boolean(true)))
+	);
+}
+
+#[test]
+fn a_string_range_copies_across_chunks_after_restoration() {
+	let prefix = "α😀".repeat(32);
+	let body = "oλ😀".repeat(15);
+	let start = prefix.encode_utf16().count() + 1;
+	let end = start + 1 + body.encode_utf16().count();
+	let source = format!(
+		r#"let n = 0;
+		const result = "{prefix}😀{body}end".slice(
+			{{valueOf() {{ n++; return {start}; }}}},
+			{{valueOf() {{ n++; return {end}; }}}}
+		);
+		throw n === 2 && result === "\uDE00{body}";"#
+	);
+	let mut bytes = [0; 64 * 1024];
+	let mut destination = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter.start_module(&source).unwrap();
+	let expected =
+		StepStatus::Failed(ScriptError::Thrown(Value::Boolean(true)));
+	for boundary in 0..900 {
+		let status = interpreter.step(11);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		let mut restored = Interpreter::restore(&mut destination, &image)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+		assert_eq!(drive(&mut restored), expected);
+	}
+	panic!("string range did not finish");
+}
+
+#[test]
 fn template_literals_resume_lexing_coercion_and_unicode_output() {
 	let source = r#"
 		let order = '';

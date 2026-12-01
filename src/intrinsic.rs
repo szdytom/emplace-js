@@ -155,6 +155,8 @@ pub(crate) enum Builtin {
 	ObjectFreeze,
 	ObjectIsSealed,
 	ObjectIsFrozen,
+	StringSlice,
+	StringSubstring,
 }
 
 impl Builtin {
@@ -285,6 +287,8 @@ impl Builtin {
 			123 => Self::ObjectFreeze,
 			124 => Self::ObjectIsSealed,
 			125 => Self::ObjectIsFrozen,
+			126 => Self::StringSlice,
+			127 => Self::StringSubstring,
 			_ => return None,
 		})
 	}
@@ -330,6 +334,8 @@ impl Builtin {
 				| Self::StringCharAt
 				| Self::StringCharCodeAt
 				| Self::StringCodePointAt
+				| Self::StringSlice
+				| Self::StringSubstring
 		)
 	}
 
@@ -431,6 +437,8 @@ impl Builtin {
 			Self::StringCharAt => ("charAt", 1.0),
 			Self::StringCharCodeAt => ("charCodeAt", 1.0),
 			Self::StringCodePointAt => ("codePointAt", 1.0),
+			Self::StringSlice => ("slice", 2.0),
+			Self::StringSubstring => ("substring", 2.0),
 			Self::StringRaw => ("raw", 1.0),
 			_ => return None,
 		})

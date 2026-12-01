@@ -36,7 +36,7 @@ const REALM_EXTRAS: usize = 4;
 const ARRAY_PROTOTYPE: usize = 0;
 const PROMISE_PROTOTYPE: usize = 1;
 const OBJECT_PROTOTYPE_SLOTS: u32 = 14;
-const STRING_PROTOTYPE_SLOTS: u32 = 17;
+const STRING_PROTOTYPE_SLOTS: u32 = 21;
 const FUNCTION_PROTOTYPE_SLOTS: u32 = 15;
 const ARRAY_PROTOTYPE_SLOTS: u32 = 48;
 const PROMISE_PROTOTYPE_SLOTS: u32 = 12;
@@ -321,6 +321,8 @@ pub(crate) fn string_prototype(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 		("charAt", intrinsic::Builtin::StringCharAt),
 		("charCodeAt", intrinsic::Builtin::StringCharCodeAt),
 		("codePointAt", intrinsic::Builtin::StringCodePointAt),
+		("slice", intrinsic::Builtin::StringSlice),
+		("substring", intrinsic::Builtin::StringSubstring),
 	] {
 		add_intrinsic_property(
 			heap,

@@ -140,7 +140,7 @@ All payload integers are unsigned unless otherwise specified.
 | 106 | Super property reference | Previous stack slot, method home object pending a computed key or resolved prototype, optional actual receiver operand, original key operand for a computed compound assignment | Lookup phase at 0, with base lookup (0) and own receiver lookup (1) |
 | 107 | Class element | Next element, optional literal name instruction or computed key operand, optional initializer function, last entry on the list head | A block has no key and always has an initializer. |
 | 108 | Class element initialization | Current element, optional completed initializer value, optional property definition | |
-| 109 | String indexing | Original receiver operand or converted string, optional index operand, optional UTF-16 access cursor | Built-in at 0, phase at 1, binary64 converted position at 8 |
+| 109 | String indexing | Original receiver operand or converted string, optional position operand, optional UTF-16 access cursor or output writer, optional range source chunk | Built-in at 0, phase at 1, range chunk offset at 2, binary64 converted positions at 8 and 16, 32-bit units to skip and copy at 24 and 28 |
 | 110 | Array output | Optional result operand, optional pending data property value, optional property definition | Default allocation flag at 0, 64-bit next `filter` output index at 8 |
 | 111 | Template frame | Previous stack slot, text builder | Active fragment copy flag at 0 |
 | 112 | Tagged template site | First fragment, last fragment, cooked array, raw array under construction, current fragment | Cached-object flag at 0 |
@@ -209,6 +209,9 @@ substitution before proceeding to the next indexed property.
 String indexing converts the receiver and position in separate steps.
 The access cursor advances by one UTF-16 code unit per step. `codePointAt`
 checks the following unit when the selected unit begins a surrogate pair.
+`slice` and `substring` convert both positions before copying. Their range
+cursor advances through the original UTF-16 units as the writer builds
+the selected substring.
 `Array.prototype.at` retains the captured length through index conversion
 (array traversal phase 8) and stores the indexed value until return (phase 9).
 The `map` and `filter` traversal retains the captured length through species

@@ -1220,7 +1220,9 @@ pub(crate) fn step<C>(
 			method @ (Builtin::StringAt
 			| Builtin::StringCharAt
 			| Builtin::StringCharCodeAt
-			| Builtin::StringCodePointAt) => {
+			| Builtin::StringCodePointAt
+			| Builtin::StringSlice
+			| Builtin::StringSubstring) => {
 				if frame.edges[NAME_CURSOR] != Id::NONE {
 					return (
 						Outcome::StepStringIndex(frame.edges[NAME_CURSOR]),
