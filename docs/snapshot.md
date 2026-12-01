@@ -41,15 +41,15 @@ All payload integers are unsigned unless otherwise specified.
 | 6 | Source | Next source chunk | Byte count at 0, UTF-8 bytes from 1 |
 | 7 | Lexer | Input cursor, first token, last token, token start cursor | Lexer state |
 | 8 | Token | Next token, source cursor | Token state |
-| 9 | Compiler | Current token, first instruction, last instruction, top task, code instance | 32-bit function nesting depth at 0 |
+| 9 | Compiler | Current token, first instruction, last instruction, top task, compiler context | 32-bit function nesting depth at 0 |
 | 10 | Compiler task | Next task, pending branch, loop start | Task state |
 | 11 | Instruction | Next instruction, branch or function entry target or name cursor | Opcode at 0, value or call metadata |
 | 12 | Evaluation | Code instance, active phase, operand stack, JavaScript activation, active native frame | Phase at 0, memory recovery phase at 1, error offset at 4 or thrown value |
-| 13 | Operand | Next operand, JavaScript function code | Value or callable |
+| 13 | Operand | Next operand, referenced value | Value or callable |
 | 14 | Native name | Next name, name source | 32-bit length at 4, 64-bit binding ID at 8 |
 | 15 | Native frame | Argument list, candidate name or reserved host completion, source or argument cursor, candidate cursor, reserved result operand | Native frame state |
 | 16 | Code instance | Full source, entry instruction, module subscribers, first import, last import | Identity-present flag at 0, 64-bit module identity at 8 |
-| 17 | JavaScript activation | Previous activation, saved operand stack, saved instruction, suspended native frame | |
+| 17 | JavaScript activation | Previous activation, saved operand stack, saved instruction, suspended native frame, lexical environment | Root or called activation flag at 0 |
 | 18 | Module graph | Active task, first parked task, identity cache, load queues, last parked task | 64-bit request ID counter at 0, 32-bit parked and checked counts at 8 and 12, memory recovery phase at 16 |
 | 19 | Cached module | Next module, evaluation | 64-bit module identity at 0 |
 | 20 | Parent module frame | Previous parent frame, parent evaluation | |
@@ -59,6 +59,12 @@ All payload integers are unsigned unless otherwise specified.
 | 24 | Promise | Fulfilled module code | State at 0, rejection phase at 1, scalar value or error payload |
 | 25 | Module task | Current evaluation, static dependency stack, dynamic import awaiting completion, next parked task | |
 | 26 | Host completion | Next completion, pending promise | 64-bit completion ID at 0 |
+| 27 | Compiler context | Code instance, current lexical scope instruction | |
+| 28 | Declaration | Next declaration, name source cursor | Flags at 0, chunk offset at 1, 32-bit name length and source position at 4 and 8 |
+| 29 | Lexical environment | Parent environment, first binding | |
+| 30 | Binding | Next binding, declaration, referenced value | Value payload and initialized flag at 32 |
+| 31 | Scope setup | Next declaration or binding, environment or initializing declaration | Operation at 0 (0 opens a scope, 1 initializes a binding) |
+| 32 | JavaScript function | Entry instruction, captured environment | |
 
 ## Evaluation state
 
@@ -74,9 +80,16 @@ chunk offset at 2, source position at 4 (32 bits), source length at 8
 (32 bits), and binary64 numeric value at 16. The discriminants are listed
 in the `Token` enumeration in `src/syntax.rs`.
 
-A compiler task has its discriminant at byte 0 and arguments at bytes 1
-and 2. Task discriminants and instruction opcodes are listed in the
+A compiler task has its discriminant at byte 0 and arguments starting at
+byte 1. The task's kind determines which references it uses, including
+pending instructions, source cursors, and declaration slots. Task discriminants and instruction opcodes are listed in the
 `Task` and `Op` enumerations in `src/compiler.rs`.
+
+An open-scope instruction points to its declarations. A close-scope
+instruction points to the matching open-scope instruction. An
+initialization instruction points to the declaration it initializes.
+Environment slots carry mutable binding cells. A closure retains its
+environment after the declaring block has exited.
 
 Evaluation phases 0 through 9 represent lexing, compilation, execution,
 normal completion, a syntax error, an uncaught throw, an unresolved global
@@ -101,7 +114,7 @@ stores a syntax error offset or a thrown value.
 
 ## Native calls
 
-The name resolution and property lookup opcodes store a chunk offset at
+The name resolution, assignment, and property lookup opcodes store a chunk offset at
 byte 1, a 32-bit name length at byte 16 and a 32-bit source position at
 byte 24. Operand byte 0 identifies a scalar, native function, built-in
 namespace, built-in function, JavaScript function, promise, or module

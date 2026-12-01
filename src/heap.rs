@@ -52,6 +52,12 @@ pub(crate) enum Kind {
 	Promise = 24,
 	ModuleTask = 25,
 	HostCompletion = 26,
+	CompilerContext = 27,
+	Declaration = 28,
+	Environment = 29,
+	Binding = 30,
+	ScopeSetup = 31,
+	Function = 32,
 }
 
 impl Kind {
@@ -83,6 +89,12 @@ impl Kind {
 			24 => Self::Promise,
 			25 => Self::ModuleTask,
 			26 => Self::HostCompletion,
+			27 => Self::CompilerContext,
+			28 => Self::Declaration,
+			29 => Self::Environment,
+			30 => Self::Binding,
+			31 => Self::ScopeSetup,
+			32 => Self::Function,
 			_ => return None,
 		})
 	}

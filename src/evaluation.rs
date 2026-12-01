@@ -1,6 +1,7 @@
 use crate::compiler::{self, CompileStep, Op};
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::intrinsic;
+use crate::lexical;
 use crate::module::{self, ModuleId};
 use crate::native::{self, HostTick, NativeBinding, Outcome};
 use crate::promise;
@@ -80,7 +81,6 @@ impl Interpreter<'_> {
 		};
 		let root = self.heap.read(self.root);
 		let graph_id = root.edges[module::GRAPH];
-		let globals = root.edges[native::GLOBALS];
 		if graph_id == Id::NONE {
 			return StepStatus::Idle;
 		}
@@ -153,8 +153,7 @@ impl Interpreter<'_> {
 					return Ok(1);
 				}
 				advance(
-					heap, &mut job, &mut task, &mut graph, task_id, globals,
-					&mut host,
+					heap, &mut job, &mut task, &mut graph, task_id, &mut host,
 				)
 			});
 			let (phase, work) = match result {
@@ -428,7 +427,6 @@ fn advance<C>(
 	task: &mut Record,
 	graph: &mut Record,
 	task_id: Id,
-	globals: Id,
 	host: &mut HostTick<'_, C>,
 ) -> Result<u64, MemoryError> {
 	match job.data[0] {
@@ -463,14 +461,12 @@ fn advance<C>(
 			}
 			let instruction = heap.read(job.edges[ACTIVE]);
 			let op = Op::decode(instruction.data[0]).unwrap();
-			if matches!(op, Op::Call | Op::ResolveName) {
-				return invoke(
-					heap,
-					job,
-					(op == Op::ResolveName).then_some(globals),
-					host,
-					instruction,
-				);
+			if matches!(op, Op::Call | Op::ResolveName | Op::SetName) {
+				return invoke(heap, job, host, instruction, op);
+			}
+			if matches!(op, Op::OpenScope | Op::CloseScope | Op::Initialize) {
+				scope_step(heap, job, instruction, op)?;
+				return Ok(1);
 			}
 			if op == Op::DynamicImport {
 				job.edges[STACK] = module::dynamic_import(
@@ -553,13 +549,14 @@ fn syntax_error(job: &mut Record, offset: u32) {
 fn invoke<C>(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
-	globals: Option<Id>,
 	host: &mut HostTick<'_, C>,
 	instruction: Record,
+	op: Op,
 ) -> Result<u64, MemoryError> {
 	let frame = job.edges[NATIVE];
 	if frame == Id::NONE {
-		job.edges[NATIVE] = native::start(heap, instruction, globals)?;
+		let scope = (op != Op::Call).then(|| current_scope(heap, job));
+		job.edges[NATIVE] = native::start(heap, instruction, scope)?;
 		return Ok(1);
 	}
 	let (outcome, work) =
@@ -570,8 +567,10 @@ fn invoke<C>(
 			native::reserve_completion(heap, frame, host.root)?;
 			return Ok(work);
 		}
-		Outcome::Call(code) => {
+		Outcome::Call { code, scope } => {
 			let mut activation = Record::new(Kind::Activation);
+			activation.data[0] = 1;
+			activation.edges[lexical::ACT_SCOPE] = scope;
 			activation.edges[0] = job.edges[ACTIVATION];
 			activation.edges[1] = job.edges[STACK];
 			activation.edges[2] = job.edges[ACTIVE];
@@ -582,6 +581,32 @@ fn invoke<C>(
 			job.edges[NATIVE] = Id::NONE;
 			return Ok(work);
 		}
+		Outcome::Binding(binding) => {
+			let cell = heap.read(binding);
+			if cell.data[lexical::INITIALIZED] == 0 {
+				stop(job, REFERENCE);
+				job.set_word(4, instruction.word(24));
+			} else if op == Op::SetName {
+				let definition = heap.read(cell.edges[lexical::DEFINITION]);
+				if definition.data[0] & lexical::CONSTANT != 0 {
+					stop(job, TYPE);
+				} else {
+					let value = heap.read(job.edges[STACK]);
+					lexical::store(heap, binding, cell, value);
+					job.edges[ACTIVE] = instruction.edges[0];
+				}
+			} else {
+				let operand = lexical::operand(cell);
+				job.edges[STACK] = native::push_operand(
+					heap,
+					frame,
+					job.edges[STACK],
+					operand,
+				);
+				job.edges[ACTIVE] = instruction.edges[0];
+			}
+		}
+		Outcome::Resolved(_) if op == Op::SetName => stop(job, TYPE),
 		Outcome::Resolved(operand) => {
 			job.edges[STACK] =
 				native::push_operand(heap, frame, job.edges[STACK], operand);
@@ -614,6 +639,76 @@ fn invoke<C>(
 	Ok(work)
 }
 
+fn current_scope(heap: &Heap<'_>, job: &Record) -> Id {
+	heap.get(job.edges[ACTIVATION])
+		.map_or(Id::NONE, |frame| frame.edges[lexical::ACT_SCOPE])
+}
+
+fn scope_step(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	instruction: Record,
+	op: Op,
+) -> Result<(), MemoryError> {
+	let setup = job.edges[NATIVE];
+	let argument = instruction.edges[1];
+	match op {
+		Op::OpenScope if argument == Id::NONE => {}
+		Op::OpenScope if setup == Id::NONE => {
+			job.edges[NATIVE] = lexical::prepare_scope(
+				heap,
+				argument,
+				current_scope(heap, job),
+			)?;
+			return Ok(());
+		}
+		Op::OpenScope => {
+			let Some(scope) = lexical::scope_step(heap, setup)? else {
+				return Ok(());
+			};
+			let frame_id = job.edges[ACTIVATION];
+			let mut frame = heap
+				.get(frame_id)
+				.unwrap_or_else(|| Record::new(Kind::Activation));
+			frame.edges[lexical::ACT_SCOPE] = scope;
+			if frame_id == Id::NONE {
+				job.edges[ACTIVATION] = heap.allocate(frame)?;
+			} else {
+				heap.write(frame_id, frame);
+			}
+		}
+		Op::CloseScope => {
+			if heap.read(argument).edges[1] != Id::NONE {
+				let frame_id = job.edges[ACTIVATION];
+				let mut frame = heap.read(frame_id);
+				let scope = heap.read(frame.edges[lexical::ACT_SCOPE]);
+				frame.edges[lexical::ACT_SCOPE] =
+					scope.edges[lexical::PARENT_SCOPE];
+				heap.write(frame_id, frame);
+			}
+		}
+		Op::Initialize if setup == Id::NONE => {
+			job.edges[NATIVE] = lexical::prepare_initialization(
+				heap,
+				current_scope(heap, job),
+				argument,
+			)?;
+			return Ok(());
+		}
+		Op::Initialize => {
+			let value = heap.read(job.edges[STACK]);
+			if !lexical::initialize_step(heap, setup, value) {
+				return Ok(());
+			}
+			job.edges[STACK] = value.edges[0];
+		}
+		_ => unreachable!(),
+	}
+	job.edges[ACTIVE] = instruction.edges[0];
+	job.edges[NATIVE] = Id::NONE;
+	Ok(())
+}
+
 fn stop(job: &mut Record, phase: u8) {
 	job.data[0] = phase;
 	job.edges[ACTIVE] = Id::NONE;
@@ -625,9 +720,12 @@ fn stop(job: &mut Record, phase: u8) {
 fn return_from_call(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
-	result: Result<Value, Value>,
+	result: Result<Record, Record>,
 ) {
-	if let Some(activation) = heap.get(job.edges[ACTIVATION]) {
+	if let Some(activation) = heap
+		.get(job.edges[ACTIVATION])
+		.filter(|activation| activation.data[0] != 0)
+	{
 		job.edges[ACTIVATION] = activation.edges[0];
 		job.edges[STACK] = activation.edges[1];
 		job.edges[ACTIVE] = activation.edges[2];
@@ -635,7 +733,7 @@ fn return_from_call(
 		native::deliver(heap, activation.edges[3], result);
 	} else if let Err(value) = result {
 		stop(job, THROW);
-		value.encode(job);
+		Value::decode(&value).unwrap().encode(job);
 	} else {
 		unreachable!();
 	}
@@ -655,7 +753,11 @@ fn execute(
 			let mut operand = Record::new(Kind::Operand);
 			operand.edges[0] = job.edges[STACK];
 			if op == Op::PushFunction {
-				operand.edges[1] = instruction.edges[1];
+				heap.require(2)?;
+				let mut function = Record::new(Kind::Function);
+				function.edges[0] = instruction.edges[1];
+				function.edges[1] = current_scope(heap, job);
+				operand.edges[1] = heap.allocate(function)?;
 				operand.data[0] = intrinsic::SCRIPT_FUNCTION;
 			}
 			Value::decode(&instruction).unwrap().encode(&mut operand);
@@ -684,7 +786,7 @@ fn execute(
 			heap.write(id, property);
 		}
 		Op::ReturnUndefined => {
-			return_from_call(heap, job, Ok(Value::Undefined));
+			return_from_call(heap, job, Ok(Record::new(Kind::Operand)));
 			return Ok(());
 		}
 		_ => {
@@ -695,9 +797,9 @@ fn execute(
 				Op::Drop => job.edges[STACK] = operand.edges[0],
 				Op::Return | Op::Throw => {
 					let result = if op == Op::Return {
-						Ok(value)
+						Ok(operand)
 					} else {
-						Err(value)
+						Err(operand)
 					};
 					return_from_call(heap, job, result);
 					return Ok(());
@@ -758,10 +860,9 @@ fn equal(left: &Record, right: &Record) -> bool {
 		intrinsic::NAMESPACE | intrinsic::BUILTIN_FUNCTION => {
 			left.data[1] == right.data[1]
 		}
-		intrinsic::SCRIPT_FUNCTION => false,
-		intrinsic::PROMISE | intrinsic::MODULE_NAMESPACE => {
-			left.edges[1] == right.edges[1]
-		}
+		intrinsic::SCRIPT_FUNCTION
+		| intrinsic::PROMISE
+		| intrinsic::MODULE_NAMESPACE => left.edges[1] == right.edges[1],
 		_ => unreachable!(),
 	}
 }
@@ -815,13 +916,17 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& optional(record.edges[ACTIVATION], Kind::Activation)
 				&& (record.edges[NATIVE] == Id::NONE
 					|| (record.data[0] == RUN
-						&& is(record.edges[NATIVE], Kind::Native)
-						&& heap.get(active).is_some_and(|entry| {
-							matches!(
-								Op::decode(entry.data[0]),
-								Some(Op::Call | Op::ResolveName)
-							)
-						})))
+						&& heap.get(active).is_some_and(
+							|entry| match Op::decode(entry.data[0]) {
+								Some(
+									Op::Call | Op::ResolveName | Op::SetName,
+								) => is(record.edges[NATIVE], Kind::Native),
+								Some(Op::OpenScope | Op::Initialize) => {
+									is(record.edges[NATIVE], Kind::ScopeSetup)
+								}
+								_ => false,
+							},
+						)))
 		}
 		Kind::Operand => {
 			Value::decode(&record).is_some()
@@ -837,13 +942,24 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& optional(record.edges[4], Kind::Import)
 		}
 		Kind::Activation => {
-			optional(record.edges[0], Kind::Activation)
-				&& optional(record.edges[1], Kind::Operand)
-				&& heap.get(record.edges[2]).is_some_and(|entry| {
-					entry.kind == Kind::Instruction
-						&& entry.data[0] == Op::Call as u8
-				})
-				&& is(record.edges[3], Kind::Native)
+			optional(record.edges[lexical::ACT_SCOPE], Kind::Environment)
+				&& match record.data[0] {
+					0 => record.edges[..4].iter().all(|&edge| edge == Id::NONE),
+					1 => {
+						optional(record.edges[0], Kind::Activation)
+							&& optional(record.edges[1], Kind::Operand)
+							&& heap.get(record.edges[2]).is_some_and(|entry| {
+								entry.kind == Kind::Instruction
+									&& entry.data[0] == Op::Call as u8
+							})
+							&& is(record.edges[3], Kind::Native)
+					}
+					_ => false,
+				}
+		}
+		Kind::Function => {
+			is(record.edges[0], Kind::Instruction)
+				&& optional(record.edges[1], Kind::Environment)
 		}
 		_ => unreachable!(),
 	}

@@ -2,6 +2,7 @@ use core::num::NonZeroU64;
 
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::intrinsic::{self, Builtin};
+use crate::lexical;
 use crate::{
 	HostCompletionId, Interpreter, MemoryError, Value, promise, syntax,
 };
@@ -21,6 +22,7 @@ const LEFT: usize = 4;
 const BINDING: usize = 8;
 const STATE: usize = 16;
 const BUILTIN: usize = 32;
+const LOOKUP_GLOBALS: usize = 34;
 
 const GATHER: u8 = 0;
 const FIND: u8 = 1;
@@ -205,9 +207,10 @@ pub(crate) enum Outcome {
 	Pending,
 	Resolved(Record),
 	ReserveCompletion,
-	Call(Id),
+	Binding(Id),
+	Call { code: Id, scope: Id },
 	Return(Value),
-	Throw(Value),
+	Throw(Record),
 	Incompatible(BindingId),
 	WorkLimit(BindingId),
 	UnknownName,
@@ -217,13 +220,13 @@ pub(crate) enum Outcome {
 pub(crate) fn start(
 	heap: &mut Heap<'_>,
 	instruction: Record,
-	globals: Option<Id>,
+	scope: Option<Id>,
 ) -> Result<Id, MemoryError> {
 	heap.require(2)?;
 	let mut frame = Record::new(Kind::Native);
 	frame.edges[RESULT] = heap.allocate(Record::new(Kind::Operand))?;
-	if let Some(globals) = globals {
-		frame.edges[GLOBAL] = globals;
+	if let Some(scope) = scope {
+		frame.edges[ARGUMENTS] = scope;
 		frame.data[PHASE] = FIND;
 	} else {
 		frame.set_word(LEFT, instruction.word(20));
@@ -288,23 +291,39 @@ pub(crate) fn step<C>(
 			}
 		}
 		FIND => {
-			let Some(global) = heap.get(frame.edges[GLOBAL]) else {
+			if let Some(candidate) = heap.get(frame.edges[GLOBAL]) {
+				let name = if candidate.kind == Kind::Binding {
+					heap.read(candidate.edges[lexical::DEFINITION])
+				} else {
+					candidate
+				};
+				if name.word(LEFT) == instruction.word(16) {
+					frame.edges[NAME_CURSOR] = instruction.edges[1];
+					frame.edges[GLOBAL_CURSOR] = name.edges[1];
+					frame.data[NAME_OFFSET] = instruction.data[1];
+					frame.data[GLOBAL_OFFSET] =
+						if candidate.kind == Kind::Binding {
+							name.data[1]
+						} else {
+							0
+						};
+					frame.set_word(LEFT, instruction.word(16));
+					frame.data[PHASE] = COMPARE;
+				} else {
+					frame.edges[GLOBAL] = candidate.edges[0];
+				}
+			} else if let Some(env) = heap.get(frame.edges[ARGUMENTS]) {
+				frame.edges[ARGUMENTS] = env.edges[lexical::PARENT_SCOPE];
+				frame.edges[GLOBAL] = env.edges[lexical::BINDINGS];
+			} else if frame.data[LOOKUP_GLOBALS] == 0 {
+				frame.edges[GLOBAL] = heap.read(host.root).edges[GLOBALS];
+				frame.data[LOOKUP_GLOBALS] = 1;
+			} else {
 				let value = intrinsic::global(heap, instruction);
 				return (
 					value.map_or(Outcome::UnknownName, Outcome::Resolved),
 					1,
 				);
-			};
-			if global.word(LEFT) == instruction.word(16) {
-				frame.edges[NAME_CURSOR] = instruction.edges[1];
-				frame.edges[GLOBAL_CURSOR] = global.edges[1];
-				frame.data[NAME_OFFSET] = instruction.data[1];
-				frame.data[GLOBAL_OFFSET] = 0;
-				frame.set_word(LEFT, instruction.word(16));
-				frame.set_number(BINDING, global.number(BINDING));
-				frame.data[PHASE] = COMPARE;
-			} else {
-				frame.edges[GLOBAL] = global.edges[0];
 			}
 		}
 		COMPARE => {
@@ -322,9 +341,14 @@ pub(crate) fn step<C>(
 				frame.edges[GLOBAL] = heap.read(frame.edges[GLOBAL]).edges[0];
 				frame.data[PHASE] = FIND;
 			} else if frame.word(LEFT) == 1 {
+				let target = frame.edges[GLOBAL];
+				let candidate = heap.read(target);
+				if candidate.kind == Kind::Binding {
+					return (Outcome::Binding(target), 1);
+				}
 				let mut operand = Record::new(Kind::Operand);
 				operand.data[0] = intrinsic::NATIVE_FUNCTION;
-				operand.set_number(16, frame.number(BINDING));
+				operand.set_number(16, candidate.number(BINDING));
 				return (Outcome::Resolved(operand), 1);
 			} else {
 				frame.edges[NAME_CURSOR] = name_next;
@@ -345,7 +369,14 @@ pub(crate) fn step<C>(
 				Some(argument)
 					if argument.data[0] == intrinsic::SCRIPT_FUNCTION =>
 				{
-					return (Outcome::Call(argument.edges[1]), 1);
+					let function = heap.read(argument.edges[1]);
+					return (
+						Outcome::Call {
+							code: function.edges[0],
+							scope: function.edges[1],
+						},
+						1,
+					);
 				}
 				_ => {
 					frame.data[RESUME] = 3;
@@ -386,11 +417,20 @@ pub(crate) fn step<C>(
 				return (Outcome::Pending, work);
 			}
 		},
-		INVOKE_SCRIPT => return (Outcome::Call(frame.edges[NAME_CURSOR]), 1),
+		INVOKE_SCRIPT => {
+			let function = heap.read(frame.edges[NAME_CURSOR]);
+			return (
+				Outcome::Call {
+					code: function.edges[0],
+					scope: function.edges[1],
+				},
+				1,
+			);
+		}
 		SCRIPT_RETURNED => {
-			let value = Value::decode(&heap.read(frame.edges[RESULT])).unwrap();
+			let value = heap.read(frame.edges[RESULT]);
 			let result = if frame.data[RESUME] == 1 {
-				Outcome::Return(value)
+				Outcome::Resolved(value)
 			} else {
 				Outcome::Throw(value)
 			};
@@ -441,7 +481,11 @@ pub(crate) fn step<C>(
 						promise::publish(heap, host.root, frame.edges[GLOBAL]);
 					Outcome::Resolved(operand)
 				}
-				NativeAction::Throw(value) => Outcome::Throw(value),
+				NativeAction::Throw(value) => {
+					let mut operand = Record::new(Kind::Operand);
+					value.encode(&mut operand);
+					Outcome::Throw(operand)
+				}
 				NativeAction::IncompatibleContinuation => {
 					Outcome::Incompatible(id)
 				}
@@ -479,16 +523,15 @@ pub(crate) fn reserve_completion(
 pub(crate) fn deliver(
 	heap: &mut Heap<'_>,
 	id: Id,
-	result: Result<Value, Value>,
+	result: Result<Record, Record>,
 ) {
 	let mut frame = heap.read(id);
-	let mut operand = Record::new(Kind::Operand);
-	let (resume, value) = match result {
+	let (resume, mut value) = match result {
 		Ok(value) => (1, value),
 		Err(value) => (2, value),
 	};
-	value.encode(&mut operand);
-	heap.write(frame.edges[RESULT], operand);
+	value.edges[0] = Id::NONE;
+	heap.write(frame.edges[RESULT], value);
 	frame.data[RESUME] = resume;
 	frame.data[PHASE] = if frame.data[PHASE] == INVOKE_SCRIPT {
 		SCRIPT_RETURNED
@@ -532,13 +575,21 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& is(record.edges[1], Kind::Source)
 		}
 		Kind::Native => {
+			let phase = record.data[PHASE];
+			let resolving = matches!(phase, FIND | COMPARE);
 			record.data[PHASE] <= RESERVE_COMPLETION
 				&& record.data[RESUME] <= 3
-				&& optional(record.edges[ARGUMENTS], Kind::Operand)
-				&& if matches!(record.data[PHASE], INVOKE | SEEK_CALLBACK) {
-					is(record.edges[GLOBAL], Kind::HostCompletion)
+				&& if resolving {
+					optional(record.edges[ARGUMENTS], Kind::Environment)
+						&& (optional(record.edges[GLOBAL], Kind::Global)
+							|| is(record.edges[GLOBAL], Kind::Binding))
 				} else {
-					optional(record.edges[GLOBAL], Kind::Global)
+					optional(record.edges[ARGUMENTS], Kind::Operand)
+						&& if matches!(phase, INVOKE | SEEK_CALLBACK) {
+							is(record.edges[GLOBAL], Kind::HostCompletion)
+						} else {
+							record.edges[GLOBAL] == Id::NONE
+						}
 				}
 				&& match record.data[PHASE] {
 					SEEK_CALLBACK => {
@@ -552,7 +603,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							)
 					}
 					INVOKE_SCRIPT => {
-						is(record.edges[NAME_CURSOR], Kind::Instruction)
+						is(record.edges[NAME_CURSOR], Kind::Function)
 					}
 					SCRIPT_RETURNED => {
 						matches!(record.data[RESUME], 1 | 2)

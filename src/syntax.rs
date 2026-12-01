@@ -69,10 +69,12 @@ pub(crate) enum Token {
 	Import,
 	Export,
 	Await,
+	Let,
+	Const,
 }
 
 impl Token {
-	const ALL: [Self; 36] = [
+	const ALL: [Self; 38] = [
 		Self::End,
 		Self::Name,
 		Self::Number,
@@ -109,6 +111,8 @@ impl Token {
 		Self::Import,
 		Self::Export,
 		Self::Await,
+		Self::Let,
+		Self::Const,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -129,6 +133,8 @@ impl Token {
 			b"import" => Self::Import,
 			b"export" => Self::Export,
 			b"await" => Self::Await,
+			b"let" => Self::Let,
+			b"const" => Self::Const,
 			_ => Self::Name,
 		}
 	}
@@ -177,6 +183,27 @@ pub(crate) fn valid_cursor(heap: &Heap<'_>, id: Id, offset: u8) -> bool {
 			chunk.kind == Kind::Source && offset < chunk.data[0]
 		})
 	}
+}
+
+pub(crate) fn matches_text(
+	heap: &Heap<'_>,
+	token: Record,
+	expected: &[u8],
+) -> bool {
+	if token.word(8) as usize != expected.len() {
+		return false;
+	}
+	let mut id = token.edges[1];
+	let mut offset = token.data[2];
+	for &wanted in expected {
+		let (actual, next, next_offset) = read_source(heap, id, offset);
+		if actual != wanted {
+			return false;
+		}
+		id = next;
+		offset = next_offset;
+	}
+	true
 }
 
 pub(crate) fn has_span(

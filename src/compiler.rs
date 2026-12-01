@@ -1,12 +1,14 @@
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::syntax::Token;
-use crate::{MemoryError, Value};
+use crate::{MemoryError, Value, lexical, syntax};
 
 const TOKEN: usize = 0;
 const FIRST: usize = 1;
 const LAST: usize = 2;
 const TOP: usize = 3;
-const CODE_OWNER: usize = 4;
+const CONTEXT: usize = 4;
+const OWNER: usize = 0;
+const SCOPE: usize = 1;
 const FUNCTION_DEPTH: usize = 0;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -40,10 +42,14 @@ pub(crate) enum Op {
 	GetProperty,
 	DynamicImport,
 	Await,
+	OpenScope,
+	CloseScope,
+	Initialize,
+	SetName,
 }
 
 impl Op {
-	const ALL: [Self; 28] = [
+	const ALL: [Self; 32] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -72,6 +78,10 @@ impl Op {
 		Self::GetProperty,
 		Self::DynamicImport,
 		Self::Await,
+		Self::OpenScope,
+		Self::CloseScope,
+		Self::Initialize,
+		Self::SetName,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -100,10 +110,17 @@ enum Task {
 	ModuleImport,
 	ModuleExport,
 	DynamicImport,
+	DeclarationName,
+	DeclarationCheck,
+	DeclarationCompare,
+	DeclarationValue,
+	DeclarationEnd,
+	Name,
+	Assignment,
 }
 
 impl Task {
-	const ALL: [Self; 18] = [
+	const ALL: [Self; 25] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -122,6 +139,13 @@ impl Task {
 		Self::ModuleImport,
 		Self::ModuleExport,
 		Self::DynamicImport,
+		Self::DeclarationName,
+		Self::DeclarationCheck,
+		Self::DeclarationCompare,
+		Self::DeclarationValue,
+		Self::DeclarationEnd,
+		Self::Name,
+		Self::Assignment,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -151,10 +175,18 @@ pub(crate) fn start(
 	tokens: Id,
 	owner: Id,
 ) -> Result<Id, MemoryError> {
-	heap.require(2)?;
+	heap.require(4)?;
 	let mut compiler = Record::new(Kind::Compiler);
+	let mut context = Record::new(Kind::CompilerContext);
+	let mut open = Record::new(Kind::Instruction);
+	open.data[0] = Op::OpenScope as u8;
+	let scope = heap.allocate(open)?;
+	context.edges[OWNER] = owner;
+	context.edges[SCOPE] = scope;
 	compiler.edges[TOKEN] = tokens;
-	compiler.edges[CODE_OWNER] = owner;
+	compiler.edges[FIRST] = scope;
+	compiler.edges[LAST] = scope;
+	compiler.edges[CONTEXT] = heap.allocate(context)?;
 	compiler.edges[TOP] = heap.allocate(Record::new(Kind::Task))?;
 	heap.allocate(compiler)
 }
@@ -252,6 +284,146 @@ impl Compiler<'_, '_> {
 		self.heap.write(branch, instruction);
 	}
 
+	fn scope_context(&self) -> Record {
+		self.heap.read(self.state.edges[CONTEXT])
+	}
+
+	fn current_scope(&self) -> Id {
+		self.scope_context().edges[SCOPE]
+	}
+
+	fn set_scope(&mut self, scope: Id) {
+		let mut context = self.scope_context();
+		context.edges[SCOPE] = scope;
+		self.heap.write(self.state.edges[CONTEXT], context);
+	}
+
+	fn enter_scope(&mut self, task: &mut Record) -> Result<Id, MemoryError> {
+		let previous = self.current_scope();
+		let entry = self.append(Op::OpenScope)?;
+		task.edges[1] = previous;
+		self.set_scope(entry);
+		Ok(entry)
+	}
+
+	fn declare_name(
+		&mut self,
+		id: Id,
+		mut task: Record,
+		token: Record,
+		flags: u8,
+	) -> Result<(), CompileError> {
+		if Token::decode(token.data[0]) != Some(Token::Name)
+			|| syntax::matches_text(self.heap, token, b"eval")
+			|| syntax::matches_text(self.heap, token, b"arguments")
+		{
+			return Err(CompileError::Syntax(token.word(4)));
+		}
+		let mut declaration = Record::new(Kind::Declaration);
+		declaration.data[0] = flags;
+		declaration.edges[1] = token.edges[1];
+		declaration.data[1] = token.data[2];
+		declaration.set_word(4, token.word(8));
+		declaration.set_word(8, token.word(4));
+		task.edges[1] = self.heap.allocate(declaration)?;
+		task.edges[2] = self.heap.read(self.current_scope()).edges[1];
+		self.consume(token);
+		self.replace(id, task, Task::DeclarationCheck, flags);
+		Ok(())
+	}
+
+	fn check_declaration(&mut self, id: Id, mut task: Record, flags: u8) {
+		let declaration = self.heap.read(task.edges[1]);
+		if let Some(candidate) = self.heap.get(task.edges[2]) {
+			let len = declaration.word(4);
+			if len == candidate.word(4) {
+				task.edges[3] = declaration.edges[1];
+				task.edges[4] = candidate.edges[1];
+				task.data[2] = declaration.data[1];
+				task.data[3] = candidate.data[1];
+				task.set_word(4, len);
+				self.replace(id, task, Task::DeclarationCompare, flags);
+			} else {
+				task.edges[2] = candidate.edges[0];
+				self.heap.write(id, task);
+			}
+		} else {
+			let scope = self.current_scope();
+			let mut entry = self.heap.read(scope);
+			let mut declaration = declaration;
+			declaration.edges[0] = entry.edges[1];
+			self.heap.write(task.edges[1], declaration);
+			entry.edges[1] = task.edges[1];
+			self.heap.write(scope, entry);
+			self.replace(id, task, Task::DeclarationValue, flags);
+		}
+	}
+
+	fn compare_declaration(
+		&mut self,
+		id: Id,
+		mut task: Record,
+		flags: u8,
+	) -> Result<(), CompileError> {
+		let (left, next_left, left_offset) =
+			syntax::read_source(self.heap, task.edges[3], task.data[2]);
+		let (right, next_right, right_offset) =
+			syntax::read_source(self.heap, task.edges[4], task.data[3]);
+		let remaining = task.word(4);
+		if left != right {
+			task.edges[2] = self.heap.read(task.edges[2]).edges[0];
+			task.edges[3] = Id::NONE;
+			task.edges[4] = Id::NONE;
+			self.replace(id, task, Task::DeclarationCheck, flags);
+		} else if remaining == 1 {
+			return Err(CompileError::Syntax(
+				self.heap.read(task.edges[1]).word(8),
+			));
+		} else {
+			task.edges[3] = next_left;
+			task.edges[4] = next_right;
+			task.data[2] = left_offset;
+			task.data[3] = right_offset;
+			task.set_word(4, remaining - 1);
+			self.heap.write(id, task);
+		}
+		Ok(())
+	}
+
+	fn finish_declaration(
+		&mut self,
+		id: Id,
+		mut task: Record,
+		flags: u8,
+	) -> Result<(), CompileError> {
+		let token = self.token();
+		let more = token.data[0] == Token::Comma as u8;
+		if more {
+			self.consume(token);
+		} else {
+			self.statement_end()?;
+		}
+		self.emit(Op::Initialize, task.edges[1], Value::Undefined)?;
+		if more {
+			task.edges[1] = Id::NONE;
+			self.replace(id, task, Task::DeclarationName, flags);
+		} else {
+			self.pop(task);
+		}
+		Ok(())
+	}
+
+	fn statement_end(&mut self) -> Result<(), CompileError> {
+		let token = self.token();
+		match Token::decode(token.data[0]).unwrap() {
+			Token::Semicolon => self.consume(token),
+			Token::RightBrace | Token::End => {}
+			_ if token.data[1] != 0 => {}
+			_ => return Err(CompileError::Syntax(token.word(4))),
+		}
+		Ok(())
+	}
+
 	fn module_terminator(&mut self) -> Result<(), CompileError> {
 		let token = self.token();
 		match Token::decode(token.data[0]).unwrap() {
@@ -301,6 +473,12 @@ impl Compiler<'_, '_> {
 				self.pop(task)
 			}
 			Task::Statements if arg != 0 && symbol == Token::RightBrace => {
+				self.emit(
+					Op::CloseScope,
+					self.current_scope(),
+					Value::Undefined,
+				)?;
+				self.set_scope(task.edges[1]);
 				self.consume(token);
 				self.pop(task);
 			}
@@ -318,6 +496,15 @@ impl Compiler<'_, '_> {
 					self.consume(token);
 					self.replace(id, task, Task::ModuleExport, 0);
 				}
+				Token::Let | Token::Const if arg <= 1 => {
+					self.consume(token);
+					let flags = if symbol == Token::Const {
+						lexical::CONSTANT
+					} else {
+						0
+					};
+					self.replace(id, task, Task::DeclarationName, flags);
+				}
 				Token::Function => {
 					return Err(CompileError::Syntax(token.word(4)));
 				}
@@ -326,6 +513,7 @@ impl Compiler<'_, '_> {
 					self.pop(task);
 				}
 				Token::LeftBrace => {
+					self.enter_scope(&mut task)?;
 					self.consume(token);
 					self.replace(id, task, Task::Statements, 1);
 				}
@@ -386,7 +574,7 @@ impl Compiler<'_, '_> {
 				self.expect(Token::RightParen)?;
 				self.heap.require(2)?;
 				task.edges[1] = self.append(Op::JumpFalse)?;
-				self.push(Task::Statement, 1)?;
+				self.push(Task::Statement, 2)?;
 				self.replace(id, task, Task::ControlBody, 0);
 			}
 			Task::ControlBody if task.edges[2] != Id::NONE => {
@@ -403,7 +591,7 @@ impl Compiler<'_, '_> {
 				self.patch(task.edges[1], start);
 				task.edges[1] = jump;
 				self.consume(token);
-				self.push(Task::Statement, 1)?;
+				self.push(Task::Statement, 2)?;
 				self.replace(id, task, Task::Alternate, 0);
 			}
 			Task::ControlBody | Task::Alternate => {
@@ -416,10 +604,22 @@ impl Compiler<'_, '_> {
 				self.module_terminator()?;
 				crate::module::add_import(
 					self.heap,
-					self.state.edges[CODE_OWNER],
+					self.scope_context().edges[OWNER],
 					token,
 				)?;
 				self.pop(task);
+			}
+			Task::ModuleExport
+				if matches!(symbol, Token::Let | Token::Const) =>
+			{
+				self.consume(token);
+				let flags = lexical::EXPORTED
+					| if symbol == Token::Const {
+						lexical::CONSTANT
+					} else {
+						0
+					};
+				self.replace(id, task, Task::DeclarationName, flags);
 			}
 			Task::ModuleExport => {
 				self.expect(Token::LeftBrace)?;
@@ -427,6 +627,33 @@ impl Compiler<'_, '_> {
 				self.module_terminator()?;
 				self.pop(task);
 			}
+			Task::DeclarationName => self.declare_name(id, task, token, arg)?,
+			Task::DeclarationCheck => self.check_declaration(id, task, arg),
+			Task::DeclarationCompare => {
+				self.compare_declaration(id, task, arg)?
+			}
+			Task::DeclarationValue => {
+				if symbol == Token::Assign {
+					self.push(Task::Expression, 0)?;
+					self.consume(token);
+					self.replace(id, task, Task::DeclarationEnd, arg);
+				} else if arg & lexical::CONSTANT == 0 {
+					self.heap.require(2)?;
+					// A semicolon or comma may follow an uninitialized mutable declaration.
+					if symbol != Token::Comma
+						&& symbol != Token::Semicolon
+						&& !matches!(symbol, Token::RightBrace | Token::End)
+						&& token.data[1] == 0
+					{
+						return Err(CompileError::Syntax(token.word(4)));
+					}
+					self.emit(Op::Push, Id::NONE, Value::Undefined)?;
+					self.finish_declaration(id, task, arg)?;
+				} else {
+					return Err(CompileError::Syntax(token.word(4)));
+				}
+			}
+			Task::DeclarationEnd => self.finish_declaration(id, task, arg)?,
 			Task::Terminator => {
 				if symbol != Token::Semicolon
 					&& !matches!(symbol, Token::End | Token::RightBrace)
@@ -458,8 +685,8 @@ impl Compiler<'_, '_> {
 						self.replace(id, task, Task::Emit, arg);
 					}
 					Token::Name => {
-						self.emit_name(Op::ResolveName, token)?;
-						self.replace(id, task, Task::Infix, arg);
+						task.edges[3] = self.state.edges[TOKEN];
+						self.replace(id, task, Task::Name, arg);
 					}
 					Token::Plus | Token::Minus | Token::Not => {
 						let op = match symbol {
@@ -491,6 +718,27 @@ impl Compiler<'_, '_> {
 				}
 				self.consume(token);
 			}
+			Task::Name => {
+				let name = self.heap.read(task.edges[3]);
+				if arg == 0 && symbol == Token::Assign {
+					if syntax::matches_text(self.heap, name, b"eval")
+						|| syntax::matches_text(self.heap, name, b"arguments")
+					{
+						return Err(CompileError::Syntax(name.word(4)));
+					}
+					self.push(Task::Expression, 0)?;
+					self.consume(token);
+					self.replace(id, task, Task::Assignment, arg);
+				} else {
+					self.emit_name(Op::ResolveName, name)?;
+					task.edges[3] = Id::NONE;
+					self.replace(id, task, Task::Infix, arg);
+				}
+			}
+			Task::Assignment => {
+				self.emit_name(Op::SetName, self.heap.read(task.edges[3]))?;
+				self.pop(task);
+			}
 			Task::DynamicImport => {
 				self.expect(Token::LeftParen)?;
 				let specifier = self.token();
@@ -505,8 +753,11 @@ impl Compiler<'_, '_> {
 				self.expect(Token::LeftBrace)?;
 				self.heap.require(3)?;
 				task.edges[1] = self.append(Op::Jump)?;
-				task.edges[2] = self.append(Op::Nop)?;
 				self.push(Task::Statements, 1)?;
+				let top = self.state.edges[TOP];
+				let mut body = self.heap.read(top);
+				task.edges[2] = self.enter_scope(&mut body)?;
+				self.heap.write(top, body);
 				self.state.set_word(
 					FUNCTION_DEPTH,
 					self.state.word(FUNCTION_DEPTH) + 1,
@@ -626,10 +877,14 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	match record.kind {
 		Kind::Compiler => {
 			is(record.edges[TOKEN], Kind::Token)
-				&& is(record.edges[CODE_OWNER], Kind::Code)
+				&& is(record.edges[CONTEXT], Kind::CompilerContext)
 				&& optional(record.edges[FIRST], Kind::Instruction)
 				&& optional(record.edges[LAST], Kind::Instruction)
 				&& optional(record.edges[TOP], Kind::Task)
+		}
+		Kind::CompilerContext => {
+			is(record.edges[OWNER], Kind::Code)
+				&& is(record.edges[SCOPE], Kind::Instruction)
 		}
 		Kind::Task => {
 			let Some(task) = Task::decode(record.data[0]) else {
@@ -654,9 +909,40 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				}
 				_ => {}
 			}
-			optional(record.edges[0], Kind::Task)
-				&& optional(record.edges[1], Kind::Instruction)
-				&& optional(record.edges[2], Kind::Instruction)
+			let shape = match task {
+				Task::DeclarationName
+				| Task::DeclarationCheck
+				| Task::DeclarationValue
+				| Task::DeclarationEnd => {
+					optional(record.edges[1], Kind::Declaration)
+						&& optional(record.edges[2], Kind::Declaration)
+				}
+				Task::DeclarationCompare => {
+					is(record.edges[1], Kind::Declaration)
+						&& is(record.edges[2], Kind::Declaration)
+						&& syntax::has_span(
+							heap,
+							record.edges[3],
+							record.data[2],
+							record.word(4),
+						)
+						&& syntax::has_span(
+							heap,
+							record.edges[4],
+							record.data[3],
+							record.word(4),
+						)
+						&& record.word(4) != 0
+				}
+				Task::Name | Task::Assignment => {
+					is(record.edges[3], Kind::Token)
+				}
+				_ => {
+					optional(record.edges[1], Kind::Instruction)
+						&& optional(record.edges[2], Kind::Instruction)
+				}
+			};
+			shape && optional(record.edges[0], Kind::Task)
 		}
 		Kind::Instruction => {
 			Op::decode(record.data[0]).is_some()
@@ -664,7 +950,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& optional(record.edges[0], Kind::Instruction)
 				&& if matches!(
 					Op::decode(record.data[0]),
-					Some(Op::ResolveName | Op::GetProperty | Op::DynamicImport)
+					Some(
+						Op::ResolveName
+							| Op::GetProperty
+							| Op::DynamicImport
+							| Op::SetName
+					)
 				) {
 					record.word(16)
 						>= if record.data[0] == Op::DynamicImport as u8 {
@@ -679,6 +970,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							record.data[1],
 							record.word(16),
 						)
+				} else if record.data[0] == Op::OpenScope as u8 {
+					optional(record.edges[1], Kind::Declaration)
+				} else if record.data[0] == Op::Initialize as u8 {
+					is(record.edges[1], Kind::Declaration)
 				} else {
 					optional(record.edges[1], Kind::Instruction)
 				}

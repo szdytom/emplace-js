@@ -8,6 +8,7 @@ mod compiler;
 mod evaluation;
 mod heap;
 mod intrinsic;
+mod lexical;
 mod module;
 mod native;
 mod promise;
@@ -508,9 +509,10 @@ impl<'mem> Interpreter<'mem> {
 					Kind::Source | Kind::Lexer | Kind::Token => {
 						syntax::valid(&heap, record)
 					}
-					Kind::Compiler | Kind::Task | Kind::Instruction => {
-						compiler::valid(&heap, record)
-					}
+					Kind::Compiler
+					| Kind::Task
+					| Kind::Instruction
+					| Kind::CompilerContext => compiler::valid(&heap, record),
 					Kind::Global | Kind::Native => native::valid(&heap, record),
 					Kind::ModuleGraph
 					| Kind::Module
@@ -522,10 +524,15 @@ impl<'mem> Interpreter<'mem> {
 					Kind::Promise | Kind::HostCompletion => {
 						promise::valid(&heap, record)
 					}
+					Kind::Declaration
+					| Kind::Environment
+					| Kind::Binding
+					| Kind::ScopeSetup => lexical::valid(&heap, record),
 					Kind::Evaluation
 					| Kind::Operand
 					| Kind::Code
-					| Kind::Activation => evaluation::valid(&heap, record),
+					| Kind::Activation
+					| Kind::Function => evaluation::valid(&heap, record),
 					Kind::Handle
 					| Kind::SnapshotKey
 					| Kind::Object

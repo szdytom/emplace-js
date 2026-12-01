@@ -151,7 +151,7 @@ pub(crate) fn extremum_chunk(
 
 pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 	let target_kind = match operand.data[0] {
-		SCRIPT_FUNCTION => Some(crate::heap::Kind::Instruction),
+		SCRIPT_FUNCTION => Some(crate::heap::Kind::Function),
 		PROMISE => Some(crate::heap::Kind::Promise),
 		MODULE_NAMESPACE => Some(crate::heap::Kind::Code),
 		_ => None,
