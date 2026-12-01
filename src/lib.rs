@@ -20,6 +20,7 @@ mod buffer_slice;
 mod bulk_definitions;
 mod class;
 mod coercion;
+mod collection;
 mod combinator;
 mod compiler;
 mod data_view;
@@ -291,7 +292,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 164;
+const VERSION: u32 = 165;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -745,6 +746,9 @@ impl<'mem> Interpreter<'mem> {
 					Kind::StringSearch => string_search::valid(&heap, record),
 					Kind::TextMatch => text_match::valid(&heap, record),
 					Kind::StringSplit => string_split::valid(&heap, record),
+					Kind::Collection
+					| Kind::CollectionEntry
+					| Kind::CollectionOperation => collection::valid(&heap, record),
 					Kind::StringRaw => string_raw::valid(&heap, record),
 					Kind::StringAssembly => {
 						string_assembly::valid(&heap, record)

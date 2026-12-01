@@ -494,6 +494,14 @@ pub(crate) enum Outcome {
 		arguments: Id,
 	},
 	StepArrayConcat(Id),
+	CreateCollection(crate::collection::Flavor),
+	StartCollectionMethod {
+		method: crate::collection::Method,
+		receiver: Id,
+		collection: Id,
+		arguments: Id,
+	},
+	StepCollectionMethod(Id),
 	StartStringIndex {
 		method: Builtin,
 		receiver: Id,
@@ -693,14 +701,9 @@ pub(crate) fn step<C>(
 				if function.data[0] != intrinsic::SCRIPT_FUNCTION
 					&& !intrinsic::is_bound(function)
 					&& !(function.data[0] == intrinsic::BUILTIN_FUNCTION
-						&& matches!(
-							Builtin::decode(function.data[1]),
-							Some(
-								Builtin::DataView
-									| Builtin::ArrayBuffer
-									| Builtin::TypedArray
-							)
-						)) {
+						&& Builtin::decode(function.data[1])
+							.is_some_and(Builtin::uses_new_target))
+				{
 					return (Outcome::NotCallable, 1);
 				}
 			}
@@ -762,6 +765,7 @@ pub(crate) fn step<C>(
 								| Builtin::ArrayBufferGetter
 								| Builtin::TypedArrayGetter
 								| Builtin::TypedArrayTraversal
+								| Builtin::CollectionMethod
 						)
 					) {
 						frame.edges[GLOBAL] = function.edges[2];
@@ -1450,6 +1454,55 @@ pub(crate) fn step<C>(
 					.get(frame.edges[GLOBAL])
 					.unwrap_or_else(|| Record::new(Kind::Operand));
 				return (Outcome::Resolved(input), 1);
+			}
+			Builtin::Map | Builtin::Set => {
+				let flavor = if frame.data[BUILTIN] == Builtin::Map as u8 {
+					crate::collection::Flavor::Map
+				} else {
+					crate::collection::Flavor::Set
+				};
+				if frame.data[CONSTRUCT] == 0
+					|| heap
+						.get(frame.edges[ARGUMENTS])
+						.is_some_and(|input| !object::is_nullish(input))
+				{
+					return (Outcome::NotCallable, 1);
+				}
+				return (Outcome::CreateCollection(flavor), 1);
+			}
+			Builtin::CollectionMethod => {
+				let cursor = frame.edges[NAME_CURSOR];
+				if cursor != Id::NONE {
+					return (Outcome::StepCollectionMethod(cursor), 1);
+				}
+				let method = crate::collection::Method::decode(
+					frame.data[BUILTIN_DIRECT],
+				)
+				.unwrap();
+				let receiver = frame.edges[GLOBAL];
+				let collection = heap.get(receiver).and_then(|input| {
+					crate::collection::backing(heap, input, method.flavor())
+				});
+				let Some(collection) = collection else {
+					return (Outcome::NotCallable, 1);
+				};
+				if method.size() {
+					return (
+						Outcome::Return(Value::Number(f64::from(
+							crate::collection::size(heap, collection),
+						))),
+						1,
+					);
+				}
+				return (
+					Outcome::StartCollectionMethod {
+						method,
+						receiver,
+						collection,
+						arguments: frame.edges[ARGUMENTS],
+					},
+					1,
+				);
 			}
 			Builtin::ObjectSetPrototypeOf | Builtin::ReflectSetPrototypeOf => {
 				return (set_prototype_step(heap, frame_id, frame), 1);
@@ -2573,14 +2626,9 @@ pub(crate) fn step<C>(
 					);
 				}
 				if parent.data[0] == intrinsic::BUILTIN_FUNCTION
-					&& matches!(
-						Builtin::decode(parent.data[1]),
-						Some(
-							Builtin::DataView
-								| Builtin::ArrayBuffer
-								| Builtin::TypedArray
-						)
-					) {
+					&& Builtin::decode(parent.data[1])
+						.is_some_and(Builtin::uses_new_target)
+				{
 					frame.data[BUILTIN] = parent.data[1];
 					frame.data[BUILTIN_DIRECT] = parent.data[3];
 					frame.edges[NAME_CURSOR] = Id::NONE;
@@ -3745,14 +3793,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						} else if object_method {
 							optional(record.edges[GLOBAL], Kind::Operand)
 						} else if phase == INVOKE_BUILTIN
-							&& matches!(
-								builtin,
-								Some(
-									Builtin::DataView
-										| Builtin::ArrayBuffer
-										| Builtin::TypedArray
-								)
-							) {
+							&& builtin.is_some_and(Builtin::uses_new_target)
+						{
 							record.edges[GLOBAL] == Id::NONE
 								|| record.data[CONSTRUCT] == 1
 									&& is(record.edges[GLOBAL], Kind::Function)
@@ -3848,6 +3890,20 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						) =>
 					{
 						optional(record.edges[NAME_CURSOR], Kind::ArrayJoin)
+					}
+					INVOKE_BUILTIN
+						if matches!(
+							builtin,
+							Some(Builtin::CollectionMethod)
+						) =>
+					{
+						optional(
+							record.edges[NAME_CURSOR],
+							Kind::CollectionOperation,
+						) && crate::collection::Method::decode(
+							record.data[BUILTIN_DIRECT],
+						)
+						.is_some()
 					}
 					INVOKE_BUILTIN
 						if matches!(builtin, Some(Builtin::ArrayConcat)) =>

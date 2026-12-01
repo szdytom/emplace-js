@@ -3,7 +3,7 @@ use crate::heap::{Heap, Id, Kind, Record};
 use crate::intrinsic::{self, Builtin};
 use crate::{MemoryError, Value, evaluation, object};
 
-pub(crate) const INTERNAL: usize = 4;
+use crate::object::INTERNAL;
 const LENGTH: usize = 0;
 const OFFSET: usize = 4;
 const AUTO_LENGTH: usize = 8;
@@ -87,7 +87,9 @@ pub(crate) fn view(heap: &Heap<'_>, receiver: Record) -> Option<Id> {
 		return None;
 	}
 	let backing = heap.read(receiver.edges[1]).edges[INTERNAL];
-	(backing != Id::NONE).then_some(backing)
+	heap.get(backing)
+		.is_some_and(|entry| entry.kind == Kind::DataView)
+		.then_some(backing)
 }
 
 pub(crate) fn start(

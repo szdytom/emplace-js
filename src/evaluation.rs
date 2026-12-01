@@ -5250,6 +5250,33 @@ fn invoke<C>(
 			native::set_builtin_cursor(heap, frame, state);
 			return Ok(work);
 		}
+		Outcome::CreateCollection(flavor) => {
+			let prototype = script_construction_prototype(heap, frame)?;
+			let value = crate::collection::create(heap, flavor, prototype)?;
+			job.edges[STACK] =
+				native::push_operand(heap, frame, job.edges[STACK], value);
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
+		Outcome::StartCollectionMethod {
+			method,
+			receiver,
+			collection,
+			arguments,
+		} => {
+			let state = crate::collection::start(
+				heap, method, receiver, collection, arguments,
+			)?;
+			native::set_builtin_cursor(heap, frame, state);
+			return Ok(work);
+		}
+		Outcome::StepCollectionMethod(state) => {
+			let Some(value) = crate::collection::step(heap, state)? else {
+				return Ok(work);
+			};
+			job.edges[STACK] =
+				native::push_operand(heap, frame, job.edges[STACK], value);
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
 		Outcome::StartStringSplit {
 			receiver,
 			arguments,

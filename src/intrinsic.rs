@@ -199,6 +199,9 @@ pub(crate) enum Builtin {
 	StringLastIndexOf,
 	StringSplit,
 	ArraySlice,
+	Map,
+	Set,
+	CollectionMethod,
 }
 
 impl Builtin {
@@ -373,8 +376,22 @@ impl Builtin {
 			167 => Self::StringLastIndexOf,
 			168 => Self::StringSplit,
 			169 => Self::ArraySlice,
+			170 => Self::Map,
+			171 => Self::Set,
+			172 => Self::CollectionMethod,
 			_ => return None,
 		})
+	}
+
+	pub(crate) fn uses_new_target(self) -> bool {
+		matches!(
+			self,
+			Self::DataView
+				| Self::ArrayBuffer
+				| Self::TypedArray
+				| Self::Map
+				| Self::Set
+		)
 	}
 
 	pub(crate) fn object_receiver(self) -> bool {
@@ -404,6 +421,7 @@ impl Builtin {
 				| Self::StringToString
 				| Self::StringValueOf
 				| Self::StringSplit
+				| Self::CollectionMethod
 				| Self::ArrayValues
 				| Self::ArrayKeys
 				| Self::ArrayEntries
@@ -532,6 +550,11 @@ impl Builtin {
 			Self::ArrayFindLastIndex => ("findLastIndex", 1.0),
 			Self::ArrayAt => ("at", 1.0),
 			Self::ArraySlice => ("slice", 2.0),
+			Self::Map => ("Map", 0.0),
+			Self::Set => ("Set", 0.0),
+			Self::CollectionMethod => {
+				crate::collection::Method::decode(method)?.signature()
+			}
 			Self::ArrayMap => ("map", 1.0),
 			Self::ArrayFilter => ("filter", 1.0),
 			Self::PromiseThen => ("then", 2.0),
@@ -690,6 +713,8 @@ pub(crate) fn global(heap: &Heap<'_>, instruction: Record) -> Option<Record> {
 			operand.data[1] = Builtin::Number as u8;
 		}
 		b"String" => return Some(callable_value(Builtin::String)),
+		b"Map" => return Some(callable_value(Builtin::Map)),
+		b"Set" => return Some(callable_value(Builtin::Set)),
 		b"DataView" => return Some(callable_value(Builtin::DataView)),
 		b"Symbol" => return Some(callable_value(Builtin::Symbol)),
 		b"undefined" => Value::Undefined.encode(&mut operand),
@@ -733,6 +758,14 @@ pub(crate) fn materialize(
 			crate::typed_array::constructor(heap, Some(element))?
 		}
 		Some(Builtin::ArrayBuffer) => object::array_buffer_constructor(heap)?,
+		Some(Builtin::Map) => crate::collection::constructor(
+			heap,
+			crate::collection::Flavor::Map,
+		)?,
+		Some(Builtin::Set) => crate::collection::constructor(
+			heap,
+			crate::collection::Flavor::Set,
+		)?,
 		Some(Builtin::Function) => object::function_constructor(heap)?,
 		Some(Builtin::GeneratorFunction) => {
 			crate::generator::constructor(heap)?
@@ -1084,6 +1117,8 @@ pub(crate) fn constructable(heap: &Heap<'_>, value: Record) -> bool {
 					| Builtin::TypedArray
 					| Builtin::TypedArrayIntrinsic
 					| Builtin::Array
+					| Builtin::Map
+					| Builtin::Set
 					| Builtin::Object
 					| Builtin::Number
 					| Builtin::String
@@ -1404,6 +1439,7 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 							| Builtin::ArrayBufferGetter
 							| Builtin::TypedArrayGetter
 							| Builtin::TypedArrayTraversal
+							| Builtin::CollectionMethod
 					) || builtin.signature(operand.data[3]).is_some())
 						&& (operand.edges[SCRIPT_RECEIVER] == Id::NONE
 							|| heap

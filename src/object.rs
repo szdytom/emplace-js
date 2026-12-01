@@ -104,6 +104,7 @@ const DATA_VIEW_PROTOTYPE_SLOTS: u32 =
 	12 + 2 * crate::data_view::METHODS.len() as u32;
 const ARRAY_BUFFER_PROTOTYPE_SLOTS: u32 =
 	14 + 4 * crate::buffer::ACCESSORS.len() as u32;
+pub(crate) const INTERNAL: usize = 4;
 pub(crate) const NON_EXTENSIBLE: usize = 31;
 
 pub(crate) const WRITABLE: u8 = 1;
@@ -928,6 +929,8 @@ pub(crate) fn backed_builtin(value: Record) -> bool {
 					| intrinsic::Builtin::GeneratorFunction
 					| intrinsic::Builtin::AsyncFunction
 					| intrinsic::Builtin::AsyncGeneratorFunction
+					| intrinsic::Builtin::Map
+					| intrinsic::Builtin::Set
 			)
 		)
 }
@@ -1377,12 +1380,14 @@ fn builtin_index(record: Record) -> Option<u8> {
 		intrinsic::Builtin::GeneratorFunction if variant == 0 => Some(13),
 		intrinsic::Builtin::AsyncFunction if variant == 0 => Some(14),
 		intrinsic::Builtin::AsyncGeneratorFunction if variant == 0 => Some(15),
+		intrinsic::Builtin::Map if variant == 0 => Some(16),
+		intrinsic::Builtin::Set if variant == 0 => Some(17),
 		_ => None,
 	}
 }
 
 fn valid_builtin_list(heap: &Heap<'_>, mut next: Id) -> bool {
-	let mut seen = 0u16;
+	let mut seen = 0u32;
 	while next != Id::NONE {
 		let Some(record) = heap
 			.get(next)
@@ -1988,14 +1993,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& (record.data[ARGUMENTS] == 0
 					|| is_arguments(record) && record.data[BOXED] == 0)
 				&& record.data[NON_EXTENSIBLE] <= 1
-				&& (record.edges[crate::data_view::INTERNAL] == Id::NONE
+				&& (record.edges[INTERNAL] == Id::NONE
 					|| record.data[BOXED] == 0
 						&& record.data[ARGUMENTS] == 0
 						&& record.edges[3] == Id::NONE
-						&& is(
-							record.edges[crate::data_view::INTERNAL],
-							Kind::DataView,
-						))
+						&& (is(record.edges[INTERNAL], Kind::DataView)
+							|| is(record.edges[INTERNAL], Kind::Collection)))
 				&& optional(record.edges[PROPERTIES], Kind::Property)
 				&& (record.edges[PROTOTYPE] == Id::NONE
 					|| property_owner(heap, record.edges[PROTOTYPE]))

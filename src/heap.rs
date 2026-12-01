@@ -161,6 +161,9 @@ pub(crate) enum Kind {
 	StringSearch = 133,
 	TextMatch = 134,
 	StringSplit = 135,
+	Collection = 136,
+	CollectionEntry = 137,
+	CollectionOperation = 138,
 }
 
 impl Kind {
@@ -301,6 +304,9 @@ impl Kind {
 			133 => Self::StringSearch,
 			134 => Self::TextMatch,
 			135 => Self::StringSplit,
+			136 => Self::Collection,
+			137 => Self::CollectionEntry,
+			138 => Self::CollectionOperation,
 			_ => return None,
 		})
 	}
