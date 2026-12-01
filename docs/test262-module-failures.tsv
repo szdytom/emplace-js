@@ -22,7 +22,6 @@ language/expressions/dynamic-import/reuse-namespace-object-from-import.js	assert
 language/expressions/import.meta/import-meta-is-an-ordinary-object.js	assertions	complete	runtime:TypeError
 language/import/import-attributes/json-invalid.js	early-error	resolution:SyntaxError	dependency-parse:SyntaxError
 language/import/import-attributes/json-value-array.js	assertions	complete	runtime:TypeError
-language/module-code/eval-export-cls-semi.js	assertions	complete	parse:SyntaxError
 language/module-code/eval-export-dflt-cls-anon-semi.js	assertions	complete	parse:SyntaxError
 language/module-code/eval-export-dflt-cls-anon.js	assertions	complete	runtime:throw
 language/module-code/eval-export-dflt-cls-named-semi.js	assertions	complete	parse:SyntaxError
@@ -33,11 +32,8 @@ language/module-code/eval-export-dflt-expr-fn-anon.js	assertions	complete	runtim
 language/module-code/eval-export-dflt-expr-fn-named.js	assertions	complete	parse:SyntaxError
 language/module-code/eval-export-dflt-expr-gen-anon.js	assertions	complete	parse:SyntaxError
 language/module-code/eval-export-dflt-expr-gen-named.js	assertions	complete	parse:SyntaxError
-language/module-code/eval-export-dflt-fun-anon-semi.js	assertions	complete	parse:SyntaxError
-language/module-code/eval-export-dflt-fun-named-semi.js	assertions	complete	parse:SyntaxError
 language/module-code/eval-export-dflt-gen-anon-semi.js	assertions	complete	parse:SyntaxError
 language/module-code/eval-export-dflt-gen-named-semi.js	assertions	complete	parse:SyntaxError
-language/module-code/eval-export-fun-semi.js	assertions	complete	parse:SyntaxError
 language/module-code/eval-export-gen-semi.js	assertions	complete	parse:SyntaxError
 language/module-code/export-default-asyncfunction-declaration-binding.js	assertions	complete	parse:SyntaxError
 language/module-code/export-default-asyncgenerator-declaration-binding.js	assertions	complete	parse:SyntaxError
@@ -59,7 +55,7 @@ language/module-code/instn-star-props-nrml.js	assertions	complete	dependency-par
 language/module-code/instn-uniq-env-rec.js	assertions	complete	parse:SyntaxError
 language/module-code/namespace/Symbol.iterator.js	assertions	complete	runtime:ReferenceError
 language/module-code/namespace/Symbol.toStringTag.js	assertions	complete	runtime:ReferenceError
-language/module-code/namespace/internals/define-own-property.js	assertions	complete	parse:SyntaxError
+language/module-code/namespace/internals/define-own-property.js	assertions	complete	runtime:ReferenceError
 language/module-code/namespace/internals/delete-non-exported.js	assertions	complete	runtime:ReferenceError
 language/module-code/namespace/internals/enumerate-binding-uninit.js	assertions	complete	parse:SyntaxError
 language/module-code/namespace/internals/get-nested-namespace-props-nrml.js	assertions	complete	dependency-parse:SyntaxError
@@ -77,8 +73,6 @@ language/module-code/top-level-await/await-expr-func-expression.js	assertions-as
 language/module-code/top-level-await/await-expr-regexp.js	assertions-async	complete	parse:SyntaxError
 language/module-code/top-level-await/await-expr-reject-throws.js	assertions-async	complete	runtime:throw
 language/module-code/top-level-await/await-expr-resolution.js	assertions-async	complete	runtime:ReferenceError
-language/module-code/top-level-await/dfs-invariant.js	assertions	complete	dependency-parse:SyntaxError
-language/module-code/top-level-await/if-await-expr.js	assertions-async	complete	parse:SyntaxError
 language/module-code/top-level-await/module-import-unwrapped.js	assertions-async	complete	runtime:TypeError
 language/module-code/top-level-await/new-await-parens.js	assertions-async	complete	runtime:throw
 language/module-code/top-level-await/syntax/block-await-expr-regexp.js	assertions	complete	parse:SyntaxError
@@ -150,18 +144,8 @@ language/module-code/top-level-await/syntax/for-in-await-expr-obj-literal.js	ass
 language/module-code/top-level-await/syntax/for-in-await-expr-regexp.js	assertions	complete	parse:SyntaxError
 language/module-code/top-level-await/syntax/for-in-await-expr-template-literal.js	assertions	complete	parse:SyntaxError
 language/module-code/top-level-await/syntax/for-in-await-expr-this.js	assertions	complete	parse:SyntaxError
-language/module-code/top-level-await/syntax/for-of-await-expr-array-literal.js	assertions	complete	parse:SyntaxError
-language/module-code/top-level-await/syntax/for-of-await-expr-func-expression.js	assertions	complete	parse:SyntaxError
-language/module-code/top-level-await/syntax/for-of-await-expr-identifier.js	assertions	complete	parse:SyntaxError
-language/module-code/top-level-await/syntax/for-of-await-expr-literal-number.js	assertions	complete	parse:SyntaxError
-language/module-code/top-level-await/syntax/for-of-await-expr-literal-string.js	assertions	complete	parse:SyntaxError
-language/module-code/top-level-await/syntax/for-of-await-expr-nested.js	assertions	complete	parse:SyntaxError
-language/module-code/top-level-await/syntax/for-of-await-expr-new-expr.js	assertions	complete	parse:SyntaxError
-language/module-code/top-level-await/syntax/for-of-await-expr-null.js	assertions	complete	parse:SyntaxError
-language/module-code/top-level-await/syntax/for-of-await-expr-obj-literal.js	assertions	complete	parse:SyntaxError
 language/module-code/top-level-await/syntax/for-of-await-expr-regexp.js	assertions	complete	parse:SyntaxError
 language/module-code/top-level-await/syntax/for-of-await-expr-template-literal.js	assertions	complete	parse:SyntaxError
-language/module-code/top-level-await/syntax/for-of-await-expr-this.js	assertions	complete	parse:SyntaxError
 language/module-code/top-level-await/syntax/if-block-await-expr-regexp.js	assertions	complete	parse:SyntaxError
 language/module-code/top-level-await/syntax/if-block-await-expr-template-literal.js	assertions	complete	parse:SyntaxError
 language/module-code/top-level-await/syntax/if-expr-await-expr-regexp.js	assertions	complete	parse:SyntaxError
