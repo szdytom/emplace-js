@@ -102,6 +102,11 @@ source position at 4, and a 32-bit token starting position at 8. Bytes
 initial hashbang lexical goal for modules and eval source. The lexer mode
 discriminants are defined in `src/syntax.rs`.
 
+During nondecimal integer scanning, bytes 12 through 15 store the radix,
+digit and separator state, and the sticky bit. An unsigned count of
+significant bits occupies bytes 16 through 19. Bytes 24 through 31
+retain the leading 54 bits until the lexer rounds the integer to binary64.
+
 Tokens store their discriminant at byte 0, preceding line break flag at 1,
 chunk offset at 2, source position at 4 (32 bits), source length at 8
 (32 bits), and binary64 numeric value at 16. The discriminants are listed

@@ -31,6 +31,11 @@ const DOUBLE_QUOTE: u8 = 8;
 const SINGLE_ESCAPE: u8 = 9;
 const DOUBLE_ESCAPE: u8 = 10;
 const DONE: u8 = 11;
+const RADIX_INTEGER: u8 = 12;
+const RADIX_DIGIT: usize = WORD + 1;
+const RADIX_SEPARATOR: usize = WORD + 2;
+const RADIX_STICKY: usize = WORD + 3;
+const RADIX_BITS: usize = WORD + 4;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[repr(u8)]
@@ -387,6 +392,67 @@ fn length(state: &Record) -> u32 {
 	state.word(POSITION) - state.word(TOKEN_POSITION)
 }
 
+fn base_prefix(byte: u8) -> Option<u8> {
+	match byte {
+		b'b' | b'B' => Some(2),
+		b'o' | b'O' => Some(8),
+		b'x' | b'X' => Some(16),
+		_ => None,
+	}
+}
+
+fn radix_digit(byte: u8, radix: u8) -> Option<u8> {
+	let digit = match byte {
+		b'0'..=b'9' => byte - b'0',
+		b'a'..=b'f' => byte - b'a' + 10,
+		b'A'..=b'F' => byte - b'A' + 10,
+		_ => return None,
+	};
+	(digit < radix).then_some(digit)
+}
+
+fn push_radix_digit(state: &mut Record, digit: u8) {
+	let mut top = state.number(NUMBER);
+	let mut bits = state.word(RADIX_BITS);
+	for shift in (0..state.data[WORD].trailing_zeros()).rev() {
+		let bit = u64::from((digit >> shift) & 1);
+		if bits == 0 && bit == 0 {
+			continue;
+		}
+		bits = (bits + 1).min(1025);
+		if bits <= 54 {
+			top = (top << 1) | bit;
+		} else {
+			state.data[RADIX_STICKY] |= bit as u8;
+		}
+	}
+	state.set_word(RADIX_BITS, bits);
+	state.set_number(NUMBER, top);
+	state.data[RADIX_DIGIT] = 1;
+	state.data[RADIX_SEPARATOR] = 0;
+}
+
+fn radix_value(state: &Record) -> f64 {
+	let bits = state.word(RADIX_BITS);
+	let top = state.number(NUMBER);
+	if bits <= 53 {
+		return top as f64;
+	}
+	if bits > 1024 {
+		return f64::INFINITY;
+	}
+	let mut exponent = u64::from(bits + 1022);
+	let mut significand = top >> 1;
+	if top & 1 != 0 && (significand & 1 != 0 || state.data[RADIX_STICKY] != 0) {
+		significand += 1;
+	}
+	if significand == 1 << 53 {
+		significand >>= 1;
+		exponent += 1;
+	}
+	f64::from_bits((exponent << 52) | (significand & ((1 << 52) - 1)))
+}
+
 fn finish_token(
 	heap: &mut Heap<'_>,
 	state: &mut Record,
@@ -506,6 +572,15 @@ pub(crate) fn step(
 			};
 			finish_token(heap, &mut state, token)?;
 		}
+		(INTEGER, Some(ch))
+			if length(&state) == 1
+				&& state.data[WORD] == b'0'
+				&& let Some(radix) = base_prefix(ch) =>
+		{
+			state.data[MODE] = RADIX_INTEGER;
+			state.data[WORD] = radix;
+			advance(heap, &mut state);
+		}
 		(INTEGER, Some(ch @ b'0'..=b'9')) => {
 			if length(&state) == 1 && state.data[WORD] == b'0' {
 				return Ok(LexStep::Syntax(state.word(TOKEN_POSITION)));
@@ -517,6 +592,31 @@ pub(crate) fn step(
 			advance(heap, &mut state);
 		}
 		(INTEGER, _) => finish_token(heap, &mut state, Token::Number)?,
+		(RADIX_INTEGER, Some(ch))
+			if let Some(digit) = radix_digit(ch, state.data[WORD]) =>
+		{
+			push_radix_digit(&mut state, digit);
+			advance(heap, &mut state);
+		}
+		(RADIX_INTEGER, Some(b'_'))
+			if state.data[RADIX_DIGIT] != 0
+				&& state.data[RADIX_SEPARATOR] == 0 =>
+		{
+			state.data[RADIX_SEPARATOR] = 1;
+			advance(heap, &mut state);
+		}
+		(RADIX_INTEGER, next) => {
+			if state.data[RADIX_DIGIT] == 0
+				|| state.data[RADIX_SEPARATOR] != 0
+				|| next.is_some_and(|byte| {
+					byte.is_ascii_alphanumeric() || matches!(byte, b'$' | b'_')
+				}) {
+				return Ok(LexStep::Syntax(state.word(TOKEN_POSITION)));
+			}
+			let value = radix_value(&state);
+			state.set_number(NUMBER, value.to_bits());
+			finish_token(heap, &mut state, Token::Number)?;
+		}
 		(PUNCTUATOR, _) => {
 			let first = state.data[WORD];
 			let size = length(&state);
@@ -638,7 +738,13 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& optional(record.edges[0], Kind::Source)
 		}
 		Kind::Lexer => {
-			record.data[MODE] <= DONE
+			record.data[MODE] <= RADIX_INTEGER
+				&& (record.data[MODE] != RADIX_INTEGER
+					|| (matches!(record.data[WORD], 2 | 8 | 16)
+						&& record.data[RADIX_DIGIT] <= 1
+						&& record.data[RADIX_SEPARATOR] <= 1
+						&& record.data[RADIX_STICKY] <= 1
+						&& record.word(RADIX_BITS) <= 1025))
 				&& record.data[HASHBANG] <= 1
 				&& record.word(TOKEN_POSITION) <= record.word(POSITION)
 				&& cursor(record.edges[INPUT], record.data[OFFSET])
