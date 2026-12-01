@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 77 |
+| 8 | 4 | Format version, currently 78 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -129,6 +129,7 @@ All payload integers are unsigned unless otherwise specified.
 | 95 | Iterator prototypes | Shared iterator prototype, array iterator prototype, string iterator prototype | |
 | 96 | Iterator protocol | Input operand or iteration result or yielded value, iterator operand, cached `next` operand, optional iterator or cleanup method operand, optional `Symbol.iterator` key | Phase at 0, active loop body flag at 1 |
 | 97 | Bulk property definitions | Target object, descriptor source operand, current enumeration state or key item or ordered descriptor list, collected descriptor list, active lookup or definition | Phase at 0 |
+| 98 | Object assignment | Target operand, current source argument, key enumerator or current key, own-property lookup, pending write value | Phase at 0 |
 
 ## Evaluation state
 

@@ -181,10 +181,11 @@ pub(crate) enum Op {
 	IteratorProtocolResult,
 	CloseIteration,
 	BulkDescriptorValue,
+	AssignPropertyResult,
 }
 
 impl Op {
-	const ALL: [Self; 102] = [
+	const ALL: [Self; 103] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -287,6 +288,7 @@ impl Op {
 		Self::IteratorProtocolResult,
 		Self::CloseIteration,
 		Self::BulkDescriptorValue,
+		Self::AssignPropertyResult,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -4539,6 +4541,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::BulkDescriptorValue) => {
 						is(record.edges[2], Kind::BulkDefinitions)
 					}
+					Some(Op::AssignPropertyResult) => {
+						record.data[1] <= 1
+							&& is(record.edges[2], Kind::ObjectAssign)
+					}
 					Some(Op::CoercionResult) => {
 						record.data[1] <= 1
 							&& is(record.edges[2], Kind::Coercion)
@@ -4609,6 +4615,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							| Op::OwnValueResult
 							| Op::ObjectTagResult
 							| Op::BulkDescriptorValue
+							| Op::AssignPropertyResult
 					)
 				) {
 					is(record.edges[1], Kind::Native)

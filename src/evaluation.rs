@@ -3598,6 +3598,55 @@ fn invoke<C>(
 			native::set_builtin_cursor(heap, frame, state);
 			return Ok(work);
 		}
+		Outcome::StartObjectAssign(target) => {
+			let Some(state) = crate::object_assign::start(heap, target)? else {
+				raise_runtime(heap, job, TYPE);
+				return Ok(work);
+			};
+			native::set_builtin_cursor(heap, frame, state);
+			return Ok(work);
+		}
+		Outcome::StepObjectAssign(state) => {
+			use crate::object_assign::{self, Step};
+			let mut resume = Record::new(Kind::Instruction);
+			resume.data[0] = Op::AssignPropertyResult as u8;
+			resume.edges[1] = frame;
+			resume.edges[2] = state;
+			match object_assign::step(heap, state)? {
+				Step::Pending => return Ok(work),
+				Step::ReadGetter { getter, receiver } => {
+					call_and_resume(heap, job, resume, getter, receiver, None)?;
+					return Ok(work);
+				}
+				Step::Set { target, key, value } => {
+					heap.require(5)?;
+					resume.data[1] = 1;
+					resume.edges[0] = job.edges[ACTIVE];
+					let mut setter = Record::new(Kind::Instruction);
+					setter.data[0] = Op::SetIndex as u8;
+					setter.edges[0] = heap.allocate(resume)?;
+					let mut stack = job.edges[STACK];
+					for mut operand in [target, key, value] {
+						operand.edges[0] = stack;
+						stack = heap.allocate(operand)?;
+					}
+					job.edges[STACK] = stack;
+					job.edges[ACTIVE] = heap.allocate(setter)?;
+					job.edges[NATIVE] = Id::NONE;
+					return Ok(work);
+				}
+				Step::Done(result) => {
+					job.edges[STACK] = native::push_operand(
+						heap,
+						frame,
+						job.edges[STACK],
+						result,
+					);
+					job.edges[ACTIVE] = instruction.edges[0];
+				}
+				Step::Uninitialized => raise_runtime(heap, job, REFERENCE),
+			}
+		}
 		Outcome::StepBulkDefinitions(state) => {
 			use crate::bulk_definitions::{self, Step};
 			match bulk_definitions::step(heap, state)? {
@@ -4591,6 +4640,15 @@ fn execute(
 				return Ok(());
 			}
 			job.edges[STACK] = value.edges[0];
+			job.edges[NATIVE] = instruction.edges[1];
+		}
+		Op::AssignPropertyResult => {
+			job.edges[STACK] = crate::object_assign::receive(
+				heap,
+				instruction.edges[2],
+				job.edges[STACK],
+				instruction.data[1] != 0,
+			);
 			job.edges[NATIVE] = instruction.edges[1];
 		}
 		Op::CoercionResult => {

@@ -415,6 +415,8 @@ pub(crate) enum Outcome {
 		source: Record,
 	},
 	StepBulkDefinitions(Id),
+	StartObjectAssign(Record),
+	StepObjectAssign(Id),
 	StepPropertyDefinition {
 		state: Id,
 		reflect: bool,
@@ -976,6 +978,18 @@ pub(crate) fn step<C>(
 					Some(value) => Outcome::Resolved(value),
 				};
 				return (result, 1);
+			}
+			Builtin::ObjectAssign => {
+				let cursor = frame.edges[NAME_CURSOR];
+				let outcome = if cursor == Id::NONE {
+					let target = heap
+						.get(frame.edges[ARGUMENTS])
+						.unwrap_or_else(|| Record::new(Kind::Operand));
+					Outcome::StartObjectAssign(target)
+				} else {
+					Outcome::StepObjectAssign(cursor)
+				};
+				return (outcome, 1);
 			}
 			Builtin::ObjectCreate => {
 				let cursor = frame.edges[NAME_CURSOR];
@@ -2729,6 +2743,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						if matches!(builtin, Some(Builtin::ObjectToString)) =>
 					{
 						optional(record.edges[NAME_CURSOR], Kind::ObjectTag)
+					}
+					INVOKE_BUILTIN
+						if matches!(builtin, Some(Builtin::ObjectAssign)) =>
+					{
+						optional(record.edges[NAME_CURSOR], Kind::ObjectAssign)
 					}
 					INVOKE_BUILTIN
 						if matches!(

@@ -1616,3 +1616,64 @@ fn own_descriptors_include_hidden_and_symbol_keys_without_calling_getters() {
 	}
 	panic!("own property enumeration did not finish");
 }
+
+#[test]
+fn object_assign_resumes_source_getters_and_target_setters_in_key_order() {
+	let source = r#"
+		const key = Symbol('key');
+		let log = '';
+		const target = Object.create({
+			set a(value) {
+				if (this !== target) throw 1;
+				log += 'set;';
+				this.total = value;
+			}
+		});
+		const from = {
+			get a() { log += 'a;'; delete from.deleted; return 40; },
+			deleted: 1,
+			get [key]() { log += 'symbol;'; return 2; },
+			get 20() { log += '20;'; return 20; },
+			get 2() { log += '2;'; return 2; }
+		};
+		Object.defineProperty(from, 'hidden', { get() { throw 2; } });
+		if (Object.assign(target, null, from, undefined, { after: 1 }) !== target
+			|| log !== '2;20;a;set;symbol;' || Object.hasOwn(target, 'deleted')
+			|| Object.hasOwn(target, 'hidden') || Object.hasOwn(target, 'a')
+			|| target.after !== 1 || target.total + target[key] !== 42) throw 3;
+		const boxed = Object.assign(1, '🎮');
+		if (typeof boxed !== 'object' || boxed[0] + boxed[1] !== '🎮') throw 4;
+		const data = {};
+		Object.defineProperty(data, 'blocked', { value: 0 });
+		try {
+			Object.assign(data, { first: 42, blocked: 1, get later() { throw 5; } });
+			throw 6;
+		} catch (error) { if (!(error instanceof TypeError)) throw error; }
+		if (data.first !== 42 || data.blocked !== 0) throw 7;
+		try { Object.assign(null, from); throw 8; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		throw data.first;
+	"#;
+	let mut memory = vec![0; 192 * 1024];
+	let mut destination = vec![0; 192 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..600 {
+		let status = interpreter.step(29);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("object assignment did not finish");
+}

@@ -129,6 +129,7 @@ pub(crate) enum Builtin {
 	TypedArrayValues,
 	ObjectDefineProperties,
 	ObjectGetOwnPropertyDescriptors,
+	ObjectAssign,
 }
 
 impl Builtin {
@@ -233,6 +234,7 @@ impl Builtin {
 			97 => Self::TypedArrayValues,
 			98 => Self::ObjectDefineProperties,
 			99 => Self::ObjectGetOwnPropertyDescriptors,
+			100 => Self::ObjectAssign,
 			_ => return None,
 		})
 	}
@@ -295,6 +297,7 @@ impl Builtin {
 				("getOwnPropertyDescriptors", 1.0)
 			}
 			Self::ObjectCreate => ("create", 2.0),
+			Self::ObjectAssign => ("assign", 2.0),
 			Self::ObjectToString => ("toString", 0.0),
 			Self::ObjectGetOwnPropertySymbols => ("getOwnPropertySymbols", 1.0),
 			Self::ReflectOwnKeys => ("ownKeys", 1.0),
@@ -542,6 +545,7 @@ fn property_method(
 		return match &name[..length] {
 			b"is" => Some(Builtin::ObjectIs),
 			b"create" => Some(Builtin::ObjectCreate),
+			b"assign" => Some(Builtin::ObjectAssign),
 			b"getPrototypeOf" => Some(Builtin::ObjectGetPrototypeOf),
 			b"setPrototypeOf" => Some(Builtin::ObjectSetPrototypeOf),
 			b"hasOwn" => Some(Builtin::ObjectHasOwn),
