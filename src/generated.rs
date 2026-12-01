@@ -1,20 +1,24 @@
-use crate::MemoryError;
 use crate::compiler::{self, CompileStep};
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::syntax::{self, LexStep, Token};
+use crate::{MemoryError, intrinsic};
 
 const ACTIVE: usize = 0;
 const OWNER: usize = 1;
 const SCOPE: usize = 2;
 const TOKENS: usize = 3;
+const PARAMETERS: usize = 4;
+const COPYING: usize = 2;
 
 const LEX: u8 = 0;
 const DIRECTIVES: u8 = 1;
 const COMPILE: u8 = 2;
+const GATHER_PARAMETERS: u8 = 3;
+const LEX_PARAMETERS: u8 = 4;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
-pub(crate) enum Mode {
+enum Mode {
 	DirectEval = 0,
 	IndirectEval = 1,
 	Function = 2,
@@ -44,29 +48,97 @@ pub(crate) enum Step {
 	Ready { function: Record, run: bool },
 }
 
+pub(crate) enum Input {
+	Eval { source: Id, direct: bool },
+	Function(Id),
+}
+
 pub(crate) fn start(
 	heap: &mut Heap<'_>,
-	source: Id,
-	mode: Mode,
+	input: Input,
 	scope: Id,
 	referrer: Record,
 ) -> Result<Id, MemoryError> {
 	heap.require(3)?;
 	let mut code = Record::new(Kind::Code);
-	code.edges[0] = source;
 	code.data[0] = referrer.data[0];
 	code.set_number(8, referrer.number(8));
 	let mut state = Record::new(Kind::Generated);
-	state.edges[ACTIVE] =
-		heap.allocate(syntax::start(source, mode != Mode::Function))?;
+	match input {
+		Input::Eval { source, direct } => {
+			code.edges[0] = source;
+			state.edges[ACTIVE] = heap.allocate(syntax::start(source, true))?;
+			state.data[1] = if direct {
+				state.edges[SCOPE] = scope;
+				Mode::DirectEval as u8
+			} else {
+				Mode::IndirectEval as u8
+			};
+		}
+		Input::Function(arguments) => {
+			state.data[0] = GATHER_PARAMETERS;
+			state.data[1] = Mode::Function as u8;
+			state.edges[PARAMETERS] = arguments;
+		}
+	}
 	state.edges[OWNER] = heap.allocate(code)?;
-	state.edges[SCOPE] = if mode == Mode::DirectEval {
-		scope
-	} else {
-		Id::NONE
-	};
-	state.data[1] = mode as u8;
 	heap.allocate(state)
+}
+
+fn append_source(
+	heap: &mut Heap<'_>,
+	state: &mut Record,
+	mut chunk: Record,
+) -> Result<(), MemoryError> {
+	chunk.edges[0] = Id::NONE;
+	let id = heap.allocate(chunk)?;
+	if let Some(mut tail) = heap.get(state.edges[SCOPE]) {
+		tail.edges[0] = id;
+		heap.write(state.edges[SCOPE], tail);
+	} else {
+		state.edges[ACTIVE] = id;
+	}
+	state.edges[SCOPE] = id;
+	Ok(())
+}
+
+fn gather_parameter(
+	heap: &mut Heap<'_>,
+	state: &mut Record,
+) -> Result<Step, MemoryError> {
+	let Some(argument) = heap
+		.get(state.edges[PARAMETERS])
+		.filter(|arg| arg.data[0] == intrinsic::TEXT)
+	else {
+		return Ok(Step::Invalid(0));
+	};
+	let next = argument.edges[0];
+	if next == Id::NONE {
+		state.edges[ACTIVE] =
+			heap.allocate(syntax::start(state.edges[ACTIVE], false))?;
+		let mut owner = heap.read(state.edges[OWNER]);
+		owner.edges[0] = heap.read(argument.edges[1]).edges[0];
+		heap.write(state.edges[OWNER], owner);
+		state.edges[SCOPE] = Id::NONE;
+		state.edges[PARAMETERS] = Id::NONE;
+		state.data[0] = LEX_PARAMETERS;
+	} else if state.data[COPYING] == 0 {
+		state.edges[TOKENS] = heap.read(argument.edges[1]).edges[0];
+		state.data[COPYING] = 1;
+	} else if let Some(chunk) = heap.get(state.edges[TOKENS]) {
+		append_source(heap, state, chunk)?;
+		state.edges[TOKENS] = chunk.edges[0];
+	} else {
+		if heap.read(next).edges[0] != Id::NONE {
+			let mut comma = Record::new(Kind::Source);
+			comma.data[0] = 1;
+			comma.data[1] = b',';
+			append_source(heap, state, comma)?;
+		}
+		state.edges[PARAMETERS] = next;
+		state.data[COPYING] = 0;
+	}
+	Ok(Step::Pending)
 }
 
 fn is_terminator(token: &Record) -> bool {
@@ -77,6 +149,7 @@ fn is_terminator(token: &Record) -> bool {
 			&& !matches!(
 				kind,
 				Token::LeftParen
+					| Token::LeftBracket
 					| Token::Dot
 					| Token::Plus
 					| Token::Minus
@@ -104,13 +177,18 @@ fn compile(
 	tokens: Id,
 	mode: Mode,
 ) -> Result<(), MemoryError> {
-	state.edges[ACTIVE] = compiler::start_mode(
-		heap,
-		tokens,
-		state.edges[OWNER],
-		mode.compiler(),
-	)?;
+	state.edges[ACTIVE] = if mode == Mode::Function {
+		compiler::start_function(
+			heap,
+			tokens,
+			state.edges[PARAMETERS],
+			state.edges[OWNER],
+		)?
+	} else {
+		compiler::start_mode(heap, tokens, state.edges[OWNER], mode.compiler())?
+	};
 	state.edges[TOKENS] = Id::NONE;
+	state.edges[PARAMETERS] = Id::NONE;
 	state.data[0] = COMPILE;
 	Ok(())
 }
@@ -120,6 +198,23 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 	let active = state.edges[ACTIVE];
 	let mode = Mode::decode(state.data[1]).unwrap();
 	match state.data[0] {
+		GATHER_PARAMETERS => {
+			let outcome = gather_parameter(heap, &mut state)?;
+			if !matches!(outcome, Step::Pending) {
+				return Ok(outcome);
+			}
+		}
+		LEX_PARAMETERS => match syntax::step(heap, active)? {
+			LexStep::Running => {}
+			LexStep::Syntax(offset) => return Ok(Step::Invalid(offset)),
+			LexStep::Finished(tokens) => {
+				let body = heap.read(state.edges[OWNER]).edges[0];
+				state.edges[ACTIVE] =
+					heap.allocate(syntax::start(body, false))?;
+				state.edges[PARAMETERS] = tokens;
+				state.data[0] = LEX;
+			}
+		},
 		LEX => match syntax::step(heap, active)? {
 			LexStep::Running => {}
 			LexStep::Syntax(offset) => return Ok(Step::Invalid(offset)),
@@ -180,15 +275,37 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 
 pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	let is = |id, kind| heap.get(id).is_some_and(|entry| entry.kind == kind);
+	let optional = |id, kind| id == Id::NONE || is(id, kind);
 	Mode::decode(record.data[1]).is_some()
 		&& is(record.edges[OWNER], Kind::Code)
-		&& (record.edges[SCOPE] == Id::NONE
-			|| is(record.edges[SCOPE], Kind::Environment))
+		&& optional(
+			record.edges[SCOPE],
+			if record.data[0] == GATHER_PARAMETERS {
+				Kind::Source
+			} else {
+				Kind::Environment
+			},
+		)
 		&& match record.data[0] {
-			LEX => is(record.edges[ACTIVE], Kind::Lexer),
+			GATHER_PARAMETERS => {
+				record.data[1] == Mode::Function as u8
+					&& record.data[COPYING] <= 1
+					&& optional(record.edges[PARAMETERS], Kind::Operand)
+					&& optional(record.edges[ACTIVE], Kind::Source)
+					&& optional(record.edges[TOKENS], Kind::Source)
+			}
+			LEX => {
+				is(record.edges[ACTIVE], Kind::Lexer)
+					&& optional(record.edges[PARAMETERS], Kind::Token)
+			}
+			LEX_PARAMETERS => {
+				record.data[1] == Mode::Function as u8
+					&& is(record.edges[ACTIVE], Kind::Lexer)
+			}
 			DIRECTIVES => {
 				is(record.edges[ACTIVE], Kind::Token)
 					&& is(record.edges[TOKENS], Kind::Token)
+					&& optional(record.edges[PARAMETERS], Kind::Token)
 			}
 			COMPILE => is(record.edges[ACTIVE], Kind::Compiler),
 			_ => false,

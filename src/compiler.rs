@@ -9,6 +9,7 @@ const TOP: usize = 3;
 const CONTEXT: usize = 4;
 const OWNER: usize = 0;
 const SCOPE: usize = 1;
+const FUNCTION_TOKENS: usize = 2;
 const FUNCTION_DEPTH: usize = 0;
 const UNARY_PRECEDENCE: u8 = 13;
 const CONSTRUCTOR_HEAD: u8 = 15;
@@ -290,6 +291,25 @@ pub(crate) fn start_mode(
 	owner: Id,
 	mode: Mode,
 ) -> Result<Id, MemoryError> {
+	start_compilation(heap, tokens, owner, mode, Id::NONE)
+}
+
+pub(crate) fn start_function(
+	heap: &mut Heap<'_>,
+	tokens: Id,
+	parameters: Id,
+	owner: Id,
+) -> Result<Id, MemoryError> {
+	start_compilation(heap, tokens, owner, Mode::Function, parameters)
+}
+
+fn start_compilation(
+	heap: &mut Heap<'_>,
+	tokens: Id,
+	owner: Id,
+	mode: Mode,
+	parameters: Id,
+) -> Result<Id, MemoryError> {
 	heap.require(4)?;
 	let mut compiler = Record::new(Kind::Compiler);
 	let mut context = Record::new(Kind::CompilerContext);
@@ -300,11 +320,18 @@ pub(crate) fn start_mode(
 	context.data[0] = mode as u8;
 	compiler.set_word(FUNCTION_DEPTH, u32::from(mode == Mode::Function));
 	context.edges[SCOPE] = scope;
-	compiler.edges[TOKEN] = tokens;
+	let mut task = Record::new(Kind::Task);
+	if parameters != Id::NONE {
+		context.edges[FUNCTION_TOKENS] = tokens;
+		compiler.edges[TOKEN] = parameters;
+		task.data[0] = Task::FunctionParameters as u8;
+	} else {
+		compiler.edges[TOKEN] = tokens;
+	}
 	compiler.edges[FIRST] = scope;
 	compiler.edges[LAST] = scope;
 	compiler.edges[CONTEXT] = heap.allocate(context)?;
-	compiler.edges[TOP] = heap.allocate(Record::new(Kind::Task))?;
+	compiler.edges[TOP] = heap.allocate(task)?;
 	heap.allocate(compiler)
 }
 
@@ -1168,6 +1195,16 @@ impl Compiler<'_, '_> {
 				self.replace(id, task, Task::FunctionParameters, arg);
 			}
 			Task::FunctionParameters => match (task.data[3], symbol) {
+				(_, Token::End) if task.edges[1] == Id::NONE => {
+					let mut context = self.scope_context();
+					self.state.edges[TOKEN] = context.edges[FUNCTION_TOKENS];
+					context.edges[FUNCTION_TOKENS] = Id::NONE;
+					self.heap.write(self.state.edges[CONTEXT], context);
+					self.replace(id, task, Task::Statements, 0);
+				}
+				(_, Token::RightParen) if task.edges[1] == Id::NONE => {
+					return Err(CompileError::Syntax(token.word(4)));
+				}
 				(_, Token::RightParen) => {
 					self.consume(token);
 					self.expect(Token::LeftBrace)?;
@@ -1497,6 +1534,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		Kind::CompilerContext => {
 			is(record.edges[OWNER], Kind::Code)
 				&& is(record.edges[SCOPE], Kind::Instruction)
+				&& optional(record.edges[FUNCTION_TOKENS], Kind::Token)
 				&& Mode::decode(record.data[0]).is_some()
 		}
 		Kind::Task => {

@@ -53,7 +53,27 @@ fn indirect_eval_and_function_require_a_strict_directive() {
 			StepStatus::Failed(ScriptError::Syntax { offset: 17 }),
 		),
 		(
+			r#"const e = eval; e("'use strict'\n[0]; 42;");"#,
+			StepStatus::Failed(ScriptError::Syntax { offset: 0 }),
+		),
+		(
 			r#"throw Function("'note'; 'use strict'; return " + "42;")();"#,
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
+		),
+		(
+			r#"const f = new Function("a, /* ignored */ b", "c,", "'use strict'; return a * b + c;"); throw f(5, 8, 2);"#,
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
+		),
+		(
+			r#"throw Function("a // joins the next argument", "ignored", "'use strict'; return a;")(42);"#,
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
+		),
+		(
+			r#"try { Function("a", "a", "'use strict';"); } catch (err) { if (err.name === 'SyntaxError') throw 42; }"#,
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
+		),
+		(
+			r#"try { Function("a)", "'use strict';"); } catch (err) { if (err.name === 'SyntaxError') throw 42; }"#,
 			StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
 		),
 		(
@@ -75,7 +95,7 @@ fn indirect_eval_and_function_require_a_strict_directive() {
 
 #[test]
 fn generated_code_resumes_through_parser_compiler_and_call_frames() {
-	let source = r#"const f = Function("'use strict'; let n = 40; n = n + 2; return n;"); throw eval("f();");"#;
+	let source = r#"const f = Function("n /* a comment that takes more than one source chunk */", "m", "'use strict'; n = n + m; return n;"); throw eval("f(40, 2);");"#;
 	let mut bytes = [0; 64 * 1024];
 	let mut other = [0; 64 * 1024];
 	let mut interpreter = Interpreter::new(&mut bytes).unwrap();

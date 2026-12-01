@@ -59,7 +59,7 @@ All payload integers are unsigned unless otherwise specified.
 | 24 | Promise | Settled value reference, first pending reaction, last pending reaction | State at 0, rejection phase at 1, encoded value or error payload |
 | 25 | Module task | Current evaluation, static dependency stack, dynamic import or promise reaction awaiting completion, next parked task, kept-object list | Task type at 0, with evaluation (0), cleanup (1), and promise reaction (2) |
 | 26 | Host completion | Next completion, pending promise | 64-bit completion ID at 0 |
-| 27 | Compiler context | Code instance, current lexical scope instruction | Compilation mode at 0 |
+| 27 | Compiler context | Code instance, current lexical scope instruction, pending constructor body tokens | Compilation mode at 0 |
 | 28 | Declaration | Next declaration, name source cursor, import or hoisted function entry, remote name source cursor, linked binding | Declaration state |
 | 29 | Lexical environment | Parent environment, first binding | |
 | 30 | Binding | Next binding, declaration, referenced value | Value payload and initialized flag at 32 |
@@ -72,7 +72,7 @@ All payload integers are unsigned unless otherwise specified.
 | 37 | String | First text chunk | 32-bit UTF-16 unit count at 0 and encoded byte count at 4 |
 | 38 | String builder | Input cursor, output string, last output chunk, second string for concatenation | String builder state |
 | 39 | String comparison | Left and right input cursors | Chunk offsets at 0 and 1, 32-bit remaining byte count at 4 |
-| 40 | Generated code | Active lexer, token or compiler, code owner, captured scope, first directive token | Phase at 0 and generation mode at 1 |
+| 40 | Generated code | Active lexer, token, compiler or first parameter source chunk, code owner, captured scope or last parameter source chunk, first directive token or input source chunk, remaining argument or first parameter token | Phase at 0, generation mode at 1, argument-copy flag at 2 |
 | 41 | Date object | | IEEE 754 binary64 milliseconds at 0 |
 | 42 | Kept object | Next kept object, strong reference to kept object | |
 | 43 | Finalization registry | Cleanup callback operand, first registration link, owning code instance | |
@@ -255,6 +255,10 @@ The output is a string and a chain of ordinary source chunks.
 Generation modes 0, 1, and 2 mean direct eval, indirect eval, and a
 function constructor. A generation record progresses through lexing
 (0), scanning the directive prologue (1), and compilation (2).
+Function constructors first gather parameter source from the argument
+list (3) and lex the parameter source (4). The body is scanned for the
+strict directive, then the compiler binds the parameters before
+compiling the body.
 The compiler context selects module (0), eval script (1), or function
 body (2) semantics. When a live function was compiled at runtime, its
 code owner retains the source and instruction graph. An eval activation

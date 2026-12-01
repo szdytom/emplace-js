@@ -285,12 +285,8 @@ pub(crate) enum Outcome {
 	Pending,
 	Resolved(Record),
 	ReserveCompletion,
-	StartGenerated {
-		source: Id,
-		mode: generated::Mode,
-	},
+	StartGenerated(generated::Input),
 	AdvanceGenerated(Id),
-	GeneratedSyntax(u32),
 	Date {
 		time: f64,
 		method: Option<date::Method>,
@@ -862,32 +858,31 @@ pub(crate) fn step<C>(
 				let method = date::Method::decode(frame.data[BUILTIN_DIRECT]);
 				return (Outcome::Date { time, method }, 1);
 			}
-			Builtin::Eval | Builtin::Function => {
-				let method = Builtin::decode(frame.data[BUILTIN]).unwrap();
+			Builtin::Function => {
+				return (
+					Outcome::StartGenerated(generated::Input::Function(
+						frame.edges[ARGUMENTS],
+					)),
+					1,
+				);
+			}
+			Builtin::Eval => {
 				let mut argument = heap
 					.get(frame.edges[ARGUMENTS])
 					.unwrap_or_else(|| Record::new(Kind::Operand));
-				if matches!(method, Builtin::Eval)
-					&& argument.data[0] != intrinsic::TEXT
-				{
+				if argument.data[0] != intrinsic::TEXT {
 					argument.data[2] = 0;
 					return (Outcome::Resolved(argument), 1);
 				}
-				if argument.data[0] != intrinsic::TEXT
-					|| (matches!(method, Builtin::Function)
-						&& argument.edges[0] != Id::NONE)
-				{
-					return (Outcome::GeneratedSyntax(0), 1);
-				}
-				let mode = if matches!(method, Builtin::Function) {
-					generated::Mode::Function
-				} else if frame.data[BUILTIN_DIRECT] != 0 {
-					generated::Mode::DirectEval
-				} else {
-					generated::Mode::IndirectEval
-				};
 				let source = heap.read(argument.edges[1]).edges[0];
-				return (Outcome::StartGenerated { source, mode }, 1);
+				let direct = frame.data[BUILTIN_DIRECT] != 0;
+				return (
+					Outcome::StartGenerated(generated::Input::Eval {
+						source,
+						direct,
+					}),
+					1,
+				);
 			}
 			builtin @ (Builtin::Max | Builtin::Min) => {
 				let previous = f64::from_bits(frame.number(STATE));
@@ -1024,14 +1019,12 @@ pub(crate) fn reserve_completion(
 pub(crate) fn begin_generated(
 	heap: &mut Heap<'_>,
 	frame: Id,
-	source: Id,
+	input: generated::Input,
 	scope: Id,
-	mode: generated::Mode,
 	referrer: Record,
 ) -> Result<(), MemoryError> {
 	let mut native = heap.read(frame);
-	native.edges[NAME_CURSOR] =
-		generated::start(heap, source, mode, scope, referrer)?;
+	native.edges[NAME_CURSOR] = generated::start(heap, input, scope, referrer)?;
 	native.data[PHASE] = GENERATING;
 	heap.write(frame, native);
 	Ok(())

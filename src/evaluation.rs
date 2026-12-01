@@ -1249,16 +1249,15 @@ fn invoke<C>(
 			native::reserve_completion(heap, frame, host.root)?;
 			return Ok(work);
 		}
-		Outcome::StartGenerated { source, mode } => {
+		Outcome::StartGenerated(input) => {
 			let referrer = heap
 				.get(instruction.edges[2])
 				.unwrap_or_else(|| heap.read(job.edges[CODE]));
 			native::begin_generated(
 				heap,
 				frame,
-				source,
+				input,
 				current_scope(heap, job),
-				mode,
 				referrer,
 			)?;
 			return Ok(work);
@@ -1288,10 +1287,6 @@ fn invoke<C>(
 					job.edges[ACTIVE] = instruction.edges[0];
 				}
 			}
-		}
-		Outcome::GeneratedSyntax(offset) => {
-			raise_runtime(heap, job, SYNTAX);
-			job.set_word(4, offset);
 		}
 		Outcome::Call { code, scope } => {
 			let mut activation = Record::new(Kind::Activation);
