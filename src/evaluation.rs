@@ -1996,6 +1996,13 @@ fn invoke<C>(
 			native::set_builtin_cursor(heap, frame, conversion);
 			return Ok(work);
 		}
+		Outcome::StartTextComparison { left, right } => {
+			let left = heap.read(left);
+			let right = heap.read(right);
+			let comparison = text::compare_start(heap, left, right)?;
+			native::set_builtin_cursor(heap, frame, comparison);
+			return Ok(work);
+		}
 		Outcome::PromiseResult { value, reject } => {
 			if !reject
 				&& let Some((receiver, property)) = thenable::probe(heap, value)
@@ -3003,6 +3010,18 @@ fn equal(left: &Record, right: &Record) -> bool {
 		| intrinsic::ARRAY
 		| intrinsic::ERROR_OBJECT => left.edges[1] == right.edges[1],
 		_ => unreachable!(),
+	}
+}
+
+pub(crate) fn same_value(left: &Record, right: &Record) -> bool {
+	if left.data[0] == intrinsic::PRIMITIVE
+		&& right.data[0] == intrinsic::PRIMITIVE
+		&& let (Some(Value::Number(left)), Some(Value::Number(right))) =
+			(Value::decode(left), Value::decode(right))
+	{
+		left.to_bits() == right.to_bits() || left.is_nan() && right.is_nan()
+	} else {
+		equal(left, right)
 	}
 }
 

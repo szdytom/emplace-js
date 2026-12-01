@@ -52,6 +52,36 @@ fn object_literals_support_shorthand_and_methods_with_strict_receivers() {
 }
 
 #[test]
+fn object_is_compares_same_values_and_resumes_string_comparisons() {
+	let mut memory = [0; 64 * 1024];
+	let mut destination = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	let long = "å😀".repeat(25);
+	interpreter
+		.start_module(&format!(
+			"const value = {{}}; throw Object.is(NaN, 0 / 0) && !Object.is(0, -0) &&
+			 Object.is(value, value) && !Object.is(value, {{}}) &&
+			 Object.is() && Object.is('{long}', '{long}') && !Object['is']('a', 'b');"
+		))
+		.unwrap();
+	let expected =
+		StepStatus::Failed(ScriptError::Thrown(Value::Boolean(true)));
+	for _ in 0..500 {
+		let status = interpreter.step(19);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		let mut restored =
+			Interpreter::restore(&mut destination, &image).unwrap();
+		assert_eq!(drive(&mut restored), expected);
+	}
+	panic!("Object.is did not finish");
+}
+
+#[test]
 fn computed_primitive_keys_use_string_property_names() {
 	for source in [
 		"const obj = { 1: 40, 2(delta) { return this[1] + delta; } }; throw obj[2](2);",

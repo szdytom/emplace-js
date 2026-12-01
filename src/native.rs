@@ -308,6 +308,10 @@ pub(crate) enum Outcome {
 	BufferStep(Id),
 	WrapObject(Option<Record>),
 	StartNumberConversion(Id),
+	StartTextComparison {
+		left: Id,
+		right: Id,
+	},
 	ArrayRange,
 	ArrayBegin {
 		length: u32,
@@ -776,6 +780,40 @@ pub(crate) fn step<C>(
 					Some(value) => Outcome::Resolved(value),
 				};
 				return (result, 1);
+			}
+			Builtin::ObjectIs => {
+				let left = heap
+					.get(frame.edges[ARGUMENTS])
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				let right = heap
+					.get(left.edges[0])
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				let result = if left.data[0] == intrinsic::TEXT
+					&& right.data[0] == intrinsic::TEXT
+					&& left.edges[1] != right.edges[1]
+					&& heap.read(left.edges[1]).word(4)
+						== heap.read(right.edges[1]).word(4)
+				{
+					if frame.edges[NAME_CURSOR] == Id::NONE {
+						return (
+							Outcome::StartTextComparison {
+								left: left.edges[1],
+								right: right.edges[1],
+							},
+							1,
+						);
+					}
+					let Some(order) = crate::text::compare_step(
+						heap,
+						frame.edges[NAME_CURSOR],
+					) else {
+						return (Outcome::Pending, 1);
+					};
+					order.is_eq()
+				} else {
+					evaluation::same_value(&left, &right)
+				};
+				return (Outcome::Return(Value::Boolean(result)), 1);
 			}
 			Builtin::Number => {
 				let value = heap.get(frame.edges[ARGUMENTS]).map(|value| {
@@ -1484,6 +1522,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						if matches!(builtin, Some(Builtin::Number)) =>
 					{
 						optional(record.edges[NAME_CURSOR], Kind::NumericString)
+					}
+					INVOKE_BUILTIN
+						if matches!(builtin, Some(Builtin::ObjectIs)) =>
+					{
+						optional(record.edges[NAME_CURSOR], Kind::TextCompare)
 					}
 					INVOKE_BUILTIN
 						if matches!(

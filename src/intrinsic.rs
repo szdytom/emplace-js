@@ -65,6 +65,7 @@ pub(crate) enum Builtin {
 	NumberIsInteger,
 	NumberIsSafeInteger,
 	PromiseTry,
+	ObjectIs,
 }
 
 impl Builtin {
@@ -109,6 +110,7 @@ impl Builtin {
 			37 => Self::NumberIsInteger,
 			38 => Self::NumberIsSafeInteger,
 			39 => Self::PromiseTry,
+			40 => Self::ObjectIs,
 			_ => return None,
 		})
 	}
@@ -226,6 +228,17 @@ fn property_method(
 	object: Record,
 	instruction: Record,
 ) -> Option<Builtin> {
+	if object.data[0] == BUILTIN_FUNCTION
+		&& object.data[1] == Builtin::Object as u8
+		&& syntax::span_matches(
+			heap,
+			instruction.edges[1],
+			instruction.data[1],
+			instruction.word(16),
+			b"is",
+		) {
+		return Some(Builtin::ObjectIs);
+	}
 	if object.data[0] == BUILTIN_FUNCTION
 		&& object.data[1] == Builtin::Array as u8
 		&& syntax::span_matches(
