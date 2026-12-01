@@ -1,0 +1,497 @@
+use crate::{MemoryError, SnapshotError};
+
+pub(crate) const SLOT_BYTES: usize = 64;
+pub(crate) const EDGE_COUNT: usize = 5;
+pub(crate) const DATA_BYTES: usize = SLOT_BYTES - 8 - 4 * EDGE_COUNT;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct Id(u32);
+
+impl Id {
+	pub(crate) const NONE: Self = Self(0);
+
+	pub(crate) fn new(index: u32) -> Self {
+		Self(index)
+	}
+
+	fn offset(self) -> usize {
+		(self.0 as usize - 1) * SLOT_BYTES
+	}
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub(crate) enum Kind {
+	Root = 1,
+	Handle = 2,
+	SnapshotKey = 3,
+	Object = 4,
+	Weak = 5,
+}
+
+impl Kind {
+	fn decode(byte: u8) -> Option<Self> {
+		Some(match byte {
+			1 => Self::Root,
+			2 => Self::Handle,
+			3 => Self::SnapshotKey,
+			4 => Self::Object,
+			5 => Self::Weak,
+			_ => return None,
+		})
+	}
+
+	fn is_strong(self, edge: usize) -> bool {
+		self != Self::Weak || edge != 0
+	}
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Record {
+	pub(crate) kind: Kind,
+	pub(crate) edges: [Id; EDGE_COUNT],
+	pub(crate) data: [u8; DATA_BYTES],
+}
+
+impl Record {
+	pub(crate) fn new(kind: Kind) -> Self {
+		Self {
+			kind,
+			edges: [Id::NONE; EDGE_COUNT],
+			data: [0; DATA_BYTES],
+		}
+	}
+
+	pub(crate) fn number(&self, offset: usize) -> u64 {
+		u64::from_le_bytes(self.data[offset..offset + 8].try_into().unwrap())
+	}
+
+	pub(crate) fn set_number(&mut self, offset: usize, number: u64) {
+		self.data[offset..offset + 8].copy_from_slice(&number.to_le_bytes());
+	}
+
+	fn decode(slot: &[u8]) -> Option<Self> {
+		let kind = Kind::decode(slot[0])?;
+		let edges =
+			core::array::from_fn(|index| Id(read_word(slot, 8 + index * 4)));
+		let data = slot[SLOT_BYTES - DATA_BYTES..].try_into().unwrap();
+		Some(Self { kind, edges, data })
+	}
+
+	fn encode(&self, slot: &mut [u8]) {
+		slot[0] = self.kind as u8;
+		for (index, edge) in self.edges.iter().enumerate() {
+			write_word(slot, 8 + index * 4, edge.0);
+		}
+		slot[SLOT_BYTES - DATA_BYTES..].copy_from_slice(&self.data);
+	}
+}
+
+fn read_word(bytes: &[u8], offset: usize) -> u32 {
+	u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
+}
+
+fn write_word(bytes: &mut [u8], offset: usize, value: u32) {
+	bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Phase {
+	Idle,
+	Roots,
+	Mark,
+	Weak,
+	Sweep,
+}
+
+pub(crate) struct Heap<'mem> {
+	memory: &'mem mut [u8],
+	limit: u32,
+	end: u32,
+	used: u32,
+	free: Id,
+	gray: Id,
+	color: u8,
+	cursor: u32,
+	phase: Phase,
+}
+
+impl<'mem> Heap<'mem> {
+	pub(crate) fn capacity(memory: &[u8]) -> Result<u32, MemoryError> {
+		let limit = u32::try_from(memory.len() / SLOT_BYTES)
+			.map_err(|_| MemoryError::UnsupportedCapacity)?;
+		if limit == 0 || limit == u32::MAX {
+			return Err(MemoryError::UnsupportedCapacity);
+		}
+		Ok(limit)
+	}
+
+	pub(crate) fn new(memory: &'mem mut [u8]) -> Result<Self, MemoryError> {
+		Ok(Self {
+			limit: Self::capacity(memory)?,
+			memory,
+			end: 0,
+			used: 0,
+			free: Id::NONE,
+			gray: Id::NONE,
+			color: 0,
+			cursor: 0,
+			phase: Phase::Idle,
+		})
+	}
+
+	pub(crate) fn replace<'new>(
+		self,
+		memory: &'new mut [u8],
+		limit: u32,
+	) -> Heap<'new> {
+		let length = self.image_len();
+		memory[..length].copy_from_slice(&self.memory[..length]);
+		Heap {
+			memory,
+			limit,
+			end: self.end,
+			used: self.used,
+			free: self.free,
+			gray: self.gray,
+			color: self.color,
+			cursor: self.cursor,
+			phase: self.phase,
+		}
+	}
+
+	pub(crate) fn limit(&self) -> u32 {
+		self.limit
+	}
+
+	pub(crate) fn end(&self) -> u32 {
+		self.end
+	}
+
+	fn slot(&self, id: Id) -> &[u8] {
+		&self.memory[id.offset()..id.offset() + SLOT_BYTES]
+	}
+
+	fn slot_mut(&mut self, id: Id) -> &mut [u8] {
+		let offset = id.offset();
+		&mut self.memory[offset..offset + SLOT_BYTES]
+	}
+
+	pub(crate) fn require(&self, count: u32) -> Result<(), MemoryError> {
+		if count <= self.limit - self.used {
+			Ok(())
+		} else {
+			Err(MemoryError::Exhausted)
+		}
+	}
+
+	pub(crate) fn allocate(
+		&mut self,
+		record: Record,
+	) -> Result<Id, MemoryError> {
+		let id = if self.free != Id::NONE {
+			let id = self.free;
+			self.free = Id(read_word(self.slot(id), 4));
+			id
+		} else if self.end < self.limit {
+			self.end += 1;
+			Id(self.end)
+		} else {
+			return Err(MemoryError::Exhausted);
+		};
+		self.used += 1;
+		let color = self.color;
+		let slot = self.slot_mut(id);
+		slot.fill(0);
+		slot[1] = color;
+		self.write(id, record);
+		Ok(id)
+	}
+
+	pub(crate) fn read(&self, id: Id) -> Record {
+		Record::decode(self.slot(id)).unwrap()
+	}
+
+	pub(crate) fn get(&self, id: Id) -> Option<Record> {
+		if id == Id::NONE || id.0 > self.end {
+			return None;
+		}
+		Record::decode(self.slot(id))
+	}
+
+	pub(crate) fn write(&mut self, id: Id, record: Record) {
+		record.encode(self.slot_mut(id));
+		if self.phase != Phase::Idle && self.slot(id)[1] == self.color {
+			for (index, edge) in record.edges.into_iter().enumerate() {
+				if record.kind.is_strong(index) {
+					self.shade(edge);
+				}
+			}
+		}
+	}
+
+	pub(crate) fn pin(&mut self, id: Id, pinned: bool) {
+		self.slot_mut(id)[2] = u8::from(pinned);
+		if pinned && self.phase != Phase::Idle {
+			self.shade(id);
+		}
+	}
+
+	fn white(&self, id: Id) -> bool {
+		let slot = self.slot(id);
+		slot[0] != 0 && slot[1] != self.color
+	}
+
+	fn shade(&mut self, id: Id) {
+		if id == Id::NONE || !self.white(id) {
+			return;
+		}
+		let previous = self.gray;
+		let color = self.color;
+		let slot = self.slot_mut(id);
+		slot[1] = color;
+		write_word(slot, 4, previous.0);
+		self.gray = id;
+	}
+
+	fn trace(&mut self) {
+		let id = self.gray;
+		self.gray = Id(read_word(self.slot(id), 4));
+		let record = self.read(id);
+		for (index, edge) in record.edges.into_iter().enumerate() {
+			if record.kind.is_strong(index) {
+				self.shade(edge);
+			}
+		}
+	}
+
+	fn reclaim(&mut self, id: Id) {
+		self.used -= 1;
+		let previous = self.free;
+		let slot = self.slot_mut(id);
+		slot.fill(0);
+		write_word(slot, 4, previous.0);
+		self.free = id;
+	}
+
+	/// Inspects at most one slot and its fixed set of edges.
+	pub(crate) fn collect_step(&mut self) -> bool {
+		if self.phase != Phase::Roots && self.gray != Id::NONE {
+			self.trace();
+			return false;
+		}
+		match self.phase {
+			Phase::Idle => {
+				self.color ^= 1;
+				self.phase = Phase::Roots;
+				self.cursor = 1;
+			}
+			Phase::Roots if self.cursor > self.end => {
+				self.phase = Phase::Mark;
+			}
+			Phase::Roots => {
+				let id = Id(self.cursor);
+				if self.slot(id)[2] != 0 {
+					self.shade(id);
+				}
+				self.cursor += 1;
+			}
+			Phase::Mark => {
+				self.phase = Phase::Weak;
+				self.cursor = 1;
+			}
+			Phase::Weak if self.cursor > self.end => {
+				self.phase = Phase::Sweep;
+				self.cursor = 1;
+			}
+			Phase::Weak => {
+				let id = Id(self.cursor);
+				if let Some(mut record) = self.get(id)
+					&& record.kind == Kind::Weak
+					&& record.edges[0] != Id::NONE
+					&& self.white(record.edges[0])
+				{
+					record.edges[0] = Id::NONE;
+					self.write(id, record);
+				}
+				self.cursor += 1;
+			}
+			Phase::Sweep if self.cursor > self.end => {
+				self.phase = Phase::Idle;
+				return true;
+			}
+			Phase::Sweep => {
+				let id = Id(self.cursor);
+				if self.white(id) {
+					self.reclaim(id);
+				}
+				self.cursor += 1;
+			}
+		}
+		false
+	}
+
+	pub(crate) fn image_len(&self) -> usize {
+		self.end as usize * SLOT_BYTES
+	}
+
+	pub(crate) fn capture(&self, output: &mut [u8]) {
+		for (index, slot) in output
+			.as_chunks_mut::<SLOT_BYTES>()
+			.0
+			.iter_mut()
+			.enumerate()
+		{
+			let id = Id(index as u32 + 1);
+			slot.fill(0);
+			if self.phase == Phase::Sweep
+				&& self.white(id)
+				&& self.gray == Id::NONE
+			{
+				continue;
+			}
+			if let Some(record) = self.get(id) {
+				record.encode(slot);
+				slot[2] = self.slot(id)[2];
+			}
+		}
+	}
+
+	pub(crate) fn restore(
+		memory: &'mem mut [u8],
+		image: &[u8],
+		count: u32,
+	) -> Result<Self, SnapshotError> {
+		let mut heap = Self::new(memory).map_err(SnapshotError::Memory)?;
+		if count > heap.limit {
+			return Err(SnapshotError::Memory(MemoryError::Exhausted));
+		}
+		heap.end = count;
+		heap.used = count;
+		heap.memory[..image.len()].copy_from_slice(image);
+		for index in (1..=count).rev() {
+			let id = Id(index);
+			let slot = heap.slot(id);
+			if slot[0] == 0 {
+				if slot.iter().any(|&byte| byte != 0) {
+					return Err(SnapshotError::Malformed);
+				}
+				heap.reclaim(id);
+				continue;
+			}
+			let record =
+				Record::decode(slot).ok_or(SnapshotError::Malformed)?;
+			if slot[1] != 0
+				|| slot[2] > 1
+				|| slot[3..8] != [0; 5]
+				|| record
+					.edges
+					.iter()
+					.any(|&edge| edge != Id::NONE && heap.get(edge).is_none())
+			{
+				return Err(SnapshotError::Malformed);
+			}
+		}
+		Ok(heap)
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn marking_tracks_variable_graphs_and_a_mutated_root() {
+		const N: usize = 31;
+		for seed in 1..64u32 {
+			let mut memory = [0; SLOT_BYTES * N];
+			let mut heap = Heap::new(&mut memory).unwrap();
+			for _ in 0..N {
+				heap.allocate(Record::new(Kind::Object)).unwrap();
+			}
+
+			let mut state = seed;
+			let mut links = [[0; EDGE_COUNT]; N];
+			for (index, outgoing) in links.iter_mut().enumerate() {
+				let id = Id::new(index as u32 + 1);
+				let mut record = heap.read(id);
+				for (edge, target) in outgoing.iter_mut().enumerate().take(2) {
+					state =
+						state.wrapping_mul(1664525).wrapping_add(1013904223);
+					if state & 0x3000 != 0 {
+						*target = (state >> 15) % N as u32 + 1;
+					}
+					record.edges[edge] = Id::new(*target);
+				}
+				heap.write(id, record);
+			}
+
+			heap.pin(Id::new(1), true);
+			while heap.phase != Phase::Mark {
+				assert!(!heap.collect_step());
+			}
+			heap.collect_step();
+			let target = seed % N as u32 + 1;
+			let mut root = heap.read(Id::new(1));
+			root.edges[2] = Id::new(target);
+			links[0][2] = target;
+			heap.write(Id::new(1), root);
+			while !heap.collect_step() {}
+
+			let mut reachable = [false; N];
+			reachable[0] = true;
+			for _ in 0..N {
+				for (index, outgoing) in links.iter().enumerate() {
+					if reachable[index] {
+						for &target in
+							outgoing.iter().filter(|&&target| target != 0)
+						{
+							reachable[target as usize - 1] = true;
+						}
+					}
+				}
+			}
+			for (index, expected) in reachable.into_iter().enumerate() {
+				assert_eq!(
+					heap.get(Id::new(index as u32 + 1)).is_some(),
+					expected,
+					"seed {seed}, node {index}"
+				);
+			}
+		}
+	}
+
+	#[test]
+	fn snapshots_during_collection_preserve_cleared_weak_edges() {
+		let mut memory = [0; SLOT_BYTES * 4];
+		let mut restored_memory = [0; SLOT_BYTES * 4];
+		let mut image = [0; SLOT_BYTES * 4];
+		let mut heap = Heap::new(&mut memory).unwrap();
+
+		let first = heap.allocate(Record::new(Kind::Object)).unwrap();
+		let second = heap.allocate(Record::new(Kind::Object)).unwrap();
+		let mut weak = Record::new(Kind::Weak);
+		weak.edges[0] = first;
+		let weak_id = heap.allocate(weak).unwrap();
+		heap.pin(weak_id, true);
+
+		let mut garbage = heap.read(second);
+		garbage.edges[0] = first;
+		heap.write(second, garbage);
+		while heap.phase != Phase::Sweep || heap.cursor == 1 {
+			assert!(!heap.collect_step());
+		}
+		assert_eq!(heap.read(weak_id).edges[0], Id::NONE);
+
+		let length = heap.image_len();
+		heap.capture(&mut image[..length]);
+		let mut restored =
+			Heap::restore(&mut restored_memory, &image[..length], heap.end())
+				.unwrap();
+		assert_eq!(restored.read(weak_id).edges[0], Id::NONE);
+		while !restored.collect_step() {}
+		assert!(restored.get(weak_id).is_some());
+		assert!(restored.get(first).is_none());
+		assert!(restored.get(second).is_none());
+	}
+}

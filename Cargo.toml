@@ -1,0 +1,9 @@
+[package]
+name = "emplace-js"
+version = "0.1.0"
+edition = "2024"
+description = "A stepping JavaScript interpreter for embedded Rust applications"
+
+[features]
+default = ["std"]
+std = []
