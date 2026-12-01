@@ -45,6 +45,23 @@ const COMPARE_ARRAY: &str = r#"
 		if (actual == null || expected == null || !compareArray(actual, expected)) fail();
 	};
 "#;
+const PROPERTY_HELPERS: &[&str] = &[
+	"verifyProperty",
+	"verifyCallableProperty",
+	"verifyEqualTo",
+	"verifyWritable",
+	"verifyNotWritable",
+	"verifyEnumerable",
+	"verifyNotEnumerable",
+	"verifyConfigurable",
+	"verifyNotConfigurable",
+	"verifyPrimordialProperty",
+	"verifyPrimordialCallableProperty",
+	"isConfigurable",
+	"isEnumerable",
+	"isSameValue",
+	"isWritable",
+];
 const DO_NOT_EVALUATE: BindingId = BindingId(1);
 const ASYNC_SIGNAL: BindingId = BindingId(2);
 
@@ -106,20 +123,33 @@ fn install_assertions(
 	interpreter: &mut Interpreter<'_>,
 	asynchronous: bool,
 	compare_array: bool,
+	property_helper: Option<&Path>,
 ) -> Result<(), String> {
-	let source = if compare_array {
-		format!("{ASSERTIONS}\n{COMPARE_ARRAY}")
-	} else {
-		ASSERTIONS.to_owned()
-	};
+	let mut source = ASSERTIONS.to_owned();
+	if compare_array {
+		source.push_str(COMPARE_ARRAY);
+	}
+	if let Some(path) = property_helper {
+		let helper = std::fs::read_to_string(path)
+			.map_err(|error| format!("read property helper: {error}"))?;
+		source.push_str(&helper);
+		source.push_str("\nexport {");
+		source.push_str(&PROPERTY_HELPERS.join(", "));
+		source.push_str("};\n");
+	}
 	interpreter
 		.start_named_module(HARNESS, &source)
 		.map_err(|error| format!("start assertions: {error:?}"))?;
-	let status = interpreter.step(10_000);
+	let status = interpreter.step(100_000);
 	if status != StepStatus::Complete {
 		return Err(format!("initialize assertions: {status:?}"));
 	}
-	for name in ["assert", "Test262Error", "$DONE", "compareArray"] {
+	let property_exports =
+		property_helper.map_or(&[][..], |_| PROPERTY_HELPERS);
+	for name in ["assert", "Test262Error", "$DONE", "compareArray"]
+		.into_iter()
+		.chain(property_exports.iter().copied())
+	{
 		if name == "$DONE" && !asynchronous
 			|| name == "compareArray" && !compare_array
 		{
@@ -144,6 +174,7 @@ fn install_assertions(
 fn drive(
 	entry: &Path,
 	harness: Harness,
+	property_helper: Option<&Path>,
 ) -> Result<&'static str, Box<dyn std::error::Error>> {
 	let mut bytes = vec![0; 2 * 1024 * 1024];
 	let mut interpreter = Interpreter::new(&mut bytes)
@@ -162,7 +193,12 @@ fn drive(
 		Harness::AssertionsCompareArray | Harness::AssertionsAsyncCompareArray
 	);
 	if !matches!(harness, Harness::Bare | Harness::EarlyError) {
-		install_assertions(&mut interpreter, asynchronous, compare_array)?;
+		install_assertions(
+			&mut interpreter,
+			asynchronous,
+			compare_array,
+			property_helper,
+		)?;
 	}
 	let source = std::fs::read_to_string(entry)?;
 	interpreter
@@ -246,22 +282,36 @@ fn drive(
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-	let [harness, entry] = &std::env::args_os().skip(1).collect::<Vec<_>>()[..]
+	let [harness, entry, rest @ ..] =
+		&std::env::args_os().skip(1).collect::<Vec<_>>()[..]
 	else {
 		return Err("expected a harness mode and a Test262 module path".into());
 	};
-	let harness = match harness.to_str() {
-		Some("bare") => Harness::Bare,
-		Some("early-error") => Harness::EarlyError,
-		Some("assertions") => Harness::Assertions,
-		Some("assertions-async") => Harness::AssertionsAsync,
-		Some("assertions+compare-array") => Harness::AssertionsCompareArray,
-		Some("assertions-async+compare-array") => {
+	let mode = harness.to_str().ok_or("unknown harness mode")?;
+	let (mode, property_helper) =
+		match (mode.strip_suffix("+property-helper"), rest) {
+			(Some(mode), [path]) => (mode, Some(Path::new(path))),
+			(None, []) => (mode, None),
+			_ => return Err(
+				"expected a property helper path only for property helper mode"
+					.into(),
+			),
+		};
+	let harness = match mode {
+		"bare" if property_helper.is_none() => Harness::Bare,
+		"early-error" if property_helper.is_none() => Harness::EarlyError,
+		"assertions" => Harness::Assertions,
+		"assertions-async" => Harness::AssertionsAsync,
+		"assertions+compare-array" => Harness::AssertionsCompareArray,
+		"assertions-async+compare-array" => {
 			Harness::AssertionsAsyncCompareArray
 		}
 		_ => return Err("unknown harness mode".into()),
 	};
-	println!("{}", drive(&Path::new(entry).canonicalize()?, harness)?);
+	println!(
+		"{}",
+		drive(&Path::new(entry).canonicalize()?, harness, property_helper)?
+	);
 	Ok(())
 }
 
@@ -367,11 +417,33 @@ mod tests {
 			),
 		] {
 			std::fs::write(&entry, source).unwrap();
-			assert_eq!(drive(&entry, harness).unwrap(), expected);
+			assert_eq!(drive(&entry, harness, None).unwrap(), expected);
 		}
 		std::fs::write(&entry, "throw new Test262Error('test failure');")
 			.unwrap();
-		assert_ne!(drive(&entry, Harness::Assertions).unwrap(), "complete");
+		assert_ne!(
+			drive(&entry, Harness::Assertions, None).unwrap(),
+			"complete"
+		);
+		let property_helper = directory.join("propertyHelper.js");
+		let source = PROPERTY_HELPERS
+			.iter()
+			.map(|name| {
+				format!(
+					"function {name}() {{ assert.sameValue(arguments[0], 42); }}\n"
+				)
+			})
+			.collect::<String>();
+		std::fs::write(&property_helper, source).unwrap();
+		for (argument, expected) in [(42, "complete"), (0, "runtime:throw")] {
+			std::fs::write(&entry, format!("verifyProperty({argument});"))
+				.unwrap();
+			assert_eq!(
+				drive(&entry, Harness::Assertions, Some(&property_helper))
+					.unwrap(),
+				expected
+			);
+		}
 		std::fs::remove_dir_all(directory).unwrap();
 	}
 }

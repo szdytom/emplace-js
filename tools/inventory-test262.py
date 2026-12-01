@@ -38,7 +38,7 @@ TEST_ERROR_THROW = re.compile(r"\bthrow[^\S\r\n]+new[^\S\r\n]+Test262Error(?=\s*
 CATCH = re.compile(r"\bcatch\b")
 ASYNC_DONE = re.compile(r"\$DONE\b")
 BASIC_ASSERTIONS = {"_isSameValue", "sameValue", "notSameValue", "throws"}
-SUPPORTED_INCLUDES = {"compareArray.js"}
+SUPPORTED_INCLUDES = {"compareArray.js", "propertyHelper.js"}
 EXPRESSION_GROUPS = frozenset({
     "addition",
     "bitwise-and",
@@ -96,13 +96,14 @@ def disposition(path, metadata):
     return "candidate:script-profile-review"
 
 
-def check_source(engine, file, content, metadata):
+def check_source(engine, file, content, metadata, harness_directory):
     flags = metadata.get("flags", ())
     negative = metadata.get("negative", {})
     includes = set(metadata.get("includes", ()))
     assertion_methods = BASIC_ASSERTIONS | ({"compareArray"} if "compareArray.js" in includes else set())
     phase = negative.get("phase")
     source = FRONTMATTER.sub("", content, count=1)
+    extra_args = []
     if phase in {"parse", "resolution"} and DO_NOT_EVALUATE.search(source):
         expected = f"{phase}:{negative['type']}"
         harness = "early-error"
@@ -120,11 +121,14 @@ def check_source(engine, file, content, metadata):
         harness = "assertions-async" if "async" in flags else "assertions"
         if "compareArray.js" in includes:
             harness += "+compare-array"
+        if "propertyHelper.js" in includes:
+            harness += "+property-helper"
+            extra_args.append(harness_directory / "propertyHelper.js")
     else:
         return {"result": "unrun", "reason": "requires-runtime-harness"}
 
     try:
-        completed = subprocess.run([engine, harness, file], check=False, capture_output=True, text=True, timeout=10)
+        completed = subprocess.run([engine, harness, file, *extra_args], check=False, capture_output=True, text=True, timeout=10)
     except subprocess.TimeoutExpired:
         actual = "runner-timeout"
     else:
@@ -144,11 +148,11 @@ def supports_error_signal(source):
     return not CATCH.search(source) and not TEST_ERROR.search(TEST_ERROR_THROW.sub("", source))
 
 
-def check_script_probe(engine, file, content, metadata):
+def check_script_probe(engine, file, content, metadata, harness_directory):
     source = FRONTMATTER.sub("", content, count=1)
     if SCRIPT_CONTEXT.search(source):
         return {"result": "unrun", "reason": "requires-script-context-review"}
-    return check_source(engine, file, content, metadata)
+    return check_source(engine, file, content, metadata, harness_directory)
 
 
 def main():
@@ -181,6 +185,7 @@ def main():
     root = args.checkout / "test"
     if not root.is_dir():
         parser.error(f"missing corpus directory {root}")
+    harness_directory = args.checkout.resolve() / "harness"
     counts = Counter()
     module_checks = Counter()
     expression_checks = Counter()
@@ -208,7 +213,7 @@ def main():
                     "flags": flags, "features": features,
                 }
                 if args.engine and status == "candidate:module":
-                    check = check_source(args.engine, file, content, metadata)
+                    check = check_source(args.engine, file, content, metadata, harness_directory)
                     entry["module_check"] = check
                     module_checks[check["result"]] += 1
                 expression = (
@@ -218,7 +223,7 @@ def main():
                     and path.parts[2] in EXPRESSION_GROUPS
                 )
                 if status == "candidate:script-profile-review" and (expression or args.script_probes):
-                    check = check_script_probe(args.engine, file, content, metadata)
+                    check = check_script_probe(args.engine, file, content, metadata, harness_directory)
                     if expression:
                         entry["expression_probe"] = check
                         expression_checks[check["result"]] += 1
