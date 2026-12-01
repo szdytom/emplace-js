@@ -118,6 +118,7 @@ pub(crate) enum Builtin {
 	SymbolDescription,
 	ObjectGetOwnPropertySymbols,
 	ReflectOwnKeys,
+	SymbolToPrimitive,
 }
 
 impl Builtin {
@@ -211,6 +212,7 @@ impl Builtin {
 			86 => Self::SymbolDescription,
 			87 => Self::ObjectGetOwnPropertySymbols,
 			88 => Self::ReflectOwnKeys,
+			89 => Self::SymbolToPrimitive,
 			_ => return None,
 		})
 	}
@@ -227,6 +229,7 @@ impl Builtin {
 				| Self::SymbolToString
 				| Self::SymbolValueOf
 				| Self::SymbolDescription
+				| Self::SymbolToPrimitive
 				| Self::StringToString
 				| Self::StringValueOf
 		)
@@ -267,6 +270,7 @@ impl Builtin {
 			Self::SymbolToString => ("toString", 0.0),
 			Self::SymbolValueOf => ("valueOf", 0.0),
 			Self::SymbolDescription => ("get description", 0.0),
+			Self::SymbolToPrimitive => ("[Symbol.toPrimitive]", 1.0),
 			_ => return None,
 		})
 	}

@@ -37,6 +37,9 @@ pub(crate) const WELL_KNOWN_DESCRIPTIONS: [&str; 13] = [
 	"Symbol.unscopables",
 ];
 
+pub(crate) const TO_PRIMITIVE: usize = 10;
+pub(crate) const TO_STRING_TAG: usize = 11;
+
 pub(crate) fn well_known_index(name: &[u8]) -> Option<usize> {
 	WELL_KNOWN_DESCRIPTIONS
 		.iter()
@@ -47,31 +50,41 @@ pub(crate) fn is_well_known(symbol: Record) -> bool {
 	symbol.kind == Kind::Symbol && symbol.data[WELL_KNOWN] != 0
 }
 
+pub(crate) fn has_well_known_index(symbol: Record, index: usize) -> bool {
+	symbol.kind == Kind::Symbol && symbol.data[WELL_KNOWN] == index as u8 + 1
+}
+
+pub(crate) fn existing_well_known(heap: &Heap<'_>, index: usize) -> Id {
+	let tag = index as u8 + 1;
+	let mut next = heap
+		.get(heap.symbol_registry())
+		.map_or(Id::NONE, |registry| registry.edges[WELL_KNOWN_HEAD]);
+	while let Some(symbol) = heap.get(next) {
+		if symbol.data[WELL_KNOWN] == tag {
+			return next;
+		}
+		next = symbol.edges[NEXT_SYMBOL];
+	}
+	Id::NONE
+}
+
 pub(crate) fn well_known(
 	heap: &mut Heap<'_>,
 	index: usize,
 ) -> Result<Id, MemoryError> {
-	let tag = index as u8 + 1;
-	let root = heap.symbol_registry();
-	let head = heap
-		.get(root)
-		.map_or(Id::NONE, |registry| registry.edges[WELL_KNOWN_HEAD]);
-	let mut next = head;
-	while let Some(symbol) = heap.get(next) {
-		if symbol.data[WELL_KNOWN] == tag {
-			return Ok(next);
-		}
-		next = symbol.edges[NEXT_SYMBOL];
+	let existing = existing_well_known(heap, index);
+	if existing != Id::NONE {
+		return Ok(existing);
 	}
-	heap.require(3 + u32::from(root == Id::NONE))?;
+	heap.require(3 + u32::from(heap.symbol_registry() == Id::NONE))?;
 	let root = registry(heap)?;
+	let mut registry = heap.read(root);
 	let mut symbol = Record::new(Kind::Symbol);
-	symbol.data[WELL_KNOWN] = tag;
+	symbol.data[WELL_KNOWN] = index as u8 + 1;
 	symbol.edges[DESCRIPTION] =
 		text::ascii(heap, WELL_KNOWN_DESCRIPTIONS[index])?;
-	symbol.edges[NEXT_SYMBOL] = head;
+	symbol.edges[NEXT_SYMBOL] = registry.edges[WELL_KNOWN_HEAD];
 	let id = heap.allocate(symbol)?;
-	let mut registry = heap.read(root);
 	registry.edges[WELL_KNOWN_HEAD] = id;
 	heap.write(root, registry);
 	Ok(id)
@@ -121,11 +134,13 @@ fn registry(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 }
 
 pub(crate) fn prototype_slots(heap: &Heap<'_>) -> u32 {
-	match heap.get(heap.symbol_registry()) {
-		Some(registry) if registry.edges[PROTOTYPE] != Id::NONE => 0,
-		Some(_) => 11,
-		None => 12,
+	let registry = heap.get(heap.symbol_registry());
+	if registry.is_some_and(|registry| registry.edges[PROTOTYPE] != Id::NONE) {
+		return 0;
 	}
+	15 + 3 * u32::from(existing_well_known(heap, TO_PRIMITIVE) == Id::NONE)
+		+ 3 * u32::from(existing_well_known(heap, TO_STRING_TAG) == Id::NONE)
+		+ u32::from(registry.is_none())
 }
 
 pub(crate) fn prototype(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
@@ -163,6 +178,25 @@ pub(crate) fn prototype(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 		key,
 		intrinsic::callable_value(Builtin::SymbolDescription),
 		false,
+		object::CONFIGURABLE,
+	)?;
+	let tag = well_known(heap, TO_STRING_TAG)?;
+	let value = text::ascii(heap, "Symbol")?;
+	object::set_data_property(
+		heap,
+		prototype,
+		Id::NONE,
+		object::PropertyKey::Symbol(tag),
+		text::operand(value),
+		object::CONFIGURABLE,
+	)?;
+	let hook = well_known(heap, TO_PRIMITIVE)?;
+	object::set_data_property(
+		heap,
+		prototype,
+		Id::NONE,
+		object::PropertyKey::Symbol(hook),
+		intrinsic::callable_value(Builtin::SymbolToPrimitive),
 		object::CONFIGURABLE,
 	)?;
 	let mut root = heap.read(registry);

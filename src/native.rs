@@ -1013,9 +1013,7 @@ pub(crate) fn step<C>(
 					}
 					_ => {}
 				}
-				let input = heap
-					.get(frame.edges[ARGUMENTS])
-					.map(|value| object::unbox_scalar(heap, value));
+				let input = heap.get(frame.edges[ARGUMENTS]);
 				let (input, target) = match builtin {
 					Builtin::Symbol => (
 						input.filter(|value| {
@@ -1060,6 +1058,7 @@ pub(crate) fn step<C>(
 				);
 			}
 			builtin @ (Builtin::SymbolValueOf
+			| Builtin::SymbolToPrimitive
 			| Builtin::SymbolDescription
 			| Builtin::SymbolToString) => {
 				let cursor = frame.edges[NAME_CURSOR];
@@ -1076,7 +1075,9 @@ pub(crate) fn step<C>(
 					return (Outcome::NotCallable, 1);
 				};
 				let outcome = match builtin {
-					Builtin::SymbolValueOf => Outcome::Resolved(value),
+					Builtin::SymbolValueOf | Builtin::SymbolToPrimitive => {
+						Outcome::Resolved(value)
+					}
 					Builtin::SymbolDescription => Outcome::Resolved(
 						crate::symbol::description(heap, value.edges[1]),
 					),
@@ -1937,7 +1938,7 @@ fn to_number(
 				syntax::NumericStep::Invalid => Ok(f64::NAN),
 			};
 		}
-		None => object::unbox_scalar(heap, value),
+		None => value,
 	};
 	if object::stores_properties(value) {
 		return Err(Outcome::StartNumberCoercion(value));

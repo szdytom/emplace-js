@@ -183,3 +183,52 @@ fn well_known_symbols_are_stable_immutable_and_distinct_from_the_registry() {
 	"#;
 	assert_snapshot_result(source, 59);
 }
+
+#[test]
+fn exotic_primitive_conversion_preserves_hints_and_getter_side_effects() {
+	let source = r#"
+		const hook = Symbol.toPrimitive;
+		const key = Symbol('key');
+		let trace = '';
+		const parent = {
+			get [hook]() {
+				trace += 'get;';
+				return function (hint) {
+					if (this !== value) throw 1;
+					trace += hint + ';';
+					return hint === 'string' ? 'named' : 4;
+				};
+			},
+			valueOf() { throw 2; },
+			toString() { throw 3; }
+		};
+		const value = Object.create(parent);
+		if (value + 1 !== 5 || value != 4 || value >= 5 || -value !== -4
+			|| Math.max(value, 2) !== 4 || String(value) !== 'named') throw 4;
+		if (trace !== 'get;default;get;default;get;number;get;number;get;number;get;string;') throw 5;
+		const bySymbol = { [hook](hint) { if (hint !== 'string') throw 6; return key; } };
+		const object = { [bySymbol]: 7 };
+		if (object[bySymbol] !== 7 || !Object.hasOwn(object, bySymbol)) throw 8;
+		const boxed = Object(3);
+		boxed[hook] = (hint) => hint === 'number' ? 9 : 'scalar';
+		if (Number(boxed) !== 9 || String(boxed) !== 'scalar') throw 9;
+		const fallback = { [hook]: null, valueOf() { return 10; } };
+		if (fallback + 1 !== 11 || +{ get [hook]() { return undefined; }, valueOf() { return 12; } } !== 12) throw 10;
+		try { +{ [hook]: 0, valueOf() { throw 11; } }; throw 12; }
+		catch (e) { if (!(e instanceof TypeError)) throw e; }
+		try { +{ [hook]() { return {}; }, valueOf() { throw 13; } }; throw 14; }
+		catch (e) { if (!(e instanceof TypeError)) throw e; }
+		try { +{ get [hook]() { throw key; } }; throw 15; }
+		catch (e) { if (e !== key) throw e; }
+		const proto = Symbol.prototype;
+		const descriptor = Object.getOwnPropertyDescriptor(proto, hook);
+		if (descriptor.value.call(Object(key), 'number') !== key
+			|| descriptor.value.call(key) !== key
+			|| descriptor.value.name !== '[Symbol.toPrimitive]'
+			|| descriptor.value.length !== 1
+			|| descriptor.writable || descriptor.enumerable || !descriptor.configurable) throw 16;
+		if (proto[Symbol.toStringTag] !== 'Symbol') throw 17;
+		throw 42;
+	"#;
+	assert_snapshot_result(source, 43);
+}

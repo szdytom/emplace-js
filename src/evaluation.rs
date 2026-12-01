@@ -1,3 +1,4 @@
+use crate::coercion::Hint;
 use crate::compiler::{self, CompileStep, Op};
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::intrinsic;
@@ -1274,10 +1275,15 @@ fn coerce_operator_operands(
 				)
 	};
 	let loose_equality = is_loose_equality(op);
+	let hint = if loose_equality || op == Op::Add {
+		Hint::Default
+	} else {
+		Hint::Number
+	};
 	let left = (!unary).then(|| heap.read(right.edges[0]));
 	if let Some(left) = left {
 		if (!loose_equality || primitive_peer(right))
-			&& coerce_object_operand(heap, job, right.edges[0], left, false)?
+			&& coerce_object_operand(heap, job, right.edges[0], left, hint)?
 		{
 			return Ok(true);
 		}
@@ -1293,7 +1299,7 @@ fn coerce_operator_operands(
 			return Ok(false);
 		}
 	}
-	if coerce_object_operand(heap, job, top, right, false)? {
+	if coerce_object_operand(heap, job, top, right, hint)? {
 		return Ok(true);
 	}
 	if !loose_equality
@@ -1311,28 +1317,21 @@ fn coerce_object_operand(
 	job: &mut Record,
 	slot: Id,
 	operand: Record,
-	string_first: bool,
+	hint: Hint,
 ) -> Result<bool, MemoryError> {
 	if !object::stores_properties(operand) {
 		return Ok(false);
 	}
-	let unboxed = object::unbox_scalar(heap, operand);
-	let mut primitive = if crate::coercion::is_primitive(unboxed) {
-		unboxed
-	} else {
-		let cursor = job.edges[NATIVE];
-		if cursor == Id::NONE {
-			job.edges[NATIVE] =
-				crate::coercion::start(heap, operand, string_first)?;
-			return Ok(true);
-		}
-		let Some(primitive) = continue_coercion(heap, job, cursor, cursor)?
-		else {
-			return Ok(true);
-		};
-		job.edges[NATIVE] = Id::NONE;
-		primitive
+	let cursor = job.edges[NATIVE];
+	if cursor == Id::NONE {
+		job.edges[NATIVE] = crate::coercion::start(heap, operand, hint)?;
+		return Ok(true);
+	}
+	let Some(mut primitive) = continue_coercion(heap, job, cursor, cursor)?
+	else {
+		return Ok(true);
 	};
+	job.edges[NATIVE] = Id::NONE;
 	primitive.edges[0] = operand.edges[0];
 	heap.write(slot, primitive);
 	Ok(true)
@@ -1551,7 +1550,7 @@ fn index_property(
 		raise_runtime(heap, job, TYPE);
 		return Ok(());
 	}
-	if coerce_object_operand(heap, job, index_id, index, true)? {
+	if coerce_object_operand(heap, job, index_id, index, Hint::String)? {
 		return Ok(());
 	}
 	if base.data[0] == intrinsic::ARRAY
@@ -2084,12 +2083,20 @@ fn continue_coercion(
 			callable,
 			receiver,
 			getter,
+			argument,
 		} => {
 			let mut resume = Record::new(Kind::Instruction);
 			resume.data[0] = Op::CoercionResult as u8;
 			resume.data[1] = u8::from(getter);
+			resume.edges[1] = frame;
+			resume.edges[2] = state;
 			call_and_resume(
-				heap, job, frame, state, resume, callable, receiver,
+				heap,
+				job,
+				resume,
+				callable,
+				receiver,
+				argument.map(Hint::name),
 			)?;
 		}
 	}
@@ -2099,19 +2106,24 @@ fn continue_coercion(
 fn call_and_resume(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
-	frame: Id,
-	state: Id,
 	mut resume: Record,
-	callable: Record,
-	mut receiver: Record,
+	mut callable: Record,
+	receiver: Record,
+	argument: Option<&str>,
 ) -> Result<(), MemoryError> {
-	heap.require(4)?;
+	let argc = u32::from(argument.is_some());
+	heap.require(4 + 3 * argc)?;
 	resume.edges[0] = job.edges[ACTIVE];
-	resume.edges[1] = frame;
-	resume.edges[2] = state;
 	let resume = heap.allocate(resume)?;
-	receiver.edges[0] = job.edges[STACK];
-	call_getter(heap, job, callable, receiver, resume, false)
+	attach_receiver(heap, &mut callable, receiver)?;
+	callable.edges[0] = job.edges[STACK];
+	let mut stack = heap.allocate(callable)?;
+	if let Some(argument) = argument {
+		let mut value = text::operand(text::ascii(heap, argument)?);
+		value.edges[0] = stack;
+		stack = heap.allocate(value)?;
+	}
+	install_accessor_call(heap, job, stack, resume, argc)
 }
 
 fn define_class_method(
@@ -2205,7 +2217,7 @@ fn delete_property_operation(
 		return Ok(());
 	}
 	let property_key = if op == Op::DeleteIndex {
-		if coerce_object_operand(heap, job, top, operand, true)? {
+		if coerce_object_operand(heap, job, top, operand, Hint::String)? {
 			return Ok(());
 		}
 		let Some(property_key) = PropertyKey::from_operand(heap, operand)
@@ -2364,10 +2376,10 @@ fn convert_native_key(
 	key: Record,
 	cursor: Id,
 ) -> Result<(), MemoryError> {
-	let mut value = object::unbox_scalar(heap, key);
+	let mut value = key;
 	if object::stores_properties(value) {
 		if cursor == Id::NONE {
-			let conversion = crate::coercion::start(heap, key, true)?;
+			let conversion = crate::coercion::start(heap, key, Hint::String)?;
 			native::set_builtin_cursor(heap, frame, conversion);
 			return Ok(());
 		}
@@ -2400,7 +2412,7 @@ fn property_membership(
 		return Ok(());
 	}
 	if !matches!(key.data[0], intrinsic::TEXT | intrinsic::SYMBOL) {
-		if coerce_object_operand(heap, job, key_id, key, true)? {
+		if coerce_object_operand(heap, job, key_id, key, Hint::String)? {
 			return Ok(());
 		}
 		if !rewrite_property_key(heap, key_id, key)? {
@@ -3166,7 +3178,8 @@ fn invoke<C>(
 					return Ok(work);
 				}
 				if coercion == Id::NONE {
-					let state = crate::coercion::start(heap, object, true)?;
+					let state =
+						crate::coercion::start(heap, object, Hint::String)?;
 					native::set_builtin_cursor(heap, frame, state);
 					return Ok(work);
 				}
@@ -3387,9 +3400,9 @@ fn invoke<C>(
 				Step::ReadAccessor { getter, receiver } => {
 					let mut resume = Record::new(Kind::Instruction);
 					resume.data[0] = Op::DescriptorField as u8;
-					call_and_resume(
-						heap, job, frame, state, resume, getter, receiver,
-					)?;
+					resume.edges[1] = frame;
+					resume.edges[2] = state;
+					call_and_resume(heap, job, resume, getter, receiver, None)?;
 					return Ok(work);
 				}
 				Step::Done(false) if !reflect => raise_runtime(heap, job, TYPE),
@@ -3439,9 +3452,9 @@ fn invoke<C>(
 				Step::ReadGetter { getter, receiver } => {
 					let mut resume = Record::new(Kind::Instruction);
 					resume.data[0] = Op::OwnValueResult as u8;
-					call_and_resume(
-						heap, job, frame, cursor, resume, getter, receiver,
-					)?;
+					resume.edges[1] = frame;
+					resume.edges[2] = cursor;
+					call_and_resume(heap, job, resume, getter, receiver, None)?;
 					return Ok(work);
 				}
 				Step::Uninitialized => {
@@ -3503,7 +3516,7 @@ fn invoke<C>(
 			return Ok(work);
 		}
 		Outcome::StartNumberCoercion(value) => {
-			let conversion = crate::coercion::start(heap, value, false)?;
+			let conversion = crate::coercion::start(heap, value, Hint::Number)?;
 			native::set_number_cursor(heap, frame, conversion);
 			return Ok(work);
 		}
@@ -4309,7 +4322,7 @@ fn execute(
 		Op::ToPropertyKey => {
 			let slot = job.edges[STACK];
 			let key = heap.read(slot);
-			if coerce_object_operand(heap, job, slot, key, true)? {
+			if coerce_object_operand(heap, job, slot, key, Hint::String)? {
 				return Ok(());
 			}
 			if !matches!(key.data[0], intrinsic::TEXT | intrinsic::SYMBOL)

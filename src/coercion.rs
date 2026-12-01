@@ -1,15 +1,38 @@
 use crate::heap::{Heap, Id, Kind, Record};
-use crate::{MemoryError, intrinsic, object};
+use crate::{MemoryError, Value, intrinsic, object, symbol};
 
 const INPUT: usize = 0;
 const SEARCH: usize = 1;
 const VALUE: usize = 2;
-const STRING_FIRST: usize = 1;
+const HOOK: usize = 3;
+const HINT: usize = 1;
 const METHOD_INDEX: usize = 2;
 
 const FIND_METHOD: u8 = 0;
 const READ_METHOD: u8 = 1;
 const PRIMITIVE: u8 = 2;
+
+const EXOTIC: u8 = 0;
+const FIRST_ORDINARY: u8 = 1;
+const EXHAUSTED: u8 = 3;
+
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub(crate) enum Hint {
+	Default,
+	String,
+	Number,
+}
+
+impl Hint {
+	pub(crate) fn name(self) -> &'static str {
+		match self {
+			Self::Default => "default",
+			Self::String => "string",
+			Self::Number => "number",
+		}
+	}
+}
 
 pub(crate) enum Step {
 	Pending,
@@ -17,6 +40,7 @@ pub(crate) enum Step {
 		callable: Record,
 		receiver: Record,
 		getter: bool,
+		argument: Option<Hint>,
 	},
 	Done(Record),
 	Invalid,
@@ -36,21 +60,31 @@ pub(crate) fn result(heap: &Heap<'_>, state: Record) -> Option<Record> {
 pub(crate) fn start(
 	heap: &mut Heap<'_>,
 	mut value: Record,
-	string_first: bool,
+	hint: Hint,
 ) -> Result<Id, MemoryError> {
-	let symbol = object::boxed_value(heap, value)
-		.filter(|primitive| primitive.data[0] == intrinsic::SYMBOL);
-	heap.require(2 + u32::from(symbol.is_some()))?;
+	heap.require(2)?;
 	value.edges[0] = Id::NONE;
 	intrinsic::detach_receiver(&mut value);
 	let mut conversion = Record::new(Kind::Coercion);
 	conversion.edges[INPUT] = heap.allocate(value)?;
-	conversion.data[STRING_FIRST] = u8::from(string_first);
-	if let Some(symbol) = symbol {
-		conversion.data[0] = PRIMITIVE;
-		conversion.edges[VALUE] = heap.allocate(symbol)?;
-	}
+	conversion.edges[HOOK] =
+		symbol::existing_well_known(heap, symbol::TO_PRIMITIVE);
+	conversion.data[HINT] = hint as u8;
+	conversion.data[METHOD_INDEX] = if conversion.edges[HOOK] == Id::NONE {
+		FIRST_ORDINARY
+	} else {
+		EXOTIC
+	};
 	heap.allocate(conversion)
+}
+
+fn hint(state: Record) -> Hint {
+	match state.data[HINT] {
+		0 => Hint::Default,
+		1 => Hint::String,
+		2 => Hint::Number,
+		_ => unreachable!(),
+	}
 }
 
 fn next_method(state: &mut Record) {
@@ -60,6 +94,90 @@ fn next_method(state: &mut Record) {
 	state.edges[VALUE] = Id::NONE;
 }
 
+fn use_method(state: &mut Record, receiver: Record, callable: Record) -> Step {
+	let exotic = state.data[METHOD_INDEX] == EXOTIC;
+	if intrinsic::callable(callable) {
+		Step::Call {
+			callable,
+			receiver,
+			getter: false,
+			argument: exotic.then(|| hint(*state)),
+		}
+	} else if exotic
+		&& !(callable.data[0] == intrinsic::PRIMITIVE
+			&& matches!(
+				Value::decode(&callable),
+				Some(Value::Null | Value::Undefined)
+			)) {
+		Step::Invalid
+	} else {
+		next_method(state);
+		Step::Pending
+	}
+}
+
+fn find_method(
+	heap: &mut Heap<'_>,
+	state: &mut Record,
+	receiver: Record,
+) -> Result<Step, MemoryError> {
+	let index = state.data[METHOD_INDEX];
+	if index == EXHAUSTED {
+		return Ok(Step::Invalid);
+	}
+	if index == FIRST_ORDINARY {
+		let value = object::unbox_scalar(heap, receiver);
+		if is_primitive(value) {
+			state.edges[VALUE] = heap.allocate(value)?;
+			state.data[0] = PRIMITIVE;
+			return Ok(Step::Done(value));
+		}
+	}
+	let cursor = state.edges[SEARCH];
+	if cursor == Id::NONE {
+		state.edges[SEARCH] =
+			object::prepare_search(heap, receiver.edges[1], true)?;
+		return Ok(Step::Pending);
+	}
+	let search = if index == EXOTIC {
+		object::search(
+			heap,
+			cursor,
+			object::PropertyKey::Symbol(state.edges[HOOK]),
+		)?
+	} else {
+		let string_first = matches!(hint(*state), Hint::String);
+		let method = if (index == FIRST_ORDINARY) == string_first {
+			b"toString"
+		} else {
+			b"valueOf".as_slice()
+		};
+		object::search_known_name(heap, cursor, method)?
+	};
+	Ok(match search {
+		object::Search::Pending => Step::Pending,
+		object::Search::Found(id) => {
+			let property = heap.read(id);
+			if let Some(getter) = object::accessor(property)
+				.and_then(|pair| object::accessor_method(heap, pair, false))
+			{
+				Step::Call {
+					callable: getter,
+					receiver,
+					getter: true,
+					argument: None,
+				}
+			} else {
+				use_method(state, receiver, object::operand(property))
+			}
+		}
+		object::Search::Missing => {
+			next_method(state);
+			Step::Pending
+		}
+	})
+}
+
 pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 	let mut state = heap.read(id);
 	let receiver = heap.read(state.edges[INPUT]);
@@ -67,60 +185,9 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 		PRIMITIVE => Step::Done(heap.read(state.edges[VALUE])),
 		READ_METHOD => {
 			let callable = heap.read(state.edges[VALUE]);
-			if intrinsic::callable(callable) {
-				Step::Call {
-					callable,
-					receiver,
-					getter: false,
-				}
-			} else {
-				next_method(&mut state);
-				Step::Pending
-			}
+			use_method(&mut state, receiver, callable)
 		}
-		FIND_METHOD if state.data[METHOD_INDEX] == 2 => Step::Invalid,
-		FIND_METHOD => {
-			let method =
-				if state.data[METHOD_INDEX] ^ state.data[STRING_FIRST] != 0 {
-					b"toString"
-				} else {
-					b"valueOf".as_slice()
-				};
-			let cursor = state.edges[SEARCH];
-			if cursor == Id::NONE {
-				state.edges[SEARCH] =
-					object::prepare_search(heap, receiver.edges[1], true)?;
-				Step::Pending
-			} else {
-				match object::search_known_name(heap, cursor, method)? {
-					object::Search::Pending => Step::Pending,
-					object::Search::Found(id) => {
-						let property = heap.read(id);
-						let accessor = object::accessor(property);
-						let callable = accessor.map_or_else(
-							|| Some(object::operand(property)),
-							|pair| object::accessor_method(heap, pair, false),
-						);
-						if let Some(callable) =
-							callable.filter(|value| intrinsic::callable(*value))
-						{
-							Step::Call {
-								callable,
-								receiver,
-								getter: accessor.is_some(),
-							}
-						} else {
-							next_method(&mut state);
-							Step::Pending
-						}
-					}
-					object::Search::Missing => {
-						next_method(&mut state);
-						Step::Pending
-					}
-				}
-			}
-		}
+		FIND_METHOD => find_method(heap, &mut state, receiver)?,
 		_ => unreachable!(),
 	};
 	heap.write(id, state);
@@ -144,7 +211,11 @@ pub(crate) fn receive(
 		state.edges[VALUE] = slot;
 		state.data[0] = if getter { READ_METHOD } else { PRIMITIVE };
 	} else {
+		let exotic = state.data[METHOD_INDEX] == EXOTIC;
 		next_method(&mut state);
+		if exotic {
+			state.data[METHOD_INDEX] = EXHAUSTED;
+		}
 	}
 	heap.write(id, state);
 	rest
@@ -154,23 +225,32 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 	let is = |id, kind| heap.get(id).is_some_and(|record| record.kind == kind);
 	let index = state.data[METHOD_INDEX];
 	let cursor = state.edges[SEARCH];
+	let hook = state.edges[HOOK];
 	heap.get(state.edges[INPUT]).is_some_and(|input| {
 		input.kind == Kind::Operand && object::stores_properties(input)
-	}) && state.data[STRING_FIRST] <= 1
-		&& index <= 2
+	}) && state.data[HINT] <= Hint::Number as u8
+		&& index <= EXHAUSTED
+		&& if hook == Id::NONE {
+			index != EXOTIC
+		} else {
+			heap.get(hook).is_some_and(|record| {
+				symbol::has_well_known_index(record, symbol::TO_PRIMITIVE)
+			})
+		}
 		&& match state.data[0] {
 			FIND_METHOD => {
 				state.edges[VALUE] == Id::NONE
 					&& (cursor == Id::NONE
-						|| index < 2 && is(cursor, Kind::PropertySearch))
+						|| index < EXHAUSTED
+							&& is(cursor, Kind::PropertySearch))
 			}
 			READ_METHOD => {
-				index < 2
+				index < EXHAUSTED
 					&& cursor == Id::NONE
 					&& is(state.edges[VALUE], Kind::Operand)
 			}
 			PRIMITIVE => {
-				index < 2
+				index < EXHAUSTED
 					&& cursor == Id::NONE
 					&& heap.get(state.edges[VALUE]).is_some_and(|value| {
 						value.kind == Kind::Operand && is_primitive(value)

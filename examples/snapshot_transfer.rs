@@ -87,7 +87,10 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		         for (const key in { enabled: true }) {
 		           const entries = Object.entries({ get text() {
 		             return String({ toString() {
-		               return '' + { valueOf() { checkpoint(); return [key].join(); } };
+		               return '' + { [Symbol.toPrimitive](hint) {
+		                 checkpoint();
+		                 return hint === 'default' ? [key].join() : '';
+		               } };
 		             } });
 		           } });
 		           return entries[0][1] === 'enabled';
