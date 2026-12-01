@@ -117,13 +117,13 @@ source filter flags references to Script context for review. Reviewing
 whether conversion to a Module preserves each test's original behavior
 remains part of validating the release denominator.
 
-The diagnostic at interpreter commit `e33762f` covered all 38,090
+The diagnostic at interpreter commit `85fbe6b` covered all 38,090
 Script candidates.
 
 | Script probe outcome | Cases |
 | --- | ---: |
-| Passed | 11,219 |
-| Failed | 11,934 |
+| Passed | 11,285 |
+| Failed | 11,868 |
 | Unrun pending Script context review | 9,089 |
 | Unrun pending runtime harness support | 5,828 |
 | Unrun without the early-error sentinel | 20 |
