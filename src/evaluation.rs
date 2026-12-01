@@ -3116,6 +3116,24 @@ fn drive_object_assignment(
 	Ok(None)
 }
 
+fn guard_iterator_body(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	protocol: Id,
+) -> Result<(), MemoryError> {
+	job.edges[STACK] =
+		crate::iteration::attach_protocol(heap, protocol, job.edges[STACK])?;
+	install_iterator_handler(heap, job, BINDING_ITERATOR_HANDLER)?;
+	crate::iterator_protocol::enter_body(heap, protocol);
+	Ok(())
+}
+
+fn leave_iterator_body(heap: &mut Heap<'_>, job: &mut Record, protocol: Id) {
+	let handler = heap.read(job.edges[STACK]);
+	job.edges[STACK] = heap.read(handler.edges[0]).edges[0];
+	crate::iterator_protocol::leave_body(heap, protocol);
+}
+
 fn finish_iterator_helper(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
@@ -3123,8 +3141,12 @@ fn finish_iterator_helper(
 	value: Record,
 	done: bool,
 ) -> Result<Record, MemoryError> {
+	use crate::iterator_helper;
 	let result = crate::iterator_object::result(heap, value, done)?;
-	crate::iterator_helper::finish(heap, state, done);
+	if let Some(outer) = iterator_helper::outer_for_inner(heap, state) {
+		leave_iterator_body(heap, job, outer);
+	}
+	iterator_helper::finish(heap, state, done);
 	job.edges[STACK] = heap.read(job.edges[STACK]).edges[0];
 	Ok(result)
 }
@@ -5296,12 +5318,18 @@ fn invoke<C>(
 			return Ok(work);
 		}
 		Outcome::EnterIteratorHelper { state, close } => {
+			use crate::iterator_helper;
+			let outer = iterator_helper::outer_for_inner(heap, state);
+			heap.require(if outer.is_some() { 3 } else { 1 })?;
 			let mut guard = Record::new(Kind::Handler);
 			guard.data[0] = ITERATOR_HELPER_HANDLER;
 			guard.edges[0] = job.edges[STACK];
 			guard.edges[1] = state;
 			job.edges[STACK] = heap.allocate(guard)?;
-			crate::iterator_helper::begin(heap, state, close);
+			if let Some(protocol) = outer {
+				guard_iterator_body(heap, job, protocol)?;
+			}
+			iterator_helper::begin(heap, state, close);
 			native::set_builtin_cursor(heap, frame, state);
 			return Ok(work);
 		}
@@ -5317,9 +5345,9 @@ fn invoke<C>(
 		}
 		Outcome::StepIteratorHelper(state) => {
 			use crate::iterator_helper::{self, Step};
-			use crate::iterator_protocol::{self, Mode, Step as Protocol};
+			use crate::iterator_protocol::{Mode, Step as Protocol};
 			let value = match iterator_helper::step(heap, state) {
-				Step::Acquire(protocol) => {
+				Step::Acquire { protocol, inner } => {
 					match drive_iterator_protocol(
 						heap,
 						job,
@@ -5328,6 +5356,10 @@ fn invoke<C>(
 						Mode::Acquire,
 					)? {
 						None => return Ok(work),
+						Some(Protocol::Ready) if inner => {
+							iterator_helper::inner_ready(heap, state);
+							return Ok(work);
+						}
 						Some(Protocol::Ready) => {
 							let result = crate::iterator_constructor::helper(
 								heap, state,
@@ -5342,16 +5374,26 @@ fn invoke<C>(
 						_ => unreachable!(),
 					}
 				}
-				Step::Iterate(protocol, mode) => match drive_iterator_protocol(
+				Step::Iterate {
+					protocol,
+					mode,
+					inner,
+				} => match drive_iterator_protocol(
 					heap, job, protocol, frame, mode,
 				)? {
 					None => return Ok(work),
 					Some(Protocol::Value) => {
-						iterator_helper::yielded(heap, state);
+						iterator_helper::yielded(heap, state, inner);
 						return Ok(work);
 					}
 					Some(Protocol::Skipped) => {
 						iterator_helper::skipped(heap, state);
+						return Ok(work);
+					}
+					Some(Protocol::Done) if inner => {
+						let outer =
+							iterator_helper::inner_finished(heap, state);
+						leave_iterator_body(heap, job, outer);
 						return Ok(work);
 					}
 					Some(Protocol::Done) => finish_iterator_helper(
@@ -5374,17 +5416,7 @@ fn invoke<C>(
 					index,
 				} => {
 					heap.require(8)?;
-					job.edges[STACK] = crate::iteration::attach_protocol(
-						heap,
-						protocol,
-						job.edges[STACK],
-					)?;
-					install_iterator_handler(
-						heap,
-						job,
-						BINDING_ITERATOR_HANDLER,
-					)?;
-					iterator_protocol::enter_body(heap, protocol);
+					guard_iterator_body(heap, job, protocol)?;
 					let mut resume = Record::new(Kind::Instruction);
 					resume.data[0] = Op::IteratorHelperValue as u8;
 					resume.edges[1] = frame;
@@ -8419,12 +8451,17 @@ fn execute(
 			job.edges[NATIVE] = frame;
 		}
 		Op::IteratorHelperValue => {
-			job.edges[STACK] = crate::iterator_helper::receive(
+			let stack = crate::iterator_helper::receive(
 				heap,
 				instruction.edges[2],
 				job.edges[STACK],
-			);
-			job.edges[NATIVE] = instruction.edges[1];
+			)?;
+			if let Some(stack) = stack {
+				job.edges[STACK] = stack;
+				job.edges[NATIVE] = instruction.edges[1];
+			} else {
+				raise_runtime(heap, job, TYPE);
+			}
 		}
 		Op::IteratorConsumerValue => {
 			job.edges[STACK] = crate::iterator_consumer::receive(

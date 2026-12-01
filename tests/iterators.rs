@@ -1081,3 +1081,53 @@ fn iterator_take_and_drop_convert_limits_and_resume_skipping() {
 	"#,
 	);
 }
+
+#[test]
+fn iterator_flat_map_resumes_inner_iteration_and_closes_in_order() {
+	assert_snapshot_result(
+		r#"
+		const values = [1, 2, 3].values().flatMap(function (value, index) {
+			if (this !== undefined || arguments.length !== 2) throw 1;
+			return value === 2 ? [] : [value, [index]];
+		});
+		if (values.next().value !== 1 || values.next().value[0] !== 0 ||
+		    values.next().value !== 3 || values.next().value[0] !== 2 ||
+		    !values.next().done || !values.return().done) throw 2;
+
+		let trace = '';
+		const innerError = {};
+		const outerError = {};
+		const source = {
+			next() { return {value: 42, done: false}; },
+			return() { trace += 'outer;'; throw outerError; }
+		};
+		const flattened = Iterator.prototype.flatMap.call(source, value => ({
+			get [Symbol.iterator]() { trace += 'iterator;'; return undefined; },
+			get next() {
+				trace += 'next;';
+				return () => ({value, done: false});
+			},
+			return() { trace += 'inner;'; throw innerError; }
+		}));
+		if (trace !== '' || flattened.next().value !== 42 ||
+		    flattened.next().value !== 42 || trace !== 'iterator;next;') throw 3;
+		try { flattened.return(); throw 4; }
+		catch (error) { if (error !== innerError) throw error; }
+		if (trace !== 'iterator;next;inner;outer;' || !flattened.next().done) throw 5;
+
+		trace = '';
+		const broken = Iterator.prototype.flatMap.call(source, () => ({
+			next() { return {get value() { throw innerError; }}; },
+			return() { trace += 'unexpected;'; return {}; }
+		}));
+		try { broken.next(); throw 6; }
+		catch (error) { if (error !== innerError) throw error; }
+		if (trace !== 'outer;' || !broken.next().done) throw 7;
+		const invalid = Iterator.prototype.flatMap.call(source, () => 'abc');
+		try { invalid.next(); throw 8; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		if (trace !== 'outer;outer;' || !invalid.next().done) throw 9;
+		throw 42;
+	"#,
+	);
+}

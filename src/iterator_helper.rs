@@ -14,6 +14,7 @@ const UNBOUNDED: usize = 2;
 const INDEX: usize = 8;
 const REMAINING: usize = 16;
 const WIDE_LIMIT: usize = 3;
+const INNER: usize = 4;
 
 const ACQUIRE: u8 = 0;
 const IDLE: u8 = 1;
@@ -22,6 +23,9 @@ const CALL: u8 = 3;
 const EMIT: u8 = 4;
 const CLOSE: u8 = 5;
 const DONE: u8 = 6;
+const ACQUIRE_INNER: u8 = 7;
+const READ_INNER: u8 = 8;
+const CLOSE_INNER: u8 = 9;
 
 #[derive(Clone, Copy)]
 #[repr(u8)]
@@ -30,6 +34,7 @@ pub(crate) enum Method {
 	Filter,
 	Take,
 	Drop,
+	FlatMap,
 }
 
 pub(crate) const METHODS: &[(&str, Method)] = &[
@@ -37,11 +42,12 @@ pub(crate) const METHODS: &[(&str, Method)] = &[
 	("filter", Method::Filter),
 	("take", Method::Take),
 	("drop", Method::Drop),
+	("flatMap", Method::FlatMap),
 ];
 
 impl Method {
 	pub(crate) fn has_callback(self) -> bool {
-		matches!(self, Self::Map | Self::Filter)
+		matches!(self, Self::Map | Self::Filter | Self::FlatMap)
 	}
 
 	pub(crate) fn decode(tag: u8) -> Option<Self> {
@@ -60,8 +66,15 @@ pub(crate) enum Status {
 }
 
 pub(crate) enum Step {
-	Acquire(Id),
-	Iterate(Id, iterator_protocol::Mode),
+	Acquire {
+		protocol: Id,
+		inner: bool,
+	},
+	Iterate {
+		protocol: Id,
+		mode: iterator_protocol::Mode,
+		inner: bool,
+	},
 	Call {
 		protocol: Id,
 		callback: Record,
@@ -154,21 +167,40 @@ pub(crate) fn created(heap: &mut Heap<'_>, id: Id) {
 pub(crate) fn begin(heap: &mut Heap<'_>, id: Id, close: bool) {
 	let mut state = heap.read(id);
 	let method = Method::decode(state.data[METHOD]).unwrap();
-	state.data[PHASE] =
-		if close || matches!(method, Method::Take) && exhausted(state) {
-			iterator_protocol::begin_close(heap, state.edges[PROTOCOL]);
-			CLOSE
+	let inner = state.edges[INNER];
+	state.data[PHASE] = if inner != Id::NONE {
+		if close {
+			iterator_protocol::begin_close(heap, inner);
+			CLOSE_INNER
 		} else {
-			READ
-		};
+			READ_INNER
+		}
+	} else if close || matches!(method, Method::Take) && exhausted(state) {
+		iterator_protocol::begin_close(heap, state.edges[PROTOCOL]);
+		CLOSE
+	} else {
+		READ
+	};
 	heap.write(id, state);
+}
+
+pub(crate) fn outer_for_inner(heap: &Heap<'_>, id: Id) -> Option<Id> {
+	let state = heap.read(id);
+	(state.edges[INNER] != Id::NONE).then_some(state.edges[PROTOCOL])
 }
 
 pub(crate) fn step(heap: &Heap<'_>, id: Id) -> Step {
 	let state = heap.read(id);
 	let protocol = state.edges[PROTOCOL];
 	match state.data[PHASE] {
-		ACQUIRE => Step::Acquire(protocol),
+		ACQUIRE => Step::Acquire {
+			protocol,
+			inner: false,
+		},
+		ACQUIRE_INNER => Step::Acquire {
+			protocol: state.edges[INNER],
+			inner: true,
+		},
 		READ | CLOSE => {
 			let method = Method::decode(state.data[METHOD]).unwrap();
 			let mode = if state.data[PHASE] == READ
@@ -179,8 +211,17 @@ pub(crate) fn step(heap: &Heap<'_>, id: Id) -> Step {
 			} else {
 				iterator_protocol::Mode::Read
 			};
-			Step::Iterate(protocol, mode)
+			Step::Iterate {
+				protocol,
+				mode,
+				inner: false,
+			}
 		}
+		READ_INNER | CLOSE_INNER => Step::Iterate {
+			protocol: state.edges[INNER],
+			mode: iterator_protocol::Mode::Read,
+			inner: true,
+		},
 		CALL => {
 			let mut index = Record::new(Kind::Operand);
 			Value::Number(state.number(INDEX) as f64).encode(&mut index);
@@ -196,15 +237,20 @@ pub(crate) fn step(heap: &Heap<'_>, id: Id) -> Step {
 	}
 }
 
-pub(crate) fn yielded(heap: &mut Heap<'_>, id: Id) {
+pub(crate) fn yielded(heap: &mut Heap<'_>, id: Id, inner: bool) {
 	let mut state = heap.read(id);
+	let protocol = state.edges[if inner { INNER } else { PROTOCOL }];
 	state.edges[ELEMENT] =
-		iterator_protocol::take_element(heap, state.edges[PROTOCOL], false);
+		iterator_protocol::take_element(heap, protocol, false);
 	let method = Method::decode(state.data[METHOD]).unwrap();
 	if matches!(method, Method::Take) {
 		decrement(heap, &mut state);
 	}
-	state.data[PHASE] = if method.has_callback() { CALL } else { EMIT };
+	state.data[PHASE] = if !inner && method.has_callback() {
+		CALL
+	} else {
+		EMIT
+	};
 	heap.write(id, state);
 }
 
@@ -215,10 +261,15 @@ pub(crate) fn skipped(heap: &mut Heap<'_>, id: Id) {
 	heap.write(id, state);
 }
 
-pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
+pub(crate) fn receive(
+	heap: &mut Heap<'_>,
+	id: Id,
+	slot: Id,
+) -> Result<Option<Id>, MemoryError> {
 	let mut state = heap.read(id);
 	let mut value = heap.read(slot);
-	let handler = heap.read(value.edges[0]);
+	let guard = value.edges[0];
+	let handler = heap.read(guard);
 	let iteration = heap.read(handler.edges[0]);
 	match Method::decode(state.data[METHOD]).unwrap() {
 		Method::Map => {
@@ -235,12 +286,47 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
 			state.edges[ELEMENT] = Id::NONE;
 			state.data[PHASE] = READ;
 		}
+		Method::FlatMap => {
+			if crate::coercion::is_primitive(value) {
+				return Ok(None);
+			}
+			state.edges[INNER] =
+				iterator_protocol::start_flattenable(heap, slot)?;
+			value.edges[0] = Id::NONE;
+			intrinsic::detach_receiver(&mut value);
+			heap.write(slot, value);
+			state.edges[ELEMENT] = Id::NONE;
+			state.data[PHASE] = ACQUIRE_INNER;
+			heap.write(id, state);
+			return Ok(Some(guard));
+		}
 		Method::Take | Method::Drop => unreachable!(),
 	}
 	state.set_number(INDEX, state.number(INDEX).saturating_add(1));
 	iterator_protocol::leave_body(heap, state.edges[PROTOCOL]);
 	heap.write(id, state);
-	iteration.edges[0]
+	Ok(Some(iteration.edges[0]))
+}
+
+pub(crate) fn inner_ready(heap: &mut Heap<'_>, id: Id) {
+	let mut state = heap.read(id);
+	state.data[PHASE] = READ_INNER;
+	heap.write(id, state);
+}
+
+pub(crate) fn inner_finished(heap: &mut Heap<'_>, id: Id) -> Id {
+	let mut state = heap.read(id);
+	let outer = state.edges[PROTOCOL];
+	state.edges[INNER] = Id::NONE;
+	state.data[PHASE] = if state.data[PHASE] == CLOSE_INNER {
+		iterator_protocol::begin_close(heap, outer);
+		CLOSE
+	} else {
+		state.set_number(INDEX, state.number(INDEX).saturating_add(1));
+		READ
+	};
+	heap.write(id, state);
+	outer
 }
 
 pub(crate) fn finish(heap: &mut Heap<'_>, id: Id, done: bool) {
@@ -250,6 +336,7 @@ pub(crate) fn finish(heap: &mut Heap<'_>, id: Id, done: bool) {
 		state.edges[PROTOCOL] = Id::NONE;
 		state.edges[CALLBACK] = Id::NONE;
 		state.edges[WIDE_LIMIT] = Id::NONE;
+		state.edges[INNER] = Id::NONE;
 		DONE
 	} else {
 		IDLE
@@ -264,7 +351,15 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 		return false;
 	};
 	let wide = state.edges[WIDE_LIMIT];
-	state.edges[4] == Id::NONE
+	let inner = state.edges[INNER];
+	let flat_map = matches!(method, Method::FlatMap);
+	let inner_required =
+		matches!(phase, ACQUIRE_INNER | READ_INNER | CLOSE_INNER)
+			|| flat_map && phase == EMIT;
+	(inner == Id::NONE && !inner_required
+		|| flat_map
+			&& (inner_required || phase == IDLE)
+			&& is(inner, Kind::IteratorProtocol))
 		&& state.data[UNBOUNDED] <= 1
 		&& (wide == Id::NONE
 			|| !method.has_callback()
@@ -274,7 +369,7 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 		&& (phase != CALL || method.has_callback())
 		&& match phase {
 			DONE => state.edges.iter().all(|&id| id == Id::NONE),
-			ACQUIRE..=CLOSE => {
+			ACQUIRE..=CLOSE | ACQUIRE_INNER..=CLOSE_INNER => {
 				is(state.edges[PROTOCOL], Kind::IteratorProtocol)
 					&& if method.has_callback() {
 						heap.get(state.edges[CALLBACK]).is_some_and(|operand| {
