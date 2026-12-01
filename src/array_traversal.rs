@@ -6,8 +6,9 @@ use crate::{MemoryError, Value, array, evaluation, object};
 const SOURCE: usize = 0;
 const ARGUMENTS: usize = 1;
 const VALUE: usize = 2;
+const ACCUMULATOR: usize = 3;
 const PHASE: usize = 1;
-const INDEX: usize = 8;
+const VISITED: usize = 8;
 const LENGTH: usize = 16;
 const MAX_LENGTH: u64 = 9_007_199_254_740_991;
 
@@ -17,6 +18,25 @@ const PRESENT: u8 = 2;
 const ELEMENT: u8 = 3;
 const CALLBACK: u8 = 4;
 const SHORT_CIRCUIT: u8 = 5;
+
+fn is_reduction(method: u8) -> bool {
+	method == Builtin::ArrayReduce as u8
+		|| method == Builtin::ArrayReduceRight as u8
+}
+
+fn index(state: Record) -> u64 {
+	let visited = state.number(VISITED);
+	if state.data[0] == Builtin::ArrayReduceRight as u8 {
+		state.number(LENGTH) - visited - 1
+	} else {
+		visited
+	}
+}
+
+fn advance(state: &mut Record) {
+	state.set_number(VISITED, state.number(VISITED) + 1);
+	state.data[PHASE] = PRESENT;
+}
 
 pub(crate) fn start(
 	heap: &mut Heap<'_>,
@@ -42,20 +62,30 @@ pub(crate) fn start(
 	intrinsic::detach_receiver(&mut source);
 	state.edges[SOURCE] = heap.allocate(source)?;
 	state.edges[ARGUMENTS] = arguments;
+	if is_reduction(state.data[0]) {
+		state.edges[ACCUMULATOR] = heap
+			.get(arguments)
+			.map_or(Id::NONE, |callback| callback.edges[0]);
+	}
 	heap.allocate(state)
 }
 
 pub(crate) enum Step {
 	Request(Request),
 	Call,
-	Done(Value),
-	InvalidCallback,
+	Done(Record),
+	TypeError,
+}
+
+fn scalar(value: Value) -> Record {
+	let mut operand = Record::new(Kind::Operand);
+	value.encode(&mut operand);
+	operand
 }
 
 pub(crate) fn step(heap: &Heap<'_>, id: Id) -> Step {
 	let state = heap.read(id);
 	let source = heap.read(state.edges[SOURCE]);
-	let index = state.number(INDEX);
 	match state.data[PHASE] {
 		READ_LENGTH => Step::Request(Request::Length(source)),
 		CONVERT_LENGTH => {
@@ -66,70 +96,87 @@ pub(crate) fn step(heap: &Heap<'_>, id: Id) -> Step {
 				.get(state.edges[ARGUMENTS])
 				.is_some_and(intrinsic::callable)
 			{
-				Step::InvalidCallback
-			} else if index < state.number(LENGTH) {
+				Step::TypeError
+			} else if state.number(VISITED) < state.number(LENGTH) {
 				Step::Request(Request::Present {
 					receiver: source,
-					index,
+					index: index(state),
 				})
+			} else if is_reduction(state.data[0]) {
+				heap.get(state.edges[ACCUMULATOR])
+					.map_or(Step::TypeError, Step::Done)
 			} else if state.data[0] == Builtin::ArrayForEach as u8 {
-				Step::Done(Value::Undefined)
+				Step::Done(scalar(Value::Undefined))
 			} else {
-				Step::Done(Value::Boolean(
+				Step::Done(scalar(Value::Boolean(
 					state.data[0] == Builtin::ArrayEvery as u8,
-				))
+				)))
 			}
 		}
 		ELEMENT => Step::Request(Request::Element {
 			receiver: source,
-			index,
+			index: index(state),
 		}),
 		CALLBACK => Step::Call,
-		SHORT_CIRCUIT => Step::Done(Value::Boolean(
+		SHORT_CIRCUIT => Step::Done(scalar(Value::Boolean(
 			state.data[0] == Builtin::ArraySome as u8,
-		)),
+		))),
 		_ => unreachable!(),
 	}
 }
 
-pub(crate) fn callback(
-	heap: &Heap<'_>,
-	id: Id,
-) -> (Record, Record, [Record; 3]) {
+pub(crate) struct Callback {
+	pub(crate) function: Record,
+	pub(crate) receiver: Record,
+	arguments: [Record; 4],
+	start: usize,
+}
+
+impl Callback {
+	pub(crate) fn arguments(&self) -> &[Record] {
+		&self.arguments[self.start..]
+	}
+}
+
+pub(crate) fn callback(heap: &Heap<'_>, id: Id) -> Callback {
 	let state = heap.read(id);
-	let mut index = Record::new(Kind::Operand);
-	Value::Number(state.number(INDEX) as f64).encode(&mut index);
+	let reducing = is_reduction(state.data[0]);
+	let undefined = Record::new(Kind::Operand);
 	let mut function = heap.read(state.edges[ARGUMENTS]);
-	let receiver = heap
-		.get(function.edges[0])
-		.unwrap_or_else(|| Record::new(Kind::Operand));
+	let receiver = if reducing {
+		undefined
+	} else {
+		heap.get(function.edges[0]).unwrap_or(undefined)
+	};
 	intrinsic::detach_receiver(&mut function);
-	(
+	Callback {
 		function,
 		receiver,
-		[
+		arguments: [
+			heap.get(state.edges[ACCUMULATOR]).unwrap_or(undefined),
 			heap.read(state.edges[VALUE]),
-			index,
+			scalar(Value::Number(index(state) as f64)),
 			heap.read(state.edges[SOURCE]),
 		],
-	)
+		start: usize::from(!reducing),
+	}
 }
 
 pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
 	let mut state = heap.read(id);
 	let mut value = heap.read(slot);
 	let stack = value.edges[0];
-	match state.data[PHASE] {
-		READ_LENGTH | ELEMENT => {
-			value.edges[0] = Id::NONE;
-			intrinsic::detach_receiver(&mut value);
-			heap.write(slot, value);
+	let phase = state.data[PHASE];
+	let reducing = is_reduction(state.data[0]);
+	if matches!(phase, READ_LENGTH | ELEMENT) || phase == CALLBACK && reducing {
+		value.edges[0] = Id::NONE;
+		intrinsic::detach_receiver(&mut value);
+		heap.write(slot, value);
+	}
+	match phase {
+		READ_LENGTH => {
 			state.edges[VALUE] = slot;
-			state.data[PHASE] = if state.data[PHASE] == READ_LENGTH {
-				CONVERT_LENGTH
-			} else {
-				CALLBACK
-			};
+			state.data[PHASE] = CONVERT_LENGTH;
 		}
 		CONVERT_LENGTH => {
 			state.set_number(
@@ -143,21 +190,32 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
 			if evaluation::truthy(heap, &value) {
 				state.data[PHASE] = ELEMENT;
 			} else {
-				state.set_number(INDEX, state.number(INDEX) + 1);
+				advance(&mut state);
 			}
+		}
+		ELEMENT if reducing && state.edges[ACCUMULATOR] == Id::NONE => {
+			state.edges[ACCUMULATOR] = slot;
+			advance(&mut state);
+		}
+		ELEMENT => {
+			state.edges[VALUE] = slot;
+			state.data[PHASE] = CALLBACK;
+		}
+		CALLBACK if reducing => {
+			state.edges[VALUE] = Id::NONE;
+			state.edges[ACCUMULATOR] = slot;
+			advance(&mut state);
 		}
 		CALLBACK => {
 			let truthy = evaluation::truthy(heap, &value);
 			state.edges[VALUE] = Id::NONE;
-			state.data[PHASE] = if state.data[0] == Builtin::ArrayEvery as u8
-				&& !truthy
+			if state.data[0] == Builtin::ArrayEvery as u8 && !truthy
 				|| state.data[0] == Builtin::ArraySome as u8 && truthy
 			{
-				SHORT_CIRCUIT
+				state.data[PHASE] = SHORT_CIRCUIT;
 			} else {
-				state.set_number(INDEX, state.number(INDEX) + 1);
-				PRESENT
-			};
+				advance(&mut state);
+			}
 		}
 		_ => unreachable!(),
 	}
@@ -168,23 +226,25 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
 pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 	let operand = |id| heap.get(id).filter(|r| r.kind == Kind::Operand);
 	let phase = state.data[PHASE];
-	let index = state.number(INDEX);
+	let visited = state.number(VISITED);
 	let length = state.number(LENGTH);
+	let reducing = is_reduction(state.data[0]);
+	let accumulator = state.edges[ACCUMULATOR];
 	Builtin::decode(state.data[0]).is_some_and(Builtin::array_traversal)
 		&& phase <= SHORT_CIRCUIT
-		&& index <= length
+		&& visited <= length
 		&& length <= MAX_LENGTH
 		&& match phase {
 			READ_LENGTH | CONVERT_LENGTH => length == 0,
 			ELEMENT | CALLBACK | SHORT_CIRCUIT => {
-				index < length
+				visited < length
 					&& operand(state.edges[ARGUMENTS])
 						.is_some_and(intrinsic::callable)
 			}
 			_ => true,
 		}
 		&& (phase != SHORT_CIRCUIT
-			|| state.data[0] != Builtin::ArrayForEach as u8)
+			|| !reducing && state.data[0] != Builtin::ArrayForEach as u8)
 		&& operand(state.edges[SOURCE])
 			.is_some_and(|source| !crate::coercion::is_primitive(source))
 		&& (state.edges[ARGUMENTS] == Id::NONE
@@ -194,5 +254,10 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 		} else {
 			state.edges[VALUE] == Id::NONE
 		}
-		&& state.edges[3..].iter().all(|&edge| edge == Id::NONE)
+		&& if reducing && (phase == CALLBACK || accumulator != Id::NONE) {
+			operand(accumulator).is_some()
+		} else {
+			accumulator == Id::NONE
+		}
+		&& state.edges[4..].iter().all(|&edge| edge == Id::NONE)
 }

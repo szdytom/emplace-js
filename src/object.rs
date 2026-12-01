@@ -36,7 +36,7 @@ const ARRAY_PROTOTYPE: usize = 4;
 const OBJECT_PROTOTYPE_SLOTS: u32 = 14;
 const STRING_PROTOTYPE_SLOTS: u32 = 9;
 const FUNCTION_PROTOTYPE_SLOTS: u32 = 15;
-const ARRAY_PROTOTYPE_SLOTS: u32 = 24;
+const ARRAY_PROTOTYPE_SLOTS: u32 = 28;
 pub(crate) const NON_EXTENSIBLE: usize = 31;
 
 pub(crate) const WRITABLE: u8 = 1;
@@ -414,6 +414,8 @@ pub(crate) fn array_prototype(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 		("every", intrinsic::Builtin::ArrayEvery),
 		("some", intrinsic::Builtin::ArraySome),
 		("forEach", intrinsic::Builtin::ArrayForEach),
+		("reduce", intrinsic::Builtin::ArrayReduce),
+		("reduceRight", intrinsic::Builtin::ArrayReduceRight),
 	] {
 		add_intrinsic_property(
 			heap,

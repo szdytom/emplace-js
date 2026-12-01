@@ -134,6 +134,8 @@ pub(crate) enum Builtin {
 	ArrayEvery,
 	ArraySome,
 	ArrayForEach,
+	ArrayReduce,
+	ArrayReduceRight,
 }
 
 impl Builtin {
@@ -243,6 +245,8 @@ impl Builtin {
 			102 => Self::ArrayEvery,
 			103 => Self::ArraySome,
 			104 => Self::ArrayForEach,
+			105 => Self::ArrayReduce,
+			106 => Self::ArrayReduceRight,
 			_ => return None,
 		})
 	}
@@ -260,6 +264,8 @@ impl Builtin {
 				| Self::ArrayEvery
 				| Self::ArraySome
 				| Self::ArrayForEach
+				| Self::ArrayReduce
+				| Self::ArrayReduceRight
 				| Self::SymbolToString
 				| Self::SymbolValueOf
 				| Self::SymbolDescription
@@ -281,7 +287,11 @@ impl Builtin {
 	pub(crate) fn array_traversal(self) -> bool {
 		matches!(
 			self,
-			Self::ArrayEvery | Self::ArraySome | Self::ArrayForEach
+			Self::ArrayEvery
+				| Self::ArraySome
+				| Self::ArrayForEach
+				| Self::ArrayReduce
+				| Self::ArrayReduceRight
 		)
 	}
 
@@ -314,6 +324,8 @@ impl Builtin {
 			Self::ArrayEvery => ("every", 1.0),
 			Self::ArraySome => ("some", 1.0),
 			Self::ArrayForEach => ("forEach", 1.0),
+			Self::ArrayReduce => ("reduce", 1.0),
+			Self::ArrayReduceRight => ("reduceRight", 1.0),
 			Self::ObjectValues => ("values", 1.0),
 			Self::ObjectEntries => ("entries", 1.0),
 			Self::ObjectDefineProperties => ("defineProperties", 2.0),

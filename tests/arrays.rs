@@ -70,6 +70,71 @@ fn array_traversal_preserves_callback_order_across_snapshots() {
 }
 
 #[test]
+fn array_reduction_preserves_accumulators_and_direction_across_snapshots() {
+	let source = r#"
+		const array = [, 1, , 3];
+		const order = [];
+		Object.defineProperty(array, "2", {configurable: true, get() {
+			order.push("get:2");
+			return 2;
+		}});
+		const sum = array.reduce(function(accumulator, value, index, source) {
+			if (this !== undefined || source !== array || arguments.length !== 4) throw 1;
+			order.push(index + ":" + value);
+			source[4] = 5;
+			return accumulator + value;
+		});
+		if (sum !== 6 || order.join() !== "get:2,2:2,3:3") throw 2;
+
+		const parent = {get 1() { return "b"; }};
+		const input = Object.create(parent);
+		input[0] = "a";
+		input[2] = "c";
+		input.length = 3;
+		const seed = {text: ""};
+		if (Array.prototype.reduceRight.call(input, (acc, value, index) => {
+			acc.text += value + index;
+			return acc;
+		}, seed) !== seed || seed.text !== "c2b1a0") throw 3;
+		if ([,].reduce(() => {throw 4;}, undefined) !== undefined) throw 5;
+		if ([, seed].reduceRight(() => {throw 6;}) !== seed) throw 7;
+		try { [,,].reduce(() => {}); throw 8; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		try { [].reduceRight(3, seed); throw 9; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+
+		const large = {length: 4294967298, 4294967297: seed};
+		Array.prototype.reduceRight.call(large, (acc, value, index) => {
+			if (acc !== 42 || value !== seed || index !== 4294967297) throw 10;
+			throw acc;
+		}, 42);
+		throw 11;
+	"#;
+	let mut memory = vec![0; 256 * 1024];
+	let mut destination = vec![0; 256 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..2000 {
+		let status = interpreter.step(19);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("array reduction did not finish");
+}
+
+#[test]
 fn array_length_descriptors_coerce_values_and_preserve_writability() {
 	let source = r#"
 		const a = [0, 1, 2, 3, 4, 5, 6, 7];

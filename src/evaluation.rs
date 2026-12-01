@@ -4194,15 +4194,19 @@ fn invoke<C>(
 					resume.data[0] = Op::ArrayTraversalResult as u8;
 					resume.edges[1] = frame;
 					resume.edges[2] = cursor;
-					let (function, receiver, arguments) =
-						array_traversal::callback(heap, cursor);
+					let callback = array_traversal::callback(heap, cursor);
 					call_with_arguments(
-						heap, job, resume, function, receiver, &arguments,
+						heap,
+						job,
+						resume,
+						callback.function,
+						callback.receiver,
+						callback.arguments(),
 					)?;
 					return Ok(work);
 				}
 				Step::Done(value) => {
-					job.edges[STACK] = native::push_result(
+					job.edges[STACK] = native::push_operand(
 						heap,
 						frame,
 						job.edges[STACK],
@@ -4210,7 +4214,7 @@ fn invoke<C>(
 					);
 					job.edges[ACTIVE] = instruction.edges[0];
 				}
-				Step::InvalidCallback => raise_runtime(heap, job, TYPE),
+				Step::TypeError => raise_runtime(heap, job, TYPE),
 			}
 		}
 		Outcome::StepArrayJoin(cursor) => {
