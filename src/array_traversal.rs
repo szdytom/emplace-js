@@ -3,12 +3,13 @@ use core::cmp::Ordering;
 use crate::apply_arguments::{Request, to_length};
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::intrinsic::{self, Builtin};
-use crate::{MemoryError, Value, array, evaluation, object};
+use crate::{MemoryError, Value, array, evaluation, object, text};
 
 const SOURCE: usize = 0;
 const ARGUMENTS: usize = 1;
 const VALUE: usize = 2;
 const ACCUMULATOR: usize = 3;
+const COMPARISON: usize = 3;
 const CURSOR: usize = 4;
 const PHASE: usize = 1;
 const VISITED: usize = 8;
@@ -22,10 +23,18 @@ const PRESENT: u8 = 2;
 const ELEMENT: u8 = 3;
 const CALLBACK: u8 = 4;
 const SHORT_CIRCUIT: u8 = 5;
+const FROM_INDEX: u8 = 6;
+const COMPARE: u8 = 7;
 
 fn is_reduction(method: u8) -> bool {
 	method == Builtin::ArrayReduce as u8
 		|| method == Builtin::ArrayReduceRight as u8
+}
+
+fn is_search(method: u8) -> bool {
+	method == Builtin::ArrayIncludes as u8
+		|| method == Builtin::ArrayIndexOf as u8
+		|| method == Builtin::ArrayLastIndexOf as u8
 }
 
 fn index(state: Record) -> u64 {
@@ -39,6 +48,7 @@ fn index(state: Record) -> u64 {
 
 fn reverse(state: Record) -> bool {
 	state.data[0] == Builtin::ArrayReduceRight as u8
+		|| state.data[0] == Builtin::ArrayLastIndexOf as u8
 }
 
 fn begin_scan(state: &mut Record, owner: Record) {
@@ -55,6 +65,15 @@ fn advance(state: &mut Record) {
 	state.data[PHASE] = PRESENT;
 }
 
+fn finish_length(state: &mut Record, length: u64) {
+	state.set_number(LENGTH, length);
+	state.data[PHASE] = if is_search(state.data[0]) {
+		FROM_INDEX
+	} else {
+		PRESENT
+	};
+}
+
 pub(crate) fn start(
 	heap: &mut Heap<'_>,
 	method: Builtin,
@@ -69,9 +88,8 @@ pub(crate) fn start(
 	let mut state = Record::new(Kind::ArrayTraversal);
 	state.data[0] = method as u8;
 	if source.data[0] == intrinsic::ARRAY {
-		state.data[PHASE] = PRESENT;
 		let owner = heap.read(source.edges[1]);
-		state.set_number(LENGTH, u64::from(owner.word(0)));
+		finish_length(&mut state, u64::from(owner.word(0)));
 		begin_scan(&mut state, owner);
 	}
 	source.edges[0] = Id::NONE;
@@ -103,26 +121,27 @@ fn scalar(value: Value) -> Record {
 pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 	let mut state = heap.read(id);
 	let source = heap.read(state.edges[SOURCE]);
+	let searching = is_search(state.data[0]);
 	Ok(match state.data[PHASE] {
 		READ_LENGTH => Step::Request(Request::Length(source)),
 		CONVERT_LENGTH => {
 			Step::Request(Request::Number(heap.read(state.edges[VALUE])))
 		}
 		PRESENT => {
-			if !heap
-				.get(state.edges[ARGUMENTS])
-				.is_some_and(intrinsic::callable)
+			if !searching
+				&& !heap
+					.get(state.edges[ARGUMENTS])
+					.is_some_and(intrinsic::callable)
 			{
 				Step::TypeError
 			} else if state.number(VISITED) < state.number(LENGTH) {
 				if source.data[0] == intrinsic::ARRAY {
 					present_array(heap, id, &mut state, source)?
 				} else {
-					Step::Request(Request::Present {
-						receiver: source,
-						index: index(state),
-					})
+					request_element(state, source)
 				}
+			} else if searching {
+				Step::Done(search_result(state, false))
 			} else if is_reduction(state.data[0]) {
 				heap.get(state.edges[ACCUMULATOR])
 					.map_or(Step::TypeError, Step::Done)
@@ -139,10 +158,45 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			index: index(state),
 		}),
 		CALLBACK => Step::Call,
+		FROM_INDEX => {
+			if state.number(LENGTH) == 0 {
+				Step::Done(search_result(state, false))
+			} else if let Some(value) = heap.get(second_argument(heap, state)) {
+				Step::Request(Request::Number(value))
+			} else {
+				state.data[PHASE] = PRESENT;
+				heap.write(id, state);
+				Step::Pending
+			}
+		}
+		COMPARE => compare_element(heap, id, &mut state)?,
+		SHORT_CIRCUIT if searching => Step::Done(search_result(state, true)),
 		SHORT_CIRCUIT => Step::Done(scalar(Value::Boolean(
 			state.data[0] == Builtin::ArraySome as u8,
 		))),
 		_ => unreachable!(),
+	})
+}
+
+fn second_argument(heap: &Heap<'_>, state: Record) -> Id {
+	heap.get(state.edges[ARGUMENTS])
+		.map_or(Id::NONE, |value| value.edges[0])
+}
+
+fn search_result(state: Record, found: bool) -> Record {
+	scalar(if state.data[0] == Builtin::ArrayIncludes as u8 {
+		Value::Boolean(found)
+	} else {
+		Value::Number(if found { index(state) as f64 } else { -1.0 })
+	})
+}
+
+fn request_element(state: Record, receiver: Record) -> Step {
+	let index = index(state);
+	Step::Request(if state.data[0] == Builtin::ArrayIncludes as u8 {
+		Request::Element { receiver, index }
+	} else {
+		Request::Present { receiver, index }
 	})
 }
 
@@ -181,10 +235,75 @@ fn present_array(
 		}
 	}
 	heap.write(id, *state);
-	Ok(Step::Request(Request::Present {
-		receiver: source,
-		index,
-	}))
+	Ok(request_element(*state, source))
+}
+
+fn receive_from_index(state: &mut Record, number: f64) {
+	let length = state.number(LENGTH);
+	let magnitude = number.abs() as u64;
+	let backward = reverse(*state);
+	let visited = if number <= -1.0 {
+		if backward {
+			magnitude.min(length + 1) - 1
+		} else {
+			length.saturating_sub(magnitude)
+		}
+	} else if backward {
+		length - 1 - magnitude.min(length - 1)
+	} else {
+		magnitude.min(length)
+	};
+	state.set_number(VISITED, visited);
+	state.data[PHASE] = PRESENT;
+}
+
+fn compare_element(
+	heap: &mut Heap<'_>,
+	id: Id,
+	state: &mut Record,
+) -> Result<Step, MemoryError> {
+	let comparison = state.edges[COMPARISON];
+	let equal = if comparison != Id::NONE {
+		let Some(order) = text::compare_step(heap, comparison) else {
+			return Ok(Step::Pending);
+		};
+		order == Ordering::Equal
+	} else {
+		let wanted = heap
+			.get(state.edges[ARGUMENTS])
+			.unwrap_or_else(|| Record::new(Kind::Operand));
+		let element = heap.read(state.edges[VALUE]);
+		if evaluation::equal(&wanted, &element) {
+			true
+		} else if wanted.data[0] == intrinsic::TEXT
+			&& element.data[0] == intrinsic::TEXT
+		{
+			let wanted = heap.read(wanted.edges[1]);
+			let element = heap.read(element.edges[1]);
+			if wanted.word(4) == element.word(4) {
+				state.edges[COMPARISON] =
+					text::compare_start(heap, wanted, element)?;
+				heap.write(id, *state);
+				return Ok(Step::Pending);
+			}
+			false
+		} else {
+			state.data[0] == Builtin::ArrayIncludes as u8
+				&& wanted.data[0] == intrinsic::PRIMITIVE
+				&& element.data[0] == intrinsic::PRIMITIVE
+				&& matches!(Value::decode(&wanted), Some(Value::Number(n)) if n.is_nan())
+				&& matches!(Value::decode(&element), Some(Value::Number(n)) if n.is_nan())
+		}
+	};
+	state.edges[VALUE] = Id::NONE;
+	state.edges[COMPARISON] = Id::NONE;
+	if equal {
+		state.data[PHASE] = SHORT_CIRCUIT;
+	} else {
+		advance(state);
+	}
+	heap.write(id, *state);
+	Ok(Step::Pending)
 }
 
 fn receive_element(state: &mut Record, slot: Id) {
@@ -193,7 +312,11 @@ fn receive_element(state: &mut Record, slot: Id) {
 		advance(state);
 	} else {
 		state.edges[VALUE] = slot;
-		state.data[PHASE] = CALLBACK;
+		state.data[PHASE] = if is_search(state.data[0]) {
+			COMPARE
+		} else {
+			CALLBACK
+		};
 	}
 }
 
@@ -240,7 +363,11 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
 	let stack = value.edges[0];
 	let phase = state.data[PHASE];
 	let reducing = is_reduction(state.data[0]);
-	if matches!(phase, READ_LENGTH | ELEMENT) || phase == CALLBACK && reducing {
+	let includes = state.data[0] == Builtin::ArrayIncludes as u8;
+	if matches!(phase, READ_LENGTH | ELEMENT)
+		|| phase == CALLBACK && reducing
+		|| phase == PRESENT && includes
+	{
 		value.edges[0] = Id::NONE;
 		intrinsic::detach_receiver(&mut value);
 		heap.write(slot, value);
@@ -251,13 +378,17 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
 			state.data[PHASE] = CONVERT_LENGTH;
 		}
 		CONVERT_LENGTH => {
-			state.set_number(
-				LENGTH,
+			finish_length(
+				&mut state,
 				to_length(Value::decode(&value).unwrap().numeric()),
 			);
 			state.edges[VALUE] = Id::NONE;
-			state.data[PHASE] = PRESENT;
 		}
+		FROM_INDEX => receive_from_index(
+			&mut state,
+			Value::decode(&value).unwrap().numeric(),
+		),
+		PRESENT if includes => receive_element(&mut state, slot),
 		PRESENT => {
 			if evaluation::truthy(heap, &value) {
 				state.data[PHASE] = ELEMENT;
@@ -294,17 +425,25 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 	let visited = state.number(VISITED);
 	let length = state.number(LENGTH);
 	let reducing = is_reduction(state.data[0]);
+	let searching = is_search(state.data[0]);
 	let accumulator = state.edges[ACCUMULATOR];
+	let comparison = state.edges[COMPARISON];
 	Builtin::decode(state.data[0]).is_some_and(Builtin::array_traversal)
-		&& phase <= SHORT_CIRCUIT
+		&& phase <= COMPARE
 		&& visited <= length
 		&& length <= MAX_LENGTH
 		&& match phase {
 			READ_LENGTH | CONVERT_LENGTH => length == 0,
+			FROM_INDEX => searching && visited == 0,
+			COMPARE => searching && visited < length,
 			ELEMENT | CALLBACK | SHORT_CIRCUIT => {
 				visited < length
-					&& operand(state.edges[ARGUMENTS])
-						.is_some_and(intrinsic::callable)
+					&& if searching {
+						phase != CALLBACK
+					} else {
+						operand(state.edges[ARGUMENTS])
+							.is_some_and(intrinsic::callable)
+					}
 			}
 			_ => true,
 		}
@@ -314,12 +453,18 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 			.is_some_and(|source| !crate::coercion::is_primitive(source))
 		&& (state.edges[ARGUMENTS] == Id::NONE
 			|| operand(state.edges[ARGUMENTS]).is_some())
-		&& if matches!(phase, CONVERT_LENGTH | CALLBACK) {
+		&& if matches!(phase, CONVERT_LENGTH | CALLBACK | COMPARE) {
 			operand(state.edges[VALUE]).is_some()
 		} else {
 			state.edges[VALUE] == Id::NONE
 		}
-		&& if reducing && (phase == CALLBACK || accumulator != Id::NONE) {
+		&& if searching {
+			comparison == Id::NONE
+				|| phase == COMPARE
+					&& heap
+						.get(comparison)
+						.is_some_and(|record| record.kind == Kind::TextCompare)
+		} else if reducing && (phase == CALLBACK || accumulator != Id::NONE) {
 			operand(accumulator).is_some()
 		} else {
 			accumulator == Id::NONE
@@ -334,5 +479,4 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 		} else {
 			state.edges[CURSOR] == Id::NONE && state.number(REVISION) == 0
 		}
-		&& state.edges[5..].iter().all(|&edge| edge == Id::NONE)
 }

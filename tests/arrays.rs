@@ -164,6 +164,76 @@ fn dense_array_traversal_reuses_its_index_cursor_in_both_directions() {
 }
 
 #[test]
+fn array_searches_preserve_coercion_and_comparison_progress() {
+	let source = r#"
+		const needle = {};
+		const values = [needle, , 0 / 0, -0, undefined, needle];
+		if (!values.includes(0 / 0) || values.indexOf(0 / 0) !== -1 ||
+				values.lastIndexOf(0 / 0) !== -1) throw 1;
+		if (!values.includes(0) || values.indexOf(0) !== 3 || values.lastIndexOf(0) !== 3) throw 2;
+		if (![,,].includes(undefined) || [,,].indexOf(undefined) !== -1 ||
+				[,,].lastIndexOf(undefined) !== -1) throw 3;
+		if (values.indexOf(undefined) !== 4 || values.lastIndexOf(needle) !== 5 ||
+				values.lastIndexOf(needle, undefined) !== 0 || values.indexOf({}) !== -1) throw 4;
+		if (values.lastIndexOf(needle, -0.5) !== 0 || values.lastIndexOf(needle, -7) !== -1 ||
+				values.lastIndexOf(needle, 1 / 0) !== 5 || values.indexOf(needle, 1 / 0) !== -1 ||
+				values.indexOf(needle, -1 / 0) !== 0 || values.lastIndexOf(needle, -1 / 0) !== -1) throw 5;
+		if (!values.includes(needle, -1.9) || values.indexOf(needle, -2.9) !== 5 ||
+				values.lastIndexOf(needle, -2.9) !== 0) throw 6;
+		if ([].indexOf(needle, Symbol()) !== -1 || [].lastIndexOf(needle, Symbol()) !== -1 ||
+				[].includes(needle, Symbol())) throw 7;
+
+		let order = "";
+		const parent = {get 4294967297() { order += "G"; return needle; }};
+		const input = Object.create(parent);
+		Object.defineProperty(input, "length", {get() {
+			order += "L";
+			return {valueOf() { order += "V"; return 4294967298; }};
+		}});
+		const start = {valueOf() { order += "S"; return -1; }};
+		if (Array.prototype.lastIndexOf.call(input, needle, start) !== 4294967297 ||
+				order !== "LVSG") throw 8;
+		if (Array.prototype.indexOf.call(input, needle, start) !== 4294967297 ||
+				order !== "LVSGLVSG") throw 9;
+
+		const mutated = [0, 0, 0];
+		if (mutated.indexOf(needle, {valueOf() {
+			mutated[2] = needle;
+			mutated[3] = needle;
+			return 2;
+		}}) !== 2) throw 10;
+		if (mutated.includes(1, {valueOf() { mutated[4] = 1; return 4; }})) throw 11;
+		const text = "a string whose comparison is long enough to survive multiple ticks of byte checks";
+		if (![text].includes("a string whose comparison is " + "long enough to survive multiple ticks of byte checks") ||
+				[text].indexOf("a string whose comparison is " + "long enough to survive multiple ticks of byte check?") !== -1) throw 12;
+		try { [0].includes(0, {valueOf() {throw 42;}}); } catch (error) { throw error; }
+		throw 13;
+	"#;
+	let mut memory = vec![0; 256 * 1024];
+	let mut destination = vec![0; 256 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..2000 {
+		let status = interpreter.step(19);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("array search did not finish");
+}
+
+#[test]
 fn array_length_descriptors_coerce_values_and_preserve_writability() {
 	let source = r#"
 		const a = [0, 1, 2, 3, 4, 5, 6, 7];

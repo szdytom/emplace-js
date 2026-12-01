@@ -6084,7 +6084,7 @@ fn loose_equal(left: &Record, right: &Record) -> bool {
 	}
 }
 
-fn equal(left: &Record, right: &Record) -> bool {
+pub(crate) fn equal(left: &Record, right: &Record) -> bool {
 	if left.data[0] != right.data[0] {
 		return false;
 	}

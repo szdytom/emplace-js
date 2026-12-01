@@ -136,6 +136,9 @@ pub(crate) enum Builtin {
 	ArrayForEach,
 	ArrayReduce,
 	ArrayReduceRight,
+	ArrayIncludes,
+	ArrayIndexOf,
+	ArrayLastIndexOf,
 }
 
 impl Builtin {
@@ -247,6 +250,9 @@ impl Builtin {
 			104 => Self::ArrayForEach,
 			105 => Self::ArrayReduce,
 			106 => Self::ArrayReduceRight,
+			107 => Self::ArrayIncludes,
+			108 => Self::ArrayIndexOf,
+			109 => Self::ArrayLastIndexOf,
 			_ => return None,
 		})
 	}
@@ -266,6 +272,9 @@ impl Builtin {
 				| Self::ArrayForEach
 				| Self::ArrayReduce
 				| Self::ArrayReduceRight
+				| Self::ArrayIncludes
+				| Self::ArrayIndexOf
+				| Self::ArrayLastIndexOf
 				| Self::SymbolToString
 				| Self::SymbolValueOf
 				| Self::SymbolDescription
@@ -292,6 +301,9 @@ impl Builtin {
 				| Self::ArrayForEach
 				| Self::ArrayReduce
 				| Self::ArrayReduceRight
+				| Self::ArrayIncludes
+				| Self::ArrayIndexOf
+				| Self::ArrayLastIndexOf
 		)
 	}
 
@@ -326,6 +338,9 @@ impl Builtin {
 			Self::ArrayForEach => ("forEach", 1.0),
 			Self::ArrayReduce => ("reduce", 1.0),
 			Self::ArrayReduceRight => ("reduceRight", 1.0),
+			Self::ArrayIncludes => ("includes", 1.0),
+			Self::ArrayIndexOf => ("indexOf", 1.0),
+			Self::ArrayLastIndexOf => ("lastIndexOf", 1.0),
 			Self::ObjectValues => ("values", 1.0),
 			Self::ObjectEntries => ("entries", 1.0),
 			Self::ObjectDefineProperties => ("defineProperties", 2.0),
