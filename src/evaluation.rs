@@ -6504,6 +6504,23 @@ fn running_generator(heap: &Heap<'_>, job: &Record) -> Option<Id> {
 		.then(|| native::active_generator(heap, activation.edges[3]))
 }
 
+fn suspend_generator(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	next: Id,
+	stack: Id,
+	result: Record,
+) {
+	let generator = running_generator(heap, job).unwrap();
+	let mut context = heap.read(generator);
+	context.data[0] = generator::YIELDED;
+	context.edges[generator::INSTRUCTION] = next;
+	context.edges[generator::STACK] = stack;
+	context.edges[generator::SCOPE] = current_scope(heap, job);
+	heap.write(generator, context);
+	return_from_call(heap, job, Ok(result));
+}
+
 fn resume_generator(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
@@ -6530,13 +6547,22 @@ fn resume_generator(
 	suspended.edges[..3].fill(Id::NONE);
 	heap.write(context, suspended);
 	if yielded {
+		let stack = job.edges[STACK];
+		let delegation = heap
+			.get(stack)
+			.is_some_and(|record| record.kind == Kind::GeneratorDelegation);
 		intrinsic::detach_receiver(&mut value);
-		value.edges[0] = if matches!(resume, generator::Resume::Next) {
-			job.edges[STACK]
-		} else {
-			Id::NONE
-		};
+		value.edges[0] =
+			if !delegation && matches!(resume, generator::Resume::Next) {
+				stack
+			} else {
+				Id::NONE
+			};
 		let value = heap.allocate(value)?;
+		if delegation {
+			crate::generator_delegation::resume(heap, stack, resume, value);
+			return Ok(());
+		}
 		match resume {
 			generator::Resume::Next => job.edges[STACK] = value,
 			generator::Resume::Return => {
@@ -6548,6 +6574,102 @@ fn resume_generator(
 				raise_operand(heap, job, value, job.edges[STACK]);
 			}
 		}
+	}
+	Ok(())
+}
+
+fn delegate_yield(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	next: Id,
+) -> Result<(), MemoryError> {
+	use crate::generator_delegation::{self, Step};
+	use crate::iterator_protocol::{Mode, Step as IteratorStep};
+	let id = job.edges[STACK];
+	let state = heap.read(id);
+	if state.kind != Kind::GeneratorDelegation {
+		job.edges[STACK] = generator_delegation::start(heap, id)?;
+		return Ok(());
+	}
+	match generator_delegation::step(heap, state) {
+		Step::Acquire(protocol) => {
+			if let Some(action) = drive_iterator_protocol(
+				heap,
+				job,
+				protocol,
+				Id::NONE,
+				Mode::Acquire,
+			)? {
+				match action {
+					IteratorStep::Ready => {
+						generator_delegation::acquired(heap, id)
+					}
+					IteratorStep::Invalid => raise_runtime(heap, job, TYPE),
+					_ => unreachable!(),
+				}
+			}
+		}
+		Step::Request(request) => {
+			request_array_like(
+				heap,
+				job,
+				Id::NONE,
+				id,
+				Op::YieldDelegateResult,
+				request,
+			)?;
+		}
+		Step::Call {
+			receiver,
+			method,
+			argument,
+		} => {
+			let mut resume = Record::new(Kind::Instruction);
+			resume.data[0] = Op::YieldDelegateResult as u8;
+			resume.edges[2] = id;
+			call_with_arguments(
+				heap,
+				job,
+				resume,
+				method,
+				receiver,
+				&[argument],
+			)?;
+		}
+		Step::Yield(result) => {
+			generator_delegation::suspend(heap, id);
+			suspend_generator(heap, job, job.edges[ACTIVE], id, result);
+		}
+		Step::Close(protocol) => {
+			if drive_iterator_protocol(
+				heap,
+				job,
+				protocol,
+				Id::NONE,
+				Mode::Read,
+			)?
+			.is_some()
+			{
+				raise_runtime(heap, job, TYPE);
+			}
+		}
+		Step::Done {
+			value,
+			returning: true,
+		} => {
+			begin_return(heap, job, value, state.edges[0])?;
+		}
+		Step::Done {
+			value,
+			returning: false,
+		} => {
+			let mut operand = heap.read(value);
+			operand.edges[0] = state.edges[0];
+			heap.write(value, operand);
+			job.edges[STACK] = value;
+			job.edges[ACTIVE] = next;
+		}
+		Step::TypeError => raise_runtime(heap, job, TYPE),
 	}
 	Ok(())
 }
@@ -6912,6 +7034,13 @@ fn execute(
 				heap.read(stack).edges[0]
 			};
 			job.edges[NATIVE] = instruction.edges[1];
+		}
+		Op::YieldDelegateResult => {
+			job.edges[STACK] = crate::generator_delegation::receive(
+				heap,
+				instruction.edges[2],
+				job.edges[STACK],
+			);
 		}
 		Op::ThenableGetterResult => {
 			let slot = job.edges[STACK];
@@ -7859,15 +7988,11 @@ fn execute(
 		Op::Yield => {
 			let value = heap.read(job.edges[STACK]);
 			let result = crate::iterator_object::result(heap, value, false)?;
-			let generator = running_generator(heap, job).unwrap();
-			let mut context = heap.read(generator);
-			context.data[0] = generator::YIELDED;
-			context.edges[generator::INSTRUCTION] = next;
-			context.edges[generator::STACK] = value.edges[0];
-			context.edges[generator::SCOPE] = current_scope(heap, job);
-			heap.write(generator, context);
-			return_from_call(heap, job, Ok(result));
+			suspend_generator(heap, job, next, value.edges[0], result);
 			return Ok(());
+		}
+		Op::YieldDelegate => {
+			return delegate_yield(heap, job, next);
 		}
 		Op::EvalValue => {
 			let activation = heap.read(job.edges[ACTIVATION]);
@@ -8098,6 +8223,7 @@ pub(crate) fn valid_stack_slot(heap: &Heap<'_>, id: Id) -> bool {
 					| Kind::BindingObject
 					| Kind::SuperReference
 					| Kind::TemplateFrame
+					| Kind::GeneratorDelegation
 			)
 		})
 }

@@ -296,6 +296,21 @@ pub(crate) fn value(heap: &Heap<'_>, id: Id) -> Record {
 	heap.read(heap.read(id).edges[SOURCE])
 }
 
+pub(crate) fn acquired(heap: &Heap<'_>, id: Id) -> (Record, Record) {
+	let state = heap.read(id);
+	(
+		heap.read(state.edges[ITERATOR]),
+		heap.read(state.edges[NEXT]),
+	)
+}
+
+pub(crate) fn ready(state: Record) -> bool {
+	state.data[0] == NEXT_READY
+		&& state.data[ITERATOR_KIND] == SYNC
+		&& state.edges[ITERATOR] != Id::NONE
+		&& state.edges[NEXT] != Id::NONE
+}
+
 pub(crate) fn take_element(heap: &mut Heap<'_>, id: Id, loop_body: bool) -> Id {
 	let mut state = heap.read(id);
 	let slot = state.edges[SOURCE];

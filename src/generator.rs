@@ -19,10 +19,22 @@ pub(crate) const RUNNING: u8 = 2;
 pub(crate) const COMPLETE: u8 = 3;
 
 #[derive(Clone, Copy)]
+#[repr(u8)]
 pub(crate) enum Resume {
 	Next,
 	Return,
 	Throw,
+}
+
+impl Resume {
+	pub(crate) fn decode(byte: u8) -> Option<Self> {
+		Some(match byte {
+			0 => Self::Next,
+			1 => Self::Return,
+			2 => Self::Throw,
+			_ => return None,
+		})
+	}
 }
 
 fn prototypes(heap: &mut Heap<'_>) -> Result<Record, MemoryError> {

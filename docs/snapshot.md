@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 152 |
+| 8 | 4 | Format version, currently 153 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -161,6 +161,7 @@ All payload integers are unsigned unless otherwise specified.
 | 127 | Typed array copy within | View, optional unprocessed arguments, optional source and destination pages | Phase at 0, backward copy flag at 1, source and destination byte offsets at 2 and 3. The 32-bit captured element count, target, start and end indices, and remaining bytes are at 4, 8, 12, 16 and 20. The 32-bit source and destination pages to skip are at 24 and 28. Completion retains the view. |
 | 128 | Generator context | Suspended instruction, suspended operand stack, suspended lexical environment, captured receiver, arguments | State at 0, with suspended-start (0), suspended-yield (1), executing (2) and completed (3). The active job holds the first three references during execution. Completion clears all references. |
 | 129 | Generator method | Optional prototype operand, optional method home object | |
+| 130 | Generator delegation | Enclosing operand stack, iterator protocol state, optional resume value, optional method or iterator result or completion value | Delegation phase at 0 and resume completion at 1, with next (0), return (1) and throw (2). The state stays on the generator's operand stack across a delegated yield. |
 
 ## Evaluation state
 

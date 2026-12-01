@@ -28,6 +28,7 @@ const UNARY_PRECEDENCE: u8 = 21;
 const CONSTRUCTOR_HEAD: u8 = 23;
 const GROUP_SEQUENCE: usize = 2;
 const LOGICAL_KIND: usize = 35;
+const EXPRESSION_NO_IN: usize = 25;
 const FUNCTION_BODY: u8 = 3;
 pub(crate) const OPTIONAL_NAME: usize = 2;
 pub(crate) const UPDATE_MODE: usize = 2;
@@ -288,10 +289,12 @@ pub(crate) enum Op {
 	TypedArrayCopyWithinValue,
 	StartGenerator,
 	Yield,
+	YieldDelegate,
+	YieldDelegateResult,
 }
 
 impl Op {
-	const ALL: [Self; 167] = [
+	const ALL: [Self; 169] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -459,6 +462,8 @@ impl Op {
 		Self::TypedArrayCopyWithinValue,
 		Self::StartGenerator,
 		Self::Yield,
+		Self::YieldDelegate,
+		Self::YieldDelegateResult,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -917,7 +922,25 @@ impl Compiler<'_, '_> {
 	}
 
 	fn push(&mut self, task: Task, arg: u8) -> Result<(), MemoryError> {
+		self.push_task(Record::new(Kind::Task), task, arg)
+	}
+
+	fn push_expression(
+		&mut self,
+		precedence: u8,
+		no_in: bool,
+	) -> Result<(), MemoryError> {
 		let mut record = Record::new(Kind::Task);
+		record.data[EXPRESSION_NO_IN] = u8::from(no_in);
+		self.push_task(record, Task::Expression, precedence)
+	}
+
+	fn push_task(
+		&mut self,
+		mut record: Record,
+		task: Task,
+		arg: u8,
+	) -> Result<(), MemoryError> {
 		record.edges[0] = self.state.edges[TOP];
 		record.data[0] = task as u8;
 		record.data[1] = arg;
@@ -1729,7 +1752,7 @@ impl Compiler<'_, '_> {
 			task.edges[1] = gate;
 		}
 		task.data[2] = operator.data[0];
-		self.push(Task::Expression, 0)?;
+		self.push_expression(0, task.data[EXPRESSION_NO_IN] != 0)?;
 		self.consume(operator);
 		self.replace(id, task, target, 0);
 		Ok(())
@@ -2871,7 +2894,10 @@ impl Compiler<'_, '_> {
 			task.edges[3] = self.append(Op::Jump)?;
 			let source = self.append(Op::Nop)?;
 			self.patch(entry, source);
-			self.push(Task::Expression, 0)?;
+			self.push_expression(
+				0,
+				task.data[EXPRESSION_NO_IN] != 0 || task.data[FOR_HEADER] == 1,
+			)?;
 			self.replace(id, task, Task::BindingPatternSource, flags);
 		}
 		Ok(())
@@ -3662,7 +3688,7 @@ impl Compiler<'_, '_> {
 				self.pop(task);
 			}
 			Task::ForStart => {
-				self.push(Task::Expression, 0)?;
+				self.push_expression(0, true)?;
 				self.replace(id, task, Task::ForInitializer, 0);
 			}
 			Task::ForInitializer => {
@@ -4439,7 +4465,7 @@ impl Compiler<'_, '_> {
 			}
 			Task::DeclarationValue => {
 				if symbol == Token::Assign {
-					self.push(Task::Expression, 0)?;
+					self.push_expression(0, task.data[FOR_HEADER] == 1)?;
 					self.consume(token);
 					self.replace(id, task, Task::DeclarationEnd, arg);
 				} else if arg & lexical::CONSTANT == 0 {
@@ -4617,7 +4643,18 @@ impl Compiler<'_, '_> {
 							&& self.state.data[PARAMETER_CONTEXT] == 0 =>
 					{
 						let next = self.heap.read(token.edges[0]);
-						if next.data[1] != 0
+						if next.data[0] == Token::Multiply as u8
+							&& next.data[1] == 0
+						{
+							self.push_expression(
+								0,
+								task.data[EXPRESSION_NO_IN] != 0,
+							)?;
+							task.data[2] = Op::YieldDelegate as u8;
+							self.replace(id, task, Task::Emit, arg);
+							self.consume(next);
+							return Ok(());
+						} else if next.data[1] != 0
 							|| matches!(
 								Token::decode(next.data[0]),
 								Some(
@@ -4635,7 +4672,10 @@ impl Compiler<'_, '_> {
 							self.append(Op::Yield)?;
 							self.pop(task);
 						} else {
-							self.push(Task::Expression, 0)?;
+							self.push_expression(
+								0,
+								task.data[EXPRESSION_NO_IN] != 0,
+							)?;
 							task.data[2] = Op::Yield as u8;
 							self.replace(id, task, Task::Emit, arg);
 						}
@@ -5133,7 +5173,7 @@ impl Compiler<'_, '_> {
 					self.function_block(&mut task)?;
 					self.replace(id, task, Task::FunctionBody, arg);
 				} else {
-					self.push(Task::Expression, 0)?;
+					self.push_expression(0, task.data[EXPRESSION_NO_IN] != 0)?;
 					self.next_function_depth(true);
 					self.state.data[PARAMETER_CONTEXT] = 0;
 					self.replace(id, task, Task::ArrowExpression, arg);
@@ -5768,7 +5808,7 @@ impl Compiler<'_, '_> {
 				let target = self.append(Op::Nop)?;
 				self.patch(task.edges[1], target);
 				task.edges[1] = branch;
-				self.push(Task::Expression, 0)?;
+				self.push_expression(0, task.data[EXPRESSION_NO_IN] != 0)?;
 				self.replace(id, task, Task::ConditionalElse, arg);
 			}
 			Task::Infix
@@ -5790,7 +5830,10 @@ impl Compiler<'_, '_> {
 				task.edges[1] = branch;
 				task.data[LOGICAL_KIND] = mode;
 				self.consume(token);
-				self.push(Task::Expression, precedence + 1)?;
+				self.push_expression(
+					precedence + 1,
+					task.data[EXPRESSION_NO_IN] != 0,
+				)?;
 				let top = self.state.edges[TOP];
 				let mut rhs = self.heap.read(top);
 				rhs.data[LOGICAL_KIND] = mode;
@@ -5806,9 +5849,13 @@ impl Compiler<'_, '_> {
 			Task::Infix => {
 				if let Some((op, precedence)) = infix(symbol)
 					&& precedence >= arg
+					&& (symbol != Token::In || task.data[EXPRESSION_NO_IN] == 0)
 				{
 					let right = precedence + u8::from(op != Op::Exponent);
-					self.push(Task::Expression, right)?;
+					self.push_expression(
+						right,
+						task.data[EXPRESSION_NO_IN] != 0,
+					)?;
 					self.consume(token);
 					task.data[2] = op as u8;
 					self.replace(id, task, Task::Emit, arg);
@@ -5818,7 +5865,7 @@ impl Compiler<'_, '_> {
 			}
 			Task::Emit => {
 				let op = Op::decode(task.data[2]).unwrap();
-				if op == Op::Yield {
+				if matches!(op, Op::Yield | Op::YieldDelegate) {
 					self.append(op)?;
 					self.pop(task);
 					return Ok(());
@@ -6489,6 +6536,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					}
 					Some(Op::TypedArrayCopyWithinValue) => {
 						is(record.edges[2], Kind::TypedArrayCopyWithin)
+					}
+					Some(Op::YieldDelegateResult) => {
+						is(record.edges[2], Kind::GeneratorDelegation)
 					}
 					Some(Op::TypedArrayWriteValue) => {
 						heap.get(record.edges[0]).is_some_and(|origin| {

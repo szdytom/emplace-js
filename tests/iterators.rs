@@ -122,6 +122,98 @@ fn generator_methods_preserve_their_receiver_home_and_own_prototype() {
 }
 
 #[test]
+fn delegated_yield_preserves_results_and_forwards_completions_across_snapshots()
+{
+	assert_snapshot_result(
+		r#"
+		let doneReads = 0;
+		const innerResult = {
+			get done() { doneReads++; return false; },
+			get value() { throw 1; }
+		};
+		let count = 0;
+		const iterator = {
+			[Symbol.iterator]() { return this; },
+			get next() {
+				count++;
+				return function(value) {
+					if (arguments.length !== 1 || this !== iterator) throw 2;
+					return value === undefined ? innerResult : {done: true, value};
+				};
+			},
+			return(value) { return {done: false, value: value + 1}; },
+			throw(error) { return {done: true, value: error + 2}; }
+		};
+		function* delegate() {
+			const total = yield* iterator;
+			return total + 2;
+		}
+		const g = delegate();
+		if (g.next(5) !== innerResult || doneReads !== 1 || count !== 1) throw 3;
+		const returned = g.return(30);
+		if (returned.done || returned.value !== 31) throw 4;
+		const recovered = g.throw(38);
+		if (!recovered.done || recovered.value !== 42 || count !== 1) throw 5;
+		const h = delegate();
+		if (h.next() !== innerResult || h.next(40).value !== 42 || count !== 2) throw 6;
+		let closed = 0;
+		const closeable = {
+			[Symbol.iterator]() { return this; },
+			next() { return {done: false, value: 1}; },
+			return() { closed += arguments.length + 1; return {}; }
+		};
+		function* catchMissing() {
+			try { yield* closeable; throw 7; }
+			catch (e) { if (e.constructor !== TypeError) throw e; }
+			return 42;
+		}
+		const missing = catchMissing();
+		if (missing.next().value !== 1 || missing.throw(10).value !== 42 || closed !== 1) throw 8;
+		function* done() {
+			try { yield* [1, 2, 3]; throw 9; }
+			finally { yield 'final'; }
+		}
+		const array = done();
+		if (array.next().value !== 1 || array.return(42).value !== 'final') throw 10;
+		const result = array.next();
+		if (!result.done) throw 11;
+		throw result.value;
+	"#,
+	);
+}
+
+#[test]
+fn yield_respects_the_for_initializer_expression_grammar() {
+	let mut memory = vec![0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter
+		.start_module("function* g() { for (yield '' in {}; ; ) ; }")
+		.unwrap();
+	let status = loop {
+		let status = interpreter.step(29);
+		if status != StepStatus::BudgetExhausted {
+			break status;
+		}
+	};
+	assert!(matches!(
+		status,
+		StepStatus::Failed(ScriptError::Syntax { .. })
+	));
+	assert_snapshot_result(
+		r#"
+		function* g() {
+			for (yield ('' in {}); ; ) break;
+			for (let value = yield ('x' in {x: 1}); ; ) break;
+			return 42;
+		}
+		const iterator = g();
+		if (iterator.next().value !== false || iterator.next().value !== true) throw 1;
+		throw iterator.next().value;
+	"#,
+	);
+}
+
+#[test]
 fn array_and_string_iterator_objects_resume_with_live_positions() {
 	let source = r#"
 		const iterate = Symbol.iterator;

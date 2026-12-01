@@ -30,6 +30,7 @@ mod finalizer;
 mod for_in;
 mod generated;
 mod generator;
+mod generator_delegation;
 mod heap;
 mod import_options;
 mod intrinsic;
@@ -286,7 +287,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 152;
+const VERSION: u32 = 153;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -720,6 +721,9 @@ impl<'mem> Interpreter<'mem> {
 					Kind::GeneratorContext => generator::valid(&heap, record),
 					Kind::GeneratorMethod => {
 						generator::valid_method(&heap, record)
+					}
+					Kind::GeneratorDelegation => {
+						generator_delegation::valid(&heap, record)
 					}
 					Kind::DateObject => date::valid(record),
 					Kind::Object
