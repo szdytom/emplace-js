@@ -2192,6 +2192,26 @@ impl Compiler<'_, '_> {
 		Ok(())
 	}
 
+	fn direct_binding_pattern(
+		&mut self,
+		token: Record,
+		flags: u8,
+	) -> Result<(), MemoryError> {
+		let (operation, pattern) = if token.data[0] == Token::LeftBrace as u8 {
+			(Op::RequireBindingObject, Task::ObjectBindingKey)
+		} else {
+			(Op::StartBindingIteration, Task::ArrayBindingValue)
+		};
+		let entry = self.append(operation)?;
+		self.consume(token);
+		self.push(pattern, flags)?;
+		let child = self.state.edges[TOP];
+		let mut binding = self.heap.read(child);
+		binding.edges[2] = entry;
+		self.heap.write(child, binding);
+		Ok(())
+	}
+
 	fn finish_binding_pattern(
 		&mut self,
 		id: Id,
@@ -2699,14 +2719,22 @@ impl Compiler<'_, '_> {
 				self.expect(Token::LeftParen)?;
 				self.reset_eval_value(4)?;
 				self.enter_scope(&mut task)?;
-				self.push(Task::DeclarationName, lexical::CATCH)?;
-				let binding = self.state.edges[TOP];
-				self.declare_name(
-					binding,
-					self.heap.read(binding),
-					self.token(),
-					lexical::CATCH,
-				)?;
+				let token = self.token();
+				if matches!(
+					Token::decode(token.data[0]),
+					Some(Token::LeftBrace | Token::LeftBracket)
+				) {
+					self.direct_binding_pattern(token, lexical::CATCH)?;
+				} else {
+					self.push(Task::DeclarationName, lexical::CATCH)?;
+					let binding = self.state.edges[TOP];
+					self.declare_name(
+						binding,
+						self.heap.read(binding),
+						token,
+						lexical::CATCH,
+					)?;
+				}
 				self.replace(id, task, Task::CatchBinding, 0);
 			}
 			Task::CatchBinding => {
@@ -3888,19 +3916,7 @@ impl Compiler<'_, '_> {
 					task.data[3] =
 						if rest { REST_END } else { PARAMETER_SEPARATOR };
 					if rest {
-						let (operation, pattern) = if symbol == Token::LeftBrace
-						{
-							(Op::RequireBindingObject, Task::ObjectBindingKey)
-						} else {
-							(Op::StartBindingIteration, Task::ArrayBindingValue)
-						};
-						let entry = self.append(operation)?;
-						self.consume(token);
-						self.push(pattern, lexical::PARAMETER)?;
-						let child = self.state.edges[TOP];
-						let mut binding = self.heap.read(child);
-						binding.edges[2] = entry;
-						self.heap.write(child, binding);
+						self.direct_binding_pattern(token, lexical::PARAMETER)?;
 					} else {
 						self.push(Task::ParameterBinding, lexical::PARAMETER)?;
 					}

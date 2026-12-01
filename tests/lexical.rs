@@ -833,3 +833,65 @@ fn destructured_parameters_observe_strict_names_and_initialization_order() {
 		StepStatus::Failed(ScriptError::Reference { .. })
 	));
 }
+
+#[test]
+fn catch_patterns_initialize_new_bindings_and_propagate_errors() {
+	let source = r#"
+		let read;
+		let total = 0;
+		try {
+			try {
+				throw {pair: [10], extra: 9};
+			} catch ({pair: [x, y = x + 1], ...rest}) {
+				read = () => x + y + rest.extra;
+				throw [undefined];
+			}
+		} catch ([x = read(), y = x + 11]) {
+			total = y;
+		} finally {
+			total++;
+		}
+		throw total;
+	"#;
+	let mut memory = vec![0; 128 * 1024];
+	let mut destination = vec![0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..800 {
+		let status = interpreter.step(17);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("catch binding patterns did not finish");
+}
+
+#[test]
+fn catch_patterns_reject_duplicate_names_and_whole_pattern_defaults() {
+	for source in [
+		"try {} catch ({x, x}) {}",
+		"try {} catch ([x]) { let x; }",
+		"try {} catch ({x}) { var x; }",
+		"try {} catch ([x] = []) {}",
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		let status = drive(&mut interpreter);
+		assert!(
+			matches!(status, StepStatus::Failed(ScriptError::Syntax { .. })),
+			"{source}: {status:?}"
+		);
+	}
+}
