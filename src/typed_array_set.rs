@@ -262,7 +262,9 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
 	let rest = value.edges[0];
 	match state.data[0] {
 		CONVERT_OFFSET => {
-			let offset = libm::trunc(Value::decode(&value).unwrap().numeric());
+			let offset = crate::coercion::integer_or_infinity(
+				Value::decode(&value).unwrap().numeric(),
+			);
 			if offset < 0.0 {
 				state.data[0] = RANGE_ERROR;
 			} else {

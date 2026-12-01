@@ -59,6 +59,7 @@ mod template;
 mod text;
 mod thenable;
 mod typed_array;
+mod typed_array_fill;
 mod typed_array_input;
 mod typed_array_set;
 mod weak;
@@ -282,7 +283,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 146;
+const VERSION: u32 = 147;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -703,6 +704,9 @@ impl<'mem> Interpreter<'mem> {
 					}
 					Kind::TypedArraySet => {
 						typed_array_set::valid(&heap, record)
+					}
+					Kind::TypedArrayFill => {
+						typed_array_fill::valid(&heap, record)
 					}
 					Kind::DateObject => date::valid(record),
 					Kind::Object

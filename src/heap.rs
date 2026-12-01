@@ -150,6 +150,7 @@ pub(crate) enum Kind {
 	BuiltinObject = 122,
 	TypedArrayInput = 123,
 	TypedArraySet = 124,
+	TypedArrayFill = 125,
 }
 
 impl Kind {
@@ -279,6 +280,7 @@ impl Kind {
 			122 => Self::BuiltinObject,
 			123 => Self::TypedArrayInput,
 			124 => Self::TypedArraySet,
+			125 => Self::TypedArrayFill,
 			_ => return None,
 		})
 	}

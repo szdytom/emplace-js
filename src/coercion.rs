@@ -53,12 +53,23 @@ pub(crate) fn is_primitive(value: Record) -> bool {
 	)
 }
 
-pub(crate) fn to_index(number: f64) -> Option<u64> {
-	let integer = if number.is_nan() {
+pub(crate) fn integer_or_infinity(number: f64) -> f64 {
+	if number.is_nan() {
 		0.0
 	} else {
 		libm::trunc(number)
-	};
+	}
+}
+
+pub(crate) fn relative_index(number: f64, length: u32) -> u32 {
+	let index = integer_or_infinity(number);
+	let length = f64::from(length);
+	let adjusted = if index < 0.0 { length + index } else { index };
+	adjusted.clamp(0.0, length) as u32
+}
+
+pub(crate) fn to_index(number: f64) -> Option<u64> {
+	let integer = integer_or_infinity(number);
 	(0.0..=9_007_199_254_740_991.0)
 		.contains(&integer)
 		.then_some(integer as u64)

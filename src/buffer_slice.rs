@@ -54,22 +54,6 @@ fn undefined(value: Record) -> bool {
 		&& Value::decode(&value) == Some(Value::Undefined)
 }
 
-fn bound(value: Record, length: u32) -> u32 {
-	let number = Value::decode(&value).unwrap().numeric();
-	let number = if number.is_nan() {
-		0.0
-	} else {
-		libm::trunc(number)
-	};
-	let length = f64::from(length);
-	let number = if number < 0.0 {
-		length + number
-	} else {
-		number
-	};
-	number.clamp(0.0, length) as u32
-}
-
 fn finish_range(state: &mut Record, end: u32) {
 	state.set_word(RESULT_LENGTH, end.saturating_sub(state.word(START)));
 	state.edges[ARGUMENTS] = Id::NONE;
@@ -86,7 +70,8 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, input: Id) -> Id {
 	let length = state.word(LENGTH);
 	match state.data[0] {
 		START_INDEX => {
-			state.set_word(START, bound(value, length));
+			let number = Value::decode(&value).unwrap().numeric();
+			state.set_word(START, coercion::relative_index(number, length));
 			state.edges[ARGUMENTS] = heap
 				.get(state.edges[ARGUMENTS])
 				.map_or(Id::NONE, |argument| argument.edges[0]);
@@ -96,7 +81,10 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, input: Id) -> Id {
 				state.data[0] = END_INDEX;
 			}
 		}
-		END_INDEX => finish_range(&mut state, bound(value, length)),
+		END_INDEX => {
+			let number = Value::decode(&value).unwrap().numeric();
+			finish_range(&mut state, coercion::relative_index(number, length));
+		}
 		CONSTRUCTOR if undefined(value) => state.data[0] = ALLOCATE,
 		CONSTRUCTOR if coercion::is_primitive(value) => state.data[0] = INVALID,
 		CONSTRUCTOR => {

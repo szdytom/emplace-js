@@ -361,6 +361,11 @@ pub(crate) enum Outcome {
 		source: Id,
 	},
 	StepTypedArraySet(Id),
+	StartTypedArrayFill {
+		target: Id,
+		arguments: Id,
+	},
+	StepTypedArrayFill(Id),
 	StartBufferResize {
 		target: Id,
 		length: u32,
@@ -1899,6 +1904,26 @@ pub(crate) fn step<C>(
 					Outcome::StartTypedArraySet {
 						target: target.edges[1],
 						source: frame.edges[ARGUMENTS],
+					},
+					1,
+				);
+			}
+			Builtin::TypedArrayFill => {
+				let cursor = frame.edges[NAME_CURSOR];
+				if cursor != Id::NONE {
+					return (Outcome::StepTypedArrayFill(cursor), 1);
+				}
+				let Some(target) =
+					heap.get(frame.edges[GLOBAL]).filter(|value| {
+						crate::typed_array::in_bounds_receiver(heap, *value)
+					})
+				else {
+					return (Outcome::NotCallable, 1);
+				};
+				return (
+					Outcome::StartTypedArrayFill {
+						target: target.edges[1],
+						arguments: frame.edges[ARGUMENTS],
 					},
 					1,
 				);
@@ -3889,6 +3914,14 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						if matches!(builtin, Some(Builtin::TypedArraySet)) =>
 					{
 						optional(record.edges[NAME_CURSOR], Kind::TypedArraySet)
+					}
+					INVOKE_BUILTIN
+						if matches!(builtin, Some(Builtin::TypedArrayFill)) =>
+					{
+						optional(
+							record.edges[NAME_CURSOR],
+							Kind::TypedArrayFill,
+						)
 					}
 					INVOKE_BUILTIN
 						if matches!(builtin, Some(Builtin::ArrayBuffer)) =>

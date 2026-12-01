@@ -667,6 +667,37 @@ pub(crate) fn copy_elements(
 	}
 }
 
+pub(crate) fn fill_page(
+	heap: &mut Heap<'_>,
+	position: &mut PagePosition,
+	element: Element,
+	number: f64,
+	count: u32,
+) -> u32 {
+	let width = element.bytes();
+	let count = count.min((PAGE - u32::from(position.offset)) / width);
+	let length = count * width;
+	let mut encoded = [0; 8];
+	let encoded = &mut encoded[..width as usize];
+	element.write(encoded, number);
+	let mut page = heap.read(position.page);
+	for destination in
+		page.data[position.range(length)].chunks_exact_mut(width as usize)
+	{
+		destination.copy_from_slice(encoded);
+	}
+	heap.write(position.page, page);
+	position.advance(length, page.edges[0]);
+	count
+}
+
+pub(crate) fn valid_page_offset(view: Record, offset: u8) -> bool {
+	let offset = u32::from(offset);
+	Element::decode(view.data[ELEMENT]).is_some_and(|element| {
+		offset < PAGE && offset.is_multiple_of(element.bytes())
+	})
+}
+
 pub(crate) fn view_prototype(view: Record) -> Id {
 	view.edges[VIEW_PROTOTYPE]
 }

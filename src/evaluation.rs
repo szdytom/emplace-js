@@ -5719,6 +5719,39 @@ fn invoke<C>(
 				Step::RangeError => raise_runtime(heap, job, RANGE),
 			}
 		}
+		Outcome::StartTypedArrayFill { target, arguments } => {
+			let state =
+				crate::typed_array_fill::start(heap, target, arguments)?;
+			native::set_builtin_cursor(heap, frame, state);
+			return Ok(work);
+		}
+		Outcome::StepTypedArrayFill(state) => {
+			use crate::typed_array_fill::{self, Step};
+			match typed_array_fill::step(heap, state) {
+				Step::Pending => return Ok(work),
+				Step::Request(request) => {
+					request_array_like(
+						heap,
+						job,
+						frame,
+						state,
+						Op::TypedArrayFillValue,
+						request,
+					)?;
+					return Ok(work);
+				}
+				Step::Done(result) => {
+					job.edges[STACK] = native::push_operand(
+						heap,
+						frame,
+						job.edges[STACK],
+						result,
+					);
+					job.edges[ACTIVE] = instruction.edges[0];
+				}
+				Step::TypeError => raise_runtime(heap, job, TYPE),
+			}
+		}
 		Outcome::FinalizationRegistry(callback) => {
 			let id = finalizer::registry(heap, callback, job.edges[CODE])?;
 			let operand = object::from_id(heap, id).unwrap();
@@ -6492,6 +6525,14 @@ fn execute(
 		}
 		Op::TypedArraySetValue => {
 			job.edges[STACK] = crate::typed_array_set::receive(
+				heap,
+				instruction.edges[2],
+				job.edges[STACK],
+			);
+			job.edges[NATIVE] = instruction.edges[1];
+		}
+		Op::TypedArrayFillValue => {
+			job.edges[STACK] = crate::typed_array_fill::receive(
 				heap,
 				instruction.edges[2],
 				job.edges[STACK],

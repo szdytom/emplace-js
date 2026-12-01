@@ -825,6 +825,59 @@ fn typed_array_set_validates_offset_and_length_before_visiting_array_like_values
 }
 
 #[test]
+fn typed_array_fill_rechecks_live_bounds_after_converting_value_and_range() {
+	let mut bytes = [0; 128 * 1024];
+	let mut destination = [0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter.start_module("
+		const backing = new ArrayBuffer(94, {maxByteLength: 128});
+		const view = new Uint16Array(backing, 2);
+		view[13] = 7;
+		let trace = '';
+		const filled = view.fill(
+			{valueOf() { trace += 'v'; backing.resize(98); return 0x12345; }},
+			{valueOf() { trace += 's'; return 14.9; }},
+			{valueOf() { trace += 'e'; backing.resize(76); return -2; }}
+		);
+		if (filled !== view || view.length !== 37 || trace !== 'vse' || view[13] !== 7 ||
+		    view[14] !== 0x2345 || view[15] !== 0x2345 || view[36] !== 0x2345) throw 1;
+		backing.resize(98);
+		if (view[37] !== 0 || view.fill.length !== 1) throw 2;
+		const clamped = new Uint8ClampedArray(129);
+		clamped.fill(2.5, -Infinity, undefined);
+		clamped.fill(40, -3);
+		if (clamped[0] !== 2 || clamped[125] !== 2 || clamped[128] !== 40) throw 3;
+		try {
+			view.fill({valueOf() { trace += 'd'; backing.transfer(); return 1; }},
+			    {valueOf() { trace += 'a'; return 0; }},
+			    {valueOf() { trace += 'b'; return 0; }});
+			throw 4;
+		} catch (e) {
+			if (e.constructor !== TypeError || trace !== 'vsedab') throw e;
+		}
+		try { view.fill({valueOf() { throw 5; }}); throw 6; }
+		catch (e) { if (e.constructor !== TypeError) throw e; }
+		throw clamped[0] + clamped[128];
+	").unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in 0..1200 {
+		let status = interpreter.step(41);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		let mut restored = Interpreter::restore(&mut destination, &image)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+		assert_eq!(drive(&mut restored, 5), expected);
+	}
+	panic!("typed array fill did not finish");
+}
+
+#[test]
 fn a_buffer_builder_can_be_moved_and_restored_mid_allocation() {
 	let mut small = [0; 64 * 220];
 	let mut medium = [0; 64 * 244];

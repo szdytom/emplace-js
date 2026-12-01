@@ -278,10 +278,11 @@ pub(crate) enum Op {
 	TypedArrayWriteValue,
 	TypedArrayDefinitionValue,
 	TypedArraySetValue,
+	TypedArrayFillValue,
 }
 
 impl Op {
-	const ALL: [Self; 162] = [
+	const ALL: [Self; 163] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -444,6 +445,7 @@ impl Op {
 		Self::TypedArrayWriteValue,
 		Self::TypedArrayDefinitionValue,
 		Self::TypedArraySetValue,
+		Self::TypedArrayFillValue,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -6364,6 +6366,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::TypedArraySetValue) => {
 						is(record.edges[2], Kind::TypedArraySet)
 					}
+					Some(Op::TypedArrayFillValue) => {
+						is(record.edges[2], Kind::TypedArrayFill)
+					}
 					Some(Op::TypedArrayWriteValue) => {
 						heap.get(record.edges[0]).is_some_and(|origin| {
 							origin.kind == Kind::Instruction
@@ -6580,6 +6585,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							| Op::ArrayConcatValue
 							| Op::TypedArrayInputValue
 							| Op::TypedArraySetValue
+							| Op::TypedArrayFillValue
 							| Op::OwnValueResult
 							| Op::ObjectTagResult
 							| Op::BulkDescriptorValue

@@ -66,7 +66,7 @@ pub(crate) fn constructor(
 	let extra_slots = if element.is_some() {
 		4
 	} else {
-		19 + 4 * ACCESSORS.len() as u32
+		21 + 4 * ACCESSORS.len() as u32
 			+ 2 * TRAVERSALS.len() as u32
 			+ [symbol::SPECIES, symbol::TO_STRING_TAG, symbol::ITERATOR]
 				.into_iter()
@@ -131,6 +131,7 @@ fn initialize_prototype(
 		("keys", Builtin::TypedArrayKeys),
 		("entries", Builtin::TypedArrayEntries),
 		("set", Builtin::TypedArraySet),
+		("fill", Builtin::TypedArrayFill),
 	] {
 		object::add_intrinsic_property(
 			heap,
