@@ -1,6 +1,6 @@
 # Snapshot format
 
-Version 6 is an implementation format for this development version of Emplace
+Version 7 is an implementation format for this development version of Emplace
 JS. A snapshot contains an explicit little-endian encoding of state. All
 offsets below are byte offsets. Reserved bytes must be zero.
 
@@ -9,7 +9,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 6 |
+| 8 | 4 | Format version, currently 7 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -53,7 +53,7 @@ All payload integers are unsigned unless otherwise specified.
 | 18 | Module graph | Active task, first parked task, identity cache, load queues, last parked task | 64-bit request ID counter at 0, 32-bit parked and checked counts at 8 and 12, memory recovery phase at 16, 64-bit evaluation revision at 24 |
 | 19 | Cached module | Next module, evaluation | 64-bit module identity at 0 |
 | 20 | Parent module frame | Previous parent frame, parent evaluation | |
-| 21 | Import | Next static import, decoded specifier string or attribute list, resolved evaluation, referring code, import names or dynamic promise | Import state at 0, unsupported attribute rejection flag at 1, evaluation back edge at 25 |
+| 21 | Import | Next static import, decoded specifier string or attribute list, resolved evaluation, referring code, import names or dynamic promise | Import state at 0, unsupported attribute rejection flag at 1, evaluation back edge at 25, star re-export at 26 |
 | 22 | Load queues | First pending node, last pending node, first ready node, last ready node | |
 | 23 | Load node | Next node, import | |
 | 24 | Promise | Settled value reference, first pending reaction, last pending reaction | State at 0, rejection phase at 1, encoded value or error payload |
@@ -66,7 +66,7 @@ All payload integers are unsigned unless otherwise specified.
 | 31 | Scope setup | Next declaration or binding, environment or initializing declaration, argument list or next enclosing environment, argument lookup cursor | Operation at 0, with scope opening (0), binding initialization (1), and per-iteration cloning (2), followed by parameter lookup state |
 | 32 | JavaScript function | Entry instruction, captured environment, optional generated code owner, first own property | Async flag at 0 |
 | 33 | Import name | Next import name, declaration | |
-| 34 | Export lookup | Candidate binding, original name source, two comparison cursors, optional import name | Lookup state |
+| 34 | Explicit export lookup | Candidate binding or alias, original name source, two comparison cursors | Lookup state |
 | 35 | Own property | Next property, name source, referenced value | Value payload, 32-bit name length at 24, chunk offset at 28 |
 | 36 | Property lookup | Candidate property, two comparison cursors | Phase at 0, comparison offsets at 1 and 2, 32-bit remaining length at 4 |
 | 37 | String | First text chunk | 32-bit UTF-16 unit count at 0 and encoded byte count at 4 |
@@ -100,6 +100,9 @@ All payload integers are unsigned unless otherwise specified.
 | 65 | Module attribute list | Decoded specifier, first attribute, last attribute | |
 | 66 | Module attribute | Next attribute, decoded key, decoded value | |
 | 67 | Dynamic import options | Specifier or attribute list, current property, current array element, attribute key builder | Option lookup or attribute collection phase at 0 |
+| 68 | Export resolution | Current frame, first visited pair, result binding, optional pending import, optional import name being linked | Search or result phase at 0 |
+| 69 | Export resolution frame | Parent frame, module evaluation, explicit export lookup, visit or star import cursor, name comparison or candidate binding | Frame phase at 0 |
+| 70 | Visited export pair | Next visit, frame with module and requested name | |
 
 ## Evaluation state
 

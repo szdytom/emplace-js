@@ -1909,6 +1909,20 @@ impl Compiler<'_, '_> {
 			Task::ModuleExport if symbol == Token::Multiply => {
 				self.consume(token);
 				let alias = self.token();
+				if syntax::matches_text(self.heap, alias, b"from") {
+					self.heap.require(3)?;
+					let import = module::prepare_import(
+						self.heap,
+						self.scope_context().edges[OWNER],
+					)?;
+					let mut record = self.heap.read(import);
+					record.data[module::EXPORT_STAR] = 1;
+					self.heap.write(import, record);
+					task.edges[2] = import;
+					self.consume(alias);
+					self.start_import_specifier(id, task)?;
+					return Ok(());
+				}
 				if !syntax::matches_text(self.heap, alias, b"as") {
 					return Err(CompileError::Syntax(alias.word(4)));
 				}

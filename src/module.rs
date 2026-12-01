@@ -1,8 +1,8 @@
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::{
 	HostValue, Interpreter, MemoryError, ObjectError, SnapshotError,
-	StartError, StepStatus, Value, evaluation, intrinsic, lexical, object,
-	promise, syntax, text,
+	StartError, StepStatus, Value, evaluation, export_resolution, intrinsic,
+	lexical, object, promise, syntax, text,
 };
 
 pub(crate) const GRAPH: usize = 3;
@@ -48,6 +48,7 @@ const PROMISE: usize = 4;
 pub(crate) const IMPORT_NAMES: usize = 4;
 const DYNAMIC: usize = 24;
 pub(crate) const EVALUATION_BACK_EDGE: usize = 25;
+pub(crate) const EXPORT_STAR: usize = 26;
 
 const IMPORT_STATE: usize = 0;
 const UNSUPPORTED_ATTRIBUTES: usize = 1;
@@ -185,6 +186,7 @@ pub enum ExportError {
 	Uninitialized,
 	UnsupportedValue,
 	Object(ObjectError),
+	Memory(MemoryError),
 }
 
 impl From<MemoryError> for ModuleLoadError {
@@ -229,42 +231,62 @@ impl<'mem> Interpreter<'mem> {
 		name: &str,
 	) -> Result<Option<HostValue>, ExportError> {
 		let graph_id = self.heap.read(self.root).edges[GRAPH];
-		let Some(job) = self
+		let Some(job_id) = self
 			.heap
 			.get(graph_id)
 			.and_then(|graph| cached(&self.heap, graph, module))
-			.and_then(|job| self.heap.get(job))
 		else {
 			return Ok(None);
 		};
+		let job = self.heap.read(job_id);
 		let scope = evaluation::module_scope(&self.heap, &job);
-		let Some(environment) = self.heap.get(scope) else {
-			return Ok(None);
-		};
-		let mut next = environment.edges[lexical::BINDINGS];
-		while let Some(binding) = self.heap.get(next) {
-			let definition = self.heap.read(binding.edges[lexical::DEFINITION]);
-			if definition.data[0] & lexical::EXPORTED != 0
-				&& syntax::span_matches(
-					&self.heap,
-					definition.edges[1],
-					definition.data[1],
-					definition.word(4),
-					name.as_bytes(),
-				) {
-				return self.read_export(next);
-			}
-			next = binding.edges[0];
+		if let Some(binding) = explicit_export(&self.heap, scope, name) {
+			return self.read_export(binding);
 		}
-		let mut next = environment.edges[lexical::EXPORT_ALIASES];
-		while let Some(alias) = self.heap.get(next) {
-			let token = self.heap.read(alias.edges[2]);
-			if syntax::matches_text(&self.heap, token, name.as_bytes()) {
-				return self.read_export(alias.edges[3]);
+		let code = self.heap.read(job.edges[evaluation::CODE]);
+		let mut next = code.edges[FIRST_IMPORT];
+		while let Some(import) = self.heap.get(next) {
+			if import.data[EXPORT_STAR] != 0
+				&& !name.is_empty()
+				&& name != "default"
+			{
+				return self.read_star_export(job_id, name);
 			}
-			next = alias.edges[0];
+			next = import.edges[NEXT_IMPORT];
 		}
 		Ok(None)
+	}
+
+	fn read_star_export(
+		&mut self,
+		job: Id,
+		name: &str,
+	) -> Result<Option<HostValue>, ExportError> {
+		let cursor = syntax::store_source(&mut self.heap, name, 3)
+			.map_err(ExportError::Memory)?;
+		let name = crate::linking::Name {
+			cursor,
+			offset: 0,
+			length: name.len() as u32,
+		};
+		let resolution =
+			export_resolution::start(&mut self.heap, job, name, Id::NONE)
+				.map_err(ExportError::Memory)?;
+		loop {
+			match export_resolution::step(&mut self.heap, resolution)
+				.map_err(ExportError::Memory)?
+			{
+				export_resolution::Step::Found(binding) => {
+					return self.read_export(binding);
+				}
+				export_resolution::Step::Missing
+				| export_resolution::Step::Ambiguous => return Ok(None),
+				export_resolution::Step::Waiting => {
+					return Err(ExportError::Uninitialized);
+				}
+				export_resolution::Step::Pending => {}
+			}
+		}
 	}
 
 	fn read_export(
@@ -437,6 +459,34 @@ impl<'mem> Interpreter<'mem> {
 		}
 		Ok(interpreter)
 	}
+}
+
+fn explicit_export(heap: &Heap<'_>, scope: Id, name: &str) -> Option<Id> {
+	let environment = heap.get(scope)?;
+	let mut next = environment.edges[lexical::BINDINGS];
+	while let Some(binding) = heap.get(next) {
+		let definition = heap.read(binding.edges[lexical::DEFINITION]);
+		if definition.data[0] & lexical::EXPORTED != 0
+			&& syntax::span_matches(
+				heap,
+				definition.edges[1],
+				definition.data[1],
+				definition.word(4),
+				name.as_bytes(),
+			) {
+			return Some(next);
+		}
+		next = binding.edges[0];
+	}
+	let mut next = environment.edges[lexical::EXPORT_ALIASES];
+	while let Some(alias) = heap.get(next) {
+		let token = heap.read(alias.edges[2]);
+		if syntax::matches_text(heap, token, name.as_bytes()) {
+			return Some(alias.edges[3]);
+		}
+		next = alias.edges[0];
+	}
+	None
 }
 
 fn module_request<'view, 'mem>(
@@ -637,6 +687,7 @@ pub(crate) fn finish_import(
 	let mut code = heap.read(owner);
 	let mut import = import_record(owner, specifier, position);
 	import.edges[IMPORT_NAMES] = pending.edges[IMPORT_NAMES];
+	import.data[EXPORT_STAR] = pending.data[EXPORT_STAR];
 	heap.write(id, import);
 	if code.edges[LAST_IMPORT] == Id::NONE {
 		code.edges[FIRST_IMPORT] = id;
@@ -1206,10 +1257,13 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			is(record.edges[REFERRER], Kind::Code)
 				&& optional(record.edges[IMPORT_NAMES], Kind::ImportName)
 				&& record.edges[SPECIFIER] == Id::NONE
+				&& record.data[EXPORT_STAR] <= 1
 		}
 		Kind::Import => {
 			state(&record) <= FAILED
 				&& record.data[EVALUATION_BACK_EDGE] <= 1
+				&& record.data[EXPORT_STAR] <= 1
+				&& (record.data[EXPORT_STAR] == 0 || record.data[DYNAMIC] == 0)
 				&& record.data[UNSUPPORTED_ATTRIBUTES]
 					<= u8::from(state(&record) == FAILED)
 				&& record.data[LOAD_MODE] <= 1

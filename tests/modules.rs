@@ -1216,6 +1216,148 @@ fn typescript_emitted_modules_run_with_a_small_shared_budget() {
 }
 
 #[test]
+fn star_exports_are_live_through_cycles_namespaces_and_snapshots() {
+	let mut memory = [0; 160 * 1024];
+	let mut destination = [0; 160 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter
+		.start_named_module(
+			ModuleId(1),
+			"import { count, tick } from './barrel.js';
+		 import * as ns from './barrel.js';
+		 tick(); tick();
+		 if (ns.count === count && ns.default === undefined) throw count;",
+		)
+		.unwrap();
+	for (name, module, source) in [
+		("./barrel.js", 2, "export * from './relay.js';"),
+		(
+			"./relay.js",
+			3,
+			"export * from './barrel.js'; export * from './leaf.js';",
+		),
+		("./barrel.js", 2, ""),
+		(
+			"./leaf.js",
+			4,
+			"export let count = 40; export function tick() { count++; } export default 900;",
+		),
+		("./barrel.js", 2, ""),
+	] {
+		let request = waiting(run(&mut interpreter, &mut Vec::new(), 1));
+		assert!(
+			interpreter
+				.pending_module_load()
+				.unwrap()
+				.specifier_bytes()
+				.eq(name.bytes())
+		);
+		interpreter
+			.provide_module(request, ModuleId(module), source)
+			.unwrap();
+	}
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for _ in 0..400 {
+		let status = interpreter.step(7);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			assert_eq!(
+				interpreter.module_export(ModuleId(2), "count").unwrap(),
+				Some(HostValue::Primitive(Value::Number(42.0))),
+			);
+			assert_eq!(
+				interpreter.module_export(ModuleId(2), "default").unwrap(),
+				None
+			);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		let mut restored =
+			Interpreter::restore(&mut destination, &image).unwrap();
+		assert_eq!(run(&mut restored, &mut Vec::new(), 1), expected);
+	}
+	panic!("star exports did not finish linking and evaluating");
+}
+
+#[test]
+fn star_export_ambiguity_uses_binding_identity_and_respects_explicit_exports() {
+	for (entry, barrel, success) in [
+		(
+			"import * as ns from './barrel.js'; throw ns.shared;",
+			"export * from './left.js'; export * from './right.js';",
+			Some(Value::Undefined),
+		),
+		(
+			"import { shared } from './barrel.js'; throw shared;",
+			"export * from './left.js'; export * from './right.js';",
+			None,
+		),
+		(
+			"import { shared } from './barrel.js'; throw shared;",
+			"export * from './left.js'; export * from './right.js'; export const shared = 42;",
+			Some(Value::Number(42.0)),
+		),
+		(
+			"import { common } from './barrel.js'; throw common;",
+			"export * from './left.js'; export * from './right.js';",
+			Some(Value::Number(42.0)),
+		),
+	] {
+		let mut memory = [0; 128 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(entry).unwrap();
+		loop {
+			match run(&mut interpreter, &mut Vec::new(), 1) {
+				StepStatus::WaitingForModule(request) => {
+					let specifier: Vec<_> = interpreter
+						.pending_module_load()
+						.unwrap()
+						.specifier_bytes()
+						.collect();
+					let (module, source) = match specifier.as_slice() {
+						b"./barrel.js" => (2, barrel),
+						b"./left.js" => (
+							3,
+							"export { common } from './origin.js'; export const shared = 900;",
+						),
+						b"./right.js" => (
+							4,
+							"export * from './origin.js'; export const shared = 900;",
+						),
+						b"./origin.js" => (5, "export const common = 42;"),
+						_ => unreachable!(),
+					};
+					interpreter
+						.provide_module(request, ModuleId(module), source)
+						.unwrap();
+				}
+				outcome => {
+					if let Some(value) = success {
+						assert_eq!(
+							outcome,
+							StepStatus::Failed(ScriptError::Thrown(value)),
+							"{entry}"
+						);
+					} else {
+						assert!(
+							matches!(
+								outcome,
+								StepStatus::Failed(
+									ScriptError::ModuleLink { .. }
+								)
+							),
+							"{outcome:?}"
+						);
+					}
+					break;
+				}
+			}
+		}
+	}
+}
+
+#[test]
 fn static_graph_loading_precedes_named_import_validation() {
 	for invalid_source in [false, true] {
 		let mut memory = [0; 64 * 1024];

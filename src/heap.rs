@@ -93,6 +93,9 @@ pub(crate) enum Kind {
 	ImportAttributes = 65,
 	ImportAttribute = 66,
 	ImportOptions = 67,
+	ExportResolution = 68,
+	ExportFrame = 69,
+	ExportVisit = 70,
 }
 
 impl Kind {
@@ -165,6 +168,9 @@ impl Kind {
 			65 => Self::ImportAttributes,
 			66 => Self::ImportAttribute,
 			67 => Self::ImportOptions,
+			68 => Self::ExportResolution,
+			69 => Self::ExportFrame,
+			70 => Self::ExportVisit,
 			_ => return None,
 		})
 	}

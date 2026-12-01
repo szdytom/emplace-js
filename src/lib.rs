@@ -11,6 +11,7 @@ mod compiler;
 mod date;
 mod error;
 mod evaluation;
+mod export_resolution;
 mod finalizer;
 mod generated;
 mod heap;
@@ -246,7 +247,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 6;
+const VERSION: u32 = 7;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -575,6 +576,9 @@ impl<'mem> Interpreter<'mem> {
 					}
 					Kind::PromiseCombinator => combinator::valid(&heap, record),
 					Kind::ImportOptions => import_options::valid(&heap, record),
+					Kind::ExportResolution
+					| Kind::ExportFrame
+					| Kind::ExportVisit => export_resolution::valid(&heap, record),
 					Kind::Declaration
 					| Kind::Environment
 					| Kind::Binding

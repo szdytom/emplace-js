@@ -431,13 +431,33 @@ pub(crate) fn compare_start(
 	left: Record,
 	right: Record,
 ) -> Result<Id, MemoryError> {
+	compare_names(
+		heap,
+		crate::linking::Name {
+			cursor: left.edges[0],
+			offset: 0,
+			length: left.word(4),
+		},
+		crate::linking::Name {
+			cursor: right.edges[0],
+			offset: 0,
+			length: right.word(4),
+		},
+	)
+}
+
+pub(crate) fn compare_names(
+	heap: &mut Heap<'_>,
+	left: crate::linking::Name,
+	right: crate::linking::Name,
+) -> Result<Id, MemoryError> {
 	let mut record = Record::new(Kind::TextCompare);
-	record.edges[0] = left.edges[0];
-	record.edges[1] = right.edges[0];
-	let left = left.word(4);
-	let right = right.word(4);
-	record.set_word(4, left.min(right));
-	record.data[LENGTH_ORDER] = match left.cmp(&right) {
+	record.edges[0] = left.cursor;
+	record.edges[1] = right.cursor;
+	record.data[0] = left.offset;
+	record.data[1] = right.offset;
+	record.set_word(4, left.length.min(right.length));
+	record.data[LENGTH_ORDER] = match left.length.cmp(&right.length) {
 		Ordering::Equal => 0,
 		Ordering::Less => 1,
 		Ordering::Greater => 2,

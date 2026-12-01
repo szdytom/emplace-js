@@ -2,7 +2,7 @@ use crate::compiler::{self, CompileStep, Op};
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::intrinsic;
 use crate::lexical;
-use crate::linking::{self, LinkStep, SearchStep};
+use crate::linking::{self, LinkStep};
 use crate::module::{self, ModuleId};
 use crate::native::{self, HostTick, NativeBinding, Outcome};
 use crate::object;
@@ -10,7 +10,10 @@ use crate::syntax::{self, LexStep};
 use crate::{
 	Interpreter, MemoryError, ScriptError, StartError, StepStatus, Value, error,
 };
-use crate::{array, buffer, date, finalizer, generated, import_options};
+use crate::{
+	array, buffer, date, export_resolution, finalizer, generated,
+	import_options,
+};
 use crate::{promise, reaction};
 use crate::{text, truncated_modulo, weak};
 use core::cmp::Ordering;
@@ -389,16 +392,19 @@ fn allocate_callback_job(
 }
 
 pub(crate) fn blocked(heap: &Heap<'_>, job: Record, graph: &Record) -> bool {
+	if let Some(resolution) = heap.get(job.edges[NATIVE])
+		&& resolution.kind == Kind::ExportResolution
+		&& export_resolution::blocked(heap, resolution)
+	{
+		return true;
+	}
 	match job.data[0] {
 		LOAD => heap
 			.get(job.edges[ACTIVE])
 			.is_some_and(|import| module::state(&import) == module::WAITING),
 		LINK => heap.get(job.edges[ACTIVE]).is_some_and(|import| {
 			let target = heap.read(import.edges[module::TARGET]);
-			matches!(
-				target.data[0],
-				LEX | COMPILE | LINK_PREPARE | EXPORT_PREPARE | LOAD
-			)
+			discovering(target)
 		}),
 		DEPENDENCY_WAIT => {
 			job.number(DEPENDENCY_REVISION)
@@ -407,6 +413,13 @@ pub(crate) fn blocked(heap: &Heap<'_>, job: Record, graph: &Record) -> bool {
 		AWAIT => job.data[EXCEPTION] == 0,
 		_ => false,
 	}
+}
+
+pub(crate) fn discovering(job: Record) -> bool {
+	matches!(
+		job.data[0],
+		LEX | COMPILE | LINK_PREPARE | EXPORT_PREPARE | LOAD
+	)
 }
 
 fn has_evaluation_parent(task: &Record) -> bool {
@@ -568,7 +581,7 @@ fn link_step(
 	} else {
 		match linking::link_step(
 			heap,
-			module_scope(heap, &dependency),
+			target,
 			import.edges[module::IMPORT_NAMES],
 			&mut job.edges[NATIVE],
 		)? {
@@ -1630,20 +1643,22 @@ fn namespace_property(
 	name: linking::Name,
 ) -> Result<(), MemoryError> {
 	let frame = job.edges[NATIVE];
-	let module = heap.read(object.edges[1]);
-	let scope = module_scope(heap, &module);
 	if frame == Id::NONE {
-		job.edges[NATIVE] = linking::prepare_property(heap, scope, name)?;
+		job.edges[NATIVE] =
+			export_resolution::start(heap, object.edges[1], name, Id::NONE)?;
 		return Ok(());
 	}
-	let mut result = match linking::search_step(heap, frame, scope) {
-		SearchStep::Pending => return Ok(()),
-		SearchStep::Missing => Record::new(Kind::Operand),
-		SearchStep::Found(binding) => {
+	let mut result = match export_resolution::step(heap, frame)? {
+		export_resolution::Step::Pending | export_resolution::Step::Waiting => {
+			return Ok(());
+		}
+		export_resolution::Step::Missing
+		| export_resolution::Step::Ambiguous => Record::new(Kind::Operand),
+		export_resolution::Step::Found(binding) => {
 			match lexical::read_binding(heap, binding) {
 				lexical::BindingRead::Value(value) => value,
 				lexical::BindingRead::Indirect(target) => {
-					linking::follow_value(heap, frame, target);
+					export_resolution::follow_binding(heap, frame, target);
 					return Ok(());
 				}
 				lexical::BindingRead::Uninitialized => {
@@ -2832,7 +2847,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						COMPLETE if record.data[ASYNC_JOB] != 0 => {
 							is(record.edges[NATIVE], Kind::Operand)
 						}
-						LINK => is(record.edges[NATIVE], Kind::ExportSearch),
+						LINK => {
+							is(record.edges[NATIVE], Kind::ExportResolution)
+						}
 						UNWIND => is(record.edges[NATIVE], Kind::Operand),
 						RUN => heap.get(active).is_some_and(|entry| {
 							match Op::decode(entry.data[0]) {
@@ -2849,11 +2866,13 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 									| Op::CloneLoopScope,
 								) => is(record.edges[NATIVE], Kind::ScopeSetup),
 								Some(Op::GetProperty) => {
-									is(record.edges[NATIVE], Kind::ExportSearch)
-										|| is(
-											record.edges[NATIVE],
-											Kind::PropertySearch,
-										)
+									is(
+										record.edges[NATIVE],
+										Kind::ExportResolution,
+									) || is(
+										record.edges[NATIVE],
+										Kind::PropertySearch,
+									)
 								}
 								Some(Op::DefineProperty | Op::SetProperty) => {
 									is(
@@ -2892,23 +2911,22 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 									| Op::SetIndex
 									| Op::DefineIndex,
 								) => {
-									is(record.edges[NATIVE], Kind::ExportSearch)
-										|| is(
-											record.edges[NATIVE],
-											Kind::PropertySearch,
-										)
-										|| is(
-											record.edges[NATIVE],
-											Kind::TextAccess,
-										)
-										|| is(
-											record.edges[NATIVE],
-											Kind::ByteAccess,
-										)
-										|| is(
-											record.edges[NATIVE],
-											Kind::ArraySearch,
-										)
+									is(
+										record.edges[NATIVE],
+										Kind::ExportResolution,
+									) || is(
+										record.edges[NATIVE],
+										Kind::PropertySearch,
+									) || is(
+										record.edges[NATIVE],
+										Kind::TextAccess,
+									) || is(
+										record.edges[NATIVE],
+										Kind::ByteAccess,
+									) || is(
+										record.edges[NATIVE],
+										Kind::ArraySearch,
+									)
 								}
 								_ => false,
 							}
