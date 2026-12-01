@@ -11,6 +11,7 @@ const PROTOTYPE: usize = 2;
 const BOXED_SCALAR: u8 = 1;
 const BOXED_STRING: u8 = 2;
 const BOXED_SYMBOL: u8 = 3;
+const BOXED_BIGINT: u8 = 4;
 const NEXT: usize = 0;
 const KEY: usize = 1;
 const VALUE: usize = 2;
@@ -185,6 +186,11 @@ pub(crate) fn wrap(
 			object.edges[BOXED_TEXT] = value.edges[1];
 			heap.require(1 + crate::symbol::prototype_slots(heap))?;
 			object.edges[PROTOTYPE] = crate::symbol::prototype(heap)?;
+		} else if value.data[0] == intrinsic::BIGINT {
+			heap.require(1 + crate::bigint::slots(heap))?;
+			object.data[BOXED] = BOXED_BIGINT;
+			object.edges[BOXED_TEXT] = value.edges[1];
+			object.edges[PROTOTYPE] = crate::bigint::prototype(heap)?;
 		} else if let Some(number) = crate::number::primitive(value) {
 			return boxed_number(heap, number, None);
 		} else {
@@ -220,6 +226,7 @@ pub(crate) fn wrapper_slots(heap: &Heap<'_>, input: Record) -> u32 {
 		}
 		intrinsic::TEXT => string_wrapper_slots(heap),
 		intrinsic::SYMBOL => 1 + crate::symbol::prototype_slots(heap),
+		intrinsic::BIGINT => 1 + crate::bigint::slots(heap),
 		_ => 0,
 	}
 }
@@ -295,6 +302,7 @@ pub(crate) fn boxed_value(heap: &Heap<'_>, operand: Record) -> Option<Record> {
 		}
 		BOXED_STRING => Some(crate::text::operand(object.edges[BOXED_TEXT])),
 		BOXED_SYMBOL => Some(crate::symbol::operand(object.edges[BOXED_TEXT])),
+		BOXED_BIGINT => Some(crate::bigint::operand(object.edges[BOXED_TEXT])),
 		_ => None,
 	}
 }
@@ -1012,6 +1020,7 @@ pub(crate) fn backed_builtin(value: Record) -> bool {
 					| intrinsic::Builtin::Set
 					| intrinsic::Builtin::Date
 					| intrinsic::Builtin::Number
+					| intrinsic::Builtin::BigInt
 					| intrinsic::Builtin::Iterator
 			)
 		)
@@ -1260,6 +1269,7 @@ pub(crate) fn operand_prototype(
 				crate::number::prototype(heap)?
 			}
 			intrinsic::SYMBOL if box_strings => crate::symbol::prototype(heap)?,
+			intrinsic::BIGINT if box_strings => crate::bigint::prototype(heap)?,
 			_ => return Ok(None),
 		}
 	};
@@ -1486,6 +1496,7 @@ fn builtin_index(record: Record) -> Option<u8> {
 		intrinsic::Builtin::Date if variant == 0 => Some(18),
 		intrinsic::Builtin::Number if variant == 0 => Some(19),
 		intrinsic::Builtin::Iterator if variant == 0 => Some(20),
+		intrinsic::Builtin::BigInt if variant == 0 => Some(21),
 		_ => None,
 	}
 }
@@ -2139,6 +2150,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					}
 					BOXED_STRING => is(record.edges[BOXED_TEXT], Kind::Text),
 					BOXED_SYMBOL => is(record.edges[BOXED_TEXT], Kind::Symbol),
+					BOXED_BIGINT => heap
+						.get(record.edges[BOXED_TEXT])
+						.is_some_and(crate::bigint::ready),
 					_ => false,
 				}
 		}

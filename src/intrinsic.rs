@@ -242,6 +242,9 @@ pub(crate) enum Builtin {
 	ArrayFill,
 	ArrayCopyWithin,
 	BigInt,
+	BigIntToLocaleString,
+	BigIntToString,
+	BigIntValueOf,
 }
 
 impl Builtin {
@@ -460,6 +463,9 @@ impl Builtin {
 			211 => Self::ArrayFill,
 			212 => Self::ArrayCopyWithin,
 			213 => Self::BigInt,
+			214 => Self::BigIntToLocaleString,
+			215 => Self::BigIntToString,
+			216 => Self::BigIntValueOf,
 			_ => return None,
 		})
 	}
@@ -519,6 +525,9 @@ impl Builtin {
 				| Self::NumberToFixed
 				| Self::NumberToExponential
 				| Self::NumberToPrecision
+				| Self::BigIntValueOf
+				| Self::BigIntToString
+				| Self::BigIntToLocaleString
 				| Self::ArrayValues
 				| Self::ArrayKeys
 				| Self::ArrayEntries
@@ -675,6 +684,9 @@ impl Builtin {
 			Self::DateToJson => ("toJSON", 1.0),
 			Self::Number => ("Number", 1.0),
 			Self::BigInt => ("BigInt", 1.0),
+			Self::BigIntToLocaleString => ("toLocaleString", 0.0),
+			Self::BigIntToString => ("toString", 1.0),
+			Self::BigIntValueOf => ("valueOf", 0.0),
 			Self::NumberValueOf => ("valueOf", 0.0),
 			Self::NumberToString => ("toString", 1.0),
 			Self::NumberToLocaleString => ("toLocaleString", 0.0),
@@ -940,6 +952,7 @@ pub(crate) fn materialize(
 			crate::iterator_constructor::constructor(heap)?
 		}
 		Some(Builtin::Number) => crate::number::constructor(heap)?,
+		Some(Builtin::BigInt) => crate::bigint::constructor(heap)?,
 		Some(Builtin::Map) => crate::collection::constructor(
 			heap,
 			crate::collection::Flavor::Map,

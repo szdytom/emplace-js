@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 196 |
+| 8 | 4 | Format version, currently 197 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -35,7 +35,7 @@ All payload integers are unsigned unless otherwise specified.
 | 1 | Root | Snapshot registration list, entry evaluation, native names, module graph, pending host completions | Two 64-bit xoroshiro128++ state words at 0 and 8, 64-bit host completion counter at 16 |
 | 2 | Host handle | Object | 64-bit handle serial |
 | 3 | Snapshot registration | Object, next registration | 64-bit snapshot key |
-| 4 | Object | First own property, optional boxed string or symbol, explicit prototype, optional iterator cursor, generator context or async generator state, optional Date backing, DataView backing, keyed collection backing, collection iterator cursor, wrapped iterator protocol, or helper state | Null prototype flag at 0, boxed value type at 1, arguments object flag at 2, iterator mode at 3 (5 for a generator, 6 for an async generator), iterator callback running at 4, optional scalar value at 7, non-extensible flag at 31 |
+| 4 | Object | First own property, optional boxed string, symbol or BigInt, explicit prototype, optional iterator cursor, generator context or async generator state, optional Date backing, DataView backing, keyed collection backing, collection iterator cursor, wrapped iterator protocol, or helper state | Null prototype flag at 0, boxed value type at 1 (4 for BigInt), arguments object flag at 2, iterator mode at 3 (5 for a generator, 6 for an async generator), iterator callback running at 4, optional scalar value at 7, non-extensible flag at 31 |
 | 5 | Weak edge | Target (weak) | |
 | 6 | Source | Next source chunk | Byte count at 0, UTF-8 bytes from 1 |
 | 7 | Lexer | Input cursor, first token, last token, token start cursor, first significant decimal digit cursor or identifier text builder | Lexer state. Identifier modes retain a builder when an escaped name or a raw astral code point needs normalization. |
@@ -193,6 +193,7 @@ All payload integers are unsigned unless otherwise specified.
 | 159 | BigInt parsing | Optional source cursor, mutable magnitude, optional limb cursor | Phase, radix, input offset, and input grammar state at 0 through 3, 32-bit remaining input length and limb index at 4 and 8, and 64-bit multiplication carry at 16. |
 | 160 | BigInt comparison | Optional left and right limb cursors | Negative flag at 0 and 32-bit remaining limb count at 4. |
 | 161 | BigInt sum | Left and right inputs or limb cursors, mutable result magnitude, optional comparison or last nonzero chunk | Phase, arithmetic flags, carry or borrow at 0 through 2, and 32-bit limb index, left length, right length, and last nonzero length at 4, 8, 12, and 16. |
+| 162 | BigInt formatting | Limb cursor, working quotient, output text | Phase, radix, negative flag, and digit remainder at 0 through 3, and 32-bit limb index and input length at 4 and 8. |
 
 ## Evaluation state
 

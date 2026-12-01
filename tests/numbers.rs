@@ -438,3 +438,68 @@ fn bigint_factory_and_string_comparisons_resume_coercion() {
 	}
 	panic!("BigInt conversions did not finish");
 }
+
+#[test]
+fn bigint_formatting_resumes_through_string_methods_and_property_keys() {
+	let source = r#"
+		const digits = '123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890';
+		const integer = -BigInt(digits);
+		let radices = 0;
+		const radix = { valueOf() { radices++; return '16.9'; } };
+		if (integer.toString() !== '-' + digits || integer.toLocaleString(radix) !== '-' + digits ||
+		    0n.toString(2) !== '0' || 0x1234567890abcdefn.toString(radix) !== '1234567890abcdef' ||
+		    radices !== 1 || (-35n).toString(36) !== '-z' || 64n['toString'](2) !== '1000000') throw 1;
+		const boxed = Object(integer);
+		if (typeof boxed !== 'object' || Object.getPrototypeOf(boxed) !== BigInt.prototype ||
+		    Object.getPrototypeOf(integer) !== BigInt.prototype || BigInt.prototype.constructor !== BigInt ||
+		    boxed.valueOf() !== integer || BigInt(boxed) !== integer ||
+		    Object.prototype.toString.call(integer) !== '[object BigInt]' ||
+		    BigInt.prototype[Symbol.toStringTag] !== 'BigInt') throw 2;
+		if (String(integer) !== '-' + digits || '' + integer !== '-' + digits ||
+		    12n + ' apples' !== '12 apples' || `value ${42n}` !== 'value 42' ||
+		    Symbol(42n).description !== '42' || Symbol.for(42n) !== Symbol.for('42') ||
+		    new String(integer).valueOf() !== '-' + digits) throw 3;
+		const receiver = { [integer]: 42 };
+		if (receiver[integer] !== 42 || !(integer in receiver) ||
+		    !Object.prototype.hasOwnProperty.call(receiver, integer) ||
+		    Object.getOwnPropertyDescriptor(receiver, integer).value !== 42) throw 4;
+		Object.defineProperty(receiver, 7n, {value: 7, configurable: true});
+		if (receiver[7n] !== 7 || !delete receiver[7n] || 7n in receiver ||
+		    !delete receiver[integer] || integer in receiver) throw 5;
+		let assigned = 0n;
+		Object.defineProperty(BigInt.prototype, 'sink', {
+			set(value) { assigned = this + value; }
+		});
+		2n.sink = 3n;
+		2n['sink'] = 7n;
+		if (assigned !== 9n) throw 9;
+		try { 2n.extra = 0; throw 10; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		try { 2n.toString(37); throw 6; }
+		catch (error) { if (!(error instanceof RangeError)) throw error; }
+		try { 2n.toString(2n); throw 7; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		try { BigInt.prototype.toString(radix); throw 8; }
+		catch (error) { if (!(error instanceof TypeError) || radices !== 1) throw error; }
+		throw Number(42n.toString());
+	"#;
+	let mut memory = vec![0; 384 * 1024];
+	let mut other = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1600 {
+		let status = interpreter.step(79);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, number(42.0));
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut other);
+		interpreter =
+			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("BigInt formatting did not finish");
+}

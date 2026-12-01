@@ -369,6 +369,38 @@ pub(crate) fn start_output(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 	heap.allocate(builder)
 }
 
+pub(crate) fn prepend_ascii(
+	heap: &mut Heap<'_>,
+	id: Id,
+	byte: u8,
+) -> Result<(), MemoryError> {
+	let mut text = heap.read(id);
+	let head = text.edges[0];
+	let Some(length) = text.word(4).checked_add(1) else {
+		return Err(MemoryError::UnsupportedCapacity);
+	};
+	let existing = heap
+		.get(head)
+		.filter(|chunk| usize::from(chunk.data[0]) < syntax::CHUNK_BYTES);
+	if let Some(mut chunk) = existing {
+		let used = usize::from(chunk.data[0]);
+		chunk.data.copy_within(1..1 + used, 2);
+		chunk.data[0] += 1;
+		chunk.data[1] = byte;
+		heap.write(head, chunk);
+	} else {
+		let mut chunk = Record::new(Kind::Source);
+		chunk.edges[0] = head;
+		chunk.data[0] = 1;
+		chunk.data[1] = byte;
+		text.edges[0] = heap.allocate(chunk)?;
+	}
+	text.set_word(0, length);
+	text.set_word(4, length);
+	heap.write(id, text);
+	Ok(())
+}
+
 pub(crate) fn output(heap: &Heap<'_>, writer: Id) -> Record {
 	operand(heap.read(writer).edges[OUTPUT])
 }

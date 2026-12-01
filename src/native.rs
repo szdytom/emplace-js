@@ -684,6 +684,11 @@ pub(crate) enum Outcome {
 		input: Record,
 		cursor: Id,
 	},
+	StartBigIntFormat {
+		value: Id,
+		radix: u8,
+	},
+	StepBigIntFormat(Id),
 	ArrayRange,
 	ArrayBegin {
 		length: u32,
@@ -1267,7 +1272,9 @@ pub(crate) fn step<C>(
 					Some(value)
 						if matches!(
 							value.data[0],
-							intrinsic::TEXT | intrinsic::SYMBOL
+							intrinsic::TEXT
+								| intrinsic::SYMBOL
+								| intrinsic::BIGINT
 						) =>
 					{
 						Outcome::WrapObject(Some(value))
@@ -1817,10 +1824,9 @@ pub(crate) fn step<C>(
 			definition @ (Builtin::ObjectDefineProperty
 			| Builtin::ReflectDefineProperty) => {
 				let state = frame.edges[NAME_CURSOR];
-				let outcome = if heap
-					.get(state)
-					.is_none_or(|cursor| cursor.kind == Kind::Coercion)
-				{
+				let outcome = if heap.get(state).is_none_or(|cursor| {
+					matches!(cursor.kind, Kind::Coercion | Kind::BigIntFormat)
+				}) {
 					Outcome::StartPropertyDefinition {
 						arguments: frame.edges[ARGUMENTS],
 						cursor: state,
@@ -1932,6 +1938,7 @@ pub(crate) fn step<C>(
 						intrinsic::PRIMITIVE
 							| intrinsic::TEXT
 							| intrinsic::SYMBOL
+							| intrinsic::BIGINT
 					) =>
 					{
 						Outcome::WrapObject(Some(value))
@@ -2070,6 +2077,46 @@ pub(crate) fn step<C>(
 					},
 					1,
 				);
+			}
+			builtin @ (Builtin::BigIntValueOf
+			| Builtin::BigIntToString
+			| Builtin::BigIntToLocaleString) => {
+				let cursor = frame.edges[NAME_CURSOR];
+				if heap
+					.get(cursor)
+					.is_some_and(|entry| entry.kind == Kind::BigIntFormat)
+				{
+					return (Outcome::StepBigIntFormat(cursor), 1);
+				}
+				let Some(value) = heap
+					.get(frame.edges[GLOBAL])
+					.and_then(|receiver| crate::bigint::value(heap, receiver))
+				else {
+					return (Outcome::NotCallable, 1);
+				};
+				if matches!(builtin, Builtin::BigIntValueOf) {
+					return (
+						Outcome::Resolved(crate::bigint::operand(value)),
+						1,
+					);
+				}
+				let radix = if matches!(builtin, Builtin::BigIntToString)
+					&& let Some(argument) = heap.get(frame.edges[ARGUMENTS])
+					&& !(argument.data[0] == intrinsic::PRIMITIVE
+						&& Value::decode(&argument) == Some(Value::Undefined))
+				{
+					let radix = match to_number(heap, cursor, argument) {
+						Ok(number) => libm::trunc(number),
+						Err(outcome) => return (outcome, 1),
+					};
+					if !(2.0..=36.0).contains(&radix) {
+						return (Outcome::ArrayRange, 1);
+					}
+					radix as u8
+				} else {
+					10
+				};
+				return (Outcome::StartBigIntFormat { value, radix }, 1);
 			}
 			Builtin::Number => {
 				let number = match heap.get(frame.edges[ARGUMENTS]) {
@@ -4860,15 +4907,23 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							Builtin::String => {
 								optional(cursor, Kind::Coercion)
 									|| is(cursor, Kind::SymbolString)
+									|| is(cursor, Kind::BigIntFormat)
 							}
 							Builtin::SymbolFor => {
 								optional(cursor, Kind::Coercion)
 									|| is(cursor, Kind::SymbolIntern)
+									|| is(cursor, Kind::BigIntFormat)
 							}
-							Builtin::Symbol => optional(cursor, Kind::Coercion),
+							Builtin::Symbol => optional(cursor, Kind::Coercion) || is(cursor, Kind::BigIntFormat),
 							_ => optional(cursor, Kind::SymbolString),
 						}
 					}
+					INVOKE_BUILTIN
+						if matches!(builtin, Some(Builtin::BigIntToString | Builtin::BigIntToLocaleString)) =>
+						{
+							let cursor = record.edges[NAME_CURSOR];
+							number_cursor(cursor) || is(cursor, Kind::BigIntFormat)
+						}
 					INVOKE_BUILTIN
 						if matches!(builtin, Some(Builtin::BigInt)) =>
 						{
@@ -4964,6 +5019,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							record.edges[NAME_CURSOR],
 							Kind::PropertyDefinition,
 						) || is(record.edges[NAME_CURSOR], Kind::Coercion)
+							|| is(record.edges[NAME_CURSOR], Kind::BigIntFormat)
 					}
 					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::JsonParse)) => {
 						let cursor = record.edges[NAME_CURSOR];

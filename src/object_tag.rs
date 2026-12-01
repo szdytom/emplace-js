@@ -24,7 +24,10 @@ pub(crate) enum Step {
 pub(crate) fn can_lookup(input: Record) -> bool {
 	object::stores_properties(input)
 		|| intrinsic::callable(input)
-		|| matches!(input.data[0], intrinsic::TEXT | intrinsic::SYMBOL)
+		|| matches!(
+			input.data[0],
+			intrinsic::TEXT | intrinsic::SYMBOL | intrinsic::BIGINT
+		)
 		|| input.data[0] == intrinsic::PRIMITIVE
 			&& matches!(
 				Value::decode(&input),
@@ -40,6 +43,7 @@ pub(crate) fn start(
 	let slots = match input.data[0] {
 		intrinsic::TEXT => object::string_wrapper_slots(heap),
 		intrinsic::SYMBOL => 1 + symbol::prototype_slots(heap),
+		intrinsic::BIGINT => object::wrapper_slots(heap, input),
 		intrinsic::PRIMITIVE => 1,
 		_ => 0,
 	};

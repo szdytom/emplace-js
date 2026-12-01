@@ -1392,7 +1392,10 @@ fn advance<C>(
 					&& named(heap, instruction, b"length")
 				{
 					assign_array_length(heap, job, instruction, target, rhs)?;
-				} else if object::stores_properties(target) {
+				} else if object::stores_properties(target)
+					|| op == Op::SetProperty
+						&& target.data[0] == intrinsic::BIGINT
+				{
 					object_property(
 						heap,
 						job,
@@ -1421,7 +1424,7 @@ fn advance<C>(
 					}
 					tag if matches!(
 						tag,
-						intrinsic::TEXT | intrinsic::SYMBOL
+						intrinsic::TEXT | intrinsic::SYMBOL | intrinsic::BIGINT
 					) || object::stores_properties(target)
 						|| crate::number::primitive(target).is_some()
 						|| target.kind == Kind::SuperReference =>
@@ -1581,6 +1584,38 @@ fn coerce_object_operand(
 	primitive.edges[0] = operand.edges[0];
 	heap.write(slot, primitive);
 	Ok(true)
+}
+
+fn format_integer_slot(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	slot: Id,
+	value: Record,
+) -> Result<bool, MemoryError> {
+	if value.data[0] != intrinsic::BIGINT {
+		return Ok(false);
+	}
+	let cursor = job.edges[NATIVE];
+	if cursor == Id::NONE {
+		job.edges[NATIVE] =
+			crate::bigint::format::start(heap, heap.read(value.edges[1]), 10)?;
+	} else if let Some(text) = crate::bigint::format::step(heap, cursor)? {
+		let mut operand = text::operand(text);
+		operand.edges[0] = value.edges[0];
+		heap.write(slot, operand);
+		job.edges[NATIVE] = Id::NONE;
+	}
+	Ok(true)
+}
+
+fn coerce_property_operand(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	slot: Id,
+	value: Record,
+) -> Result<bool, MemoryError> {
+	Ok(coerce_object_operand(heap, job, slot, value, Hint::String)?
+		|| format_integer_slot(heap, job, slot, value)?)
 }
 
 fn execute_dynamic_import(
@@ -1859,13 +1894,7 @@ fn index_property(
 	if base.kind == Kind::SuperReference {
 		if base.edges[1] == Id::NONE {
 			raise_runtime(heap, job, TYPE);
-		} else if !coerce_object_operand(
-			heap,
-			job,
-			index_id,
-			index,
-			Hint::String,
-		)? {
+		} else if !coerce_property_operand(heap, job, index_id, index)? {
 			if let Some(key) = PropertyKey::from_operand(heap, index) {
 				if write {
 					return set_super_property(
@@ -1903,7 +1932,7 @@ fn index_property(
 		raise_runtime(heap, job, TYPE);
 		return Ok(());
 	}
-	if coerce_object_operand(heap, job, index_id, index, Hint::String)? {
+	if coerce_property_operand(heap, job, index_id, index)? {
 		return Ok(());
 	}
 	if base.data[0] == intrinsic::ARRAY
@@ -1934,10 +1963,13 @@ fn index_property(
 			true,
 		);
 	}
-	let named_properties = object::stores_properties(base) && !typed_numeric;
+	let named_properties = (object::stores_properties(base) && !typed_numeric)
+		|| op == Op::SetIndex && base.data[0] == intrinsic::BIGINT;
 	let primitive_properties = !write
-		&& (matches!(base.data[0], intrinsic::TEXT | intrinsic::SYMBOL)
-			|| crate::number::primitive(base).is_some());
+		&& (matches!(
+			base.data[0],
+			intrinsic::TEXT | intrinsic::SYMBOL | intrinsic::BIGINT
+		) || crate::number::primitive(base).is_some());
 	if !matches!(index.data[0], intrinsic::TEXT | intrinsic::SYMBOL)
 		&& (primitive_properties
 			|| base.data[0] == intrinsic::MODULE_NAMESPACE
@@ -2638,6 +2670,14 @@ fn bigint_operator(
 	if !left_bigint && !right_bigint {
 		return Ok(false);
 	}
+	if op == Op::Add {
+		if left.data[0] == intrinsic::TEXT {
+			return format_integer_slot(heap, job, top, right);
+		}
+		if right.data[0] == intrinsic::TEXT {
+			return format_integer_slot(heap, job, right.edges[0], left);
+		}
+	}
 	if left_bigint && right_bigint && matches!(op, Op::Add | Op::Subtract) {
 		let cursor = job.edges[NATIVE];
 		if cursor == Id::NONE {
@@ -2834,6 +2874,7 @@ fn object_property(
 		let owner = match target.data[0] {
 			intrinsic::TEXT => object::string_prototype(heap)?,
 			intrinsic::SYMBOL => crate::symbol::prototype(heap)?,
+			intrinsic::BIGINT => crate::bigint::prototype(heap)?,
 			intrinsic::PRIMITIVE => crate::number::prototype(heap)?,
 			_ => target.edges[1],
 		};
@@ -2898,6 +2939,10 @@ fn object_property(
 		value.edges[0] = target.edges[0];
 		heap.write(id, value);
 	} else {
+		if target.data[0] == intrinsic::BIGINT {
+			raise_runtime(heap, job, TYPE);
+			return Ok(());
+		}
 		let mut value = heap.read(id);
 		if function_prototype {
 			object::assign_function_prototype(heap, target.edges[1], value)?;
@@ -3943,6 +3988,9 @@ fn define_class_method(
 	let property_key = if computed {
 		let key = heap.read(method.edges[0]);
 		let Some(property_key) = PropertyKey::from_operand(heap, key) else {
+			if coerce_property_operand(heap, job, method.edges[0], key)? {
+				return Ok(());
+			}
 			if !rewrite_property_key(heap, method.edges[0], key)? {
 				raise_runtime(heap, job, TYPE);
 			}
@@ -4023,7 +4071,7 @@ fn delete_property_operation(
 		return Ok(());
 	}
 	let property_key = if op == Op::DeleteIndex {
-		if coerce_object_operand(heap, job, top, operand, Hint::String)? {
+		if coerce_property_operand(heap, job, top, operand)? {
 			return Ok(());
 		}
 		let Some(property_key) = PropertyKey::from_operand(heap, operand)
@@ -4198,7 +4246,15 @@ fn convert_native_key(
 	cursor: Id,
 ) -> Result<(), MemoryError> {
 	let mut value = key;
-	if object::stores_properties(value) {
+	if heap
+		.get(cursor)
+		.is_some_and(|entry| entry.kind == Kind::BigIntFormat)
+	{
+		let Some(text) = crate::bigint::format::step(heap, cursor)? else {
+			return Ok(());
+		};
+		value = text::operand(text);
+	} else if object::stores_properties(value) {
 		if cursor == Id::NONE {
 			let conversion = crate::coercion::start(heap, key, Hint::String)?;
 			native::set_builtin_cursor(heap, frame, conversion);
@@ -4209,6 +4265,12 @@ fn convert_native_key(
 			return Ok(());
 		};
 		value = primitive;
+	}
+	if value.data[0] == intrinsic::BIGINT {
+		let cursor =
+			crate::bigint::format::start(heap, heap.read(value.edges[1]), 10)?;
+		native::set_builtin_cursor(heap, frame, cursor);
+		return Ok(());
 	}
 	value.edges[0] = key.edges[0];
 	if rewrite_property_key(heap, slot, value)? {
@@ -4233,7 +4295,7 @@ fn property_membership(
 		return Ok(());
 	}
 	if !matches!(key.data[0], intrinsic::TEXT | intrinsic::SYMBOL) {
-		if coerce_object_operand(heap, job, key_id, key, Hint::String)? {
+		if coerce_property_operand(heap, job, key_id, key)? {
 			return Ok(());
 		}
 		if !rewrite_property_key(heap, key_id, key)? {
@@ -4509,6 +4571,7 @@ pub(crate) fn valid_property_cursor(heap: &Heap<'_>, id: Id) -> bool {
 				| Kind::ExportResolution
 				| Kind::ByteAccess
 				| Kind::Coercion
+				| Kind::BigIntFormat
 		)
 	})
 }
@@ -5221,6 +5284,16 @@ fn invoke<C>(
 			coercion,
 		} => {
 			use native::StringTarget;
+			if heap
+				.get(coercion)
+				.is_some_and(|entry| entry.kind == Kind::BigIntFormat)
+			{
+				let Some(text) = crate::bigint::format::step(heap, coercion)?
+				else {
+					return Ok(work);
+				};
+				input = Some(text::operand(text));
+			}
 			if let Some(symbol) =
 				input.filter(|value| value.data[0] == intrinsic::SYMBOL)
 				&& matches!(target, StringTarget::String)
@@ -5252,6 +5325,17 @@ fn invoke<C>(
 			}
 			if input.is_some_and(|value| value.data[0] == intrinsic::SYMBOL) {
 				raise_runtime(heap, job, TYPE);
+				return Ok(work);
+			}
+			if let Some(value) =
+				input.filter(|value| value.data[0] == intrinsic::BIGINT)
+			{
+				let cursor = crate::bigint::format::start(
+					heap,
+					heap.read(value.edges[1]),
+					10,
+				)?;
+				native::set_builtin_cursor(heap, frame, cursor);
 				return Ok(work);
 			}
 			let boxed = matches!(target, StringTarget::Wrapper);
@@ -5619,6 +5703,8 @@ fn invoke<C>(
 					object::promise_prototype(heap)?;
 				} else if input.data[0] == intrinsic::ARRAY_BUFFER {
 					object::prototype(heap, heap.read(input.edges[1]))?;
+				} else if input.data[0] == intrinsic::BIGINT {
+					crate::bigint::prototype(heap)?;
 				}
 				let key = crate::symbol::existing_well_known(
 					heap,
@@ -7041,6 +7127,24 @@ fn invoke<C>(
 			)?;
 			native::set_builtin_cursor(heap, frame, cursor);
 			return Ok(work);
+		}
+		Outcome::StartBigIntFormat { value, radix } => {
+			let cursor =
+				crate::bigint::format::start(heap, heap.read(value), radix)?;
+			native::set_builtin_cursor(heap, frame, cursor);
+			return Ok(work);
+		}
+		Outcome::StepBigIntFormat(cursor) => {
+			let Some(text) = crate::bigint::format::step(heap, cursor)? else {
+				return Ok(work);
+			};
+			job.edges[STACK] = native::push_operand(
+				heap,
+				frame,
+				job.edges[STACK],
+				text::operand(text),
+			);
+			job.edges[ACTIVE] = instruction.edges[0];
 		}
 		Outcome::ConvertBigInt { input, cursor } => {
 			use crate::bigint;
@@ -9512,7 +9616,7 @@ fn execute(
 		Op::ToPropertyKey => {
 			let slot = job.edges[STACK];
 			let key = heap.read(slot);
-			if coerce_object_operand(heap, job, slot, key, Hint::String)? {
+			if coerce_property_operand(heap, job, slot, key)? {
 				return Ok(());
 			}
 			if !matches!(key.data[0], intrinsic::TEXT | intrinsic::SYMBOL)
@@ -9540,7 +9644,7 @@ fn execute(
 		Op::ToString => {
 			let top = job.edges[STACK];
 			let input = heap.read(top);
-			if coerce_object_operand(heap, job, top, input, Hint::String)? {
+			if coerce_property_operand(heap, job, top, input)? {
 				return Ok(());
 			}
 			if input.data[0] == intrinsic::SYMBOL {
@@ -10888,10 +10992,20 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 									| Op::DefineClassIndex
 									| Op::TrackBindingName
 									| Op::TrackBindingKey,
-								) => is(
-									record.edges[NATIVE],
-									Kind::PropertySearch,
-								),
+								) => {
+									is(
+										record.edges[NATIVE],
+										Kind::PropertySearch,
+									) || (entry.data[0]
+										== Op::DefineClassIndex as u8
+										&& (is(
+											record.edges[NATIVE],
+											Kind::BigIntFormat,
+										) || is(
+											record.edges[NATIVE],
+											Kind::Coercion,
+										)))
+								}
 								Some(
 									Op::SpreadArray
 									| Op::SpreadArgument
@@ -10958,6 +11072,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 									is(record.edges[NATIVE], Kind::TextBuilder)
 										|| is(
 											record.edges[NATIVE],
+											Kind::BigIntFormat,
+										)
+										|| is(
+											record.edges[NATIVE],
 											Kind::BigIntSum,
 										)
 										|| is(
@@ -10965,11 +11083,16 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 											Kind::Coercion,
 										)
 								}
-								Some(
-									Op::ToPropertyKey
-									| Op::ToString
-									| Op::ToDatePrimitive,
-								) => is(record.edges[NATIVE], Kind::Coercion),
+								Some(Op::ToPropertyKey | Op::ToString) => {
+									is(record.edges[NATIVE], Kind::Coercion)
+										|| is(
+											record.edges[NATIVE],
+											Kind::BigIntFormat,
+										)
+								}
+								Some(Op::ToDatePrimitive) => {
+									is(record.edges[NATIVE], Kind::Coercion)
+								}
 								Some(Op::DynamicImport) => {
 									entry.data[compiler::IMPORT_OPTIONS] != 0
 										&& is(
@@ -11006,25 +11129,31 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 									| Op::SetIndex
 									| Op::DefineIndex,
 								) => {
-									is(
-										record.edges[NATIVE],
-										Kind::ExportResolution,
-									) || is(
-										record.edges[NATIVE],
-										Kind::PropertySearch,
-									) || is(
-										record.edges[NATIVE],
-										Kind::TextAccess,
-									) || is(
-										record.edges[NATIVE],
-										Kind::ByteAccess,
-									) || is(
-										record.edges[NATIVE],
-										Kind::ArraySearch,
-									) || is(
-										record.edges[NATIVE],
-										Kind::Coercion,
-									)
+									is(record.edges[NATIVE], Kind::BigIntFormat)
+										|| is(
+											record.edges[NATIVE],
+											Kind::ExportResolution,
+										)
+										|| is(
+											record.edges[NATIVE],
+											Kind::PropertySearch,
+										)
+										|| is(
+											record.edges[NATIVE],
+											Kind::TextAccess,
+										)
+										|| is(
+											record.edges[NATIVE],
+											Kind::ByteAccess,
+										)
+										|| is(
+											record.edges[NATIVE],
+											Kind::ArraySearch,
+										)
+										|| is(
+											record.edges[NATIVE],
+											Kind::Coercion,
+										)
 								}
 								Some(Op::TypedArrayWriteValue) => {
 									is(record.edges[NATIVE], Kind::ByteAccess)

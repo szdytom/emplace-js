@@ -1,7 +1,12 @@
+pub(crate) mod format;
+
 use core::cmp::Ordering;
 
 use crate::heap::{DATA_BYTES, Heap, Id, Kind, Record};
-use crate::{MemoryError, intrinsic, linking::Name, syntax};
+use crate::intrinsic::Builtin;
+use crate::{
+	MemoryError, intrinsic, linking::Name, object, symbol, syntax, text,
+};
 
 const LIMBS: usize = DATA_BYTES / 4;
 const HEAD: usize = 0;
@@ -29,6 +34,80 @@ const STRING_LEADING: u8 = 1;
 const STRING_NEEDS_DIGIT: u8 = 2;
 const STRING_DIGITS: u8 = 3;
 const STRING_TRAILING: u8 = 4;
+
+const METHODS: &[(&str, Builtin)] = &[
+	("toLocaleString", Builtin::BigIntToLocaleString),
+	("toString", Builtin::BigIntToString),
+	("valueOf", Builtin::BigIntValueOf),
+];
+const PROPERTIES: u32 = 14 + 2 * METHODS.len() as u32;
+
+pub(crate) fn slots(heap: &Heap<'_>) -> u32 {
+	if object::find_builtin(heap, Builtin::BigInt, 0) != Id::NONE {
+		0
+	} else {
+		object::function_prototype_slots(heap)
+			+ object::builtin_slots(heap)
+			+ symbol::well_known_slots(heap, symbol::TO_STRING_TAG)
+			+ PROPERTIES
+	}
+}
+
+pub(crate) fn constructor(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
+	let existing = object::find_builtin(heap, Builtin::BigInt, 0);
+	if existing != Id::NONE {
+		return Ok(existing);
+	}
+	heap.require(slots(heap))?;
+	let function = object::function_prototype_intrinsic(heap)?;
+	let parent = object::object_prototype(heap)?;
+	let prototype = object::with_prototype(heap, parent)?;
+	let constructor = object::allocate_builtin(
+		heap,
+		Builtin::BigInt,
+		0,
+		function,
+		prototype,
+	)?;
+	object::define_constructor_properties(
+		heap,
+		constructor,
+		prototype,
+		"BigInt",
+		1.0,
+	)?;
+	for &(name, builtin) in METHODS {
+		object::add_intrinsic_property(
+			heap,
+			prototype,
+			name,
+			intrinsic::callable_value(builtin),
+			object::WRITABLE | object::CONFIGURABLE,
+		)?;
+	}
+	let symbol = symbol::well_known(heap, symbol::TO_STRING_TAG)?;
+	let tag = text::operand(text::ascii(heap, "BigInt")?);
+	object::set_data_property(
+		heap,
+		prototype,
+		Id::NONE,
+		object::PropertyKey::Symbol(symbol),
+		tag,
+		object::CONFIGURABLE,
+	)?;
+	object::publish_builtin(heap, constructor)?;
+	Ok(constructor)
+}
+
+pub(crate) fn prototype(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
+	let constructor = constructor(heap)?;
+	Ok(object::builtin_instance_prototype(heap, constructor))
+}
+
+pub(crate) fn value(heap: &Heap<'_>, value: Record) -> Option<Id> {
+	let value = object::boxed_value(heap, value).unwrap_or(value);
+	(value.data[0] == intrinsic::BIGINT).then_some(value.edges[1])
+}
 
 pub(crate) fn operand(value: Id) -> Record {
 	let mut operand = Record::new(Kind::Operand);
