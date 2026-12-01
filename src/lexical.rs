@@ -83,6 +83,57 @@ pub(crate) fn closure(
 	Ok(operand)
 }
 
+pub(crate) fn capture_receiver(
+	heap: &mut Heap<'_>,
+	receiver: Id,
+	new_target: Id,
+	remaining_slots: u32,
+) -> Result<Id, MemoryError> {
+	if new_target == Id::NONE
+		|| heap
+			.get(receiver)
+			.is_some_and(|entry| entry.kind == Kind::LexicalReceiver)
+	{
+		heap.require(remaining_slots)?;
+		return Ok(receiver);
+	}
+	heap.require(remaining_slots + 1)?;
+	let mut context = Record::new(Kind::LexicalReceiver);
+	context.edges[0] = receiver;
+	context.edges[1] = new_target;
+	heap.allocate(context)
+}
+
+pub(crate) fn receiver_value(heap: &Heap<'_>, receiver: Id) -> Id {
+	heap.get(receiver)
+		.filter(|entry| entry.kind == Kind::LexicalReceiver)
+		.map_or(receiver, |entry| entry.edges[0])
+}
+
+pub(crate) fn captured_new_target(heap: &Heap<'_>, receiver: Id) -> Id {
+	heap.get(receiver)
+		.filter(|entry| entry.kind == Kind::LexicalReceiver)
+		.map_or(Id::NONE, |entry| entry.edges[1])
+}
+
+pub(crate) fn is_receiver(heap: &Heap<'_>, receiver: Id) -> bool {
+	receiver == Id::NONE
+		|| heap.get(receiver).is_some_and(|entry| {
+			matches!(entry.kind, Kind::Operand | Kind::LexicalReceiver)
+		})
+}
+
+pub(crate) fn valid_receiver(heap: &Heap<'_>, record: Record) -> bool {
+	(record.edges[0] == Id::NONE
+		|| heap
+			.get(record.edges[0])
+			.is_some_and(|entry| entry.kind == Kind::Operand))
+		&& heap.get(record.edges[1]).is_some_and(|entry| {
+			entry.kind == Kind::Function && is_constructor(entry)
+		})
+		&& record.edges[2..].iter().all(|&edge| edge == Id::NONE)
+}
+
 pub(crate) fn prepare_scope(
 	heap: &mut Heap<'_>,
 	declaration: Id,

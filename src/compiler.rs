@@ -21,6 +21,7 @@ const LOOP_DEPTH: usize = 8;
 const ASYNC_CONTEXT: usize = 12;
 const PARAMETER_CONTEXT: usize = 13;
 const SUPER_CALL_CONTEXT: usize = 14;
+const NEW_TARGET_CONTEXT: usize = 15;
 const EXPONENT_PRECEDENCE: u8 = 20;
 const UNARY_PRECEDENCE: u8 = 21;
 const CONSTRUCTOR_HEAD: u8 = 23;
@@ -35,6 +36,7 @@ pub(crate) const IMPORT_OPTIONS: usize = 1;
 pub(crate) const LEXICAL_THIS: usize = 3;
 pub(crate) const METHOD: usize = 4;
 pub(crate) const SUPER_CALL: usize = 1;
+pub(crate) const EVAL_NEW_TARGET: usize = 2;
 pub(crate) const STATIC_METHOD: usize = 2;
 pub(crate) const ACCESSOR_MODE: usize = 3;
 pub(crate) const SETTER: u8 = 2;
@@ -66,6 +68,7 @@ const FUNCTION_ASYNC: usize = 33;
 const FUNCTION_METHOD: usize = 34;
 const PARAMETER_DEFAULTS: usize = 35;
 const ENCLOSING_PARAMETER_CONTEXT: usize = 14;
+const ENCLOSING_NEW_TARGET: usize = 16;
 const CLASS_DECLARATION: usize = 33;
 const CLASS_HAS_CONSTRUCTOR: usize = 2;
 const CLASS_STATIC: usize = 3;
@@ -229,10 +232,11 @@ pub(crate) enum Op {
 	SetClassHeritage,
 	ReadSuperConstructor,
 	BindSuperReceiver,
+	NewTarget,
 }
 
 impl Op {
-	const ALL: [Self; 133] = [
+	const ALL: [Self; 134] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -366,6 +370,7 @@ impl Op {
 		Self::SetClassHeritage,
 		Self::ReadSuperConstructor,
 		Self::BindSuperReceiver,
+		Self::NewTarget,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -695,6 +700,19 @@ pub(crate) fn start_function(
 	start_compilation(heap, tokens, owner, Mode::Function, parameters)
 }
 
+pub(crate) fn start_eval(
+	heap: &mut Heap<'_>,
+	tokens: Id,
+	owner: Id,
+	new_target: bool,
+) -> Result<Id, MemoryError> {
+	let id = start_mode(heap, tokens, owner, Mode::Eval)?;
+	let mut compiler = heap.read(id);
+	compiler.data[NEW_TARGET_CONTEXT] = u8::from(new_target);
+	heap.write(id, compiler);
+	Ok(id)
+}
+
 fn start_compilation(
 	heap: &mut Heap<'_>,
 	tokens: Id,
@@ -714,6 +732,7 @@ fn start_compilation(
 	context.edges[OWNER] = owner;
 	context.data[0] = mode as u8;
 	compiler.set_word(FUNCTION_DEPTH, u32::from(mode == Mode::Function));
+	compiler.data[NEW_TARGET_CONTEXT] = u8::from(mode == Mode::Function);
 	context.edges[SCOPE] = scope;
 	let mut task = Record::new(Kind::Task);
 	if parameters != Id::NONE {
@@ -1201,6 +1220,10 @@ impl Compiler<'_, '_> {
 		self.state.set_word(LOOP_DEPTH, 0);
 		task.data[ENCLOSING_ASYNC] = self.state.data[ASYNC_CONTEXT];
 		self.state.data[ASYNC_CONTEXT] = task.data[FUNCTION_ASYNC];
+		task.data[ENCLOSING_NEW_TARGET] = self.state.data[NEW_TARGET_CONTEXT];
+		if !arrow {
+			self.state.data[NEW_TARGET_CONTEXT] = 1;
+		}
 		task.data[ENCLOSING_SUPER_CALL] = self.state.data[SUPER_CALL_CONTEXT];
 		self.state.data[SUPER_CALL_CONTEXT] = u8::from(
 			!arrow
@@ -2656,6 +2679,10 @@ impl Compiler<'_, '_> {
 		instruction.edges[2] = self.scope_context().edges[OWNER];
 		instruction.set_word(20, count);
 		instruction.data[SUPER_CALL] = task.data[CALL_SUPER];
+		if task.data[3] == 0 {
+			instruction.data[EVAL_NEW_TARGET] =
+				self.state.data[NEW_TARGET_CONTEXT];
+		}
 		self.heap.write(call, instruction);
 		if task.data[CALL_SUPER] != 0 {
 			self.append(Op::BindSuperReceiver)?;
@@ -4048,6 +4075,23 @@ impl Compiler<'_, '_> {
 						self.push(Task::Expression, 0)?;
 						self.replace(id, task, Task::Group, arg);
 					}
+					Token::New
+						if self.heap.read(token.edges[0]).data[0]
+							== Token::Dot as u8 =>
+					{
+						let name = self
+							.heap
+							.read(self.heap.read(token.edges[0]).edges[0]);
+						if self.state.data[NEW_TARGET_CONTEXT] == 0
+							|| !syntax::matches_text(self.heap, name, b"target")
+						{
+							return Err(CompileError::Syntax(token.word(4)));
+						}
+						self.append(Op::NewTarget)?;
+						self.consume(name);
+						self.replace(id, task, Task::Infix, arg);
+						return Ok(());
+					}
 					Token::New => {
 						self.push(Task::Expression, CONSTRUCTOR_HEAD)?;
 						self.replace(id, task, Task::Constructor, arg);
@@ -4469,6 +4513,8 @@ impl Compiler<'_, '_> {
 				self.next_function_depth(false);
 				self.state.set_word(LOOP_DEPTH, task.word(ENCLOSING_LOOPS));
 				self.state.data[ASYNC_CONTEXT] = task.data[ENCLOSING_ASYNC];
+				self.state.data[NEW_TARGET_CONTEXT] =
+					task.data[ENCLOSING_NEW_TARGET];
 				self.state.data[SUPER_CALL_CONTEXT] =
 					task.data[ENCLOSING_SUPER_CALL];
 				self.state.data[PARAMETER_CONTEXT] =
@@ -5186,6 +5232,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& record.data[ASYNC_CONTEXT] <= 1
 				&& record.data[PARAMETER_CONTEXT] <= 1
 				&& record.data[SUPER_CALL_CONTEXT] <= 1
+				&& record.data[NEW_TARGET_CONTEXT] <= 1
 				&& is(record.edges[CONTEXT], Kind::CompilerContext)
 				&& optional(record.edges[FIRST], Kind::Instruction)
 				&& optional(record.edges[LAST], Kind::Instruction)
@@ -5541,6 +5588,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								<= u8::from(
 									record.data[0] == Op::Construct as u8,
 								)
+							&& record.data[EVAL_NEW_TARGET]
+								<= u8::from(record.data[0] == Op::Call as u8)
 					}
 					Some(Op::ResolveName) => record.data[OPTIONAL_NAME] <= 1,
 					Some(Op::UpdateName) => {

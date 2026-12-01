@@ -130,6 +130,7 @@ pub(crate) enum Kind {
 	ArrayTraversal = 102,
 	RealmExtras = 103,
 	ClassHeritage = 104,
+	LexicalReceiver = 105,
 }
 
 impl Kind {
@@ -239,6 +240,7 @@ impl Kind {
 			102 => Self::ArrayTraversal,
 			103 => Self::RealmExtras,
 			104 => Self::ClassHeritage,
+			105 => Self::LexicalReceiver,
 			_ => return None,
 		})
 	}

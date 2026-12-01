@@ -3680,6 +3680,7 @@ fn invoke<C>(
 				input,
 				current_scope(heap, job),
 				referrer,
+				instruction.data[compiler::EVAL_NEW_TARGET] != 0,
 			)?;
 			return Ok(work);
 		}
@@ -3694,7 +3695,7 @@ fn invoke<C>(
 					if let Some(receiver) = receiver {
 						let receiver = match receiver {
 							generated::Receiver::CallSite => {
-								current_receiver(heap, job)
+								capture_receiver(heap, job, 1)?
 							}
 							generated::Receiver::Global => {
 								let global = object::global_object(heap)?;
@@ -5038,6 +5039,31 @@ fn current_receiver(heap: &Heap<'_>, job: &Record) -> Id {
 	}
 }
 
+fn current_new_target(heap: &Heap<'_>, job: &Record) -> Id {
+	if let Some(activation) = heap.get(job.edges[ACTIVATION])
+		&& activation.data[0] == SCRIPT_ACTIVATION
+	{
+		let target = native::construction_target(heap, activation.edges[3]);
+		if target != Id::NONE {
+			return target;
+		}
+	}
+	lexical::captured_new_target(heap, current_receiver(heap, job))
+}
+
+fn capture_receiver(
+	heap: &mut Heap<'_>,
+	job: &Record,
+	remaining_slots: u32,
+) -> Result<Id, MemoryError> {
+	lexical::capture_receiver(
+		heap,
+		current_receiver(heap, job),
+		current_new_target(heap, job),
+		remaining_slots,
+	)
+}
+
 fn binding_input(heap: &Heap<'_>, mut top: Id, target_slots: u8) -> Id {
 	for _ in 0..target_slots {
 		top = heap.read(top).edges[0];
@@ -5806,8 +5832,18 @@ fn execute(
 				return Ok(());
 			}
 			let mut operand = heap
-				.get(current_receiver(heap, job))
+				.get(lexical::receiver_value(heap, current_receiver(heap, job)))
 				.unwrap_or_else(|| Record::new(Kind::Operand));
+			operand.edges[0] = job.edges[STACK];
+			job.edges[STACK] = heap.allocate(operand)?;
+		}
+		Op::NewTarget => {
+			let mut operand = Record::new(Kind::Operand);
+			let target = current_new_target(heap, job);
+			if target != Id::NONE {
+				operand.data[0] = intrinsic::SCRIPT_FUNCTION;
+				operand.edges[1] = target;
+			}
 			operand.edges[0] = job.edges[STACK];
 			job.edges[STACK] = heap.allocate(operand)?;
 		}
@@ -5824,9 +5860,13 @@ fn execute(
 		}
 		Op::Push | Op::PushFunction | Op::CreateClass => {
 			let mut operand = if op != Op::Push {
-				heap.require(2)?;
-				let receiver = (instruction.data[compiler::LEXICAL_THIS] != 0)
-					.then(|| current_receiver(heap, job));
+				let receiver = if instruction.data[compiler::LEXICAL_THIS] != 0
+				{
+					Some(capture_receiver(heap, job, 2)?)
+				} else {
+					heap.require(2)?;
+					None
+				};
 				lexical::closure(
 					heap,
 					instruction.edges[1],
@@ -6771,7 +6811,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			}) && match record.data[0] {
 				0 => record.edges[..4].iter().all(|&edge| edge == Id::NONE),
 				ASYNC_ACTIVATION => {
-					optional(record.edges[0], Kind::Operand)
+					lexical::is_receiver(heap, record.edges[0])
 						&& record.edges[1..3]
 							.iter()
 							.all(|&edge| edge == Id::NONE)
@@ -6810,9 +6850,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						Kind::ClassHeritage,
 					) {
 					true
-				} else if record.data[lexical::ARROW_CLOSURE] != 0
-					|| lexical::is_constructor(record)
-				{
+				} else if record.data[lexical::ARROW_CLOSURE] != 0 {
+					lexical::is_receiver(
+						heap,
+						record.edges[lexical::CAPTURED_THIS],
+					)
+				} else if lexical::is_constructor(record) {
 					optional(
 						record.edges[lexical::CAPTURED_THIS],
 						Kind::Operand,

@@ -2387,9 +2387,11 @@ pub(crate) fn begin_generated(
 	input: generated::Input,
 	scope: Id,
 	referrer: Record,
+	new_target: bool,
 ) -> Result<(), MemoryError> {
 	let mut native = heap.read(frame);
-	native.edges[NAME_CURSOR] = generated::start(heap, input, scope, referrer)?;
+	native.edges[NAME_CURSOR] =
+		generated::start(heap, input, scope, referrer, new_target)?;
 	native.data[PHASE] = GENERATING;
 	heap.write(frame, native);
 	Ok(())
@@ -3119,9 +3121,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					}
 					INVOKE_SCRIPT => {
 						is(record.edges[NAME_CURSOR], Kind::Function)
-							&& optional(
+							&& lexical::is_receiver(
+								heap,
 								record.edges[GLOBAL_CURSOR],
-								Kind::Operand,
 							)
 					}
 					CREATE_SCRIPT_RECEIVER => {

@@ -758,6 +758,94 @@ fn super_initializes_this_and_preserves_the_derived_construction_target() {
 }
 
 #[test]
+fn new_target_follows_the_nearest_non_arrow_function() {
+	let source = r#"
+		function Read(expected = new.target) {
+			if (expected !== new.target) throw 1;
+			if (eval('eval("new.target")') !== expected) throw 2;
+			return async () => {
+				await 0;
+				const read = () => new.target;
+				if (read() !== expected || eval('new.target') !== expected) throw 3;
+				return read();
+			};
+		}
+		const plain = Read();
+		if (await plain() !== undefined) throw 4;
+		const bound = Read.bind(null);
+		const constructed = new bound();
+		if (await constructed() !== Read) throw 5;
+
+		class Base {
+			constructor() {
+				if (new.target !== Child) throw 6;
+				this.ctor = () => new.target;
+			}
+		}
+		class Child extends Base {
+			constructor() {
+				if (new.target !== Child) throw 7;
+				super();
+			}
+		}
+		if ((new Child()).ctor() !== Child) throw 8;
+		const Dynamic = Function('"use strict"; return new.target;');
+		if (Dynamic() !== undefined || new Dynamic() !== Dynamic) throw 9;
+		const method = { target() { return new.target; } };
+		if (method.target() !== undefined) throw 10;
+		try { eval('new.target'); throw 11; }
+		catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+		try { (0, eval)('"use strict";new.target'); throw 12; }
+		catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+		throw 42;
+	"#;
+	let mut memory = vec![0; 256 * 1024];
+	let mut destination = vec![0; 256 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1500 {
+		let status = interpreter.step(23);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter =
+			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}");
+			});
+	}
+	panic!("new.target evaluation did not finish");
+}
+
+#[test]
+fn new_target_requires_a_function_context_and_the_literal_property_name() {
+	for source in [
+		"new.target;",
+		"const read = () => new.target;",
+		"const read = (value = new.target) => value;",
+		"function read() { return new.value; }",
+		"function read() { new.target = 1; }",
+	] {
+		let mut memory = [0; 32 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert!(
+			matches!(
+				drive(&mut interpreter),
+				StepStatus::Failed(ScriptError::Syntax { .. })
+			),
+			"{source}"
+		);
+	}
+}
+
+#[test]
 fn base_classes_construct_instances_with_hidden_methods_and_private_name_bindings()
  {
 	for source in [
