@@ -2706,6 +2706,8 @@ fn bigint_operator(
 				| Op::BitAnd
 				| Op::BitOr
 				| Op::BitXor
+				| Op::LeftShift
+				| Op::RightShift
 		) {
 		let cursor = job.edges[NATIVE];
 		let value = match op {
@@ -2723,16 +2725,31 @@ fn bigint_operator(
 					bigint::multiply::step(heap, cursor, b)?
 				}
 			}
-			Op::Exponent | Op::Divide | Op::Remainder if cursor == Id::NONE => {
-				let start = if op == Op::Exponent {
-					bigint::power::start(heap, left.edges[1], right.edges[1])?
-				} else {
-					bigint::divide::start(
+			Op::Exponent
+			| Op::Divide
+			| Op::Remainder
+			| Op::LeftShift
+			| Op::RightShift
+				if cursor == Id::NONE =>
+			{
+				let start = match op {
+					Op::Exponent => bigint::power::start(
+						heap,
+						left.edges[1],
+						right.edges[1],
+					)?,
+					Op::LeftShift | Op::RightShift => bigint::shift::start(
+						heap,
+						left.edges[1],
+						right.edges[1],
+						op == Op::RightShift,
+					)?,
+					_ => bigint::divide::start(
 						heap,
 						left.edges[1],
 						right.edges[1],
 						op == Op::Remainder,
-					)?
+					)?,
 				};
 				match start {
 					bigint::ArithmeticStart::Value(value) => Some(value),
@@ -2748,6 +2765,9 @@ fn bigint_operator(
 			}
 			Op::Exponent => bigint::power::step(heap, cursor)?,
 			Op::Divide | Op::Remainder => bigint::divide::step(heap, cursor)?,
+			Op::LeftShift | Op::RightShift => {
+				bigint::shift::step(heap, cursor)?
+			}
 			Op::BitAnd | Op::BitOr | Op::BitXor if cursor == Id::NONE => {
 				let mode = match op {
 					Op::BitAnd => bigint::bitwise::Mode::And,
@@ -11215,6 +11235,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 										Some(Kind::BigIntDivide) => matches!(
 											op,
 											Op::Divide | Op::Remainder
+										),
+										Some(Kind::BigIntShift) => matches!(
+											op,
+											Op::LeftShift | Op::RightShift
 										),
 										Some(Kind::BigIntBitwise) => matches!(
 											op,

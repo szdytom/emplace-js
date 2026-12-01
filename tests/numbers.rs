@@ -668,3 +668,53 @@ fn bigint_bitwise_operations_preserve_infinite_sign_extension() {
 	}
 	panic!("BigInt bitwise operations did not finish");
 }
+
+#[test]
+fn bigint_shifts_resume_across_limbs_and_reverse_negative_counts() {
+	let source = r#"
+		const large = 0x10000000000000000000000000000000000000000000000000000000000000000000000ff00123400n;
+		const huge = 0x100000000000000000000n;
+		if (((large << 317n) >> 317n) !== large ||
+		    (large << -317n) !== (large >> 317n) ||
+		    (large >> -317n) !== (large << 317n) ||
+		    (large >> huge) !== 0n || (-large >> huge) !== -1n ||
+		    (large << -huge) !== 0n || (-large << -huge) !== -1n ||
+		    (0n << huge) !== 0n || (large >> 0n) !== large) throw 1;
+		if ((-3n >> 1n) !== -2n || (-3n << -1n) !== -2n ||
+		    (-0xffffffff00000001n >> 32n) !== -0x100000000n ||
+		    (-0xffffffff00000000n >> 32n) !== -0xffffffffn ||
+		    (-0x100000000n >> 31n) !== -2n ||
+		    (1n << 32n) !== 0x100000000n || (1n << 63n) !== 0x8000000000000000n ||
+		    (-1n >> 4096n) !== -1n) throw 2;
+		let assigned = -1234567891n;
+		assigned <<= 512n;
+		assigned >>= 512n;
+		if (assigned !== -1234567891n) throw 3;
+		try { 1n >>> 0n; throw 4; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		try { 1n << 2; throw 5; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		try { 1n << huge; throw 6; }
+		catch (error) { if (!(error instanceof RangeError)) throw error; }
+		throw Number(21n << 1n);
+	"#;
+	let mut memory = vec![0; 256 * 1024];
+	let mut other = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1200 {
+		let status = interpreter.step(41);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, number(42.0));
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut other);
+		interpreter =
+			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("BigInt shifts did not finish");
+}

@@ -3,6 +3,7 @@ pub(crate) mod divide;
 pub(crate) mod format;
 pub(crate) mod multiply;
 pub(crate) mod power;
+pub(crate) mod shift;
 
 use core::cmp::Ordering;
 
