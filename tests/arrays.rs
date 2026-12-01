@@ -303,6 +303,67 @@ fn pop_reads_the_element_then_deletes_and_sets_length_across_restores() {
 	panic!("array pop did not finish");
 }
 
+#[test]
+fn apply_and_join_resume_array_like_getters_and_length_coercion() {
+	let source = r#"
+		let log = "";
+		const receiver = {base: 1};
+		const source = {
+			get length() {
+				log += "L";
+				return {[Symbol.toPrimitive](hint) {
+					if (hint !== "number") throw 1;
+					log += "C";
+					return "2.9";
+				}};
+			},
+			get 0() { log += "A"; return 2; },
+			get 1() { log += "B"; return 3; }
+		};
+		function sum(a, b) { return this.base + a + b; }
+		if (Reflect.apply(sum, receiver, source) !== 6 || log !== "LCAB") throw 2;
+		log = "";
+		if (Array.prototype.join.call(source, "|") !== "2|3" || log !== "LCAB") throw 3;
+		const list = [0, 99];
+		let inherited = 0;
+		Object.defineProperty(Array.prototype, "1", {
+			configurable: true,
+			get() { if (this !== list) throw 4; inherited++; return 21; }
+		});
+		Object.defineProperty(list, "0", {
+			get() { if (this !== list) throw 5; list.length = 1; return 20; }
+		});
+		const result = sum.apply(receiver, list);
+		if (inherited !== 1 || list.length !== 1) throw 6;
+		delete Array.prototype[1];
+		try { sum.apply(receiver, {length: 1, get 0() { throw 91; }}); throw 7; }
+		catch (error) { if (error !== 91) throw error; }
+		throw result;
+	"#;
+	let mut memory = vec![0; 192 * 1024];
+	let mut destination = vec![0; 192 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1200 {
+		let status = interpreter.step(31);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("array-like reads did not finish");
+}
+
 fn run(interpreter: &mut Interpreter<'_>) -> StepStatus {
 	for _ in 0..20_000 {
 		match interpreter.step(1) {
@@ -358,7 +419,7 @@ fn join_resumes_copying_long_elements_and_utf16_separators() {
 	let mut interpreter = Interpreter::new(&mut memory).unwrap();
 	interpreter.start_module(&source).unwrap();
 	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
-	for boundary in 0..150 {
+	for boundary in 0..200 {
 		let status = interpreter.step(31);
 		if status != StepStatus::BudgetExhausted {
 			assert_eq!(status, expected);

@@ -1,25 +1,25 @@
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::{
-	MemoryError, Value, array, buffer, intrinsic, linking, object, syntax, text,
+	MemoryError, Value, array, buffer, intrinsic, object, syntax, text,
 };
 
 const SOURCE: usize = 0;
 const HEAD: usize = 1;
 const TAIL: usize = 2;
 const CURSOR: usize = 3;
-const KEY: usize = 4;
+const RESULT: usize = 4;
 const OFFSET: usize = 1;
 const STREAMING: usize = 2;
 const INDEX: usize = 8;
 const LENGTH: usize = 16;
+const REVISION: usize = 24;
 
 const ARRAY: u8 = 0;
 const TEXT: u8 = 1;
 const TYPED: u8 = 2;
 const FIND_LENGTH: u8 = 3;
-const CONVERT_LENGTH: u8 = 4;
-const FIND_INDEX: u8 = 5;
-const EMPTY: u8 = 6;
+const FIND_INDEX: u8 = 4;
+const EMPTY: u8 = 5;
 
 pub(crate) fn start(
 	heap: &mut Heap<'_>,
@@ -44,6 +44,7 @@ pub(crate) fn start_sequence(
 			list.edges[SOURCE] = id;
 			list.edges[CURSOR] = array::first_item(array);
 			list.set_number(LENGTH, u64::from(array.word(0)));
+			list.set_number(REVISION, array::revision(array));
 		}
 		intrinsic::TYPED_ARRAY => {
 			list.data[0] = TYPED;
@@ -74,38 +75,6 @@ pub(crate) fn to_length(number: f64) -> u64 {
 	number.clamp(0.0, 9_007_199_254_740_991.0) as u64
 }
 
-fn begin_lookup(
-	heap: &mut Heap<'_>,
-	list: &mut Record,
-	index: Option<u64>,
-) -> Result<(), MemoryError> {
-	heap.require(3)?;
-	let key = if let Some(index) = index {
-		let mut number = Record::new(Kind::Operand);
-		Value::Number(index as f64).encode(&mut number);
-		text::primitive_text(heap, number)?.unwrap()
-	} else {
-		text::ascii(heap, "length")?
-	};
-	list.edges[KEY] = key;
-	list.edges[CURSOR] =
-		object::prepare_search(heap, list.edges[SOURCE], true)?;
-	Ok(())
-}
-
-fn lookup_value(
-	heap: &mut Heap<'_>,
-	list: Record,
-) -> Result<Option<Record>, MemoryError> {
-	let key = text::operand(list.edges[KEY]);
-	let name = linking::Name::from_text(heap, key).unwrap();
-	Ok(match object::search(heap, list.edges[CURSOR], name)? {
-		object::Search::Pending => None,
-		object::Search::Missing => Some(Record::new(Kind::Operand)),
-		object::Search::Found(id) => Some(object::operand(heap.read(id))),
-	})
-}
-
 fn append(heap: &mut Heap<'_>, list: &mut Record, id: Id) {
 	let tail = list.edges[TAIL];
 	if let Some(mut previous) = heap.get(tail) {
@@ -120,7 +89,14 @@ fn append(heap: &mut Heap<'_>, list: &mut Record, id: Id) {
 pub(crate) enum Sequence {
 	Pending,
 	Element(Id),
+	Request(Request),
 	Done,
+}
+
+pub(crate) enum Request {
+	Length(Record),
+	Element { receiver: Record, index: u64 },
+	Number(Record),
 }
 
 pub(crate) fn advance(
@@ -131,6 +107,10 @@ pub(crate) fn advance(
 	let outcome = match read(heap, &mut list)? {
 		Read::Pending => Sequence::Pending,
 		Read::Done => Sequence::Done,
+		Read::Request(request) => {
+			heap.require(4)?;
+			Sequence::Request(request)
+		}
 		Read::Element(mut operand) => {
 			intrinsic::detach_receiver(&mut operand);
 			let operand = heap.allocate(operand)?;
@@ -145,62 +125,104 @@ pub(crate) fn advance(
 	Ok(outcome)
 }
 
-pub(crate) fn step(
-	heap: &mut Heap<'_>,
-	id: Id,
-) -> Result<Option<Id>, MemoryError> {
-	Ok(match advance(heap, id)? {
-		Sequence::Done => Some(heap.read(id).edges[HEAD]),
-		_ => None,
-	})
+pub(crate) fn arguments(heap: &Heap<'_>, id: Id) -> Id {
+	heap.read(id).edges[HEAD]
+}
+
+pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) {
+	let mut value = heap.read(slot);
+	value.edges[0] = Id::NONE;
+	intrinsic::detach_receiver(&mut value);
+	heap.write(slot, value);
+	let mut list = heap.read(id);
+	list.edges[RESULT] = slot;
+	heap.write(id, list);
 }
 
 enum Read {
 	Pending,
 	Element(Record),
+	Request(Request),
 	Done,
+}
+
+fn read_array(
+	heap: &mut Heap<'_>,
+	list: &mut Record,
+	index: u32,
+) -> Result<Read, MemoryError> {
+	let owner = list.edges[SOURCE];
+	let source = heap.read(owner);
+	let revision = array::revision(source);
+	let cursor = list.edges[CURSOR];
+	let (next, item) = if heap
+		.get(cursor)
+		.is_some_and(|cursor| cursor.kind == Kind::ArraySearch)
+	{
+		match array::search(heap, cursor) {
+			array::Search::Pending => return Ok(Read::Pending),
+			array::Search::Found(item) => {
+				let item = heap.read(item);
+				(array::indexed_item(item).0, Some(item))
+			}
+			array::Search::Missing { after, .. } => (after, None),
+		}
+	} else if revision == list.number(REVISION) {
+		let item = array::item_at(heap, cursor, index);
+		(
+			item.map_or(cursor, |item| array::indexed_item(item).0),
+			item,
+		)
+	} else {
+		list.edges[CURSOR] = array::start_search(heap, owner, index)?;
+		return Ok(Read::Pending);
+	};
+	list.edges[CURSOR] = next;
+	list.set_number(REVISION, revision);
+	if item.is_some_and(|item| object::accessor(item).is_some())
+		|| item.is_none()
+			&& object::array_index_prototype(heap, source) != Id::NONE
+	{
+		Ok(Read::Request(Request::Element {
+			receiver: object::from_id(heap, owner).unwrap(),
+			index: u64::from(index),
+		}))
+	} else {
+		Ok(Read::Element(item.map_or_else(
+			|| Record::new(Kind::Operand),
+			array::operand,
+		)))
+	}
 }
 
 fn read(heap: &mut Heap<'_>, list: &mut Record) -> Result<Read, MemoryError> {
 	let index = list.number(INDEX);
 	let cursor = list.edges[CURSOR];
+	let result = list.edges[RESULT];
 	if list.data[0] == FIND_LENGTH {
-		if cursor == Id::NONE {
-			begin_lookup(heap, list, None)?;
-		} else if let Some(length) = lookup_value(heap, *list)? {
-			let value = object::boxed_value(heap, length).unwrap_or(length);
-			list.edges[KEY] = Id::NONE;
-			if value.data[0] == intrinsic::TEXT {
-				list.edges[CURSOR] =
-					syntax::start_numeric(heap, value.edges[1])?;
-				list.data[0] = CONVERT_LENGTH;
-			} else {
-				list.set_number(
-					LENGTH,
-					Value::decode(&value)
-						.map_or(0, |value| to_length(value.numeric())),
-				);
-				list.edges[CURSOR] = Id::NONE;
-				list.data[0] = FIND_INDEX;
-			}
-		}
-	} else if list.data[0] == CONVERT_LENGTH {
-		let number = match syntax::step_numeric(heap, cursor) {
-			syntax::NumericStep::Running => return Ok(Read::Pending),
-			syntax::NumericStep::Invalid => 0.0,
-			syntax::NumericStep::Done(number) => number,
+		let Some(value) = heap.get(result) else {
+			let receiver = object::from_id(heap, list.edges[SOURCE]).unwrap();
+			return Ok(Read::Request(Request::Length(receiver)));
 		};
-		list.set_number(LENGTH, to_length(number));
-		list.edges[CURSOR] = Id::NONE;
+		list.edges[RESULT] = Id::NONE;
+		if value.data[0] != intrinsic::PRIMITIVE {
+			return Ok(Read::Request(Request::Number(value)));
+		}
+		list.set_number(
+			LENGTH,
+			to_length(Value::decode(&value).unwrap().numeric()),
+		);
 		list.data[0] = FIND_INDEX;
 	} else if index == list.number(LENGTH) {
 		return Ok(Read::Done);
 	} else {
+		if let Some(value) = heap.get(result) {
+			list.edges[RESULT] = Id::NONE;
+			return Ok(Read::Element(value));
+		}
 		match list.data[0] {
 			ARRAY => {
-				let (next, value) = array::take_at(heap, cursor, index as u32);
-				list.edges[CURSOR] = next;
-				return Ok(Read::Element(value));
+				return read_array(heap, list, index as u32);
 			}
 			TEXT => {
 				heap.require(3)?;
@@ -226,13 +248,9 @@ fn read(heap: &mut Heap<'_>, list: &mut Record) -> Result<Read, MemoryError> {
 				}
 			}
 			FIND_INDEX => {
-				if cursor == Id::NONE {
-					begin_lookup(heap, list, Some(index))?;
-				} else if let Some(value) = lookup_value(heap, *list)? {
-					list.edges[CURSOR] = Id::NONE;
-					list.edges[KEY] = Id::NONE;
-					return Ok(Read::Element(value));
-				}
+				let receiver =
+					object::from_id(heap, list.edges[SOURCE]).unwrap();
+				return Ok(Read::Request(Request::Element { receiver, index }));
 			}
 			_ => unreachable!(),
 		}
@@ -245,7 +263,7 @@ pub(crate) fn valid(heap: &Heap<'_>, list: Record) -> bool {
 	let optional = |id, kind| id == Id::NONE || is(id, kind);
 	let source = list.edges[SOURCE];
 	let cursor = list.edges[CURSOR];
-	let key = list.edges[KEY];
+	let result = list.edges[RESULT];
 	list.number(INDEX) <= list.number(LENGTH)
 		&& optional(list.edges[HEAD], Kind::Operand)
 		&& optional(list.edges[TAIL], Kind::Operand)
@@ -259,8 +277,9 @@ pub(crate) fn valid(heap: &Heap<'_>, list: Record) -> bool {
 			ARRAY => {
 				is(source, Kind::Array)
 					&& list.number(LENGTH) <= u64::from(u32::MAX)
-					&& optional(cursor, Kind::ArrayItem)
-					&& key == Id::NONE
+					&& (optional(cursor, Kind::ArrayItem)
+						|| is(cursor, Kind::ArraySearch))
+					&& optional(result, Kind::Operand)
 			}
 			TEXT => {
 				is(source, Kind::Text)
@@ -269,34 +288,26 @@ pub(crate) fn valid(heap: &Heap<'_>, list: Record) -> bool {
 					&& (list.number(INDEX) == list.number(LENGTH))
 						== (cursor == Id::NONE)
 					&& syntax::valid_cursor(heap, cursor, list.data[OFFSET])
-					&& key == Id::NONE
+					&& result == Id::NONE
 			}
 			TYPED => {
 				is(source, Kind::TypedArray)
 					&& list.number(LENGTH)
 						== u64::from(buffer::element_count(heap.read(source)))
 					&& optional(cursor, Kind::ByteAccess)
-					&& key == Id::NONE
+					&& result == Id::NONE
 			}
-			FIND_LENGTH | CONVERT_LENGTH | FIND_INDEX => {
+			FIND_LENGTH | FIND_INDEX => {
 				(is(source, Kind::Object)
 					|| is(source, Kind::Function)
 					|| is(source, Kind::BoundFunction))
-					&& if list.data[0] == CONVERT_LENGTH {
-						is(cursor, Kind::NumericString) && key == Id::NONE
-					} else {
-						optional(cursor, Kind::PropertySearch)
-							&& if cursor == Id::NONE {
-								key == Id::NONE
-							} else {
-								is(key, Kind::Text)
-							}
-					}
+					&& cursor == Id::NONE
+					&& optional(result, Kind::Operand)
 			}
 			EMPTY => {
 				source == Id::NONE
 					&& cursor == Id::NONE
-					&& key == Id::NONE
+					&& result == Id::NONE
 					&& list.number(LENGTH) == 0
 			}
 			_ => false,

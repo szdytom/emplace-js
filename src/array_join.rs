@@ -1,4 +1,4 @@
-use crate::apply_arguments::{self, Sequence};
+use crate::apply_arguments::{self, Request, Sequence};
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::{MemoryError, Value, intrinsic, object, syntax, text};
 
@@ -18,6 +18,7 @@ const COPY_ELEMENT: u8 = 3;
 
 pub(crate) enum Step {
 	Pending,
+	Request { sequence: Id, request: Request },
 	Done(Record),
 	Invalid,
 }
@@ -63,6 +64,12 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 	match state.data[0] {
 		NEXT => match apply_arguments::advance(heap, state.edges[INPUT])? {
 			Sequence::Pending => return Ok(Step::Pending),
+			Sequence::Request(request) => {
+				return Ok(Step::Request {
+					sequence: state.edges[INPUT],
+					request,
+				});
+			}
 			Sequence::Done => {
 				return Ok(Step::Done(text::output(heap, state.edges[OUTPUT])));
 			}
