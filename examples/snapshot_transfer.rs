@@ -1,0 +1,178 @@
+#![cfg_attr(target_arch = "wasm32", no_std)]
+#![cfg_attr(target_arch = "wasm32", no_main)]
+
+use core::num::NonZeroU64;
+
+use emplace_js::{
+	BindingId, Interpreter, NativeAction, NativeBinding, NativeFrame,
+	NativeResume, NativeStep, ScriptError, StepStatus, Value,
+};
+
+const MEMORY_BYTES: usize = 32 * 1024;
+const SNAPSHOT_BYTES: usize = MEMORY_BYTES + 16;
+const BRIDGE: BindingId = BindingId(1);
+const CHECKPOINT: BindingId = BindingId(2);
+const CHECKPOINT_COST: NonZeroU64 = NonZeroU64::new(2000).unwrap();
+
+const BINDINGS: [NativeBinding<u32>; 2] = [
+	NativeBinding {
+		id: BRIDGE,
+		max_step_work: NonZeroU64::MIN,
+		step: bridge,
+	},
+	NativeBinding {
+		id: CHECKPOINT,
+		max_step_work: CHECKPOINT_COST,
+		step: checkpoint,
+	},
+];
+
+fn bridge(context: &mut u32, frame: NativeFrame<'_, '_>) -> NativeStep {
+	*context += 1;
+	let mut state = frame.state();
+	let action = match frame.resume() {
+		None if state[0] == 0 => {
+			state[0] = 41;
+			NativeAction::CallArgument { index: 0, state }
+		}
+		Some(NativeResume::Return(Value::Number(number))) if state[0] == 41 => {
+			NativeAction::Return(Value::Number(number + f64::from(state[0])))
+		}
+		Some(NativeResume::Throw(Value::Number(number))) if state[0] == 41 => {
+			NativeAction::Throw(Value::Number(number - f64::from(state[0])))
+		}
+		_ => NativeAction::IncompatibleContinuation,
+	};
+	NativeStep {
+		action,
+		work: NonZeroU64::MIN,
+	}
+}
+
+fn checkpoint(context: &mut u32, _: NativeFrame<'_, '_>) -> NativeStep {
+	*context += 1;
+	NativeStep {
+		action: NativeAction::Return(Value::Undefined),
+		work: CHECKPOINT_COST,
+	}
+}
+
+fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
+	let mut memory = [0; MEMORY_BYTES];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.define_native("bridge", BRIDGE).unwrap();
+	interpreter.define_native("checkpoint", CHECKPOINT).unwrap();
+	let source = if throws {
+		"throw 100 + bridge(function () { checkpoint(); throw 83; });"
+	} else {
+		"throw 100 + bridge(function () { checkpoint(); return 1; });"
+	};
+	interpreter.start_module(source).unwrap();
+	let mut calls = 0;
+	assert_eq!(
+		interpreter.step_with(1000, &mut calls, &BINDINGS),
+		StepStatus::BudgetExhausted
+	);
+	assert_eq!(calls, 2);
+	interpreter.capture(snapshot).unwrap()
+}
+
+fn verify(throws: bool, snapshot: &[u8]) {
+	let mut memory = [0; MEMORY_BYTES];
+	let mut interpreter = Interpreter::restore(&mut memory, snapshot).unwrap();
+	let mut calls = 0;
+	let expected = if throws { 42.0 } else { 142.0 };
+	assert_eq!(
+		interpreter.step_with(1000, &mut calls, &BINDINGS),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(expected)))
+	);
+	assert_eq!(calls, 1);
+}
+
+fn capabilities() {
+	let mut memory = [0; MEMORY_BYTES];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.define_native("checkpoint", CHECKPOINT).unwrap();
+	interpreter
+		.start_module("checkpoint(); readFile();")
+		.unwrap();
+	let mut calls = 0;
+	assert_eq!(
+		interpreter.step_with(1000, &mut calls, &BINDINGS),
+		StepStatus::BudgetExhausted
+	);
+	assert_eq!(
+		interpreter.step_with(1000, &mut calls, &BINDINGS),
+		StepStatus::Failed(ScriptError::Reference { offset: 14 })
+	);
+	assert_eq!(calls, 1);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn main() {
+	let args: Vec<_> = std::env::args().skip(1).collect();
+	if let [command] = args.as_slice() {
+		assert_eq!(command, "capabilities");
+		capabilities();
+		return;
+	}
+	let [command, scenario, path] = args.as_slice() else {
+		panic!("expected capture/verify, return/throw and a snapshot path");
+	};
+	let throws = match scenario.as_str() {
+		"return" => false,
+		"throw" => true,
+		_ => panic!("unknown scenario: {scenario}"),
+	};
+	match command.as_str() {
+		"capture" => {
+			let mut bytes = [0; SNAPSHOT_BYTES];
+			let size = capture(throws, &mut bytes);
+			std::fs::write(path, &bytes[..size]).unwrap();
+		}
+		"verify" => verify(throws, &std::fs::read(path).unwrap()),
+		_ => panic!("unknown command: {command}"),
+	}
+}
+
+#[cfg(target_arch = "wasm32")]
+mod wasm {
+	use super::*;
+
+	static mut BUFFER: [u8; SNAPSHOT_BYTES] = [0; SNAPSHOT_BYTES];
+
+	#[panic_handler]
+	fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
+		core::arch::wasm32::unreachable()
+	}
+
+	#[unsafe(no_mangle)]
+	extern "C" fn snapshot_data() -> *mut u8 {
+		(&raw mut BUFFER).cast()
+	}
+
+	#[unsafe(no_mangle)]
+	extern "C" fn snapshot_capacity() -> usize {
+		SNAPSHOT_BYTES
+	}
+
+	#[unsafe(no_mangle)]
+	extern "C" fn snapshot_capture(throws: u32) -> usize {
+		// SAFETY: The single-threaded fixture has no imports or reentrant
+		// entry points. The host accesses the buffer only between calls.
+		capture(throws != 0, unsafe { &mut *(&raw mut BUFFER) })
+	}
+
+	#[unsafe(no_mangle)]
+	extern "C" fn snapshot_verify(throws: u32, length: usize) {
+		// SAFETY: The single-threaded fixture has no imports or reentrant
+		// entry points. The host accesses the buffer only between calls.
+		let snapshot = unsafe { &*(&raw const BUFFER) };
+		verify(throws != 0, &snapshot[..length]);
+	}
+
+	#[unsafe(no_mangle)]
+	extern "C" fn verify_capabilities() {
+		capabilities();
+	}
+}
