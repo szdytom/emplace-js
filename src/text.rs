@@ -394,6 +394,23 @@ pub(crate) fn write_ascii(
 	Ok(())
 }
 
+pub(crate) fn write_short_units(
+	heap: &mut Heap<'_>,
+	writer: Id,
+	units: &[u16],
+) -> Result<(), MemoryError> {
+	assert!(units.len() <= syntax::CHUNK_BYTES / 3);
+	let mut buffer = [0; syntax::CHUNK_BYTES];
+	let mut length = 0;
+	for &unit in units {
+		length += write_unit(&mut buffer[length..], u32::from(unit));
+	}
+	let mut builder = heap.read(writer);
+	append_encoded(heap, &mut builder, &buffer[..length], units.len() as u32)?;
+	heap.write(writer, builder);
+	Ok(())
+}
+
 pub(crate) fn write_point(
 	heap: &mut Heap<'_>,
 	writer: Id,

@@ -12,6 +12,12 @@ const STACK: usize = 1;
 const REPLACER: usize = 2;
 const ROOT_HOLDER: usize = 3;
 const PROPERTY_LIST: usize = 4;
+const GAP_LENGTH: usize = 1;
+const GAP_START: usize = 4;
+const MAX_GAP: usize = 10;
+const RUN: u8 = 0;
+const PREPARE_GAP: u8 = 1;
+const PREPARE_HOLDER: u8 = 2;
 
 const PARENT: usize = 0;
 const VALUE: usize = 1;
@@ -21,6 +27,8 @@ const STRING_CURSOR: usize = 4;
 const OFFSET: usize = 1;
 const INDEX: usize = 4;
 const REMAINING: usize = 8;
+const DEPTH: usize = 12;
+const INDENT_REMAINING: usize = 16;
 
 const READ_VALUE: u8 = 0;
 const GET_HOOK: u8 = 1;
@@ -34,6 +42,8 @@ const OBJECT_VALUE: u8 = 8;
 const QUOTED_STRING: u8 = 9;
 const QUOTED_KEY: u8 = 10;
 const REPLACE: u8 = 11;
+const INDENT_VALUE: u8 = 12;
+const INDENT_CLOSE: u8 = 13;
 
 pub(crate) enum Step {
 	Pending,
@@ -78,18 +88,26 @@ fn frame(
 	frame.edges[PARENT] = parent;
 	frame.edges[VALUE] = value;
 	frame.edges[CURSOR] = key;
+	if let Some(parent) = heap.get(parent) {
+		frame.set_word(DEPTH, parent.word(DEPTH) + 1);
+	}
 	heap.allocate(frame)
 }
 
 pub(crate) fn start(
 	heap: &mut Heap<'_>,
-	mut value: Record,
-	replacer: Option<Record>,
+	arguments: Id,
 ) -> Result<Id, MemoryError> {
+	let mut value = heap
+		.get(arguments)
+		.unwrap_or_else(|| Record::new(Kind::Operand));
+	let replacer = heap.get(value.edges[0]);
+	let space = replacer.and_then(|operand| heap.get(operand.edges[0]));
 	let key_list = replacer.filter(|value| value.data[0] == intrinsic::ARRAY);
 	let replacer = replacer.filter(|value| intrinsic::callable(*value));
 	heap.require(
-		7 + 3 * u32::from(replacer.is_some())
+		7 + u32::from(replacer.is_some())
+			+ u32::from(space.is_some())
 			+ 4 * u32::from(key_list.is_some()),
 	)?;
 	let mut state = Record::new(Kind::JsonStringify);
@@ -101,10 +119,13 @@ pub(crate) fn start(
 		replacer.edges[0] = Id::NONE;
 		intrinsic::detach_receiver(&mut replacer);
 		state.edges[REPLACER] = heap.allocate(replacer)?;
-		let holder = object::wrap(heap, None)?.edges[1];
-		let name = linking::Name::from_text(heap, text::operand(key)).unwrap();
-		object::set_property(heap, holder, Id::NONE, name, value)?;
-		state.edges[ROOT_HOLDER] = holder;
+		state.data[0] = PREPARE_HOLDER;
+	}
+	if let Some(mut space) = space {
+		space.edges[0] = Id::NONE;
+		intrinsic::detach_receiver(&mut space);
+		state.edges[ROOT_HOLDER] = heap.allocate(space)?;
+		state.data[0] = PREPARE_GAP;
 	}
 	if let Some(key_list) = key_list {
 		state.edges[PROPERTY_LIST] = keys::start(heap, key_list)?;
@@ -115,7 +136,7 @@ pub(crate) fn start(
 }
 
 pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, value: Id) -> Id {
-	let state = heap.read(id);
+	let mut state = heap.read(id);
 	let frame = state.edges[STACK];
 	let mut entry = heap.read(frame);
 	let mut operand = heap.read(value);
@@ -129,6 +150,11 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, value: Id) -> Id {
 		.is_some_and(|keys| keys.kind == Kind::JsonKeys)
 	{
 		keys::receive(heap, key_list, value);
+		return rest;
+	}
+	if state.data[0] == PREPARE_GAP {
+		state.edges[ROOT_HOLDER] = value;
+		heap.write(id, state);
 		return rest;
 	}
 	match entry.data[0] {
@@ -248,7 +274,11 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			}
 		});
 	}
+	if state.data[0] != RUN {
+		return prepare(heap, id, state);
+	}
 	let writer = state.edges[OUTPUT];
+	let pretty = state.data[GAP_LENGTH] != 0;
 	let current = state.edges[STACK];
 	let Some(mut entry) = heap.get(current) else {
 		return Ok(Step::Done(text::output(heap, writer)));
@@ -299,16 +329,58 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			}
 			entry.data[0] = PREFIX;
 		}
+		INDENT_VALUE => {
+			if write_indent(heap, writer, state, &mut entry)? {
+				let parent = heap.read(entry.edges[PARENT]);
+				if parent.data[0] == ARRAY_ITEMS {
+					ready_to_serialize(&mut entry);
+				} else {
+					text::write_ascii(heap, writer, b"\"")?;
+					start_quote(
+						heap,
+						&mut entry,
+						text::operand(cursor),
+						QUOTED_KEY,
+					);
+					entry.edges[CURSOR] = Id::NONE;
+				}
+			}
+		}
+		INDENT_CLOSE => {
+			if write_indent(heap, writer, state, &mut entry)? {
+				let mark = if value.data[0] == intrinsic::ARRAY {
+					b"]"
+				} else {
+					b"}"
+				};
+				text::write_ascii(heap, writer, mark)?;
+				state.edges[STACK] = entry.edges[PARENT];
+			}
+		}
 		PREFIX => {
 			let parent = entry.edges[PARENT];
 			if let Some(mut outer) = heap.get(parent) {
-				if outer.data[0] == ARRAY_ITEMS {
+				let array = outer.data[0] == ARRAY_ITEMS;
+				if !array && omitted(value) {
+					state.edges[STACK] = parent;
+				} else if pretty {
+					let prefix: &[u8] = if outer.word(INDEX) > u32::from(array)
+					{
+						b",\n"
+					} else {
+						b"\n"
+					};
+					text::write_ascii(heap, writer, prefix)?;
+					begin_indent(&mut entry, INDENT_VALUE);
+					if !array {
+						outer.set_word(INDEX, 1);
+						heap.write(parent, outer);
+					}
+				} else if array {
 					if outer.word(INDEX) > 1 {
 						text::write_ascii(heap, writer, b",")?;
 					}
 					ready_to_serialize(&mut entry);
-				} else if omitted(value) {
-					state.edges[STACK] = parent;
 				} else {
 					let opening: &[u8] = if outer.word(INDEX) == 0 {
 						b"\""
@@ -408,8 +480,9 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 					return Ok(Step::Array { sequence, request });
 				}
 				Sequence::Done => {
-					text::write_ascii(heap, writer, b"]")?;
-					state.edges[STACK] = entry.edges[PARENT];
+					close_container(
+						heap, writer, &mut state, &mut entry, b"]",
+					)?;
 				}
 				Sequence::Element(value) => {
 					let index = entry.word(INDEX);
@@ -437,8 +510,7 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 					frame(heap, current, key.edges[1], Id::NONE)?;
 				entry.edges[CURSOR] = next;
 			} else {
-				text::write_ascii(heap, writer, b"}")?;
-				state.edges[STACK] = entry.edges[PARENT];
+				close_container(heap, writer, &mut state, &mut entry, b"}")?;
 			}
 		}
 		QUOTED_STRING | QUOTED_KEY => {
@@ -448,7 +520,11 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 				text::write_ascii(heap, writer, b"\"")?;
 				state.edges[STACK] = entry.edges[PARENT];
 			} else {
-				text::write_ascii(heap, writer, b"\":")?;
+				text::write_ascii(
+					heap,
+					writer,
+					if pretty { b"\": " } else { b"\":" },
+				)?;
 				ready_to_serialize(&mut entry);
 			}
 		}
@@ -457,6 +533,109 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 	heap.write(current, entry);
 	heap.write(id, state);
 	Ok(Step::Pending)
+}
+
+fn prepare(
+	heap: &mut Heap<'_>,
+	id: Id,
+	mut state: Record,
+) -> Result<Step, MemoryError> {
+	if state.data[0] == PREPARE_GAP {
+		let value = heap.read(state.edges[ROOT_HOLDER]);
+		if let Some(boxed) = object::boxed_value(heap, value) {
+			let numeric = crate::number::primitive(boxed).is_some();
+			if numeric || boxed.data[0] == intrinsic::TEXT {
+				return Ok(Step::Convert { value, numeric });
+			}
+		}
+		if let Some(number) = crate::number::primitive(value) {
+			let count = crate::coercion::integer_or_infinity(number)
+				.clamp(0.0, MAX_GAP as f64) as usize;
+			for index in 0..count {
+				store_gap_unit(&mut state, index, 0x20);
+			}
+			state.data[GAP_LENGTH] = count as u8;
+		} else if value.data[0] == intrinsic::TEXT {
+			let string = heap.read(value.edges[1]);
+			let count = string.word(0).min(MAX_GAP as u32) as usize;
+			let (mut cursor, mut offset) = (string.edges[0], 0);
+			for index in 0..count {
+				let unit;
+				(unit, cursor, offset) = text::read_unit(heap, cursor, offset);
+				store_gap_unit(&mut state, index, unit);
+			}
+			state.data[GAP_LENGTH] = count as u8;
+		}
+		state.edges[ROOT_HOLDER] = Id::NONE;
+		state.data[0] = if state.edges[REPLACER] == Id::NONE {
+			RUN
+		} else {
+			PREPARE_HOLDER
+		};
+	} else {
+		heap.require(2)?;
+		let frame = heap.read(state.edges[STACK]);
+		let name =
+			linking::Name::from_text(heap, text::operand(frame.edges[CURSOR]))
+				.unwrap();
+		let holder = object::wrap(heap, None)?.edges[1];
+		let value = heap.read(frame.edges[VALUE]);
+		object::set_property(heap, holder, Id::NONE, name, value)?;
+		state.edges[ROOT_HOLDER] = holder;
+		state.data[0] = RUN;
+	}
+	heap.write(id, state);
+	Ok(Step::Pending)
+}
+
+fn store_gap_unit(state: &mut Record, index: usize, unit: u16) {
+	let offset = GAP_START + 2 * index;
+	state.data[offset..offset + 2].copy_from_slice(&unit.to_le_bytes());
+}
+
+fn begin_indent(entry: &mut Record, phase: u8) {
+	entry.data[0] = phase;
+	entry.set_word(INDENT_REMAINING, entry.word(DEPTH));
+}
+
+fn write_indent(
+	heap: &mut Heap<'_>,
+	writer: Id,
+	state: Record,
+	entry: &mut Record,
+) -> Result<bool, MemoryError> {
+	let remaining = entry.word(INDENT_REMAINING);
+	if remaining == 0 {
+		return Ok(true);
+	}
+	let length = state.data[GAP_LENGTH] as usize;
+	let mut units = [0; MAX_GAP];
+	for (index, unit) in units[..length].iter_mut().enumerate() {
+		let offset = GAP_START + 2 * index;
+		*unit =
+			u16::from_le_bytes([state.data[offset], state.data[offset + 1]]);
+	}
+	text::write_short_units(heap, writer, &units[..length])?;
+	entry.set_word(INDENT_REMAINING, remaining - 1);
+	Ok(false)
+}
+
+fn close_container(
+	heap: &mut Heap<'_>,
+	writer: Id,
+	state: &mut Record,
+	entry: &mut Record,
+	mark: &[u8],
+) -> Result<(), MemoryError> {
+	if state.data[GAP_LENGTH] != 0 && entry.word(INDEX) != 0 {
+		text::write_ascii(heap, writer, b"\n")?;
+		begin_indent(entry, INDENT_CLOSE);
+		entry.edges[SUBTASK] = Id::NONE;
+	} else {
+		text::write_ascii(heap, writer, mark)?;
+		state.edges[STACK] = entry.edges[PARENT];
+	}
+	Ok(())
 }
 
 fn ready_to_serialize(entry: &mut Record) {
@@ -472,13 +651,26 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			&& optional(record.edges[STACK], Kind::JsonFrame)
 			&& (optional(record.edges[PROPERTY_LIST], Kind::Array)
 				|| is(record.edges[PROPERTY_LIST], Kind::JsonKeys))
-			&& if let Some(replacer) = heap.get(record.edges[REPLACER]) {
-				replacer.kind == Kind::Operand
-					&& intrinsic::callable(replacer)
-					&& is(record.edges[ROOT_HOLDER], Kind::Object)
-			} else {
-				record.edges[REPLACER] == Id::NONE
-					&& record.edges[ROOT_HOLDER] == Id::NONE
+			&& record.data[GAP_LENGTH] as usize <= MAX_GAP
+			&& (record.edges[REPLACER] == Id::NONE
+				|| heap.get(record.edges[REPLACER]).is_some_and(|value| {
+					value.kind == Kind::Operand && intrinsic::callable(value)
+				}))
+			&& match record.data[0] {
+				PREPARE_GAP => {
+					is(record.edges[ROOT_HOLDER], Kind::Operand)
+						&& is(record.edges[STACK], Kind::JsonFrame)
+				}
+				PREPARE_HOLDER => {
+					record.edges[ROOT_HOLDER] == Id::NONE
+						&& record.edges[REPLACER] != Id::NONE
+						&& is(record.edges[STACK], Kind::JsonFrame)
+				}
+				RUN if record.edges[REPLACER] != Id::NONE => {
+					is(record.edges[ROOT_HOLDER], Kind::Object)
+				}
+				RUN => record.edges[ROOT_HOLDER] == Id::NONE,
+				_ => false,
 			};
 	}
 	let cursor = record.edges[CURSOR];
@@ -501,6 +693,17 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						value.kind == Kind::Operand
 							&& intrinsic::callable(value)
 					})
+			}
+			INDENT_VALUE => {
+				parent != Id::NONE
+					&& is(cursor, Kind::Text)
+					&& subtask == Id::NONE
+					&& record.word(INDENT_REMAINING) <= record.word(DEPTH)
+			}
+			INDENT_CLOSE => {
+				cursor == Id::NONE
+					&& subtask == Id::NONE
+					&& record.word(INDENT_REMAINING) <= record.word(DEPTH)
 			}
 			SERIALIZE_VALUE => cursor == Id::NONE && subtask == Id::NONE,
 			CHECK_CYCLE => {

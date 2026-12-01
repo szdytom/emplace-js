@@ -501,10 +501,7 @@ pub(crate) enum Outcome {
 		input: Record,
 		cursor: Id,
 	},
-	StartStringify {
-		value: Record,
-		replacer: Option<Record>,
-	},
+	StartStringify(Id),
 	StartArrayJoin {
 		receiver: Record,
 		separator: Record,
@@ -2776,16 +2773,7 @@ pub(crate) fn step<C>(
 				if cursor != Id::NONE {
 					return (Outcome::StepStringify(cursor), 1);
 				}
-				let value = heap
-					.get(frame.edges[ARGUMENTS])
-					.unwrap_or_else(|| Record::new(Kind::Operand));
-				return (
-					Outcome::StartStringify {
-						value,
-						replacer: heap.get(value.edges[0]),
-					},
-					1,
-				);
+				return (Outcome::StartStringify(frame.edges[ARGUMENTS]), 1);
 			}
 			Builtin::JsonParse => {
 				let argument = heap

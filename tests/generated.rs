@@ -486,3 +486,40 @@ fn json_stringify_collects_array_replacer_keys_before_reading_properties() {
 	"#;
 	check_json_serialization_snapshots(source);
 }
+
+#[test]
+fn json_stringify_indents_nested_values_and_resumes_space_conversion() {
+	let source = r#"
+		const value = {items: [1, {x: 2}], empty: {}, omitted: () => {}};
+		const expected = '{\n  "items": [\n    1,\n    {\n      "x": 2\n    }\n  ],\n  "empty": {}\n}';
+		if (JSON.stringify(value, null, 2.9) !== expected ||
+		    JSON.stringify({x: []}, null, 2) !== '{\n  "x": []\n}' ||
+		    JSON.stringify([], null, 10) !== '[]' ||
+		    JSON.stringify({}, null, 10) !== '{}') throw 1;
+		let events = '';
+		const keys = [{}, 'x'];
+		Object.defineProperty(keys, '0', { get() { events += 'k'; return 0; } });
+		const gap = new String('unused');
+		gap.toString = function () { events += 's'; return '012345678🎮z'; };
+		const input = { get x() { events += 'x'; return 1; }, ignored: 0 };
+		if (JSON.stringify(input, keys, gap) !== '{\n012345678\uD83C"x": 1\n}' ||
+		    events !== 'ksx') throw 2;
+		const spaces = new Number(1);
+		spaces.valueOf = function () { events += 'n'; return Infinity; };
+		if (JSON.stringify({x: 1}, null, spaces) !== '{\n          "x": 1\n}' ||
+		    events !== 'ksxn') throw 3;
+		if (JSON.stringify({ x: 1 }, null, {toString() { throw 4; }}) !== '{"x":1}' ||
+		    JSON.stringify({ x: 1 }, null, -10) !== '{"x":1}') throw 5;
+		const sentinel = {};
+		spaces.valueOf = function () { throw sentinel; };
+		try { JSON.stringify(undefined, null, spaces); throw 6; }
+		catch (error) { if (error !== sentinel) throw error; }
+		let nested = 0;
+		for (let i = 0; i < 14; i++) nested = [nested];
+		const formatted = JSON.stringify(nested, null, ' ');
+		if (!formatted.includes('\n              0\n') || !formatted.endsWith('\n]'))
+		    throw 7;
+		throw 42;
+	"#;
+	check_json_serialization_snapshots(source);
+}

@@ -5100,8 +5100,8 @@ fn invoke<C>(
 				native::push_operand(heap, frame, job.edges[STACK], result);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
-		Outcome::StartStringify { value, replacer } => {
-			let cursor = crate::json_stringify::start(heap, value, replacer)?;
+		Outcome::StartStringify(arguments) => {
+			let cursor = crate::json_stringify::start(heap, arguments)?;
 			native::set_builtin_cursor(heap, frame, cursor);
 			return Ok(work);
 		}
