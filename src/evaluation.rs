@@ -2075,8 +2075,8 @@ fn invoke<C>(
 				native::push_operand(heap, frame, job.edges[STACK], value);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
-		Outcome::StartCombinator { input, race } => {
-			match crate::combinator::start(heap, input, race)? {
+		Outcome::StartCombinator { input, mode } => {
+			match crate::combinator::start(heap, input, mode)? {
 				crate::combinator::Start::Ready(value) => {
 					job.edges[STACK] = native::push_operand(
 						heap,

@@ -1,7 +1,7 @@
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::{
-	MemoryError, array, evaluation, intrinsic, object, promise, reaction,
-	thenable,
+	MemoryError, array, error, evaluation, intrinsic, linking, object, promise,
+	reaction, syntax, text, thenable,
 };
 
 const RESULT: usize = 0;
@@ -12,6 +12,27 @@ const LENGTH: usize = 4;
 const INDEX: usize = 8;
 const REMAINING: usize = 12;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum Mode {
+	All,
+	Race,
+	AllSettled,
+	Any,
+}
+
+impl Mode {
+	fn decode(byte: u8) -> Option<Self> {
+		Some(match byte {
+			0 => Self::All,
+			1 => Self::Race,
+			2 => Self::AllSettled,
+			3 => Self::Any,
+			_ => return None,
+		})
+	}
+}
+
 pub(crate) enum Start {
 	Ready(Record),
 	Iterating(Id),
@@ -20,7 +41,7 @@ pub(crate) enum Start {
 pub(crate) fn start(
 	heap: &mut Heap<'_>,
 	iterable: Record,
-	race: bool,
+	mode: Mode,
 ) -> Result<Start, MemoryError> {
 	if iterable.data[0] != intrinsic::ARRAY {
 		let result = heap.allocate(Record::new(Kind::Promise))?;
@@ -34,7 +55,10 @@ pub(crate) fn start(
 	}
 	let input = heap.read(iterable.edges[1]);
 	let length = input.word(0);
-	heap.require(1 + u32::from(!race) + u32::from(length != 0))?;
+	let race = mode == Mode::Race;
+	heap.require(
+		1 + u32::from(!race) + u32::from(length != 0 || mode == Mode::Any),
+	)?;
 	let result = heap.allocate(Record::new(Kind::Promise))?;
 	let values = if race {
 		Id::NONE
@@ -42,13 +66,17 @@ pub(crate) fn start(
 		array::allocate(heap, 0)?
 	};
 	if length == 0 {
-		if !race {
+		if mode == Mode::Any {
+			let error = aggregate(heap, values)?;
+			promise::settle_value(heap, result, error, true);
+		} else if !race {
 			let value = object::from_id(heap, values).unwrap();
 			promise::settle_value(heap, result, value, false);
 		}
 		return Ok(Start::Ready(promise::operand(result)));
 	}
 	let mut combinator = Record::new(Kind::PromiseCombinator);
+	combinator.data[0] = mode as u8;
 	combinator.edges[RESULT] = result;
 	combinator.edges[INPUT] = array::first_item(input);
 	combinator.edges[VALUES] = values;
@@ -104,33 +132,113 @@ pub(crate) fn settle(
 	id: Id,
 	position: Id,
 	origin: Record,
-) {
+) -> Result<(), MemoryError> {
 	let mut combinator = heap.read(id);
 	let result = combinator.edges[RESULT];
 	if promise::already_resolved(heap, result) {
-		return;
+		return Ok(());
 	}
-	if position == Id::NONE || origin.data[0] == promise::REJECTED {
+	let mode = Mode::decode(combinator.data[0]).unwrap();
+	let rejected = origin.data[0] == promise::REJECTED;
+	if mode == Mode::Race
+		|| mode == Mode::All && rejected
+		|| mode == Mode::Any && !rejected
+	{
 		promise::forward(heap, result, origin);
-		return;
+		return Ok(());
 	}
-	array::replace_item(heap, position, promise::result(origin));
 	let left = combinator.word(REMAINING) - 1;
+	let materialize = rejected && origin.data[1] != evaluation::THROW;
+	let finishing_any = mode == Mode::Any && left == 0;
+	heap.require(
+		u32::from(materialize)
+			+ u32::from(finishing_any)
+			+ if mode == Mode::AllSettled { 7 } else { 0 },
+	)?;
+	let value = if materialize {
+		evaluation::error_argument(heap, origin.data[1], origin)?
+	} else {
+		promise::result(origin)
+	};
+	let value = if mode == Mode::AllSettled {
+		settlement_object(heap, value, rejected)?
+	} else {
+		value
+	};
+	let values = combinator.edges[VALUES];
+	let aggregate = if finishing_any {
+		Some(aggregate(heap, values)?)
+	} else {
+		None
+	};
+	array::replace_item(heap, position, value);
 	combinator.set_word(REMAINING, left);
 	heap.write(id, combinator);
 	if left == 0 {
-		let values = object::from_id(heap, combinator.edges[VALUES]).unwrap();
-		promise::settle_value(heap, result, values, false);
+		let completion =
+			aggregate.unwrap_or_else(|| object::from_id(heap, values).unwrap());
+		promise::settle_value(heap, result, completion, finishing_any);
+	}
+	Ok(())
+}
+
+fn aggregate(heap: &mut Heap<'_>, errors: Id) -> Result<Record, MemoryError> {
+	let error = error::allocate(
+		heap,
+		error::Class::Aggregate,
+		Record::new(Kind::Operand),
+		errors,
+	)?;
+	Ok(object::from_id(heap, error).unwrap())
+}
+
+fn settlement_object(
+	heap: &mut Heap<'_>,
+	value: Record,
+	rejected: bool,
+) -> Result<Record, MemoryError> {
+	let object = heap.allocate(Record::new(Kind::Object))?;
+	let status = text::operand(text::ascii(
+		heap,
+		if rejected { "rejected" } else { "fulfilled" },
+	)?);
+	let payload = if rejected { "reason" } else { "value" };
+	for (name, property) in [("status", status), (payload, value)] {
+		let key = linking::Name {
+			cursor: syntax::store_source(heap, name, 0)?,
+			offset: 0,
+			length: name.len() as u32,
+		};
+		object::set_property(heap, object, Id::NONE, key, property)?;
+	}
+	Ok(object::ordinary(object))
+}
+
+pub(crate) fn valid_position(heap: &Heap<'_>, group: Id, position: Id) -> bool {
+	if heap.read(group).data[0] == Mode::Race as u8 {
+		position == Id::NONE
+	} else {
+		heap.get(position)
+			.is_some_and(|entry| entry.kind == Kind::ArrayItem)
 	}
 }
 
 pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	let is = |id, kind| heap.get(id).is_some_and(|entry| entry.kind == kind);
 	let optional = |id, kind| id == Id::NONE || is(id, kind);
+	let Some(mode) = Mode::decode(record.data[0]) else {
+		return false;
+	};
 	is(record.edges[RESULT], Kind::Promise)
 		&& optional(record.edges[INPUT], Kind::ArrayItem)
-		&& optional(record.edges[VALUES], Kind::Array)
+		&& if mode == Mode::Race {
+			record.edges[VALUES] == Id::NONE
+		} else {
+			is(record.edges[VALUES], Kind::Array)
+		}
 		&& optional(record.edges[LOOKUP], Kind::ThenableLookup)
 		&& record.word(INDEX) <= record.word(LENGTH)
+		&& (record.word(INDEX) < record.word(LENGTH)
+			|| record.edges[LOOKUP] == Id::NONE)
 		&& record.word(REMAINING) <= record.word(LENGTH)
 }

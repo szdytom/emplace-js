@@ -1,5 +1,7 @@
 use crate::heap::{Heap, Id, Kind, Record};
-use crate::{MemoryError, evaluation, intrinsic, module, promise, thenable};
+use crate::{
+	MemoryError, combinator, evaluation, intrinsic, module, promise, thenable,
+};
 
 const NEXT: usize = 0;
 const ORIGIN: usize = 1;
@@ -330,13 +332,13 @@ pub(crate) fn run_ready(
 		}
 		COMBINATOR => {
 			let origin = heap.read(reaction.edges[ORIGIN]);
-			pop(heap, queue, reaction);
-			crate::combinator::settle(
+			combinator::settle(
 				heap,
 				target,
 				reaction.edges[ON_FULFILLED],
 				origin,
-			);
+			)?;
+			pop(heap, heap.read(queue_id), heap.read(head_id));
 		}
 		THENABLE => {
 			heap.require(11)?;
@@ -429,7 +431,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& if record.data[0] == AFTER_FINALLY {
 					is(record.edges[ON_FULFILLED], Kind::Promise)
 				} else if record.data[0] == COMBINATOR {
-					optional(record.edges[ON_FULFILLED], Kind::ArrayItem)
+					combinator::valid_position(
+						heap,
+						record.edges[TARGET],
+						record.edges[ON_FULFILLED],
+					)
 				} else {
 					optional(record.edges[ON_FULFILLED], Kind::Operand)
 				}

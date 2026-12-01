@@ -1,6 +1,6 @@
 # Snapshot format
 
-Version 8 is an implementation format for this development version of Emplace
+Version 9 is an implementation format for this development version of Emplace
 JS. A snapshot contains an explicit little-endian encoding of state. All
 offsets below are byte offsets. Reserved bytes must be zero.
 
@@ -9,7 +9,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 8 |
+| 8 | 4 | Format version, currently 9 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -94,7 +94,7 @@ All payload integers are unsigned unless otherwise specified.
 | 59 | String index access | Current text chunk | Chunk offset at 0 and remaining UTF-16 units at 4 |
 | 60 | Export alias | Next alias, local or imported name token, exported name token, resolved local binding, hidden import declaration | Namespace re-export flag at 0 |
 | 61 | Export alias validation | Candidate binding or alias, left and right comparison cursors | Validation stage at 0, comparison flag at 1, cursor offsets at 2 and 3, remaining name length at 4 |
-| 62 | Promise combinator | Result promise, next input array item, optional result array, thenable lookup for the current element | 32-bit input length at 4, next input index at 8, and pending fulfillment count at 12 |
+| 62 | Promise combinator | Result promise, next input array item, optional result array, thenable lookup for the current element | Mode at 0 with all (0), race (1), allSettled (2), and any (3), 32-bit input length at 4, next input index at 8, and pending settlement count at 12 |
 | 63 | Compiler block metadata | Enclosing scope instruction, first variable declaration occurrence | |
 | 64 | String-to-number conversion | Input cursor, unused, unused, numeric start cursor, first significant digit | Scan mode and cursor offsets, number parsing state, optional sign at 32 |
 | 65 | Module attribute list | Decoded specifier, first attribute, last attribute | |

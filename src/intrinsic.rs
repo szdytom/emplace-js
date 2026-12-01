@@ -66,6 +66,8 @@ pub(crate) enum Builtin {
 	NumberIsSafeInteger,
 	PromiseTry,
 	ObjectIs,
+	PromiseAllSettled,
+	PromiseAny,
 }
 
 impl Builtin {
@@ -111,6 +113,8 @@ impl Builtin {
 			38 => Self::NumberIsSafeInteger,
 			39 => Self::PromiseTry,
 			40 => Self::ObjectIs,
+			41 => Self::PromiseAllSettled,
+			42 => Self::PromiseAny,
 			_ => return None,
 		})
 	}
@@ -280,6 +284,10 @@ fn property_method(
 		(PROMISE_CONSTRUCTOR, b"all") => Some(Builtin::PromiseAll),
 		(PROMISE_CONSTRUCTOR, b"race") => Some(Builtin::PromiseRace),
 		(PROMISE_CONSTRUCTOR, b"try") => Some(Builtin::PromiseTry),
+		(PROMISE_CONSTRUCTOR, b"allSettled") => {
+			Some(Builtin::PromiseAllSettled)
+		}
+		(PROMISE_CONSTRUCTOR, b"any") => Some(Builtin::PromiseAny),
 		_ => None,
 	}
 }

@@ -342,7 +342,7 @@ pub(crate) enum Outcome {
 	PromiseWithResolvers,
 	StartCombinator {
 		input: Record,
-		race: bool,
+		mode: crate::combinator::Mode,
 	},
 	AdvanceCombinator(Id),
 	PromiseSettlement {
@@ -682,7 +682,10 @@ pub(crate) fn step<C>(
 					1,
 				);
 			}
-			method @ (Builtin::PromiseAll | Builtin::PromiseRace) => {
+			method @ (Builtin::PromiseAll
+			| Builtin::PromiseRace
+			| Builtin::PromiseAllSettled
+			| Builtin::PromiseAny) => {
 				let cursor = frame.edges[NAME_CURSOR];
 				if cursor != Id::NONE {
 					return (Outcome::AdvanceCombinator(cursor), 1);
@@ -693,7 +696,17 @@ pub(crate) fn step<C>(
 				return (
 					Outcome::StartCombinator {
 						input,
-						race: matches!(method, Builtin::PromiseRace),
+						mode: match method {
+							Builtin::PromiseAll => crate::combinator::Mode::All,
+							Builtin::PromiseRace => {
+								crate::combinator::Mode::Race
+							}
+							Builtin::PromiseAllSettled => {
+								crate::combinator::Mode::AllSettled
+							}
+							Builtin::PromiseAny => crate::combinator::Mode::Any,
+							_ => unreachable!(),
+						},
 					},
 					1,
 				);
@@ -1582,7 +1595,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					INVOKE_BUILTIN
 						if matches!(
 							builtin,
-							Some(Builtin::PromiseAll | Builtin::PromiseRace)
+							Some(
+								Builtin::PromiseAll
+									| Builtin::PromiseRace
+									| Builtin::PromiseAllSettled
+									| Builtin::PromiseAny
+							)
 						) =>
 					{
 						optional(

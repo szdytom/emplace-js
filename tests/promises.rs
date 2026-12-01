@@ -15,6 +15,49 @@ fn drive(interpreter: &mut Interpreter<'_>) -> StepStatus {
 }
 
 #[test]
+fn all_settled_and_any_keep_input_order_for_results_and_rejections() {
+	for source in [
+		"const a = Promise.withResolvers(); const b = Promise.withResolvers(); const p = Promise.allSettled([a.promise, , b.promise]); b.reject(22); a.resolve(20); const result = await p; if (result[0].status === 'fulfilled' && result[1].value === undefined && result[2].status === 'rejected') throw result[0].value + result[2].reason;",
+		"const a = Promise.withResolvers(); const b = Promise.withResolvers(); const p = Promise.any([a.promise, b.promise]); b.reject(22); a.reject(20); try { await p; } catch (error) { if (error.constructor === AggregateError) throw error.errors[0] + error.errors[1]; }",
+		"throw await Promise.any([Promise.reject(900), { then(resolve) { resolve(42); } }]);",
+		"try { await Promise.any([]); } catch (error) { if (error.constructor === AggregateError && error.errors.length === 0) throw 42; }",
+		"const results = await Promise.allSettled([Promise.resolve().then(() => missing())]); if (results[0].status === 'rejected' && results[0].reason.name === 'ReferenceError') throw 42;",
+		"if ((await Promise.allSettled([])).length === 0) throw 42;",
+	] {
+		let mut memory = [0; 96 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert_eq!(drive(&mut interpreter), thrown(42.0), "{source}");
+	}
+}
+
+#[test]
+fn promise_any_can_restore_while_assembling_an_aggregate_error() {
+	let mut memory = [0; 96 * 1024];
+	let mut destination = [0; 96 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(
+		"const p = Promise.any([Promise.reject(20), { then(resolve, reject) { reject(22); } }]);
+		 try { await p; } catch (error) { throw error.errors[0] + error.errors[1]; }"
+	).unwrap();
+	for boundary in 0..500 {
+		let status = interpreter.step(7);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, thrown(42.0));
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		let mut restored = Interpreter::restore(&mut destination, &image)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+		assert_eq!(drive(&mut restored), thrown(42.0));
+	}
+	panic!("Promise.any did not finish");
+}
+
+#[test]
 fn promise_resolution_captures_then_and_calls_it_in_a_later_job() {
 	for source in [
 		"let called = false; const obj = { n: 42, then(resolve) { called = true; resolve(this.n); } }; const p = Promise.resolve(obj); if (called) throw 900; obj.then = function () { throw 800; }; throw await p;",
