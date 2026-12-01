@@ -171,6 +171,7 @@ pub(crate) enum Builtin {
 	TypedArrayIntrinsic,
 	Species,
 	TypedArrayGetter,
+	TypedArrayJoin,
 }
 
 impl Builtin {
@@ -317,6 +318,7 @@ impl Builtin {
 			139 => Self::TypedArrayIntrinsic,
 			140 => Self::Species,
 			141 => Self::TypedArrayGetter,
+			142 => Self::TypedArrayJoin,
 			_ => return None,
 		})
 	}
@@ -364,6 +366,7 @@ impl Builtin {
 				| Self::ArrayConcat
 				| Self::Species
 				| Self::TypedArrayGetter
+				| Self::TypedArrayJoin
 		)
 	}
 
@@ -428,7 +431,7 @@ impl Builtin {
 			Self::Min => ("min", 2.0),
 			Self::Hypot => ("hypot", 2.0),
 			Self::Random => ("random", 0.0),
-			Self::ArrayJoin => ("join", 1.0),
+			Self::ArrayJoin | Self::TypedArrayJoin => ("join", 1.0),
 			Self::ArrayToString => ("toString", 0.0),
 			Self::ArrayEvery => ("every", 1.0),
 			Self::ArraySome => ("some", 1.0),

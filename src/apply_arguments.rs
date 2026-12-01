@@ -21,20 +21,27 @@ const FIND_LENGTH: u8 = 3;
 const FIND_INDEX: u8 = 4;
 const EMPTY: u8 = 5;
 
+#[derive(Clone, Copy)]
+pub(crate) enum Mode {
+	Arguments,
+	Join,
+	TypedJoin,
+}
+
 pub(crate) fn start(
 	heap: &mut Heap<'_>,
 	source: Record,
 ) -> Result<Id, MemoryError> {
-	start_sequence(heap, source, false)
+	start_sequence(heap, source, Mode::Arguments)
 }
 
 pub(crate) fn start_sequence(
 	heap: &mut Heap<'_>,
 	source: Record,
-	streaming: bool,
+	mode: Mode,
 ) -> Result<Id, MemoryError> {
 	let mut list = Record::new(Kind::ApplyArguments);
-	list.data[STREAMING] = u8::from(streaming);
+	list.data[STREAMING] = u8::from(!matches!(mode, Mode::Arguments));
 	let id = source.edges[1];
 	let primitive = object::boxed_value(heap, source).unwrap_or(source);
 	match source.data[0] {
@@ -46,7 +53,7 @@ pub(crate) fn start_sequence(
 			list.set_number(LENGTH, u64::from(array.word(0)));
 			list.set_number(REVISION, array::revision(array));
 		}
-		intrinsic::TYPED_ARRAY => {
+		intrinsic::TYPED_ARRAY if matches!(mode, Mode::TypedJoin) => {
 			list.data[0] = TYPED;
 			list.edges[SOURCE] = id;
 			list.set_number(
@@ -269,8 +276,12 @@ fn read(heap: &mut Heap<'_>, list: &mut Record) -> Result<Read, MemoryError> {
 				if cursor == Id::NONE {
 					let mut key = Record::new(Kind::Operand);
 					Value::Number(index as f64).encode(&mut key);
-					list.edges[CURSOR] =
+					let access =
 						buffer::start_access(heap, list.edges[SOURCE], key)?;
+					if access == Id::NONE {
+						return Ok(Read::Element(Record::new(Kind::Operand)));
+					}
+					list.edges[CURSOR] = access;
 				} else if let Some(number) = buffer::access(heap, cursor, None)
 				{
 					let mut value = Record::new(Kind::Operand);
@@ -337,6 +348,8 @@ pub(crate) fn valid(heap: &Heap<'_>, list: Record) -> bool {
 					|| is(source, Kind::Function)
 					|| is(source, Kind::Promise)
 					|| is(source, Kind::ArrayBuffer)
+					|| is(source, Kind::TypedArray)
+					|| is(source, Kind::BuiltinObject)
 					|| is(source, Kind::BoundFunction))
 					&& cursor == Id::NONE
 					&& optional(result, Kind::Operand)

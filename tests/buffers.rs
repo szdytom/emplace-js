@@ -245,6 +245,42 @@ fn typed_array_construction_preserves_conversion_order_and_new_target() {
 }
 
 #[test]
+fn typed_array_join_captures_length_and_checks_the_receiver_before_coercion() {
+	let mut bytes = [0; 96 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter.start_module("
+		const backing = new ArrayBuffer(4, {maxByteLength: 8});
+		const view = new Uint8Array(backing);
+		view[0] = 40; view[1] = 2; view[2] = 17; view[3] = 18;
+		const shared = Object.getPrototypeOf(Uint8Array.prototype);
+		if (shared.toString !== Array.prototype.toString || shared.join.length !== 1 ||
+		    view.toString() !== '40,2,17,18') throw 1;
+		Object.defineProperty(view, 'length', {value: 1});
+		if (Array.prototype.join.call(view) !== '40' ||
+		    view.join() !== '40,2,17,18') throw 2;
+		let calls = 0;
+		const separator = {toString() {
+			calls++;
+			backing.resize(2);
+			return '|';
+		}};
+		if (view.join(separator) !== '40|2||' || calls !== 1) throw 3;
+		try { shared.join.call({}, separator); throw 4; }
+		catch (e) { if (e.constructor !== TypeError || calls !== 1) throw e; }
+		backing.transfer();
+		try { view.join(separator); throw 5; }
+		catch (e) { if (e.constructor !== TypeError || calls !== 1) throw e; }
+		try { view.toString(); throw 6; }
+		catch (e) { if (e.constructor !== TypeError) throw e; }
+		throw 42;
+	").unwrap();
+	assert_eq!(
+		drive(&mut interpreter, 3),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
 fn a_buffer_builder_can_be_moved_and_restored_mid_allocation() {
 	let mut small = [0; 64 * 128];
 	let mut medium = [0; 64 * 150];

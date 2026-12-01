@@ -56,7 +56,7 @@ pub(crate) fn constructor(
 	let extra_slots = if element.is_some() {
 		4
 	} else {
-		9 + 4 * ACCESSORS.len() as u32
+		13 + 4 * ACCESSORS.len() as u32
 			+ [symbol::SPECIES, symbol::TO_STRING_TAG, symbol::ITERATOR]
 				.into_iter()
 				.map(|index| symbol::well_known_slots(heap, index))
@@ -142,6 +142,18 @@ fn initialize_prototype(
 		INSTANCE_FLAGS,
 	)?;
 	let iterator = symbol::well_known(heap, symbol::ITERATOR)?;
+	for (name, builtin) in [
+		("join", Builtin::TypedArrayJoin),
+		("toString", Builtin::ArrayToString),
+	] {
+		object::add_intrinsic_property(
+			heap,
+			prototype,
+			name,
+			intrinsic::callable_value(builtin),
+			INSTANCE_FLAGS,
+		)?;
+	}
 	object::set_data_property(
 		heap,
 		prototype,

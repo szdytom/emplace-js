@@ -4835,8 +4835,10 @@ fn invoke<C>(
 		Outcome::StartArrayJoin {
 			receiver,
 			separator,
+			typed,
 		} => {
-			let cursor = crate::array_join::start(heap, receiver, separator)?;
+			let cursor =
+				crate::array_join::start(heap, receiver, separator, typed)?;
 			native::set_builtin_cursor(heap, frame, cursor);
 			return Ok(work);
 		}

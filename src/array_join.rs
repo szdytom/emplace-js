@@ -30,6 +30,7 @@ pub(crate) fn start(
 	heap: &mut Heap<'_>,
 	mut receiver: Record,
 	mut separator: Record,
+	typed: bool,
 ) -> Result<Id, MemoryError> {
 	let wrapper_slots = if receiver.data[0] == intrinsic::TEXT {
 		0
@@ -44,7 +45,12 @@ pub(crate) fn start(
 	intrinsic::detach_receiver(&mut separator);
 	let mut state = Record::new(Kind::ArrayJoin);
 	state.data[0] = PREPARE;
-	state.edges[INPUT] = apply_arguments::start_sequence(heap, receiver, true)?;
+	let mode = if typed {
+		apply_arguments::Mode::TypedJoin
+	} else {
+		apply_arguments::Mode::Join
+	};
+	state.edges[INPUT] = apply_arguments::start_sequence(heap, receiver, mode)?;
 	state.edges[OUTPUT] = text::start_output(heap)?;
 	state.edges[SEPARATOR] = heap.allocate(separator)?;
 	heap.allocate(state)

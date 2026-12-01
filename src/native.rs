@@ -441,6 +441,7 @@ pub(crate) enum Outcome {
 	StartArrayJoin {
 		receiver: Record,
 		separator: Record,
+		typed: bool,
 	},
 	StepArrayJoin(Id),
 	ArrayPop(Record),
@@ -1729,7 +1730,7 @@ pub(crate) fn step<C>(
 					1,
 				);
 			}
-			Builtin::ArrayJoin => {
+			Builtin::ArrayJoin | Builtin::TypedArrayJoin => {
 				let cursor = frame.edges[NAME_CURSOR];
 				if cursor != Id::NONE {
 					return (Outcome::StepArrayJoin(cursor), 1);
@@ -1737,11 +1738,15 @@ pub(crate) fn step<C>(
 				let Some(receiver) = heap.get(frame.edges[GLOBAL]) else {
 					return (Outcome::NotCallable, 1);
 				};
-				if receiver.data[0] == intrinsic::PRIMITIVE
-					&& matches!(
-						Value::decode(&receiver),
-						Some(Value::Undefined | Value::Null)
-					) {
+				let typed =
+					frame.data[BUILTIN] == Builtin::TypedArrayJoin as u8;
+				if object::is_nullish(receiver)
+					|| typed
+						&& (receiver.data[0] != intrinsic::TYPED_ARRAY
+							|| !buffer::view_in_bounds(
+								heap,
+								heap.read(receiver.edges[1]),
+							)) {
 					return (Outcome::NotCallable, 1);
 				}
 				let separator = heap
@@ -1751,6 +1756,7 @@ pub(crate) fn step<C>(
 					Outcome::StartArrayJoin {
 						receiver,
 						separator,
+						typed,
 					},
 					1,
 				);
@@ -3550,7 +3556,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								})
 					}
 					INVOKE_BUILTIN
-						if matches!(builtin, Some(Builtin::ArrayJoin)) =>
+						if matches!(
+							builtin,
+							Some(Builtin::ArrayJoin | Builtin::TypedArrayJoin)
+						) =>
 					{
 						optional(record.edges[NAME_CURSOR], Kind::ArrayJoin)
 					}
