@@ -691,18 +691,7 @@ pub(crate) fn search(
 ) -> Result<Search, MemoryError> {
 	let mut search = heap.read(id);
 	let Some(property) = heap.get(search.edges[CANDIDATE]) else {
-		let Some(owner) = heap.get(search.edges[PROTOTYPE_OWNER]) else {
-			return Ok(Search::Missing);
-		};
-		let parent = prototype(heap, owner)?;
-		let Some(record) = heap.get(parent) else {
-			return Ok(Search::Missing);
-		};
-		search.edges[CANDIDATE] = first_property(record);
-		search.edges[PROTOTYPE_OWNER] = parent;
-		search.edges[PREVIOUS_PROPERTY] = Id::NONE;
-		heap.write(id, search);
-		return Ok(Search::Pending);
+		return search_prototype(heap, id, search);
 	};
 	if search.data[0] != COMPARING {
 		if property.word(LENGTH) == name.length {
@@ -740,6 +729,45 @@ pub(crate) fn search(
 			search.set_word(4, search.word(4) - 1);
 		}
 	}
+	heap.write(id, search);
+	Ok(Search::Pending)
+}
+
+pub(crate) fn search_known_name(
+	heap: &mut Heap<'_>,
+	id: Id,
+	name: &[u8],
+) -> Result<Search, MemoryError> {
+	let mut search = heap.read(id);
+	let current = search.edges[CANDIDATE];
+	let Some(property) = heap.get(current) else {
+		return search_prototype(heap, id, search);
+	};
+	let key = property_name(property);
+	if syntax::span_matches(heap, key.cursor, key.offset, key.length, name) {
+		return Ok(Search::Found(current));
+	}
+	search.edges[PREVIOUS_PROPERTY] = current;
+	search.edges[CANDIDATE] = property.edges[NEXT];
+	heap.write(id, search);
+	Ok(Search::Pending)
+}
+
+fn search_prototype(
+	heap: &mut Heap<'_>,
+	id: Id,
+	mut search: Record,
+) -> Result<Search, MemoryError> {
+	let Some(owner) = heap.get(search.edges[PROTOTYPE_OWNER]) else {
+		return Ok(Search::Missing);
+	};
+	let parent = prototype(heap, owner)?;
+	let Some(record) = heap.get(parent) else {
+		return Ok(Search::Missing);
+	};
+	search.edges[CANDIDATE] = first_property(record);
+	search.edges[PROTOTYPE_OWNER] = parent;
+	search.edges[PREVIOUS_PROPERTY] = Id::NONE;
 	heap.write(id, search);
 	Ok(Search::Pending)
 }

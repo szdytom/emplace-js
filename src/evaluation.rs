@@ -3133,6 +3133,21 @@ fn invoke<C>(
 			use crate::property_definition::{self, Step};
 			match property_definition::step(heap, state)? {
 				Step::Pending => return Ok(work),
+				Step::ReadAccessor {
+					getter,
+					mut receiver,
+				} => {
+					heap.require(4)?;
+					let mut resume = Record::new(Kind::Instruction);
+					resume.data[0] = Op::DescriptorField as u8;
+					resume.edges[0] = job.edges[ACTIVE];
+					resume.edges[1] = frame;
+					resume.edges[2] = state;
+					let resume = heap.allocate(resume)?;
+					receiver.edges[0] = job.edges[STACK];
+					call_getter(heap, job, getter, receiver, resume, false)?;
+					return Ok(work);
+				}
 				Step::Done(false) if !reflect => raise_runtime(heap, job, TYPE),
 				Step::Done(ok) => {
 					let result = if reflect {
@@ -3962,6 +3977,19 @@ fn execute(
 			attach_receiver(heap, &mut value, receiver)?;
 			value.edges[0] = tail;
 			heap.write(id, value);
+		}
+		Op::DescriptorField => {
+			let value = heap.read(job.edges[STACK]);
+			if !crate::property_definition::receive_field(
+				heap,
+				instruction.edges[2],
+				value,
+			)? {
+				raise_runtime(heap, job, TYPE);
+				return Ok(());
+			}
+			job.edges[STACK] = value.edges[0];
+			job.edges[NATIVE] = instruction.edges[1];
 		}
 		Op::EnterHandler | Op::EnterFinally | Op::EnterLoop => {
 			let mut handler = Record::new(Kind::Handler);

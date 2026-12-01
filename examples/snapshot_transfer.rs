@@ -73,14 +73,15 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		   constructor(...values) { this.value = values[0]; }
 		   ['read'](value = this.current) { return value; }
 		 }
-		 Object.defineProperty(Box.prototype, 'current', { get() { return this.value; } });
 		 const object = new Box(...[JSON.parse('1')]);
 		 globalThis.saved = object;
 		 Math.random();
 		 throw 100 + bridge(function () {
 		   for (const value of [object]) {
 		     const read = value?.['read']?.bind(value, undefined);
-		     checkpoint();
+		     const descriptor = { get() { return this.value; } };
+		     Object.defineProperty(descriptor, 'configurable', { get() { checkpoint(); return true; } });
+		     Object.defineProperty(Box.prototype, 'current', descriptor);
 		     if (!(saved instanceof Box) || !('value' in object) || Object.getPrototypeOf(Box.prototype) !== root
 		         || functionPrototype !== Function.prototype || Object.getPrototypeOf([]) !== arrayPrototype
 		         || Object.getOwnPropertyNames(Box.prototype)[1] !== 'read' || value !== object) throw 0;

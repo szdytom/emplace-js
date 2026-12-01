@@ -11,11 +11,20 @@ const NEW_VALUE: usize = 3;
 const CURSOR: usize = 4;
 const PRESENT: usize = 1;
 const ATTRIBUTES: usize = 2;
+const FIELD: usize = 3;
 const HAS_VALUE: u8 = 8;
 const HAS_GET: u8 = 16;
 const HAS_SET: u8 = 32;
 const ACCESSOR_FIELDS: u8 = HAS_GET | HAS_SET;
 const DATA_FIELDS: u8 = HAS_VALUE | object::WRITABLE;
+const DESCRIPTOR_FIELDS: [(&[u8], u8); 6] = [
+	(b"enumerable", object::ENUMERABLE),
+	(b"configurable", object::CONFIGURABLE),
+	(b"value", HAS_VALUE),
+	(b"writable", object::WRITABLE),
+	(b"get", HAS_GET),
+	(b"set", HAS_SET),
+];
 
 const READ: u8 = 0;
 const LOOKUP: u8 = 1;
@@ -24,6 +33,7 @@ const STRING_INDEX: u8 = 3;
 
 pub(crate) enum Step {
 	Pending,
+	ReadAccessor { getter: Record, receiver: Record },
 	Done(bool),
 	Invalid,
 	Uninitialized,
@@ -39,7 +49,6 @@ pub(crate) fn start(
 	state.edges[TARGET] = target;
 	state.edges[KEY] = key;
 	state.edges[OWNER] = source;
-	state.edges[CURSOR] = object::first_property(heap.read(source));
 	heap.allocate(state)
 }
 
@@ -47,27 +56,67 @@ pub(crate) fn target(heap: &Heap<'_>, id: Id) -> Record {
 	object::from_id(heap, heap.read(id).edges[TARGET]).unwrap()
 }
 
-fn field(heap: &Heap<'_>, property: Record) -> u8 {
-	let name = object::property_name(property);
-	for (key, field) in [
-		(b"enumerable".as_slice(), object::ENUMERABLE),
-		(b"configurable", object::CONFIGURABLE),
-		(b"writable", object::WRITABLE),
-		(b"value", HAS_VALUE),
-		(b"get", HAS_GET),
-		(b"set", HAS_SET),
-	] {
-		if syntax::span_matches(
-			heap,
-			name.cursor,
-			name.offset,
-			name.length,
-			key,
-		) {
-			return field;
+fn save_field(
+	heap: &mut Heap<'_>,
+	state: &mut Record,
+	mut value: Record,
+) -> Result<bool, MemoryError> {
+	let Some(&(_, field)) =
+		DESCRIPTOR_FIELDS.get(usize::from(state.data[FIELD]))
+	else {
+		return Ok(false);
+	};
+	value.edges[0] = Id::NONE;
+	intrinsic::detach_receiver(&mut value);
+	match field {
+		HAS_VALUE => state.edges[NEW_VALUE] = heap.allocate(value)?,
+		HAS_GET | HAS_SET => {
+			let undefined = value.data[0] == intrinsic::PRIMITIVE
+				&& Value::decode(&value) == Some(Value::Undefined);
+			if !undefined && !intrinsic::callable(value) {
+				return Ok(false);
+			}
+			if state.data[PRESENT] & DATA_FIELDS == 0 {
+				let id = state.edges[NEW_VALUE];
+				heap.require(
+					u32::from(!undefined) + u32::from(id == Id::NONE),
+				)?;
+				let mut pair =
+					heap.get(id).unwrap_or_else(|| Record::new(Kind::Accessor));
+				if !undefined {
+					pair.edges[usize::from(field == HAS_SET)] =
+						heap.allocate(value)?;
+				}
+				if id == Id::NONE {
+					state.edges[NEW_VALUE] = heap.allocate(pair)?;
+				} else {
+					heap.write(id, pair);
+				}
+			}
+		}
+		_ => {
+			state.data[ATTRIBUTES] |=
+				field * u8::from(evaluation::truthy(heap, &value))
 		}
 	}
-	0
+	state.data[PRESENT] |= field;
+	state.data[FIELD] += 1;
+	state.edges[CURSOR] = Id::NONE;
+	Ok(true)
+}
+
+pub(crate) fn receive_field(
+	heap: &mut Heap<'_>,
+	id: Id,
+	value: Record,
+) -> Result<bool, MemoryError> {
+	let mut state = heap.read(id);
+	if state.data[0] != READ || state.edges[CURSOR] == Id::NONE {
+		return Ok(false);
+	}
+	let accepted = save_field(heap, &mut state, value)?;
+	heap.write(id, state);
+	Ok(accepted)
 }
 
 fn read_options(
@@ -76,55 +125,41 @@ fn read_options(
 	name: linking::Name,
 	namespace: bool,
 ) -> Result<Step, MemoryError> {
-	if let Some(property) = heap.get(state.edges[CURSOR]) {
-		let field = field(heap, property);
-		if field != 0 && state.data[PRESENT] & field == 0 {
-			let present = state.data[PRESENT] | field;
-			if present & ACCESSOR_FIELDS != 0 && present & DATA_FIELDS != 0 {
-				return Ok(Step::Invalid);
-			}
-			let value = object::operand(property);
-			match field {
-				HAS_VALUE => state.edges[NEW_VALUE] = heap.allocate(value)?,
-				HAS_GET | HAS_SET => {
-					let undefined = value.data[0] == intrinsic::PRIMITIVE
-						&& Value::decode(&value) == Some(Value::Undefined);
-					if !undefined && !intrinsic::callable(value) {
-						return Ok(Step::Invalid);
-					}
-					let id = state.edges[NEW_VALUE];
-					heap.require(
-						u32::from(!undefined) + u32::from(id == Id::NONE),
-					)?;
-					let mut pair = heap
-						.get(id)
-						.unwrap_or_else(|| Record::new(Kind::Accessor));
-					if !undefined {
-						pair.edges[usize::from(field == HAS_SET)] =
-							heap.allocate(value)?;
-					}
-					if id == Id::NONE {
-						state.edges[NEW_VALUE] = heap.allocate(pair)?;
-					} else {
-						heap.write(id, pair);
-					}
-				}
-				_ => {
-					state.data[ATTRIBUTES] |=
-						field * u8::from(evaluation::truthy(heap, &value))
-				}
-			}
-			state.data[PRESENT] |= field;
+	if let Some((field_name, _)) =
+		DESCRIPTOR_FIELDS.get(usize::from(state.data[FIELD]))
+	{
+		let owner = state.edges[OWNER];
+		let cursor = state.edges[CURSOR];
+		if cursor == Id::NONE {
+			state.edges[CURSOR] = object::prepare_search(heap, owner, true)?;
+			return Ok(Step::Pending);
 		}
-		state.edges[CURSOR] = object::next_property(property);
+		match object::search_known_name(heap, cursor, field_name)? {
+			object::Search::Pending => {}
+			object::Search::Missing => {
+				state.data[FIELD] += 1;
+				state.edges[CURSOR] = Id::NONE;
+			}
+			object::Search::Found(property) => {
+				let property = heap.read(property);
+				if let Some(getter) = object::accessor(property)
+					.and_then(|id| object::accessor_method(heap, id, false))
+				{
+					return Ok(Step::ReadAccessor {
+						getter,
+						receiver: object::from_id(heap, owner).unwrap(),
+					});
+				}
+				if !save_field(heap, state, object::operand(property))? {
+					return Ok(Step::Invalid);
+				}
+			}
+		}
 		return Ok(Step::Pending);
 	}
-	let prototype =
-		object::known_prototype(heap, heap.read(state.edges[OWNER]));
-	if prototype != Id::NONE {
-		state.edges[OWNER] = prototype;
-		state.edges[CURSOR] = object::first_property(heap.read(prototype));
-		return Ok(Step::Pending);
+	let fields = state.data[PRESENT];
+	if fields & ACCESSOR_FIELDS != 0 && fields & DATA_FIELDS != 0 {
+		return Ok(Step::Invalid);
 	}
 	let target = state.edges[TARGET];
 	if let Some(string) = object::boxed_string(heap, heap.read(target))
@@ -411,19 +446,20 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	let target = record.edges[TARGET];
 	let namespace = is(target, Kind::Evaluation);
 	let fields = record.data[PRESENT];
+	let index = usize::from(record.data[FIELD]);
 	(namespace
 		|| is(target, Kind::Object)
 		|| is(target, Kind::Function)
 		|| is(target, Kind::BoundFunction))
 		&& is(record.edges[KEY], Kind::Text)
+		&& index <= DESCRIPTOR_FIELDS.len()
 		&& fields & !(object::DATA_ATTRIBUTES | HAS_VALUE | HAS_GET | HAS_SET)
 			== 0
 		&& record.data[ATTRIBUTES] & !(object::DATA_ATTRIBUTES & fields) == 0
-		&& if fields & ACCESSOR_FIELDS != 0 {
-			fields & DATA_FIELDS == 0
-				&& is(record.edges[NEW_VALUE], Kind::Accessor)
-		} else if fields & HAS_VALUE != 0 {
+		&& if fields & HAS_VALUE != 0 {
 			is(record.edges[NEW_VALUE], Kind::Operand)
+		} else if fields & ACCESSOR_FIELDS != 0 && fields & DATA_FIELDS == 0 {
+			is(record.edges[NEW_VALUE], Kind::Accessor)
 		} else {
 			record.edges[NEW_VALUE] == Id::NONE
 		}
@@ -437,7 +473,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							| Kind::Function
 							| Kind::BoundFunction
 					)
-				}) && optional(record.edges[CURSOR], Kind::Property)
+				}) && if index == DESCRIPTOR_FIELDS.len() {
+					record.edges[CURSOR] == Id::NONE
+				} else {
+					optional(record.edges[CURSOR], Kind::PropertySearch)
+				}
 			}
 			LOOKUP => {
 				record.edges[OWNER] == Id::NONE

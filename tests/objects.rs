@@ -117,6 +117,85 @@ fn accessor_calls_resume_once_per_read_and_write_across_snapshots() {
 }
 
 #[test]
+fn descriptor_fields_run_in_specification_order_with_live_inherited_values() {
+	let source = r#"
+		const base = {};
+		const descriptor = Object.create(base);
+		const object = {};
+		let order = '';
+		Object.defineProperty(base, 'value', {get() {
+			order += 'v';
+			return this.number;
+		}});
+		Object.defineProperty(descriptor, 'writable', {get() { order += 'w'; return true; }});
+		Object.defineProperty(descriptor, 'configurable', {get() { order += 'c'; return true; }});
+		Object.defineProperty(descriptor, 'enumerable', {get() {
+			order += 'e';
+			delete this.value;
+			this.number = 41;
+			return true;
+		}});
+		Object.defineProperty(descriptor, 'value', {configurable: true, value: 17});
+		Object.defineProperty(object, 'x', descriptor);
+		if (order !== 'ecvw' || object.x !== 41 || Object.keys(object)[0] !== 'x') throw 1;
+		Object.defineProperty(descriptor, 'get', {get() { order += 'g'; return undefined; }});
+		Object.defineProperty(descriptor, 'set', {get() { order += 's'; return undefined; }});
+		try { Reflect.defineProperty(object, 'invalid', descriptor); throw 2; }
+		catch (error) { if (error === 2) throw error; }
+		if (order !== 'ecvwecvwgs' || 'invalid' in object) throw 3;
+		object.x += 1;
+		throw object.x;
+	"#;
+	let mut memory = [0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	assert_eq!(
+		drive(&mut interpreter),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
+fn descriptor_getter_resumes_definition_without_being_called_twice() {
+	let source = r#"
+		const target = {};
+		const descriptor = {};
+		let count = 0;
+		Object.defineProperty(descriptor, 'get', {get() {
+			count++;
+			return () => 40;
+		}});
+		Object.defineProperty(descriptor, 'enumerable', {get() { count++; return true; }});
+		Object.defineProperty(target, 'x', descriptor);
+		throw target.x + count;
+	"#;
+	let mut memory = [0; 96 * 1024];
+	let mut destination = [0; 96 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in (0..3000).step_by(5) {
+		let status = interpreter.step(5);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		let mut restored = Interpreter::restore(&mut destination, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+		assert_eq!(
+			drive(&mut restored),
+			expected,
+			"restore at boundary {boundary}"
+		);
+	}
+	panic!("descriptor getter did not finish");
+}
+
+#[test]
 fn ordinary_objects_read_inherited_properties_and_shadow_them_on_assignment() {
 	let source = "
 		const root = Object['prototype'];
