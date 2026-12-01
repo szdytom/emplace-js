@@ -58,7 +58,7 @@ impl Name {
 		}
 	}
 
-	fn from_declaration(declaration: Record) -> Self {
+	pub(crate) fn from_declaration(declaration: Record) -> Self {
 		Self {
 			cursor: declaration.edges[1],
 			offset: declaration.data[1],

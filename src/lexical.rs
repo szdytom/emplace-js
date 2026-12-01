@@ -131,6 +131,15 @@ pub(crate) fn named_closure(
 	assign_value(&mut binding, value);
 	environment.edges[BINDINGS] = heap.allocate(binding)?;
 	heap.write(environment_id, environment);
+	set_closure_name(heap, value.edges[1], name)?;
+	Ok(value)
+}
+
+pub(crate) fn set_closure_name(
+	heap: &mut Heap<'_>,
+	function: Id,
+	name: Id,
+) -> Result<(), MemoryError> {
 	let key = crate::linking::Name {
 		cursor: syntax::store_source(heap, "name", 1)?,
 		offset: 0,
@@ -138,13 +147,12 @@ pub(crate) fn named_closure(
 	};
 	object::set_data_property(
 		heap,
-		value.edges[1],
+		function,
 		Id::NONE,
 		key,
 		crate::text::operand(name),
 		object::CONFIGURABLE,
-	)?;
-	Ok(value)
+	)
 }
 
 pub(crate) fn capture_receiver(

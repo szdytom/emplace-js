@@ -1444,3 +1444,70 @@ fn escaped_keywords_and_invalid_identifier_code_points_are_syntax_errors() {
 		);
 	}
 }
+
+#[test]
+fn anonymous_definitions_receive_names_in_binding_initializers() {
+	let source = r#"
+		const direct = function () {};
+		const wrapped = (((() => 1)));
+		const gen = function* () {};
+		const asyncGen = async function* () {};
+		const asyncArrow = (async () => {});
+		const Elsewhere = function kept() {};
+		const comma = (0, function () {});
+		const conditional = true ? function () {} : function () {};
+		const nested = (x => function () {})();
+		if (direct.name !== 'direct' || wrapped.name !== 'wrapped' || gen.name !== 'gen' ||
+		    asyncGen.name !== 'asyncGen' || asyncArrow.name !== 'asyncArrow' ||
+		    Elsewhere.name !== 'kept' || comma.name === 'comma' ||
+		    conditional.name === 'conditional' || nested.name === 'nested') throw 1;
+
+		let reassigned, opt, pattern;
+		reassigned = (function () {});
+		opt ??= () => {};
+		[pattern = function* () {}] = [];
+		const [one = () => {}, two = class { static recorded = this.name; }] = [];
+		const {field: three = async function () {}} = {};
+		function verify(parameter = () => {}, [defaulted = function () {}] = []) {
+			return parameter.name === 'parameter' && defaulted.name === 'defaulted';
+		}
+		if (reassigned.name !== 'reassigned' || opt.name !== 'opt' ||
+		    pattern.name !== 'pattern' || one.name !== 'one' || two.name !== 'two' ||
+		    two.recorded !== 'two' || three.name !== 'three' || !verify()) throw 2;
+
+		const object = { ident: function () {}, μ: class Named { static recorded = this.name; } };
+		object.added = function () {};
+		const desc = Object.getOwnPropertyDescriptor(object.ident, 'name');
+		if (object.ident.name !== 'ident' || object.μ.name !== 'Named' ||
+		    object.μ.recorded !== 'Named' || object.added.name === 'added' ||
+		    !desc.configurable || desc.writable || desc.enumerable) throw 3;
+		class Base { static initial = this.name; }
+		const Derived = class extends Base { static initial = this.name; };
+		if (Base.initial !== 'Base' || Derived.initial !== 'Derived') throw 4;
+		const Existing = class { static name = 'custom'; };
+		if (Existing.name !== 'custom') throw 5;
+		throw 42;
+	"#;
+	let mut memory = vec![0; 192 * 1024];
+	let mut destination = vec![0; 192 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..2400 {
+		let status = interpreter.step(19);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("evaluation did not finish");
+}

@@ -1,4 +1,5 @@
 use crate::heap::{Heap, Id, Kind, Record};
+use crate::linking::Name;
 use crate::syntax::Token;
 use crate::{MemoryError, Value, lexical, module, syntax, text};
 
@@ -623,10 +624,11 @@ enum Task {
 	SwitchCaseTest,
 	SwitchBody,
 	FunctionName,
+	InferFunctionName,
 }
 
 impl Task {
-	const ALL: [Self; 136] = [
+	const ALL: [Self; 137] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -763,6 +765,7 @@ impl Task {
 		Self::SwitchCaseTest,
 		Self::SwitchBody,
 		Self::FunctionName,
+		Self::InferFunctionName,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -1421,6 +1424,50 @@ impl Compiler<'_, '_> {
 		Ok(())
 	}
 
+	fn infer_name(&mut self, name: Name) -> Result<bool, MemoryError> {
+		let terminal = self.state.edges[LAST];
+		let instruction = self.heap.read(terminal);
+		let target = match Op::decode(instruction.data[0]).unwrap() {
+			Op::PushFunction
+				if instruction.edges[2] == Id::NONE
+					&& instruction.data[METHOD] == 0 =>
+			{
+				terminal
+			}
+			Op::CloseScope => instruction.edges[2],
+			_ => Id::NONE,
+		};
+		if self
+			.heap
+			.get(target)
+			.is_some_and(|entry| entry.edges[3] == Id::NONE)
+		{
+			self.schedule_function_name(target, name)?;
+			Ok(true)
+		} else {
+			Ok(false)
+		}
+	}
+
+	fn schedule_function_name(
+		&mut self,
+		function: Id,
+		name: Name,
+	) -> Result<(), MemoryError> {
+		self.heap.require(3)?;
+		let mut task = Record::new(Kind::Task);
+		task.edges[1] = function;
+		task.edges[2] = text::copy_name(self.heap, name)?;
+		self.push_task(task, Task::InferFunctionName, 0)
+	}
+
+	fn infer_declaration_name(
+		&mut self,
+		declaration: Id,
+	) -> Result<bool, MemoryError> {
+		self.infer_name(Name::from_declaration(self.heap.read(declaration)))
+	}
+
 	fn begin_class(
 		&mut self,
 		id: Id,
@@ -1434,8 +1481,9 @@ impl Compiler<'_, '_> {
 		if !derived {
 			self.expect(Token::LeftBrace)?;
 		}
-		self.heap
-			.require(4 + u32::from(name.is_some()) + 4 * u32::from(derived))?;
+		self.heap.require(
+			4 + 4 * u32::from(name.is_some()) + 4 * u32::from(derived),
+		)?;
 		let mut exit = Record::new(Kind::Instruction);
 		exit.data[0] = Op::ReturnUndefined as u8;
 		let exit = self.heap.allocate(exit)?;
@@ -1462,7 +1510,8 @@ impl Compiler<'_, '_> {
 		task.edges[2] = self.current_scope();
 		let scope = self.append(Op::OpenScope)?;
 		self.set_scope(scope);
-		self.emit(Op::CreateClass, entry, Value::Undefined)?;
+		let creation = self.emit(Op::CreateClass, entry, Value::Undefined)?;
+		task.edges[4] = creation;
 		if let Some(name) = name {
 			let mut declaration = Record::new(Kind::Declaration);
 			declaration.data[0] = lexical::CONSTANT;
@@ -1502,6 +1551,9 @@ impl Compiler<'_, '_> {
 			self.replace(id, task, Task::ClassHeritage, arg);
 		} else {
 			self.replace(id, task, Task::ClassBody, arg);
+		}
+		if let Some(name) = name {
+			self.schedule_function_name(creation, name)?;
 		}
 		Ok(())
 	}
@@ -1844,6 +1896,13 @@ impl Compiler<'_, '_> {
 	) -> Result<(), MemoryError> {
 		let assignment =
 			assignment(Token::decode(task.data[2]).unwrap()).unwrap();
+		if target == Task::Assignment
+			&& matches!(assignment, Assignment::Plain | Assignment::Logical(_))
+			&& self
+				.infer_name(Name::from_token(self.heap.read(task.edges[3])))?
+		{
+			return Ok(());
+		}
 		self.heap
 			.require(1 + u32::from(!matches!(assignment, Assignment::Plain)))?;
 		if let Assignment::Binary(op) = assignment {
@@ -4196,10 +4255,12 @@ impl Compiler<'_, '_> {
 				self.binding_reference(id, task, token)?;
 			}
 			Task::AssignmentBindingDefault => {
-				self.finish_binding_assignment(
-					task,
-					self.heap.read(task.edges[1]),
-				)?;
+				let setter = self.heap.read(task.edges[1]);
+				if setter.data[0] != Op::SetName as u8
+					|| !self.infer_name(Name::from_instruction(setter))?
+				{
+					self.finish_binding_assignment(task, setter)?;
+				}
 			}
 			Task::ObjectBindingKey => match symbol {
 				Token::RightBrace => {
@@ -4433,6 +4494,9 @@ impl Compiler<'_, '_> {
 				}
 			}
 			Task::BindingDefaultEnd => {
+				if self.infer_declaration_name(task.edges[1])? {
+					return Ok(());
+				}
 				let binding =
 					self.emit(Op::Initialize, task.edges[1], Value::Undefined)?;
 				self.patch(task.edges[2], binding);
@@ -4493,6 +4557,9 @@ impl Compiler<'_, '_> {
 				self.pop(task)
 			}
 			Task::ParameterDefault => {
+				if self.infer_declaration_name(task.edges[1])? {
+					return Ok(());
+				}
 				self.heap.require(2)?;
 				self.emit(Op::Initialize, task.edges[1], Value::Undefined)?;
 				let end = self.append(Op::Nop)?;
@@ -4518,7 +4585,9 @@ impl Compiler<'_, '_> {
 				}
 			}
 			Task::DeclarationEnd => {
-				self.finish_declaration(id, task, arg, true)?
+				if !self.infer_declaration_name(task.edges[1])? {
+					self.finish_declaration(id, task, arg, true)?;
+				}
 			}
 			Task::Terminator => {
 				if symbol != Token::Semicolon
@@ -5075,6 +5144,16 @@ impl Compiler<'_, '_> {
 				self.consume(token);
 				self.replace(id, task, Task::FunctionName, arg);
 			}
+			Task::InferFunctionName => {
+				if let Some(name) =
+					self.decode_text_step(task.edges[2], token.word(4))?
+				{
+					let mut creation = self.heap.read(task.edges[1]);
+					creation.edges[3] = name;
+					self.heap.write(task.edges[1], creation);
+					self.pop(task);
+				}
+			}
 			Task::FunctionName => {
 				let Some(name) =
 					self.decode_text_step(task.edges[4], token.word(4))?
@@ -5310,30 +5389,37 @@ impl Compiler<'_, '_> {
 			}
 			Task::ClassBody => match symbol {
 				Token::RightBrace => {
+					let metadata = self.heap.read(task.edges[4]);
+					let named = metadata.kind == Kind::Declaration;
 					self.heap.require(
 						1 + u32::from(task.edges[1] != Id::NONE)
-							+ 2 * u32::from(task.edges[4] != Id::NONE)
+							+ 2 * u32::from(named)
 							+ u32::from(
 								task.data[CLASS_HAS_STATIC_ELEMENTS] != 0,
 							),
 					)?;
-					if task.edges[4] != Id::NONE {
+					if named {
 						self.append(Op::Duplicate)?;
 						self.emit(
 							Op::Initialize,
 							task.edges[4],
 							Value::Undefined,
 						)?;
-						task.edges[4] = Id::NONE;
 					}
 					if task.data[CLASS_HAS_STATIC_ELEMENTS] != 0 {
 						self.append(Op::InitializeStaticElements)?;
 					}
-					self.emit(
+					let close = self.emit(
 						Op::CloseScope,
 						self.current_scope(),
 						Value::Undefined,
 					)?;
+					if !named {
+						let mut instruction = self.heap.read(close);
+						instruction.edges[2] = task.edges[4];
+						self.heap.write(close, instruction);
+					}
+					task.edges[4] = Id::NONE;
 					self.leave_scope(task.edges[2]);
 					self.consume(token);
 					if task.edges[1] == Id::NONE {
@@ -5633,10 +5719,13 @@ impl Compiler<'_, '_> {
 				}
 				match Task::decode(task.data[0]).unwrap() {
 					Task::ObjectValue => {
-						self.emit_name(
-							Op::DefineProperty,
-							self.heap.read(task.edges[3]),
-						)?;
+						let key = self.heap.read(task.edges[3]);
+						if !syntax::matches_text(self.heap, key, b"__proto__")
+							&& self.infer_name(Name::from_token(key))?
+						{
+							return Ok(());
+						}
+						self.emit_name(Op::DefineProperty, key)?;
 					}
 					Task::ObjectComputedValue => {
 						self.append(Op::DefineIndex)?;
@@ -6406,6 +6495,15 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					is(record.edges[3], Kind::Token)
 						&& is(record.edges[4], Kind::TextBuilder)
 				}
+				Task::InferFunctionName => {
+					heap.get(record.edges[1]).is_some_and(|entry| {
+						entry.kind == Kind::Instruction
+							&& matches!(
+								Op::decode(entry.data[0]),
+								Some(Op::PushFunction | Op::CreateClass)
+							)
+					}) && is(record.edges[2], Kind::TextBuilder)
+				}
 				Task::ClassBody
 				| Task::ClassHeritage
 				| Task::ClassMethod
@@ -6416,7 +6514,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				| Task::ClassField => {
 					optional(record.edges[1], Kind::Declaration)
 						&& is(record.edges[2], Kind::Instruction)
-						&& optional(record.edges[4], Kind::Declaration)
+						&& (is(record.edges[4], Kind::Declaration)
+							|| heap.get(record.edges[4]).is_some_and(|entry| {
+								entry.kind == Kind::Instruction
+									&& entry.data[0] == Op::CreateClass as u8
+							}))
 						&& record.data[CLASS_STACK_KEY] <= 1
 						&& record.data[CLASS_METHOD_ASYNC] <= 1
 						&& record.data[CLASS_HAS_STATIC_ELEMENTS] <= 1
@@ -6739,7 +6841,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							&& record.data[LEXICAL_THIS] <= 1
 							&& record.data[METHOD] <= 1
 							&& if record.edges[2] == Id::NONE {
-								record.edges[3] == Id::NONE
+								optional(record.edges[3], Kind::Text)
+									&& (record.edges[3] == Id::NONE
+										|| record.data[METHOD] == 0)
 							} else {
 								is(record.edges[2], Kind::Declaration)
 									&& is(record.edges[3], Kind::Text)
@@ -6749,6 +6853,14 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					}
 					Some(Op::CreateClass) => {
 						is(record.edges[1], Kind::Instruction)
+							&& optional(record.edges[3], Kind::Text)
+					}
+					Some(Op::CloseScope) => {
+						record.edges[2] == Id::NONE
+							|| heap.get(record.edges[2]).is_some_and(|entry| {
+								entry.kind == Kind::Instruction
+									&& entry.data[0] == Op::CreateClass as u8
+							})
 					}
 					Some(Op::DefineClassMethod | Op::DefineClassIndex) => {
 						record.data[STATIC_METHOD] <= 1

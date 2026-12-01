@@ -8033,9 +8033,11 @@ fn execute(
 			} else {
 				let method = instruction.data[compiler::METHOD] != 0;
 				let entry = instruction.edges[1];
-				let slots = 2 + u32::from(
-					method && lexical::generator_entry(heap.read(entry)),
-				);
+				let name = instruction.edges[3];
+				let slots =
+					2 + u32::from(
+						method && lexical::generator_entry(heap.read(entry)),
+					) + 2 * u32::from(name != Id::NONE);
 				let receiver = if instruction.data[compiler::LEXICAL_THIS] != 0
 				{
 					Some(capture_receiver(heap, job, slots)?)
@@ -8043,14 +8045,18 @@ fn execute(
 					heap.require(slots)?;
 					None
 				};
-				lexical::closure(
+				let value = lexical::closure(
 					heap,
 					entry,
 					current_scope(heap, job),
 					instruction.data[2] != 0,
 					receiver,
 					method,
-				)?
+				)?;
+				if name != Id::NONE {
+					lexical::set_closure_name(heap, value.edges[1], name)?;
+				}
+				value
 			};
 			if op == Op::CreateClass {
 				let mut function = heap.read(operand.edges[1]);

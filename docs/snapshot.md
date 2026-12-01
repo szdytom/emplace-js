@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 163 |
+| 8 | 4 | Format version, currently 164 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -284,6 +284,11 @@ A named function expression compiles its identifier into a text value
 and a constant binding declaration. Its `PushFunction` instruction
 stores the declaration and text in references three and four. The
 closure captures an environment containing the binding to itself.
+With an inferred name its third reference is empty and its fourth
+reference supplies the name text. A class creation instruction accepts
+the same name reference. An anonymous class's closing scope instruction
+points back to its creation instruction in the third reference, so
+the compiler can name the class before static initializers run.
 
 An open-scope instruction points to its declarations. A module's initial
 open-scope instruction also retains the instantiated environment in its
