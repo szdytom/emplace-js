@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 200 |
+| 8 | 4 | Format version, currently 201 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -198,6 +198,7 @@ All payload integers are unsigned unless otherwise specified.
 | 164 | BigInt exponentiation | Exponent limb cursor, current base, accumulator, optional multiplication state | Phase at 0, 32-bit bit offset at 4, and 64-bit remaining exponent bit count at 8. |
 | 165 | BigInt division | Dividend and divisor magnitudes, working remainder, optional quotient, limb cursors | Phase, carry or borrow, and quotient bit flag at 0 through 2, 32-bit limb index at 4, and 64-bit remaining dividend bit count at 8. |
 | 166 | BigInt division cursors | Dividend, quotient, working remainder limb cursors, and optional divisor limb cursor or comparison | Empty. |
+| 167 | BigInt bitwise operation | Left and right limb cursors, result magnitude | Operation, sign and carry flags, and phase at 0 through 2, 32-bit limb index at 4 and operand limb lengths at 8 and 12. |
 
 ## Evaluation state
 

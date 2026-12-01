@@ -1,3 +1,4 @@
+pub(crate) mod bitwise;
 pub(crate) mod divide;
 pub(crate) mod format;
 pub(crate) mod multiply;
@@ -187,6 +188,20 @@ fn trim_last(heap: &mut Heap<'_>, id: Id, mut value: Record) {
 		}
 	}
 	heap.write(id, value);
+}
+
+fn trim_zero_limb(heap: &mut Heap<'_>, id: Id, magnitude: Record) -> bool {
+	let length = magnitude.word(LENGTH);
+	if length != 0
+		&& heap
+			.read(magnitude.edges[TAIL])
+			.word((length - 1) as usize % LIMBS * 4)
+			== 0
+	{
+		trim_last(heap, id, magnitude);
+		return true;
+	}
+	false
 }
 pub(crate) fn start_literal(
 	heap: &mut Heap<'_>,

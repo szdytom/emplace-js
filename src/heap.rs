@@ -192,6 +192,7 @@ pub(crate) enum Kind {
 	BigIntPower = 164,
 	BigIntDivide = 165,
 	BigIntDivisionCursors = 166,
+	BigIntBitwise = 167,
 }
 
 impl Kind {
@@ -363,6 +364,7 @@ impl Kind {
 			164 => Self::BigIntPower,
 			165 => Self::BigIntDivide,
 			166 => Self::BigIntDivisionCursors,
+			167 => Self::BigIntBitwise,
 			_ => return None,
 		})
 	}

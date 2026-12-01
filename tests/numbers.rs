@@ -627,3 +627,44 @@ fn bigint_division_and_remainder_resume_with_truncation_toward_zero() {
 	}
 	panic!("BigInt division did not finish");
 }
+
+#[test]
+fn bigint_bitwise_operations_preserve_infinite_sign_extension() {
+	let source = r#"
+		const a = 0x10000000000000000000000000000000000000000000000000000000000000000000000ff00123400n;
+		const b = -0x2000000000000000000000000000000000000000000000000000000000000000012121212n;
+		if ((a & b) !== 0x10000000000000000000000000000000000000000000000000000000000000000000000ff00002400n ||
+		    (a | b) !== -0x2000000000000000000000000000000000000000000000000000000000000000012000212n ||
+		    (a ^ b) !== -0x10000000200000000000000000000000000000000000000000000000000000000000000ff12002612n ||
+		    ~a !== -a - 1n || ~b !== -b - 1n || ~~a !== a ||
+		    ~0n !== -1n || ~-1n !== 0n || (a & -1n) !== a || (b ^ b) !== 0n ||
+		    (b & (b - 1n)) !== b - 2n ||
+		    (-0x100000000n ^ 0xffffffffn) !== -1n) throw 1;
+		let assigned = b;
+		assigned ^= a;
+		assigned ^= a;
+		if (assigned !== b) throw 2;
+		try { a & 1; throw 3; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		throw Number(40n | 2n);
+	"#;
+	let mut memory = vec![0; 256 * 1024];
+	let mut other = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1200 {
+		let status = interpreter.step(41);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, number(42.0));
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut other);
+		interpreter =
+			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("BigInt bitwise operations did not finish");
+}

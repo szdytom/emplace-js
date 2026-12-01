@@ -2654,14 +2654,29 @@ fn bigint_operator(
 		if !right_bigint {
 			return Ok(false);
 		}
-		if op == Op::Negative {
-			let magnitude = bigint::negate(heap, right.edges[1])?;
+		let magnitude = match op {
+			Op::Negative => Some(bigint::negate(heap, right.edges[1])?),
+			Op::BitNot if job.edges[NATIVE] == Id::NONE => {
+				job.edges[NATIVE] = bigint::bitwise::start(
+					heap,
+					heap.read(right.edges[1]),
+					None,
+					bigint::bitwise::Mode::Not,
+				)?;
+				None
+			}
+			Op::BitNot => bigint::bitwise::step(heap, job.edges[NATIVE])?,
+			_ => {
+				raise_runtime(heap, job, TYPE);
+				None
+			}
+		};
+		if let Some(magnitude) = magnitude {
 			let mut result = bigint::operand(magnitude);
 			result.edges[0] = right.edges[0];
 			heap.write(top, result);
 			job.edges[ACTIVE] = instruction.edges[0];
-		} else {
-			raise_runtime(heap, job, TYPE);
+			job.edges[NATIVE] = Id::NONE;
 		}
 		return Ok(true);
 	}
@@ -2688,6 +2703,9 @@ fn bigint_operator(
 				| Op::Exponent
 				| Op::Divide
 				| Op::Remainder
+				| Op::BitAnd
+				| Op::BitOr
+				| Op::BitXor
 		) {
 		let cursor = job.edges[NATIVE];
 		let value = match op {
@@ -2730,6 +2748,23 @@ fn bigint_operator(
 			}
 			Op::Exponent => bigint::power::step(heap, cursor)?,
 			Op::Divide | Op::Remainder => bigint::divide::step(heap, cursor)?,
+			Op::BitAnd | Op::BitOr | Op::BitXor if cursor == Id::NONE => {
+				let mode = match op {
+					Op::BitAnd => bigint::bitwise::Mode::And,
+					Op::BitOr => bigint::bitwise::Mode::Or,
+					_ => bigint::bitwise::Mode::Xor,
+				};
+				job.edges[NATIVE] = bigint::bitwise::start(
+					heap,
+					heap.read(left.edges[1]),
+					Some(heap.read(right.edges[1])),
+					mode,
+				)?;
+				None
+			}
+			Op::BitAnd | Op::BitOr | Op::BitXor => {
+				bigint::bitwise::step(heap, cursor)?
+			}
 			_ if cursor == Id::NONE => {
 				job.edges[NATIVE] = bigint::start_sum(
 					heap,
@@ -11164,36 +11199,36 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 									Kind::ThenableLookup,
 								),
 								Some(op) if numeric_operator(op).is_some() => {
-									(op == Op::Subtract
-										&& is(
-											record.edges[NATIVE],
-											Kind::BigIntSum,
-										))
-										|| (op == Op::Multiply
-											&& is(
-												record.edges[NATIVE],
-												Kind::BigIntMultiply,
-											))
-										|| (op == Op::Exponent
-											&& is(
-												record.edges[NATIVE],
-												Kind::BigIntPower,
-											))
-										|| (matches!(
+									match heap
+										.get(record.edges[NATIVE])
+										.map(|value| value.kind)
+									{
+										Some(Kind::BigIntSum) => {
+											op == Op::Subtract
+										}
+										Some(Kind::BigIntMultiply) => {
+											op == Op::Multiply
+										}
+										Some(Kind::BigIntPower) => {
+											op == Op::Exponent
+										}
+										Some(Kind::BigIntDivide) => matches!(
 											op,
 											Op::Divide | Op::Remainder
-										) && is(
-											record.edges[NATIVE],
-											Kind::BigIntDivide,
-										))
-										|| is(
-											record.edges[NATIVE],
-											Kind::NumericString,
-										)
-										|| is(
-											record.edges[NATIVE],
-											Kind::Coercion,
-										)
+										),
+										Some(Kind::BigIntBitwise) => matches!(
+											op,
+											Op::BitAnd
+												| Op::BitOr
+												| Op::BitXor
+												| Op::BitNot
+										),
+										Some(
+											Kind::NumericString
+											| Kind::Coercion,
+										) => true,
+										_ => false,
+									}
 								}
 								Some(
 									Op::GetIndex

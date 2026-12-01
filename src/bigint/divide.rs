@@ -3,7 +3,7 @@ use core::cmp::Ordering;
 use super::{
 	ArithmeticStart, BUILDING, HEAD, LENGTH, LIMBS, NEXT, PREVIOUS, SIGN, TAIL,
 	append_limb, compare_start, compare_step, finish, from_number, is_zero,
-	limb_ref, ready, trim_last,
+	limb_ref, ready, trim_zero_limb,
 };
 use crate::MemoryError;
 use crate::heap::{Heap, Id, Kind, Record};
@@ -108,20 +108,6 @@ fn start_subtract(
 	state.set_word(INDEX, 0);
 	cursors.edges[WORK] = remainder.edges[HEAD];
 	cursors.edges[OTHER] = divisor.edges[HEAD];
-}
-
-fn trim_top(heap: &mut Heap<'_>, id: Id, magnitude: Record) -> bool {
-	let length = magnitude.word(LENGTH);
-	if length != 0
-		&& heap
-			.read(magnitude.edges[TAIL])
-			.word(limb_offset(length - 1))
-			== 0
-	{
-		trim_last(heap, id, magnitude);
-		return true;
-	}
-	false
 }
 
 fn complete(state: &mut Record, value: Id) {
@@ -236,7 +222,7 @@ pub(crate) fn step(
 			}
 		}
 		TRIM_REMAINDER => {
-			if !trim_top(heap, scratch, remainder) {
+			if !trim_zero_limb(heap, scratch, remainder) {
 				state.data[PHASE] = EMIT;
 			}
 		}
@@ -272,7 +258,7 @@ pub(crate) fn step(
 		}
 		TRIM_QUOTIENT => {
 			let quotient = heap.read(quotient_id);
-			if !trim_top(heap, quotient_id, quotient) {
+			if !trim_zero_limb(heap, quotient_id, quotient) {
 				finish(heap, quotient_id);
 				complete(&mut state, quotient_id);
 			}
