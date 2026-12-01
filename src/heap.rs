@@ -127,6 +127,7 @@ pub(crate) enum Kind {
 	BindingObject = 99,
 	ParameterAccess = 100,
 	ArrayLengthChange = 101,
+	ArrayTraversal = 102,
 }
 
 impl Kind {
@@ -233,6 +234,7 @@ impl Kind {
 			99 => Self::BindingObject,
 			100 => Self::ParameterAccess,
 			101 => Self::ArrayLengthChange,
+			102 => Self::ArrayTraversal,
 			_ => return None,
 		})
 	}

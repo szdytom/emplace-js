@@ -117,7 +117,10 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		                       } });
 		                       const view = Object.create(parts);
 		                       view.length = 2;
-		                       const part = Array.prototype.values.call(view).next().value;
+	                       let part;
+	                       [view].forEach(source => {
+	                         part = Array.prototype.values.call(source).next().value;
+	                       });
 		                       delete Array.prototype[0];
 		                       return part;
 		                     } }].join();

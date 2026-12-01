@@ -131,6 +131,9 @@ pub(crate) enum Builtin {
 	ObjectGetOwnPropertyDescriptors,
 	ObjectAssign,
 	ArrayToString,
+	ArrayEvery,
+	ArraySome,
+	ArrayForEach,
 }
 
 impl Builtin {
@@ -237,6 +240,9 @@ impl Builtin {
 			99 => Self::ObjectGetOwnPropertyDescriptors,
 			100 => Self::ObjectAssign,
 			101 => Self::ArrayToString,
+			102 => Self::ArrayEvery,
+			103 => Self::ArraySome,
+			104 => Self::ArrayForEach,
 			_ => return None,
 		})
 	}
@@ -251,6 +257,9 @@ impl Builtin {
 				| Self::ObjectIsPrototypeOf
 				| Self::ArrayJoin
 				| Self::ArrayToString
+				| Self::ArrayEvery
+				| Self::ArraySome
+				| Self::ArrayForEach
 				| Self::SymbolToString
 				| Self::SymbolValueOf
 				| Self::SymbolDescription
@@ -266,6 +275,13 @@ impl Builtin {
 				| Self::StringIteratorNext
 				| Self::IteratorIdentity
 				| Self::TypedArrayValues
+		)
+	}
+
+	pub(crate) fn array_traversal(self) -> bool {
+		matches!(
+			self,
+			Self::ArrayEvery | Self::ArraySome | Self::ArrayForEach
 		)
 	}
 
@@ -295,6 +311,9 @@ impl Builtin {
 			Self::Random => ("random", 0.0),
 			Self::ArrayJoin => ("join", 1.0),
 			Self::ArrayToString => ("toString", 0.0),
+			Self::ArrayEvery => ("every", 1.0),
+			Self::ArraySome => ("some", 1.0),
+			Self::ArrayForEach => ("forEach", 1.0),
 			Self::ObjectValues => ("values", 1.0),
 			Self::ObjectEntries => ("entries", 1.0),
 			Self::ObjectDefineProperties => ("defineProperties", 2.0),

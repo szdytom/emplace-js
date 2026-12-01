@@ -1,6 +1,75 @@
 use emplace_js::{Interpreter, ScriptError, StepStatus, Value};
 
 #[test]
+fn array_traversal_preserves_callback_order_across_snapshots() {
+	let source = r#"
+		const trace = [];
+		const parent = {get 1() { trace.push("get:1"); return 11; }};
+		const input = Object.create(parent);
+		Object.defineProperty(input, "length", {get() {
+			trace.push("length");
+			return {valueOf() { trace.push("convert"); return 4; }};
+		}});
+		input[0] = 10;
+		input[2] = 12;
+		const result = Array.prototype.forEach.call(input, function(value, index, receiver) {
+			if (this !== 17 || receiver !== input || arguments.length !== 3) throw 1;
+			trace.push(index + ":" + value);
+			delete input[2];
+			input[3] = 13;
+			input[4] = 14;
+		}, 17);
+		if (result !== undefined || trace.join() !== "length,convert,0:10,get:1,1:11,3:13") throw 2;
+
+		try {
+			Array.prototype.some.call(input, 7);
+			throw 3;
+		} catch (error) {
+			if (!(error instanceof TypeError) || trace.join() !== "length,convert,0:10,get:1,1:11,3:13,length,convert") throw error;
+		}
+		if (![, 42, 7].some((v, i) => { if (i !== 1) throw 4; return v; })) throw 5;
+		if ([, 0, 7].every((v, i) => { if (i !== 1) throw 6; return v; })) throw 7;
+		if ([,].some(() => {throw 8;}) || ![,].every(() => {throw 9;})) throw 10;
+		if (!Array.prototype.some.call({length: 4294967296, 0: 10}, v => v === 10)) throw 15;
+
+		const array = [1, , 3];
+		Object.defineProperty(Array.prototype, "1", {configurable: true, value: 42});
+		if (!array.some((v, i) => i === 1 && v === 42)) throw 11;
+		delete Array.prototype[1];
+		const visits = [];
+		Array.prototype.forEach.call("abc", function(value, index, receiver) {
+			if (this !== undefined || typeof receiver !== "object" || String(receiver) !== "abc") throw 12;
+			visits.push(value + index);
+		});
+		if (visits.join() !== "a0,b1,c2") throw 13;
+		try { [1].every(() => {throw 42;}); } catch (error) { throw error; }
+		throw 14;
+	"#;
+	let mut memory = vec![0; 256 * 1024];
+	let mut destination = vec![0; 256 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..2000 {
+		let status = interpreter.step(19);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("array traversal did not finish");
+}
+
+#[test]
 fn array_length_descriptors_coerce_values_and_preserve_writability() {
 	let source = r#"
 		const a = [0, 1, 2, 3, 4, 5, 6, 7];

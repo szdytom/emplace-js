@@ -96,6 +96,7 @@ pub(crate) enum Sequence {
 pub(crate) enum Request {
 	Length(Record),
 	Element { receiver: Record, index: u64 },
+	Present { receiver: Record, index: u64 },
 	Number(Record),
 }
 

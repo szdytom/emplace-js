@@ -407,6 +407,12 @@ pub(crate) enum Outcome {
 	StepArrayJoin(Id),
 	ArrayPop(Record),
 	ArrayToString(Record),
+	StartArrayTraversal {
+		method: Builtin,
+		receiver: Record,
+		arguments: Id,
+	},
+	StepArrayTraversal(Id),
 	StepStringify(Id),
 	StartPropertyDefinition {
 		arguments: Id,
@@ -1507,6 +1513,28 @@ pub(crate) fn step<C>(
 					.get(frame.edges[GLOBAL])
 					.unwrap_or_else(|| Record::new(Kind::Operand));
 				return (Outcome::ArrayToString(receiver), 1);
+			}
+			method @ (Builtin::ArrayEvery
+			| Builtin::ArraySome
+			| Builtin::ArrayForEach) => {
+				let cursor = frame.edges[NAME_CURSOR];
+				if cursor != Id::NONE {
+					return (Outcome::StepArrayTraversal(cursor), 1);
+				}
+				let receiver = heap
+					.get(frame.edges[GLOBAL])
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				if object::is_nullish(receiver) {
+					return (Outcome::NotCallable, 1);
+				}
+				return (
+					Outcome::StartArrayTraversal {
+						method,
+						receiver,
+						arguments: frame.edges[ARGUMENTS],
+					},
+					1,
+				);
 			}
 			Builtin::ArrayJoin => {
 				let cursor = frame.edges[NAME_CURSOR];
@@ -2698,6 +2726,14 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						if matches!(builtin, Some(Builtin::ArrayJoin)) =>
 					{
 						optional(record.edges[NAME_CURSOR], Kind::ArrayJoin)
+					}
+					INVOKE_BUILTIN
+						if builtin.is_some_and(Builtin::array_traversal) =>
+					{
+						optional(
+							record.edges[NAME_CURSOR],
+							Kind::ArrayTraversal,
+						)
 					}
 					INVOKE_BUILTIN
 						if matches!(

@@ -1853,10 +1853,12 @@ fn request_array_like(
 	job: &mut Record,
 	frame: Id,
 	sequence: Id,
+	result: Op,
 	request: crate::apply_arguments::Request,
 ) -> Result<(), MemoryError> {
+	heap.require(4)?;
 	let mut resume = Record::new(Kind::Instruction);
-	resume.data[0] = Op::ArrayLikeValue as u8;
+	resume.data[0] = result as u8;
 	resume.edges[0] = job.edges[ACTIVE];
 	resume.edges[1] = frame;
 	resume.edges[2] = sequence;
@@ -1886,17 +1888,28 @@ fn schedule_array_like_request(
 		Request::Element { receiver, index } => {
 			(receiver, Op::GetIndex, Some(index))
 		}
+		Request::Present { receiver, index } => {
+			(receiver, Op::HasProperty, Some(index))
+		}
 		Request::Number(value) => (value, Op::Positive, None),
 	};
 	read.data[0] = op as u8;
 	let next = heap.allocate(read)?;
-	receiver.edges[0] = job.edges[STACK];
-	let mut stack = heap.allocate(receiver)?;
+	let mut stack = job.edges[STACK];
 	if let Some(index) = index {
 		let mut key = Record::new(Kind::Operand);
 		Value::Number(index as f64).encode(&mut key);
-		key.edges[0] = stack;
-		stack = heap.allocate(key)?;
+		let (mut base, mut top) = if op == Op::HasProperty {
+			(key, receiver)
+		} else {
+			(receiver, key)
+		};
+		base.edges[0] = stack;
+		top.edges[0] = heap.allocate(base)?;
+		stack = heap.allocate(top)?;
+	} else {
+		receiver.edges[0] = stack;
+		stack = heap.allocate(receiver)?;
 	}
 	job.edges[STACK] = stack;
 	job.edges[ACTIVE] = next;
@@ -2371,20 +2384,43 @@ fn continue_coercion(
 fn call_and_resume(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
-	mut resume: Record,
-	mut callable: Record,
+	resume: Record,
+	callable: Record,
 	receiver: Record,
 	argument: Option<&str>,
 ) -> Result<(), MemoryError> {
-	let argc = u32::from(argument.is_some());
-	heap.require(4 + 3 * argc)?;
+	if argument.is_some() {
+		heap.require(7)?;
+	}
+	let argument = argument
+		.map(|name| text::ascii(heap, name).map(text::operand))
+		.transpose()?;
+	call_with_arguments(
+		heap,
+		job,
+		resume,
+		callable,
+		receiver,
+		argument.as_slice(),
+	)
+}
+
+fn call_with_arguments(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	mut resume: Record,
+	mut callable: Record,
+	receiver: Record,
+	arguments: &[Record],
+) -> Result<(), MemoryError> {
+	let argc = arguments.len() as u32;
+	heap.require(4 + argc)?;
 	resume.edges[0] = job.edges[ACTIVE];
 	let resume = heap.allocate(resume)?;
 	attach_receiver(heap, &mut callable, receiver)?;
 	callable.edges[0] = job.edges[STACK];
 	let mut stack = heap.allocate(callable)?;
-	if let Some(argument) = argument {
-		let mut value = text::operand(text::ascii(heap, argument)?);
+	for mut value in arguments.iter().copied() {
 		value.edges[0] = stack;
 		stack = heap.allocate(value)?;
 	}
@@ -3354,7 +3390,14 @@ fn invoke<C>(
 				match apply_arguments::advance(heap, cursor)? {
 					Sequence::Pending | Sequence::Element(_) => {}
 					Sequence::Request(request) => {
-						request_array_like(heap, job, frame, cursor, request)?;
+						request_array_like(
+							heap,
+							job,
+							frame,
+							cursor,
+							Op::ArrayLikeValue,
+							request,
+						)?;
 					}
 					Sequence::Done => {
 						let arguments =
@@ -4121,6 +4164,55 @@ fn invoke<C>(
 			job.edges[NATIVE] = Id::NONE;
 			return Ok(work);
 		}
+		Outcome::StartArrayTraversal {
+			method,
+			receiver,
+			arguments,
+		} => {
+			let cursor = crate::array_traversal::start(
+				heap, method, receiver, arguments,
+			)?;
+			native::set_builtin_cursor(heap, frame, cursor);
+			return Ok(work);
+		}
+		Outcome::StepArrayTraversal(cursor) => {
+			use crate::array_traversal::{self, Step};
+			match array_traversal::step(heap, cursor) {
+				Step::Request(request) => {
+					request_array_like(
+						heap,
+						job,
+						frame,
+						cursor,
+						Op::ArrayTraversalResult,
+						request,
+					)?;
+					return Ok(work);
+				}
+				Step::Call => {
+					let mut resume = Record::new(Kind::Instruction);
+					resume.data[0] = Op::ArrayTraversalResult as u8;
+					resume.edges[1] = frame;
+					resume.edges[2] = cursor;
+					let (function, receiver, arguments) =
+						array_traversal::callback(heap, cursor);
+					call_with_arguments(
+						heap, job, resume, function, receiver, &arguments,
+					)?;
+					return Ok(work);
+				}
+				Step::Done(value) => {
+					job.edges[STACK] = native::push_result(
+						heap,
+						frame,
+						job.edges[STACK],
+						value,
+					);
+					job.edges[ACTIVE] = instruction.edges[0];
+				}
+				Step::InvalidCallback => raise_runtime(heap, job, TYPE),
+			}
+		}
 		Outcome::StepArrayJoin(cursor) => {
 			let result = match crate::array_join::step(heap, cursor)? {
 				crate::array_join::Step::Pending => return Ok(work),
@@ -4142,7 +4234,14 @@ fn invoke<C>(
 					return Ok(work);
 				}
 				crate::array_join::Step::Request { sequence, request } => {
-					request_array_like(heap, job, frame, sequence, request)?;
+					request_array_like(
+						heap,
+						job,
+						frame,
+						sequence,
+						Op::ArrayLikeValue,
+						request,
+					)?;
 					return Ok(work);
 				}
 				crate::array_join::Step::ToString(value) => {
@@ -5073,6 +5172,14 @@ fn execute(
 				value.edges[1],
 			);
 			job.edges[STACK] = value.edges[0];
+			job.edges[NATIVE] = instruction.edges[1];
+		}
+		Op::ArrayTraversalResult => {
+			job.edges[STACK] = crate::array_traversal::receive(
+				heap,
+				instruction.edges[2],
+				job.edges[STACK],
+			);
 			job.edges[NATIVE] = instruction.edges[1];
 		}
 		Op::ArrayToStringMethod => {

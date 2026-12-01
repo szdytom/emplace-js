@@ -9,6 +9,7 @@ mod array;
 mod array_join;
 mod array_length;
 mod array_pop;
+mod array_traversal;
 mod binding_object;
 mod bound;
 mod buffer;
@@ -269,7 +270,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 100;
+const VERSION: u32 = 101;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -585,6 +586,9 @@ impl<'mem> Interpreter<'mem> {
 						iterator_protocol::valid(&heap, record)
 					}
 					Kind::ArrayJoin => array_join::valid(&heap, record),
+					Kind::ArrayTraversal => {
+						array_traversal::valid(&heap, record)
+					}
 					Kind::Coercion => coercion::valid(&heap, record),
 					Kind::OwnValues => own_values::valid(&heap, record),
 					Kind::ObjectTag => object_tag::valid(&heap, record),
