@@ -87,6 +87,62 @@ fn waiting(status: StepStatus) -> ModuleRequestId {
 }
 
 #[test]
+fn import_meta_is_shared_by_module_functions_and_survives_restoration() {
+	let mut initial = [0; 96 * 1024];
+	let mut destination = [0; 96 * 1024];
+	let mut interpreter = Interpreter::new(&mut initial).unwrap();
+	interpreter
+		.start_named_module(
+			ModuleId(1),
+			"import.meta.path = './leaf.js';
+			 import.meta.value = 42;
+			 const meta = import.meta;
+			 function current() { return import.meta; }
+			 const leaf = await import(import.meta.path);
+			 throw current() === meta && leaf.meta !== meta &&
+			       leaf.meta.value === undefined && meta.value === 42;",
+		)
+		.unwrap();
+	let request = waiting(run(&mut interpreter, &mut Vec::new(), 1));
+	let mut snapshot = vec![0; interpreter.snapshot_size()];
+	interpreter.capture(&mut snapshot).unwrap();
+	let mut restored =
+		Interpreter::restore(&mut destination, &snapshot).unwrap();
+	restored
+		.provide_module(
+			request,
+			ModuleId(2),
+			"export const meta = import.meta;",
+		)
+		.unwrap();
+	assert_eq!(
+		run(&mut restored, &mut Vec::new(), 1),
+		StepStatus::Failed(ScriptError::Thrown(Value::Boolean(true)))
+	);
+}
+
+#[test]
+fn import_meta_requires_the_module_parse_goal_and_the_meta_identifier() {
+	for source in [
+		"import.other;",
+		"import.'meta';",
+		"try { eval('import.meta;'); } catch (err) { throw err; }",
+		"try { Function(\"'use strict'; return import.meta;\"); } catch (err) { throw err; }",
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert!(
+			matches!(
+				run(&mut interpreter, &mut Vec::new(), 1),
+				StepStatus::Failed(ScriptError::Syntax { .. })
+			),
+			"{source}"
+		);
+	}
+}
+
+#[test]
 fn a_cyclic_import_reads_an_exported_var_before_the_initializer_runs() {
 	let mut memory = [0; 96 * 1024];
 	let mut interpreter = Interpreter::new(&mut memory).unwrap();

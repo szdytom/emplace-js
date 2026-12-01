@@ -36,14 +36,14 @@ All payload integers are unsigned unless otherwise specified.
 | 1 | Root | Snapshot registration list, entry evaluation, native names, module graph, pending host completions | Two 64-bit xoroshiro128++ state words at 0 and 8, 64-bit host completion counter at 16 |
 | 2 | Host handle | Object | 64-bit handle serial |
 | 3 | Snapshot registration | Object, next registration | 64-bit snapshot key |
-| 4 | Object | First own property | |
+| 4 | Object | First own property | Null prototype flag at 0 |
 | 5 | Weak edge | Target (weak) | |
 | 6 | Source | Next source chunk | Byte count at 0, UTF-8 bytes from 1 |
 | 7 | Lexer | Input cursor, first token, last token, token start cursor, first significant decimal digit cursor | Lexer state |
 | 8 | Token | Next token, source cursor | Token state |
 | 9 | Compiler | Current token, first instruction, last instruction, top task, compiler context | 32-bit function, finally, and loop nesting depths at 0, 4, and 8 |
 | 10 | Compiler task | Next task, pending branch, loop start | Task state |
-| 11 | Instruction | Next instruction, opcode-specific target, lexical code owner or export aliases, persistent module environment, compiler block metadata | Opcode at 0, value or call metadata |
+| 11 | Instruction | Next instruction, opcode-specific target, lexical code owner or export aliases, persistent module environment, compiler block metadata or cached import.meta object | Opcode at 0, value or call metadata |
 | 12 | Evaluation | Code instance, active phase, operand stack, JavaScript activation, native frame or completion operand | Phase at 0, memory recovery phase at 1, async job flag at 2, exception or await state at 3, error offset at 4 or thrown value |
 | 13 | Operand | Next operand, referenced value | Value or callable |
 | 14 | Global name | Next name, name source, optional object | Global binding state |

@@ -30,6 +30,7 @@ const READY: usize = 2;
 pub(crate) const SUBSCRIBERS: usize = 2;
 pub(crate) const FIRST_IMPORT: usize = 3;
 const LAST_IMPORT: usize = 4;
+pub(crate) const IMPORT_META: usize = 4;
 
 pub(crate) const NEXT_IMPORT: usize = 0;
 const SPECIFIER: usize = 1;
@@ -417,6 +418,27 @@ fn import_record(owner: Id, specifier: Id, position: u32) -> Record {
 	import.edges[REFERRER] = owner;
 	import.set_word(SOURCE_POSITION, position);
 	import
+}
+
+pub(crate) fn import_meta(
+	heap: &mut Heap<'_>,
+	owner: Id,
+	rest: Id,
+) -> Result<Id, MemoryError> {
+	let entry = heap.read(owner).edges[1];
+	let mut root = heap.read(entry);
+	let mut meta = root.edges[IMPORT_META];
+	if meta == Id::NONE {
+		heap.require(2)?;
+		let mut object = Record::new(Kind::Object);
+		object.data[object::NULL_PROTOTYPE] = 1;
+		meta = heap.allocate(object)?;
+		root.edges[IMPORT_META] = meta;
+		heap.write(entry, root);
+	}
+	let mut operand = object::ordinary(meta);
+	operand.edges[0] = rest;
+	heap.allocate(operand)
 }
 
 pub(crate) fn dynamic_import(

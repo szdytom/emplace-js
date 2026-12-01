@@ -883,6 +883,15 @@ fn advance<C>(
 				job.edges[ACTIVE] = instruction.edges[0];
 				return Ok(1);
 			}
+			if op == Op::ImportMeta {
+				job.edges[STACK] = module::import_meta(
+					heap,
+					instruction.edges[2],
+					job.edges[STACK],
+				)?;
+				job.edges[ACTIVE] = instruction.edges[0];
+				return Ok(1);
+			}
 			if op == Op::Await {
 				let awaited = heap.read(job.edges[STACK]);
 				reaction::wait(heap, task_id, awaited)?;

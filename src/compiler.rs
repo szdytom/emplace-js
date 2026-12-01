@@ -102,10 +102,11 @@ pub(crate) enum Op {
 	ContinueLoop,
 	CloneLoopScope,
 	UpdateName,
+	ImportMeta,
 }
 
 impl Op {
-	const ALL: [Self; 63] = [
+	const ALL: [Self; 64] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -169,6 +170,7 @@ impl Op {
 		Self::ContinueLoop,
 		Self::CloneLoopScope,
 		Self::UpdateName,
+		Self::ImportMeta,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -1220,8 +1222,12 @@ impl Compiler<'_, '_> {
 				Token::Import
 					if arg == 0
 						&& self.mode() == Mode::Module
-						&& self.heap.read(token.edges[0]).data[0]
-							!= Token::LeftParen as u8 =>
+						&& !matches!(
+							Token::decode(
+								self.heap.read(token.edges[0]).data[0]
+							),
+							Some(Token::LeftParen | Token::Dot)
+						) =>
 				{
 					self.consume(token);
 					self.replace(id, task, Task::ModuleImport, 0);
@@ -2088,6 +2094,22 @@ impl Compiler<'_, '_> {
 				self.emit_name(Op::SetName, self.heap.read(task.edges[3]))?;
 				self.pop(task);
 			}
+			Task::DynamicImport if symbol == Token::Dot => {
+				self.consume(token);
+				let name = self.token();
+				if self.mode() != Mode::Module
+					|| name.data[0] != Token::Name as u8
+					|| !syntax::matches_text(self.heap, name, b"meta")
+				{
+					return Err(CompileError::Syntax(name.word(4)));
+				}
+				self.consume(name);
+				let id_meta = self.append(Op::ImportMeta)?;
+				let mut instruction = self.heap.read(id_meta);
+				instruction.edges[2] = self.scope_context().edges[OWNER];
+				self.heap.write(id_meta, instruction);
+				self.replace(id, task, Task::Infix, arg);
+			}
 			Task::DynamicImport => {
 				self.expect(Token::LeftParen)?;
 				task.set_word(4, self.token().word(4));
@@ -2603,7 +2625,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					|| record.data[1] <= 2)
 				&& optional(record.edges[0], Kind::Instruction)
 				&& match Op::decode(record.data[0]) {
-					Some(Op::DynamicImport) => is(record.edges[2], Kind::Code),
+					Some(Op::DynamicImport | Op::ImportMeta) => {
+						is(record.edges[2], Kind::Code)
+					}
 					Some(Op::Call | Op::Construct) => {
 						optional(record.edges[2], Kind::Code)
 					}
@@ -2641,10 +2665,13 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					optional(record.edges[1], Kind::Declaration)
 						&& crate::linking::valid_aliases(heap, record.edges[2])
 						&& optional(record.edges[3], Kind::Environment)
-						&& optional(
+						&& (optional(
 							record.edges[BLOCK_METADATA],
 							Kind::CompilerScope,
-						)
+						) || is(
+							record.edges[crate::module::IMPORT_META],
+							Kind::Object,
+						))
 				} else if record.data[0] == Op::Initialize as u8 {
 					is(record.edges[1], Kind::Declaration)
 				} else if record.data[0] == Op::PushText as u8 {

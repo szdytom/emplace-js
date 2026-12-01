@@ -3,6 +3,7 @@ use crate::linking::Name;
 use crate::{MemoryError, Value, intrinsic, syntax};
 
 const PROPERTIES: usize = 0;
+pub(crate) const NULL_PROTOTYPE: usize = 0;
 const NEXT: usize = 0;
 const KEY: usize = 1;
 const VALUE: usize = 2;
@@ -180,7 +181,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	let is = |id, kind| heap.get(id).is_some_and(|state| state.kind == kind);
 	let optional = |id, kind| id == Id::NONE || is(id, kind);
 	match record.kind {
-		Kind::Object => optional(record.edges[PROPERTIES], Kind::Property),
+		Kind::Object => {
+			record.data[NULL_PROTOTYPE] <= 1
+				&& optional(record.edges[PROPERTIES], Kind::Property)
+		}
 		Kind::Property => {
 			let value = operand(record);
 			optional(record.edges[NEXT], Kind::Property)
