@@ -1,7 +1,7 @@
+use crate::apply_arguments::{self, Mode, Request, Sequence};
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::{
-	MemoryError, Value, array, intrinsic, linking, object, property_keys,
-	syntax, text,
+	MemoryError, Value, array, intrinsic, object, property_keys, syntax, text,
 };
 
 const OUTPUT: usize = 0;
@@ -16,21 +16,35 @@ const OFFSET: usize = 1;
 const INDEX: usize = 4;
 const REMAINING: usize = 8;
 
-const SERIALIZE_VALUE: u8 = 0;
-const CHECK_CYCLE: u8 = 1;
-const ARRAY_ITEMS: u8 = 2;
-const OBJECT_KEYS: u8 = 3;
-const OBJECT_VALUE: u8 = 4;
-const QUOTED_STRING: u8 = 5;
-const QUOTED_KEY: u8 = 6;
+const READ_VALUE: u8 = 0;
+const GET_HOOK: u8 = 1;
+const CALL_HOOK: u8 = 2;
+const PREFIX: u8 = 3;
+const SERIALIZE_VALUE: u8 = 4;
+const CHECK_CYCLE: u8 = 5;
+const ARRAY_ITEMS: u8 = 6;
+const OBJECT_KEYS: u8 = 7;
+const OBJECT_VALUE: u8 = 8;
+const QUOTED_STRING: u8 = 9;
+const QUOTED_KEY: u8 = 10;
 
 pub(crate) enum Step {
 	Pending,
+	Read(Request),
+	Array {
+		sequence: Id,
+		request: Request,
+	},
+	Call {
+		method: Record,
+		receiver: Record,
+		key: Record,
+	},
 	Circular,
 	Done(Record),
 }
 
-pub(crate) fn omitted(value: Record) -> bool {
+fn omitted(value: Record) -> bool {
 	intrinsic::callable(value)
 		|| value.data[0] == intrinsic::SYMBOL
 		|| value.data[0] == intrinsic::PRIMITIVE
@@ -40,25 +54,63 @@ pub(crate) fn omitted(value: Record) -> bool {
 fn frame(
 	heap: &mut Heap<'_>,
 	parent: Id,
-	mut value: Record,
+	key: Id,
+	value: Id,
 ) -> Result<Id, MemoryError> {
-	value.edges[0] = Id::NONE;
-	intrinsic::detach_receiver(&mut value);
 	let mut frame = Record::new(Kind::JsonFrame);
+	frame.data[0] = if value == Id::NONE {
+		READ_VALUE
+	} else {
+		GET_HOOK
+	};
 	frame.edges[PARENT] = parent;
-	frame.edges[VALUE] = heap.allocate(value)?;
+	frame.edges[VALUE] = value;
+	frame.edges[CURSOR] = key;
 	heap.allocate(frame)
 }
 
 pub(crate) fn start(
 	heap: &mut Heap<'_>,
-	value: Record,
+	mut value: Record,
 ) -> Result<Id, MemoryError> {
-	heap.require(5)?;
+	heap.require(7)?;
 	let mut state = Record::new(Kind::JsonStringify);
 	state.edges[OUTPUT] = text::start_output(heap)?;
-	state.edges[STACK] = frame(heap, Id::NONE, value)?;
+	value.edges[0] = Id::NONE;
+	intrinsic::detach_receiver(&mut value);
+	let key = text::ascii(heap, "")?;
+	let value = heap.allocate(value)?;
+	state.edges[STACK] = frame(heap, Id::NONE, key, value)?;
 	heap.allocate(state)
+}
+
+pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, value: Id) -> Id {
+	let frame = heap.read(id).edges[STACK];
+	let mut entry = heap.read(frame);
+	let mut operand = heap.read(value);
+	let rest = operand.edges[0];
+	operand.edges[0] = Id::NONE;
+	intrinsic::detach_receiver(&mut operand);
+	heap.write(value, operand);
+	match entry.data[0] {
+		READ_VALUE => {
+			entry.edges[VALUE] = value;
+			entry.data[0] = GET_HOOK;
+		}
+		GET_HOOK if intrinsic::callable(operand) => {
+			entry.edges[SUBTASK] = value;
+			entry.data[0] = CALL_HOOK;
+		}
+		GET_HOOK => entry.data[0] = PREFIX,
+		CALL_HOOK => {
+			entry.edges[VALUE] = value;
+			entry.edges[SUBTASK] = Id::NONE;
+			entry.data[0] = PREFIX;
+		}
+		_ => unreachable!(),
+	}
+	heap.write(frame, entry);
+	rest
 }
 
 fn start_quote(heap: &Heap<'_>, frame: &mut Record, string: Record, phase: u8) {
@@ -136,9 +188,67 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 	let Some(mut entry) = heap.get(current) else {
 		return Ok(Step::Done(text::output(heap, writer)));
 	};
-	let value = heap.read(entry.edges[VALUE]);
+	let value = heap
+		.get(entry.edges[VALUE])
+		.unwrap_or_else(|| Record::new(Kind::Operand));
 	let cursor = entry.edges[CURSOR];
 	match entry.data[0] {
+		READ_VALUE => {
+			let parent = heap.read(entry.edges[PARENT]);
+			return Ok(Step::Read(Request::Key {
+				receiver: heap.read(parent.edges[VALUE]),
+				key: text::operand(cursor),
+			}));
+		}
+		GET_HOOK => {
+			if !crate::coercion::is_primitive(value) {
+				return Ok(Step::Read(Request::Named {
+					receiver: value,
+					name: "toJSON",
+				}));
+			}
+			entry.data[0] = PREFIX;
+		}
+		CALL_HOOK => {
+			return Ok(Step::Call {
+				method: heap.read(entry.edges[SUBTASK]),
+				receiver: value,
+				key: text::operand(cursor),
+			});
+		}
+		PREFIX => {
+			let parent = entry.edges[PARENT];
+			if let Some(mut outer) = heap.get(parent) {
+				if outer.data[0] == ARRAY_ITEMS {
+					if outer.word(INDEX) > 1 {
+						text::write_ascii(heap, writer, b",")?;
+					}
+					ready_to_serialize(&mut entry);
+				} else if omitted(value) {
+					state.edges[STACK] = parent;
+				} else {
+					let opening: &[u8] = if outer.word(INDEX) == 0 {
+						b"\""
+					} else {
+						b",\""
+					};
+					text::write_ascii(heap, writer, opening)?;
+					start_quote(
+						heap,
+						&mut entry,
+						text::operand(cursor),
+						QUOTED_KEY,
+					);
+					entry.edges[CURSOR] = Id::NONE;
+					outer.set_word(INDEX, 1);
+					heap.write(parent, outer);
+				}
+			} else if omitted(value) {
+				return Ok(Step::Done(Record::new(Kind::Operand)));
+			} else {
+				ready_to_serialize(&mut entry);
+			}
+		}
 		SERIALIZE_VALUE => {
 			let scalar = object::boxed_value(heap, value)
 				.filter(|primitive| primitive.data[0] != intrinsic::SYMBOL)
@@ -176,10 +286,11 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 				}
 				entry.edges[CURSOR] = ancestor.edges[PARENT];
 			} else if value.data[0] == intrinsic::ARRAY {
+				heap.require(2)?;
 				text::write_ascii(heap, writer, b"[")?;
 				entry.data[0] = ARRAY_ITEMS;
-				entry.edges[CURSOR] =
-					array::first_item(heap.read(value.edges[1]));
+				entry.edges[SUBTASK] =
+					apply_arguments::start_sequence(heap, value, Mode::Join)?;
 			} else {
 				heap.require(3)?;
 				text::write_ascii(heap, writer, b"{")?;
@@ -192,19 +303,25 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			}
 		}
 		ARRAY_ITEMS => {
-			let index = entry.word(INDEX);
-			if index == array::length(heap, value.edges[1]) {
-				text::write_ascii(heap, writer, b"]")?;
-				state.edges[STACK] = entry.edges[PARENT];
-			} else {
-				heap.require(2 + u32::from(index != 0))?;
-				if index != 0 {
-					text::write_ascii(heap, writer, b",")?;
+			let sequence = entry.edges[SUBTASK];
+			heap.require(4)?;
+			match apply_arguments::advance(heap, sequence)? {
+				Sequence::Pending => return Ok(Step::Pending),
+				Sequence::Request(request) => {
+					return Ok(Step::Array { sequence, request });
 				}
-				let (next, value) = array::take_at(heap, cursor, index);
-				state.edges[STACK] = frame(heap, current, value)?;
-				entry.edges[CURSOR] = next;
-				entry.set_word(INDEX, index + 1);
+				Sequence::Done => {
+					text::write_ascii(heap, writer, b"]")?;
+					state.edges[STACK] = entry.edges[PARENT];
+				}
+				Sequence::Element(value) => {
+					let index = entry.word(INDEX);
+					let mut key = Record::new(Kind::Operand);
+					Value::Number(f64::from(index)).encode(&mut key);
+					let key = text::primitive_text(heap, key)?.unwrap();
+					state.edges[STACK] = frame(heap, current, key, value)?;
+					entry.set_word(INDEX, index + 1);
+				}
 			}
 		}
 		OBJECT_KEYS => {
@@ -218,7 +335,10 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 		}
 		OBJECT_VALUE => {
 			if let Some(item) = heap.get(cursor) {
-				object_value(heap, writer, current, &mut entry, value, item)?;
+				let (next, _, key) = array::indexed_item(item);
+				state.edges[STACK] =
+					frame(heap, current, key.edges[1], Id::NONE)?;
+				entry.edges[CURSOR] = next;
 			} else {
 				text::write_ascii(heap, writer, b"}")?;
 				state.edges[STACK] = entry.edges[PARENT];
@@ -232,9 +352,7 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 				state.edges[STACK] = entry.edges[PARENT];
 			} else {
 				text::write_ascii(heap, writer, b"\":")?;
-				state.edges[STACK] = entry.edges[SUBTASK];
-				entry.edges[SUBTASK] = Id::NONE;
-				entry.data[0] = OBJECT_VALUE;
+				ready_to_serialize(&mut entry);
 			}
 		}
 		_ => unreachable!(),
@@ -244,46 +362,9 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 	Ok(Step::Pending)
 }
 
-fn object_value(
-	heap: &mut Heap<'_>,
-	writer: Id,
-	parent: Id,
-	entry: &mut Record,
-	owner: Record,
-	item: Record,
-) -> Result<(), MemoryError> {
-	let search = entry.edges[SUBTASK];
-	if search == Id::NONE {
-		entry.edges[SUBTASK] =
-			object::prepare_search(heap, owner.edges[1], false)?;
-		return Ok(());
-	}
-	let (next, _, key) = array::indexed_item(item);
-	let name = linking::Name::from_text(heap, key).unwrap();
-	match object::search(heap, search, name)? {
-		object::Search::Pending => return Ok(()),
-		object::Search::Found(property) => {
-			let value = object::operand(heap.read(property));
-			if !omitted(value) {
-				heap.require(3)?;
-				let opening: &[u8] = if entry.word(INDEX) == 0 {
-					b"\""
-				} else {
-					b",\""
-				};
-				text::write_ascii(heap, writer, opening)?;
-				entry.edges[SUBTASK] = frame(heap, parent, value)?;
-				entry.set_word(INDEX, 1);
-				entry.edges[CURSOR] = next;
-				start_quote(heap, entry, key, QUOTED_KEY);
-				return Ok(());
-			}
-		}
-		object::Search::Missing => {}
-	}
-	entry.edges[CURSOR] = next;
-	entry.edges[SUBTASK] = Id::NONE;
-	Ok(())
+fn ready_to_serialize(entry: &mut Record) {
+	entry.data[0] = SERIALIZE_VALUE;
+	entry.edges[CURSOR] = Id::NONE;
 }
 
 pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
@@ -295,36 +376,48 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	}
 	let cursor = record.edges[CURSOR];
 	let subtask = record.edges[SUBTASK];
-	optional(record.edges[PARENT], Kind::JsonFrame)
-		&& is(record.edges[VALUE], Kind::Operand)
+	let parent = record.edges[PARENT];
+	let value = record.edges[VALUE];
+	optional(parent, Kind::JsonFrame)
+		&& if record.data[0] == READ_VALUE {
+			value == Id::NONE && parent != Id::NONE
+		} else {
+			is(value, Kind::Operand)
+		}
 		&& match record.data[0] {
+			READ_VALUE | GET_HOOK | PREFIX => {
+				is(cursor, Kind::Text) && subtask == Id::NONE
+			}
+			CALL_HOOK => {
+				is(cursor, Kind::Text)
+					&& heap.get(subtask).is_some_and(|value| {
+						value.kind == Kind::Operand
+							&& intrinsic::callable(value)
+					})
+			}
 			SERIALIZE_VALUE => cursor == Id::NONE && subtask == Id::NONE,
 			CHECK_CYCLE => {
 				optional(cursor, Kind::JsonFrame) && subtask == Id::NONE
 			}
 			ARRAY_ITEMS => {
-				optional(cursor, Kind::ArrayItem) && subtask == Id::NONE
+				cursor == Id::NONE && is(subtask, Kind::ApplyArguments)
 			}
 			OBJECT_KEYS => {
 				cursor == Id::NONE && is(subtask, Kind::PropertyKeys)
 			}
 			OBJECT_VALUE => {
-				optional(cursor, Kind::ArrayItem)
-					&& optional(subtask, Kind::PropertySearch)
+				optional(cursor, Kind::ArrayItem) && subtask == Id::NONE
 			}
 			QUOTED_STRING | QUOTED_KEY => {
-				syntax::valid_cursor(
-					heap,
-					record.edges[STRING_CURSOR],
-					record.data[OFFSET],
-				) && (record.edges[STRING_CURSOR] == Id::NONE)
-					== (record.word(REMAINING) == 0)
-					&& if record.data[0] == QUOTED_STRING {
-						cursor == Id::NONE && subtask == Id::NONE
-					} else {
-						optional(cursor, Kind::ArrayItem)
-							&& is(subtask, Kind::JsonFrame)
-					}
+				cursor == Id::NONE
+					&& subtask == Id::NONE
+					&& syntax::valid_cursor(
+						heap,
+						record.edges[STRING_CURSOR],
+						record.data[OFFSET],
+					)
+					&& (record.edges[STRING_CURSOR] == Id::NONE)
+						== (record.word(REMAINING) == 0)
 			}
 			_ => false,
 		}

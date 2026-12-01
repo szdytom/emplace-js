@@ -339,3 +339,68 @@ fn json_stringify_restores_partial_keys_strings_and_nested_traversal() {
 	}
 	panic!("JSON serialization did not finish");
 }
+
+#[test]
+fn json_stringify_resumes_getters_and_to_json_hooks() {
+	let source = r#"
+		let trace = '';
+		const target = {
+			get first() {
+				trace += 'get:';
+				delete this.second;
+				return {toJSON(key) { trace += key + ':'; return 1; }};
+			},
+			second: 2,
+			skip: {toJSON(key) { trace += key + ':'; return undefined; }},
+			last: new Date(0)
+		};
+		const time = '1970-01-01T00:00:00.000Z';
+		if (JSON.stringify(target) !== '{"first":1,"last":"' + time + '"}' ||
+		    trace !== 'get:first:skip:') throw 1;
+		const values = [0, , 2];
+		Object.defineProperty(values, '0', {
+			get() {
+				trace += 'array:';
+				values.length = 1;
+				return {
+					get toJSON() {
+						trace += 'hook:';
+						return function (key) { trace += key; return this === values ? 4 : 3; };
+					}
+				};
+			}
+		});
+		if (JSON.stringify(values) !== '[3,null,null]' || trace !== 'get:first:skip:array:hook:0')
+			throw 2;
+		const callable = () => 0;
+		callable.toJSON = function (key) { return this === callable && key === '' ? 42 : null; };
+		if (JSON.stringify(callable) !== '42' || JSON.stringify(new Date(NaN)) !== 'null' ||
+		    JSON.stringify({toJSON() { return undefined; }}) !== undefined) throw 3;
+		const sentinel = {};
+		try { JSON.stringify({get toJSON() { throw sentinel; }}); throw 4; }
+		catch (error) { if (error !== sentinel) throw error; }
+		throw 42;
+	"#;
+	let mut memory = vec![0; 256 * 1024];
+	let mut destination = vec![0; 256 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1800 {
+		let status = interpreter.step(17);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("JSON hooks did not finish");
+}

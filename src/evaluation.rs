@@ -2271,6 +2271,7 @@ fn schedule_array_like_request(
 			let id = crate::symbol::well_known(heap, index)?;
 			(receiver, Op::GetIndex, Some(crate::symbol::operand(id)))
 		}
+		Request::Key { receiver, key } => (receiver, Op::GetIndex, Some(key)),
 		Request::Element { receiver, index } => {
 			(receiver, Op::GetIndex, Some(index_key(index)))
 		}
@@ -5757,6 +5758,47 @@ fn invoke<C>(
 		Outcome::StepStringify(cursor) => {
 			match crate::json_stringify::step(heap, cursor)? {
 				crate::json_stringify::Step::Pending => return Ok(work),
+				crate::json_stringify::Step::Read(request) => {
+					request_array_like(
+						heap,
+						job,
+						frame,
+						cursor,
+						Op::JsonStringifyValue,
+						request,
+					)?;
+					return Ok(work);
+				}
+				crate::json_stringify::Step::Array { sequence, request } => {
+					request_array_like(
+						heap,
+						job,
+						frame,
+						sequence,
+						Op::ArrayLikeValue,
+						request,
+					)?;
+					return Ok(work);
+				}
+				crate::json_stringify::Step::Call {
+					method,
+					receiver,
+					key,
+				} => {
+					let mut resume = Record::new(Kind::Instruction);
+					resume.data[0] = Op::JsonStringifyValue as u8;
+					resume.edges[1] = frame;
+					resume.edges[2] = cursor;
+					call_with_arguments(
+						heap,
+						job,
+						resume,
+						method,
+						receiver,
+						&[key],
+					)?;
+					return Ok(work);
+				}
 				crate::json_stringify::Step::Circular => {
 					raise_runtime(heap, job, TYPE)
 				}
@@ -7805,6 +7847,14 @@ fn execute(
 			let frame = instruction.edges[1];
 			native::set_builtin_cursor(heap, frame, slot);
 			job.edges[NATIVE] = frame;
+		}
+		Op::JsonStringifyValue => {
+			job.edges[STACK] = crate::json_stringify::receive(
+				heap,
+				instruction.edges[2],
+				job.edges[STACK],
+			);
+			job.edges[NATIVE] = instruction.edges[1];
 		}
 		Op::DateSetterValue => {
 			job.edges[STACK] = date::setter::receive(

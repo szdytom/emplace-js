@@ -2752,9 +2752,6 @@ pub(crate) fn step<C>(
 				let value = heap
 					.get(frame.edges[ARGUMENTS])
 					.unwrap_or_else(|| Record::new(Kind::Operand));
-				if crate::json_stringify::omitted(value) {
-					return (Outcome::Return(Value::Undefined), 1);
-				}
 				return (Outcome::StartStringify(value), 1);
 			}
 			Builtin::JsonParse => {
