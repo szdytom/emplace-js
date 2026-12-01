@@ -21,7 +21,6 @@ const NUMBER: usize = 24;
 const ARRAY_LIKE: u8 = 0;
 const ITERABLE: u8 = 1;
 const TYPED: u8 = 2;
-const SAME_TYPE: u8 = 3;
 
 const GET_ITERATOR: u8 = 0;
 const START_ITERATOR: u8 = 1;
@@ -87,7 +86,7 @@ fn begin_copy(heap: &Heap<'_>, state: &mut Record, source: Record, target: Id) {
 	state.edges[PROTOTYPE_OR_PAGE] = layout(heap, target).0;
 	if state.word(LENGTH) == 0 {
 		finish(state);
-	} else if state.data[INPUT_KIND] >= TYPED {
+	} else if state.data[INPUT_KIND] == TYPED {
 		let (page, offset) = layout(heap, source.edges[1]);
 		state.edges[INPUT] = page;
 		state.set_word(SKIP_PAGES, offset / buffer::PAGE);
@@ -141,9 +140,6 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			let view = heap.read(source.edges[1]);
 			if !buffer::view_in_bounds(heap, view) {
 				return Ok(Step::TypeError);
-			}
-			if buffer::element_type(view) == element {
-				state.data[INPUT_KIND] = SAME_TYPE;
 			}
 			save_length(
 				&mut state,
@@ -238,20 +234,17 @@ fn copy_pages(
 		page: state.edges[PROTOTYPE_OR_PAGE],
 		offset: state.data[TO_OFFSET],
 	};
-	let new_position;
-	let limit;
-	if state.data[INPUT_KIND] == SAME_TYPE {
-		limit = length * element.bytes();
-		new_position = position
-			+ buffer::copy_span(heap, &mut from, &mut to, limit - position);
-	} else {
-		let source_element = buffer::element_type(heap.read(source.edges[1]));
-		let value = buffer::read_page_element(heap, &mut from, source_element);
-		buffer::write_page_element(heap, &mut to, element, value);
-		limit = length;
-		new_position = position + 1;
-	}
-	if new_position == limit {
+	let source_element = buffer::element_type(heap.read(source.edges[1]));
+	let copied = buffer::copy_elements(
+		heap,
+		&mut from,
+		&mut to,
+		source_element,
+		element,
+		length - position,
+	);
+	let new_position = position + copied;
+	if new_position == length {
 		finish(state);
 	} else {
 		state.set_word(POSITION, new_position);
@@ -331,14 +324,14 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 	let Some(element) = Element::decode(state.data[ELEMENT]) else {
 		return false;
 	};
-	let Some(bytes) = state.word(LENGTH).checked_mul(element.bytes()) else {
+	if state.word(LENGTH).checked_mul(element.bytes()).is_none() {
 		return false;
-	};
+	}
 	let mode = state.data[INPUT_KIND];
 	let position = state.word(POSITION);
 	let building = phase <= ALLOCATE || phase >= TYPE_ERROR;
 	phase <= RANGE_ERROR
-		&& mode <= SAME_TYPE
+		&& mode <= TYPED
 		&& match phase {
 			GET_ITERATOR | GET_LENGTH | CONVERT_LENGTH | TYPE_ERROR => {
 				mode == ARRAY_LIKE
@@ -346,18 +339,17 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 			START_ITERATOR | COLLECT => mode == ITERABLE,
 			MEASURE_VIEW => mode == TYPED,
 			ELEMENT_VALUE | CONVERT_ELEMENT | WRITE => mode <= ITERABLE,
-			SKIP | COPY => mode >= TYPED,
+			SKIP | COPY => mode == TYPED,
 			_ => true,
 		}
 		&& heap.get(state.edges[SOURCE]).is_some_and(|value| {
 			value.kind == Kind::Operand
 				&& !crate::coercion::is_primitive(value)
-				&& (mode >= TYPED) == (value.data[0] == intrinsic::TYPED_ARRAY)
+				&& (mode == TYPED) == (value.data[0] == intrinsic::TYPED_ARRAY)
 		})
 		&& u32::from(state.data[FROM_OFFSET]) < buffer::PAGE
 		&& u32::from(state.data[TO_OFFSET]) < buffer::PAGE
 		&& match phase {
-			COPY if mode == SAME_TYPE => position < bytes,
 			ELEMENT_VALUE | CONVERT_ELEMENT | WRITE | SKIP | COPY => {
 				position < state.word(LENGTH)
 			}
@@ -366,11 +358,7 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 		&& if building {
 			state.data[TO_OFFSET] == 0
 		} else {
-			let to_offset = if mode == SAME_TYPE {
-				position
-			} else {
-				position * element.bytes()
-			};
+			let to_offset = position * element.bytes();
 			u32::from(state.data[TO_OFFSET]) == to_offset % buffer::PAGE
 		}
 		&& if building {
@@ -394,7 +382,7 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 				(position + 1 == state.word(LENGTH) && input == Id::NONE)
 					|| kind(input, Kind::ArrayItem)
 			}
-			SKIP | COPY => mode >= TYPED && kind(input, Kind::Bytes),
+			SKIP | COPY => mode == TYPED && kind(input, Kind::Bytes),
 			_ => input == Id::NONE,
 		}
 		&& match phase {

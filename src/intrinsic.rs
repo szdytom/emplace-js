@@ -175,6 +175,7 @@ pub(crate) enum Builtin {
 	TypedArrayTraversal,
 	TypedArrayKeys,
 	TypedArrayEntries,
+	TypedArraySet,
 }
 
 impl Builtin {
@@ -325,6 +326,7 @@ impl Builtin {
 			143 => Self::TypedArrayTraversal,
 			144 => Self::TypedArrayKeys,
 			145 => Self::TypedArrayEntries,
+			146 => Self::TypedArraySet,
 			_ => return None,
 		})
 	}
@@ -376,6 +378,7 @@ impl Builtin {
 				| Self::TypedArrayTraversal
 				| Self::TypedArrayKeys
 				| Self::TypedArrayEntries
+				| Self::TypedArraySet
 		)
 	}
 
@@ -485,6 +488,7 @@ impl Builtin {
 			Self::ArrayValues | Self::TypedArrayValues => ("values", 0.0),
 			Self::ArrayKeys | Self::TypedArrayKeys => ("keys", 0.0),
 			Self::ArrayEntries | Self::TypedArrayEntries => ("entries", 0.0),
+			Self::TypedArraySet => ("set", 1.0),
 			Self::StringIterator | Self::IteratorIdentity => {
 				("[Symbol.iterator]", 0.0)
 			}

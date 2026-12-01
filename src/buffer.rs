@@ -650,6 +650,23 @@ pub(crate) fn write_page_element(
 	position.advance(element.bytes(), page.edges[0]);
 }
 
+pub(crate) fn copy_elements(
+	heap: &mut Heap<'_>,
+	from: &mut PagePosition,
+	to: &mut PagePosition,
+	source: Element,
+	target: Element,
+	count: u32,
+) -> u32 {
+	if source == target {
+		copy_span(heap, from, to, count * source.bytes()) / source.bytes()
+	} else {
+		let number = read_page_element(heap, from, source);
+		write_page_element(heap, to, target, number);
+		1
+	}
+}
+
 pub(crate) fn view_prototype(view: Record) -> Id {
 	view.edges[VIEW_PROTOTYPE]
 }

@@ -5686,6 +5686,39 @@ fn invoke<C>(
 				Step::RangeError => raise_runtime(heap, job, RANGE),
 			}
 		}
+		Outcome::StartTypedArraySet { target, source } => {
+			let state = crate::typed_array_set::start(heap, target, source)?;
+			native::set_builtin_cursor(heap, frame, state);
+			return Ok(work);
+		}
+		Outcome::StepTypedArraySet(state) => {
+			use crate::typed_array_set::{self, Step};
+			match typed_array_set::step(heap, state)? {
+				Step::Pending => return Ok(work),
+				Step::Request(request) => {
+					request_array_like(
+						heap,
+						job,
+						frame,
+						state,
+						Op::TypedArraySetValue,
+						request,
+					)?;
+					return Ok(work);
+				}
+				Step::Done => {
+					job.edges[STACK] = native::push_result(
+						heap,
+						frame,
+						job.edges[STACK],
+						Value::Undefined,
+					);
+					job.edges[ACTIVE] = instruction.edges[0];
+				}
+				Step::TypeError => raise_runtime(heap, job, TYPE),
+				Step::RangeError => raise_runtime(heap, job, RANGE),
+			}
+		}
 		Outcome::FinalizationRegistry(callback) => {
 			let id = finalizer::registry(heap, callback, job.edges[CODE])?;
 			let operand = object::from_id(heap, id).unwrap();
@@ -6451,6 +6484,14 @@ fn execute(
 		}
 		Op::TypedArrayInputValue => {
 			job.edges[STACK] = crate::typed_array_input::receive(
+				heap,
+				instruction.edges[2],
+				job.edges[STACK],
+			);
+			job.edges[NATIVE] = instruction.edges[1];
+		}
+		Op::TypedArraySetValue => {
+			job.edges[STACK] = crate::typed_array_set::receive(
 				heap,
 				instruction.edges[2],
 				job.edges[STACK],

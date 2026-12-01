@@ -734,6 +734,97 @@ fn typed_array_filter_collects_values_before_constructing_the_species_result() {
 }
 
 #[test]
+fn typed_array_set_copies_aliased_views_and_preserves_same_type_bits() {
+	let mut bytes = [0; 128 * 1024];
+	let mut destination = [0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter.start_module("
+		const backing = new ArrayBuffer(200);
+		const bytes = new Uint8Array(backing);
+		bytes[31] = 40; bytes[32] = 2; bytes[63] = 9; bytes[64] = 10;
+		const source = new Uint8Array(backing, 31, 34);
+		if (bytes.set(source, 32) !== undefined || bytes.set.length !== 1 ||
+		    bytes[32] !== 40 || bytes[33] !== 2 || bytes[64] !== 9 || bytes[65] !== 10) throw 1;
+		const words = new Uint16Array(backing, 32, 3);
+		words[0] = 257; words[1] = 258; words[2] = 259;
+		bytes.set(words, 34);
+		if (bytes[34] !== 1 || bytes[35] !== 2 || bytes[36] !== 3) throw 2;
+		const origin = new Float32Array(new ArrayBuffer(40), 28, 3);
+		const original = new DataView(origin.buffer);
+		original.setUint32(28, 0x7f800123, true);
+		origin[1] = 40; origin[2] = 2;
+		const target = new Float32Array(new ArrayBuffer(80), 4);
+		target.set(origin, 6);
+		const copied = new DataView(target.buffer);
+		if (copied.getUint32(28, true) !== 0x7f800123) throw 3;
+		throw target[7] + target[8];
+	").unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in 0..1200 {
+		let status = interpreter.step(43);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		let mut restored = Interpreter::restore(&mut destination, &image)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+		assert_eq!(drive(&mut restored, 5), expected);
+	}
+	panic!("typed array set did not finish");
+}
+
+#[test]
+fn typed_array_set_validates_offset_and_length_before_visiting_array_like_values()
+ {
+	let mut bytes = [0; 96 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter.start_module("
+		const backing = new ArrayBuffer(8, {maxByteLength: 12});
+		const view = new Uint8Array(backing);
+		let trace = '';
+		const source = {
+			get [Symbol.iterator]() { throw 1; },
+			get length() {
+				trace += 'l';
+				backing.resize(2);
+				return {valueOf() { trace += 'n'; return 2; }};
+			},
+			get 0() { trace += 'a'; return {valueOf() {
+				trace += 'v';
+				backing.resize(8);
+				return 40;
+			}}; },
+			get 1() { trace += 'b'; return '2'; }
+		};
+		view.set(source, {valueOf() { trace += 'o'; backing.resize(10); return 6.7; }});
+		if (trace !== 'olnavb' || view[6] !== 40 || view[7] !== 2) throw 2;
+		const result = view[6] + view[7];
+		try { view.set(source, -1); throw 3; }
+		catch (e) { if (e.constructor !== RangeError || trace !== 'olnavb') throw e; }
+		try { view.set(source, Infinity); throw 4; }
+		catch (e) { if (e.constructor !== RangeError || trace !== 'olnavbln') throw e; }
+		view.set('35', -0.5);
+		if (view[0] !== 3 || view[1] !== 5) throw 5;
+		backing.transfer();
+		try {
+			view.set(source, {valueOf() { trace += 'd'; return 0; }});
+			throw 6;
+		} catch (e) {
+			if (e.constructor !== TypeError || trace !== 'olnavblnd') throw e;
+		}
+		throw result;
+	").unwrap();
+	assert_eq!(
+		drive(&mut interpreter, 5),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
 fn a_buffer_builder_can_be_moved_and_restored_mid_allocation() {
 	let mut small = [0; 64 * 220];
 	let mut medium = [0; 64 * 244];

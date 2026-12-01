@@ -60,6 +60,7 @@ mod text;
 mod thenable;
 mod typed_array;
 mod typed_array_input;
+mod typed_array_set;
 mod weak;
 
 use heap::{Heap, Id, Kind, Record, SLOT_BYTES};
@@ -281,7 +282,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 145;
+const VERSION: u32 = 146;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -699,6 +700,9 @@ impl<'mem> Interpreter<'mem> {
 					Kind::ArrayConcat => array_concat::valid(&heap, record),
 					Kind::TypedArrayInput => {
 						typed_array_input::valid(&heap, record)
+					}
+					Kind::TypedArraySet => {
+						typed_array_set::valid(&heap, record)
 					}
 					Kind::DateObject => date::valid(record),
 					Kind::Object
