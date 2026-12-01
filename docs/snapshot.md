@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 140 |
+| 8 | 4 | Format version, currently 141 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -359,6 +359,11 @@ converting them. Array-like input captures its length and converts each
 element when read. Typed-array input tracks the source and destination
 pages. Equal element types copy the bytes directly. Different types
 read and convert one element per step.
+An indexed assignment keeps its original right-hand value on the
+operand stack during numeric conversion. The resume instruction
+references the view and records the 32-bit index at payload byte 16.
+The all-ones index denotes an invalid integer index. The buffer bounds
+are checked after the conversion.
 
 A DataView constructor or numeric method retains pending arguments and
 the converted position during coercion. A derived DataView construction

@@ -393,6 +393,61 @@ fn typed_array_copies_preserve_same_type_bits_and_convert_different_types() {
 }
 
 #[test]
+fn typed_array_index_assignment_converts_the_value_once_and_rechecks_bounds() {
+	let mut bytes = [0; 96 * 1024];
+	let mut destination = [0; 96 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter.start_module("
+		const backing = new ArrayBuffer(80, {maxByteLength: 88});
+		const view = new Uint8Array(backing);
+		let calls = 0;
+		const shrinking = {valueOf() {
+			calls++;
+			backing.resize(32);
+			return 99;
+		}};
+		if ((view[63] = shrinking) !== shrinking || view.length !== 32) throw 1;
+		const growing = {[Symbol.toPrimitive](hint) {
+			if (hint !== 'number') throw 2;
+			calls++;
+			backing.resize(88);
+			return '296.75';
+		}};
+		if ((view[63] = growing) !== growing || view[63] !== 40 || view.length !== 88) throw 3;
+		if ((view[64] = '2') !== '2' || view[64] !== 2) throw 4;
+		const missing = {valueOf() { calls++; return 9; }};
+		view[90] = missing;
+		view['-0'] = missing;
+		view.NaN = missing;
+		view['01'] = missing;
+		if (calls !== 5 || view[90] !== undefined || view['-0'] !== undefined ||
+		    view.NaN !== undefined || view['01'] !== missing || view[0] !== 0) throw 5;
+		try { view[90] = Symbol(); throw 6; }
+		catch (e) { if (e.constructor !== TypeError) throw e; }
+		const result = view[63] + view[64];
+		const detaching = {valueOf() { backing.transfer(); return 9; }};
+		if ((view[0] = detaching) !== detaching || view[0] !== undefined) throw 7;
+		throw result;
+	").unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in 0..1200 {
+		let status = interpreter.step(29);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		let mut restored = Interpreter::restore(&mut destination, &image)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+		assert_eq!(drive(&mut restored, 5), expected);
+	}
+	panic!("typed array index assignment did not finish");
+}
+
+#[test]
 fn a_buffer_builder_can_be_moved_and_restored_mid_allocation() {
 	let mut small = [0; 64 * 128];
 	let mut medium = [0; 64 * 150];

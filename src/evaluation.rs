@@ -1871,6 +1871,16 @@ fn index_property(
 				&& matches!(Value::decode(&index), Some(Value::Number(_)))
 			|| linking::Name::from_text(heap, index)
 				.is_some_and(|name| text::canonical_numeric_name(heap, name)));
+	if typed_numeric && write && value.data[0] != intrinsic::PRIMITIVE {
+		return convert_typed_index_value(
+			heap,
+			job,
+			base.edges[1],
+			text::index_key(heap, index),
+			value,
+			true,
+		);
+	}
 	let named_properties = object::stores_properties(base) && !typed_numeric;
 	if !matches!(index.data[0], intrinsic::TEXT | intrinsic::SYMBOL)
 		&& (matches!(base.data[0], intrinsic::TEXT | intrinsic::SYMBOL)
@@ -1963,6 +1973,60 @@ fn name_instruction(mut instruction: Record, name: linking::Name) -> Record {
 	instruction.data[1] = name.offset;
 	instruction.set_word(16, name.length);
 	instruction
+}
+
+fn convert_typed_index_value(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	view: Id,
+	index: Option<u32>,
+	value: Record,
+	computed: bool,
+) -> Result<(), MemoryError> {
+	let mut resume = Record::new(Kind::Instruction);
+	resume.data[0] = Op::TypedArrayWriteValue as u8;
+	resume.data[1] = u8::from(computed);
+	resume.edges[1] = view;
+	resume.set_word(16, index.unwrap_or(u32::MAX));
+	request_conversion(heap, job, resume, Op::Positive, value)
+}
+
+fn typed_index_value(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	instruction: Record,
+) -> Result<(), MemoryError> {
+	let converted = heap.read(job.edges[STACK]);
+	let index = instruction.word(16);
+	if index != u32::MAX {
+		let cursor = job.edges[NATIVE];
+		if cursor == Id::NONE {
+			let mut key = Record::new(Kind::Operand);
+			Value::Number(f64::from(index)).encode(&mut key);
+			let access = buffer::start_access(heap, instruction.edges[1], key)?;
+			if access != Id::NONE {
+				job.edges[NATIVE] = access;
+				return Ok(());
+			}
+		} else {
+			let number = Value::decode(&converted).unwrap().numeric();
+			if buffer::access(heap, cursor, Some(number)).is_none() {
+				return Ok(());
+			}
+		}
+	}
+	let id = converted.edges[0];
+	let mut value = heap.read(id);
+	let mut target = heap.read(value.edges[0]);
+	if instruction.data[1] != 0 {
+		target = heap.read(target.edges[0]);
+	}
+	value.edges[0] = target.edges[0];
+	heap.write(id, value);
+	job.edges[STACK] = id;
+	job.edges[NATIVE] = Id::NONE;
+	job.edges[ACTIVE] = heap.read(instruction.edges[0]).edges[0];
+	Ok(())
 }
 
 fn assign_array_length(
@@ -2387,6 +2451,16 @@ fn object_property(
 			write_scalar(heap, id, target.edges[0], Value::Undefined);
 		} else {
 			let mut value = heap.read(id);
+			if value.data[0] != intrinsic::PRIMITIVE {
+				return convert_typed_index_value(
+					heap,
+					job,
+					target.edges[1],
+					None,
+					value,
+					op == Op::SetIndex,
+				);
+			}
 			value.edges[0] = target.edges[0];
 			heap.write(id, value);
 		}
@@ -6339,6 +6413,9 @@ fn execute(
 			);
 			job.edges[NATIVE] = instruction.edges[1];
 		}
+		Op::TypedArrayWriteValue => {
+			return typed_index_value(heap, job, instruction);
+		}
 		Op::StringIndexValue => {
 			let result = heap.read(job.edges[STACK]);
 			crate::string_index::receive(heap, instruction.edges[2], result);
@@ -7893,6 +7970,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 										record.edges[NATIVE],
 										Kind::Coercion,
 									)
+								}
+								Some(Op::TypedArrayWriteValue) => {
+									is(record.edges[NATIVE], Kind::ByteAccess)
 								}
 								_ => false,
 							}

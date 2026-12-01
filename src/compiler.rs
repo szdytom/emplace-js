@@ -275,10 +275,11 @@ pub(crate) enum Op {
 	BufferSliceValue,
 	ArrayConcatValue,
 	TypedArrayInputValue,
+	TypedArrayWriteValue,
 }
 
 impl Op {
-	const ALL: [Self; 159] = [
+	const ALL: [Self; 160] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -438,6 +439,7 @@ impl Op {
 		Self::BufferSliceValue,
 		Self::ArrayConcatValue,
 		Self::TypedArrayInputValue,
+		Self::TypedArrayWriteValue,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -6352,6 +6354,22 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::TypedArrayInputValue) => {
 						is(record.edges[2], Kind::TypedArrayInput)
 					}
+					Some(Op::TypedArrayWriteValue) => {
+						heap.get(record.edges[0]).is_some_and(|origin| {
+							origin.kind == Kind::Instruction
+								&& match Op::decode(origin.data[0]) {
+									Some(Op::SetProperty) => {
+										record.data[1] == 0
+									}
+									Some(Op::SetIndex | Op::DefineIndex) => {
+										record.data[1] == 1
+									}
+									_ => false,
+								}
+						}) && record.edges[2..]
+							.iter()
+							.all(|&edge| edge == Id::NONE)
+					}
 					Some(Op::Call | Op::Construct) => {
 						optional(record.edges[2], Kind::Code)
 							&& record.data[SUPER_CALL]
@@ -6527,6 +6545,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					is(record.edges[1], Kind::Operand)
 				} else if record.data[0] == Op::ClassElementResult as u8 {
 					is(record.edges[1], Kind::ClassElementState)
+				} else if record.data[0] == Op::TypedArrayWriteValue as u8 {
+					is(record.edges[1], Kind::TypedArray)
 				} else if matches!(
 					Op::decode(record.data[0]),
 					Some(
