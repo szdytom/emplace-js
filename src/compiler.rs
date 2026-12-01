@@ -297,10 +297,11 @@ pub(crate) enum Op {
 	AsyncGeneratorResolve,
 	YieldDelegateResume,
 	StringSearchValue,
+	StringSplitValue,
 }
 
 impl Op {
-	const ALL: [Self; 174] = [
+	const ALL: [Self; 175] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -475,6 +476,7 @@ impl Op {
 		Self::AsyncGeneratorResolve,
 		Self::YieldDelegateResume,
 		Self::StringSearchValue,
+		Self::StringSplitValue,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -6555,6 +6557,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::StringIndexValue) => {
 						is(record.edges[2], Kind::StringIndex)
 					}
+					Some(Op::StringSplitValue) => {
+						is(record.edges[2], Kind::StringSplit)
+					}
 					Some(Op::StringSearchValue) => {
 						is(record.edges[2], Kind::StringSearch)
 					}
@@ -6823,6 +6828,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							| Op::ArrayTraversalResult
 							| Op::StringIndexValue
 							| Op::StringSearchValue
+							| Op::StringSplitValue
 							| Op::StringRawValue
 							| Op::StringAssemblyValue
 							| Op::DataViewValue

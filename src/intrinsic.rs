@@ -197,6 +197,7 @@ pub(crate) enum Builtin {
 	StringIncludes,
 	StringIndexOf,
 	StringLastIndexOf,
+	StringSplit,
 }
 
 impl Builtin {
@@ -369,6 +370,7 @@ impl Builtin {
 			165 => Self::StringIncludes,
 			166 => Self::StringIndexOf,
 			167 => Self::StringLastIndexOf,
+			168 => Self::StringSplit,
 			_ => return None,
 		})
 	}
@@ -399,6 +401,7 @@ impl Builtin {
 				| Self::SymbolToPrimitive
 				| Self::StringToString
 				| Self::StringValueOf
+				| Self::StringSplit
 				| Self::ArrayValues
 				| Self::ArrayKeys
 				| Self::ArrayEntries
@@ -585,6 +588,7 @@ impl Builtin {
 			Self::StringIncludes => ("includes", 1.0),
 			Self::StringIndexOf => ("indexOf", 1.0),
 			Self::StringLastIndexOf => ("lastIndexOf", 1.0),
+			Self::StringSplit => ("split", 2.0),
 			Self::DataView => ("DataView", 1.0),
 			Self::DataViewMethod => return crate::data_view::signature(method),
 			Self::TypedArray => {

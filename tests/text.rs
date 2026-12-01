@@ -778,3 +778,102 @@ fn string_binary_operators_apply_primitive_coercion_and_utf16_ordering() {
 		);
 	}
 }
+
+#[test]
+fn string_split_resumes_search_and_ordered_conversion() {
+	let source = r#"
+		let trace = '';
+		const prefix = 'ω'.repeat(50);
+		const receiver = { toString() { trace += 'r'; return prefix + 'a😀' + prefix + 'a😀z'; } };
+		const separator = {
+			get [Symbol.split]() { trace += 'g'; return null; },
+			toString() { trace += 's'; return 'a😀'; }
+		};
+		const limit = { valueOf() { trace += 'l'; return 4294967298; } };
+		const pieces = String.prototype.split.call(receiver, separator, limit);
+		if (pieces.length !== 2 || pieces[0] !== prefix || pieces[1] !== prefix || trace !== 'grls') throw 1;
+		if (String.prototype.split.call(receiver, separator, 0).length !== 0 || trace !== 'grlsgrs') throw 2;
+		const undefinedSeparator = 'undefined'.split(undefined);
+		if (undefinedSeparator.length !== 1 || undefinedSeparator[0] !== 'undefined' ||
+		    ''.split('').length !== 0 || ''.split('x')[0] !== '' || 'anullb'.split(null)[1] !== 'b') throw 3;
+		const overlapping = 'aaaaa'.split('aa', -1);
+		if (overlapping.length !== 3 || overlapping[0] !== '' || overlapping[1] !== '' || overlapping[2] !== 'a') throw 4;
+		const adjacent = '::a::::'.split('::');
+		if (adjacent.length !== 4 || adjacent[0] !== '' || adjacent[1] !== 'a' ||
+		    adjacent[2] !== '' || adjacent[3] !== '') throw 5;
+		const units = 'α😀z'.split('');
+		if (units.length !== 4 || units[0] !== 'α' || units[1] !== '\ud83d' ||
+		    units[2] !== '\ude00' || units[3] !== 'z' ||
+		    '😀x'.split('\ud83d')[1] !== '\ude00x' ||
+		    '😀x'.split('\ude00')[0] !== '\ud83d') throw 6;
+		const hook = { get [Symbol.split]() {
+			trace += 'h';
+			return function (a, b) {
+				if (this !== hook || a !== receiver || b !== limit) throw 7;
+				trace += 'c';
+				return 'hook result';
+			};
+		} };
+		if (String.prototype.split.call(receiver, hook, limit) !== 'hook result' || trace !== 'grlsgrshc') throw 8;
+		String.prototype[Symbol.split] = function (source, count) {
+			return this === '4' && source === 'x' && count === 2;
+		};
+		if ('x'.split('4', 2) !== true || String.prototype.split.length !== 2) throw 9;
+		try { String.prototype.split.call(null, hook, limit); throw 10; }
+		catch (e) { if (e.constructor !== TypeError || trace !== 'grlsgrshc') throw e; }
+		try { String.prototype.split.call(receiver, { [Symbol.split]: 3 }, limit); throw 11; }
+		catch (e) { if (e.constructor !== TypeError || trace !== 'grlsgrshc') throw e; }
+		throw 42;
+	"#;
+	let mut memory = [0; 192 * 1024];
+	let mut other = [0; 192 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..900 {
+		let status = interpreter.step(31);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut other);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("string split did not finish");
+}
+
+#[test]
+fn string_split_resumes_output_after_memory_growth() {
+	let mut initial = vec![0; 96 * 1024];
+	let mut larger = vec![0; 1024 * 1024];
+	let mut interpreter = Interpreter::new(&mut initial).unwrap();
+	interpreter.start_module(r#"
+		let calls = 0;
+		const input = { toString() { calls++; return 'a'.repeat(2048) + 'z'; } };
+		const limit = { valueOf() { calls++; return -1; } };
+		const output = String.prototype.split.call(input, '', limit);
+		throw calls === 2 && output.length === 2049 && output[0] === 'a' && output[2048] === 'z';
+	"#).unwrap();
+	let run = |vm: &mut Interpreter<'_>| {
+		for _ in 0..3000 {
+			let status = vm.step(29);
+			if status != StepStatus::BudgetExhausted {
+				return status;
+			}
+		}
+		panic!("string split did not finish");
+	};
+	assert_eq!(run(&mut interpreter), StepStatus::MemoryExhausted);
+	let mut interpreter = interpreter.replace_memory(&mut larger).unwrap();
+	assert_eq!(
+		run(&mut interpreter),
+		StepStatus::Failed(ScriptError::Thrown(Value::Boolean(true))),
+	);
+}

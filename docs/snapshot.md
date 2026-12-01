@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 160 |
+| 8 | 4 | Format version, currently 161 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -164,7 +164,9 @@ All payload integers are unsigned unless otherwise specified.
 | 130 | Generator delegation | Enclosing operand stack, iterator protocol state, optional resume value, optional method or iterator result or completion value | Delegation phase at 0 and resume completion at 1, with next (0), return (1) and throw (2). The async delegation, synchronous iterator adaptation, and pending result done flags are at 2, 3, and 4. The state stays on the generator's operand stack across a delegated yield. |
 | 131 | Async generator | Generator context, first request, last request, code owner, request dispatcher instruction | Busy flag at 0. The generator's async job processes the requests in order. The dispatcher's next reference points to the instruction that resolves a request's promise. |
 | 132 | Async generator request | Next request, result promise, input operand | Request type at 0, with next (0), return (1), and throw (2). |
-| 133 | String search | Receiver operand or string, search operand or string, optional position operand or candidate chunk, optional comparison chunks for receiver and search string | Built-in at 0, phase at 1, candidate and comparison chunk offsets at 2 through 4. A binary64 coerced position at 8 is replaced by the 32-bit first candidate and current candidate positions at 8 and 12. The 32-bit inclusive candidate limit and latest match are at 16 and 20. |
+| 133 | String search | Receiver operand or string, search operand or string, optional position operand, optional matcher | Built-in at 0, phase at 1, binary64 coerced position at 8 and latest 32-bit match or no-match sentinel at 16. The matcher retains both strings during the search. |
+| 134 | Text match | Source, needle, candidate chunk, optional comparison chunks for source and needle | Candidate and comparison chunk offsets at 0 through 2, matched flag at 3, 32-bit first and current candidate positions at 4 and 8, and inclusive candidate limit at 12. When matched, the source comparison cursor points just past the matched span. |
+| 135 | String split | Receiver operand or string, optional separator operand or string or output builder, optional limit operand or matcher, optional hook operand or hook result or output array, optional source chunk | Phase at 0, source chunk offset at 1, 32-bit output limit at 4, current source position at 8, current fragment end at 12, and delimiter length at 16. |
 
 ## Evaluation state
 

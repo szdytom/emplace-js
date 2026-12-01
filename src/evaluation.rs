@@ -5250,6 +5250,59 @@ fn invoke<C>(
 			native::set_builtin_cursor(heap, frame, state);
 			return Ok(work);
 		}
+		Outcome::StartStringSplit {
+			receiver,
+			arguments,
+		} => {
+			let state = crate::string_split::start(heap, receiver, arguments)?;
+			native::set_builtin_cursor(heap, frame, state);
+			return Ok(work);
+		}
+		Outcome::StepStringSplit(state) => {
+			use crate::string_split::{self, Step};
+			let mut resume = Record::new(Kind::Instruction);
+			resume.data[0] = Op::StringSplitValue as u8;
+			resume.edges[1] = frame;
+			resume.edges[2] = state;
+			match string_split::step(heap, state)? {
+				Step::Pending => return Ok(work),
+				Step::Convert(op, value) => {
+					request_conversion(heap, job, resume, op, value)?;
+					return Ok(work);
+				}
+				Step::Request(request) => {
+					request_array_like(
+						heap,
+						job,
+						frame,
+						state,
+						Op::StringSplitValue,
+						request,
+					)?;
+					return Ok(work);
+				}
+				Step::Call {
+					function,
+					receiver,
+					arguments,
+				} => {
+					call_with_arguments(
+						heap, job, resume, function, receiver, &arguments,
+					)?;
+					return Ok(work);
+				}
+				Step::Done(value) => {
+					job.edges[STACK] = native::push_operand(
+						heap,
+						frame,
+						job.edges[STACK],
+						value,
+					);
+					job.edges[ACTIVE] = instruction.edges[0];
+				}
+				Step::TypeError => raise_runtime(heap, job, TYPE),
+			}
+		}
 		Outcome::StartStringSearch {
 			method,
 			receiver,
@@ -5262,7 +5315,7 @@ fn invoke<C>(
 		}
 		Outcome::StepStringSearch(state) => {
 			use crate::string_search::{self, Step};
-			match string_search::step(heap, state) {
+			match string_search::step(heap, state)? {
 				Step::Pending => return Ok(work),
 				Step::Convert(op, value) => {
 					let mut resume = Record::new(Kind::Instruction);
@@ -7379,6 +7432,14 @@ fn execute(
 			let result = heap.read(job.edges[STACK]);
 			crate::string_index::receive(heap, instruction.edges[2], result);
 			job.edges[STACK] = result.edges[0];
+			job.edges[NATIVE] = instruction.edges[1];
+		}
+		Op::StringSplitValue => {
+			job.edges[STACK] = crate::string_split::receive(
+				heap,
+				instruction.edges[2],
+				job.edges[STACK],
+			);
 			job.edges[NATIVE] = instruction.edges[1];
 		}
 		Op::StringSearchValue => {

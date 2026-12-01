@@ -159,6 +159,8 @@ pub(crate) enum Kind {
 	AsyncGenerator = 131,
 	AsyncGeneratorRequest = 132,
 	StringSearch = 133,
+	TextMatch = 134,
+	StringSplit = 135,
 }
 
 impl Kind {
@@ -297,6 +299,8 @@ impl Kind {
 			131 => Self::AsyncGenerator,
 			132 => Self::AsyncGeneratorRequest,
 			133 => Self::StringSearch,
+			134 => Self::TextMatch,
+			135 => Self::StringSplit,
 			_ => return None,
 		})
 	}

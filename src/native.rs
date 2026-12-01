@@ -506,6 +506,11 @@ pub(crate) enum Outcome {
 		argument: Id,
 	},
 	StepStringSearch(Id),
+	StartStringSplit {
+		receiver: Id,
+		arguments: Id,
+	},
+	StepStringSplit(Id),
 	StartStringAssembly {
 		method: Builtin,
 		receiver: Id,
@@ -1356,6 +1361,23 @@ pub(crate) fn step<C>(
 							receiver,
 							argument: arguments,
 						}
+					},
+					1,
+				);
+			}
+			Builtin::StringSplit => {
+				let cursor = frame.edges[NAME_CURSOR];
+				if cursor != Id::NONE {
+					return (Outcome::StepStringSplit(cursor), 1);
+				}
+				let receiver = frame.edges[GLOBAL];
+				if heap.get(receiver).is_none_or(object::is_nullish) {
+					return (Outcome::NotCallable, 1);
+				}
+				return (
+					Outcome::StartStringSplit {
+						receiver,
+						arguments: frame.edges[ARGUMENTS],
 					},
 					1,
 				);
@@ -3857,6 +3879,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						if builtin.is_some_and(Builtin::string_index) =>
 					{
 						optional(record.edges[NAME_CURSOR], Kind::StringIndex)
+					}
+					INVOKE_BUILTIN
+						if matches!(builtin, Some(Builtin::StringSplit)) =>
+					{
+						optional(record.edges[NAME_CURSOR], Kind::StringSplit)
 					}
 					INVOKE_BUILTIN
 						if builtin.is_some_and(Builtin::string_search) =>

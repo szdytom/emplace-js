@@ -43,7 +43,60 @@ const BUILTIN_INSTANCE: usize = 3;
 const BUILTIN_CODE: usize = 4;
 const BUILTIN_VARIANT: usize = 5;
 const OBJECT_PROTOTYPE_SLOTS: u32 = 14;
-const STRING_PROTOTYPE_SLOTS: u32 = 41;
+const STRING_METHODS: &[(&str, intrinsic::Builtin)] = &[
+	("constructor", intrinsic::Builtin::String),
+	("toString", intrinsic::Builtin::StringToString),
+	("valueOf", intrinsic::Builtin::StringValueOf),
+	("at", intrinsic::Builtin::StringAt),
+	("charAt", intrinsic::Builtin::StringCharAt),
+	("charCodeAt", intrinsic::Builtin::StringCharCodeAt),
+	("codePointAt", intrinsic::Builtin::StringCodePointAt),
+	("slice", intrinsic::Builtin::StringSlice),
+	("substring", intrinsic::Builtin::StringSubstring),
+	("concat", intrinsic::Builtin::StringConcat),
+	("repeat", intrinsic::Builtin::StringRepeat),
+	("split", intrinsic::Builtin::StringSplit),
+	("trim", intrinsic::Builtin::StringTrim),
+	("trimStart", intrinsic::Builtin::StringTrimStart),
+	("trimEnd", intrinsic::Builtin::StringTrimEnd),
+	("startsWith", intrinsic::Builtin::StringStartsWith),
+	("endsWith", intrinsic::Builtin::StringEndsWith),
+	("includes", intrinsic::Builtin::StringIncludes),
+	("indexOf", intrinsic::Builtin::StringIndexOf),
+	("lastIndexOf", intrinsic::Builtin::StringLastIndexOf),
+];
+const STRING_NAME_BYTES: usize = {
+	let mut index = 0;
+	let mut length = 0;
+	while index < STRING_METHODS.len() {
+		length += STRING_METHODS[index].0.len();
+		index += 1;
+	}
+	length
+};
+const STRING_NAMES_BYTES: [u8; STRING_NAME_BYTES] = {
+	let mut names = [0; STRING_NAME_BYTES];
+	let mut offset = 0;
+	let mut index = 0;
+	while index < STRING_METHODS.len() {
+		let name = STRING_METHODS[index].0.as_bytes();
+		let mut byte = 0;
+		while byte < name.len() {
+			names[offset] = name[byte];
+			byte += 1;
+			offset += 1;
+		}
+		index += 1;
+	}
+	names
+};
+const STRING_NAMES: &str = match core::str::from_utf8(&STRING_NAMES_BYTES) {
+	Ok(names) => names,
+	Err(_) => unreachable!(),
+};
+const STRING_PROTOTYPE_SLOTS: u32 = 3
+	+ (STRING_METHODS.len() + STRING_NAME_BYTES.div_ceil(syntax::CHUNK_BYTES))
+		as u32;
 const FUNCTION_PROTOTYPE_SLOTS: u32 = 23;
 const ARRAY_PROTOTYPE_SLOTS: u32 = 50;
 const PROMISE_PROTOTYPE_SLOTS: u32 = 12;
@@ -324,34 +377,25 @@ pub(crate) fn string_prototype(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 	prototype.edges[PROTOTYPE] = parent;
 	prototype.edges[BOXED_TEXT] = crate::text::ascii(heap, "")?;
 	let prototype = heap.allocate(prototype)?;
-	for (name, builtin) in [
-		("constructor", intrinsic::Builtin::String),
-		("toString", intrinsic::Builtin::StringToString),
-		("valueOf", intrinsic::Builtin::StringValueOf),
-		("at", intrinsic::Builtin::StringAt),
-		("charAt", intrinsic::Builtin::StringCharAt),
-		("charCodeAt", intrinsic::Builtin::StringCharCodeAt),
-		("codePointAt", intrinsic::Builtin::StringCodePointAt),
-		("slice", intrinsic::Builtin::StringSlice),
-		("substring", intrinsic::Builtin::StringSubstring),
-		("concat", intrinsic::Builtin::StringConcat),
-		("repeat", intrinsic::Builtin::StringRepeat),
-		("trim", intrinsic::Builtin::StringTrim),
-		("trimStart", intrinsic::Builtin::StringTrimStart),
-		("trimEnd", intrinsic::Builtin::StringTrimEnd),
-		("startsWith", intrinsic::Builtin::StringStartsWith),
-		("endsWith", intrinsic::Builtin::StringEndsWith),
-		("includes", intrinsic::Builtin::StringIncludes),
-		("indexOf", intrinsic::Builtin::StringIndexOf),
-		("lastIndexOf", intrinsic::Builtin::StringLastIndexOf),
-	] {
-		add_intrinsic_property(
+	let mut cursor = syntax::store_source(heap, STRING_NAMES, 0)?;
+	let mut offset = 0;
+	for &(name, builtin) in STRING_METHODS {
+		let key = Name {
+			cursor,
+			offset,
+			length: name.len() as u32,
+		};
+		set_data_property(
 			heap,
 			prototype,
-			name,
+			Id::NONE,
+			key,
 			intrinsic::callable_value(builtin),
 			WRITABLE | CONFIGURABLE,
 		)?;
+		for _ in 0..name.len() {
+			(_, cursor, offset) = syntax::read_source(heap, cursor, offset);
+		}
 	}
 	let key = crate::symbol::well_known(heap, crate::symbol::ITERATOR)?;
 	set_data_property(
