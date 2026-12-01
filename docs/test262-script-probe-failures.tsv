@@ -8012,7 +8012,6 @@ language/expressions/class/elements/field-declaration.js	assertions+property-hel
 language/expressions/class/elements/fields-asi-1.js	assertions	complete	parse:SyntaxError
 language/expressions/class/elements/fields-asi-2.js	assertions	complete	parse:SyntaxError
 language/expressions/class/elements/fields-asi-5.js	assertions	complete	parse:SyntaxError
-language/expressions/class/elements/fields-computed-name-static-propname-prototype.js	assertions	complete	parse:SyntaxError
 language/expressions/class/elements/fields-run-once-on-double-super.js	assertions	complete	parse:SyntaxError
 language/expressions/class/elements/grammar-private-field-optional-chaining.js	assertions	complete	parse:SyntaxError
 language/expressions/class/elements/init-value-defined-after-class.js	assertions+property-helper	complete	parse:SyntaxError
@@ -8129,9 +8128,6 @@ language/expressions/class/elements/same-line-method-rs-static-privatename-ident
 language/expressions/class/elements/same-line-method-string-literal-names.js	assertions+property-helper	complete	parse:SyntaxError
 language/expressions/class/elements/static-as-valid-instance-field-assigned.js	assertions+property-helper	complete	parse:SyntaxError
 language/expressions/class/elements/static-as-valid-instance-field.js	assertions+property-helper	complete	parse:SyntaxError
-language/expressions/class/elements/static-as-valid-static-field-assigned.js	assertions+property-helper	complete	parse:SyntaxError
-language/expressions/class/elements/static-as-valid-static-field.js	assertions+property-helper	complete	parse:SyntaxError
-language/expressions/class/elements/static-field-declaration.js	assertions+property-helper	complete	parse:SyntaxError
 language/expressions/class/elements/static-private-getter-access-on-inner-class.js	assertions	complete	parse:SyntaxError
 language/expressions/class/elements/super-access-from-arrow-func-on-field.js	assertions	complete	parse:SyntaxError
 language/expressions/class/elements/syntax/valid/grammar-field-classelementname-initializer-alt.js	assertions	complete	parse:SyntaxError
@@ -9473,9 +9469,9 @@ language/expressions/super/prop-dot-cls-ref-strict.js	assertions	complete	runtim
 language/expressions/super/prop-dot-obj-ref-strict.js	assertions	complete	runtime:TypeError
 language/expressions/super/prop-expr-cls-ref-strict.js	assertions	complete	runtime:TypeError
 language/expressions/super/prop-expr-getsuperbase-before-topropertykey-getvalue.js	assertions	complete	runtime:throw
-language/expressions/super/prop-expr-getsuperbase-before-topropertykey-putvalue-compound-assign.js	assertions	complete	runtime:TypeError
+language/expressions/super/prop-expr-getsuperbase-before-topropertykey-putvalue-compound-assign.js	assertions	complete	runtime:throw
 language/expressions/super/prop-expr-getsuperbase-before-topropertykey-putvalue-increment.js	assertions	complete	parse:SyntaxError
-language/expressions/super/prop-expr-getsuperbase-before-topropertykey-putvalue.js	assertions	complete	runtime:TypeError
+language/expressions/super/prop-expr-getsuperbase-before-topropertykey-putvalue.js	assertions	complete	runtime:throw
 language/expressions/super/prop-expr-obj-ref-strict.js	assertions	complete	runtime:TypeError
 language/expressions/super/prop-expr-uninitialized-this-putvalue-increment.js	assertions	complete	parse:SyntaxError
 language/expressions/super/prop-poisoned-underscore-proto.js	assertions	complete	runtime:TypeError
@@ -10835,10 +10831,6 @@ language/statements/class/elements/fields-asi-1.js	assertions	complete	parse:Syn
 language/statements/class/elements/fields-asi-2.js	assertions	complete	parse:SyntaxError
 language/statements/class/elements/fields-asi-5.js	assertions	complete	parse:SyntaxError
 language/statements/class/elements/fields-computed-name-propname-constructor.js	assertions	complete	parse:SyntaxError
-language/statements/class/elements/fields-computed-name-static-computed-var-propname-constructor.js	assertions+property-helper	complete	parse:SyntaxError
-language/statements/class/elements/fields-computed-name-static-computed-var-propname-prototype.js	assertions	complete	parse:SyntaxError
-language/statements/class/elements/fields-computed-name-static-propname-constructor.js	assertions+property-helper	complete	parse:SyntaxError
-language/statements/class/elements/fields-computed-name-static-propname-prototype.js	assertions	complete	parse:SyntaxError
 language/statements/class/elements/fields-hash-constructor-is-a-valid-name.js	assertions+property-helper	complete	parse:SyntaxError
 language/statements/class/elements/grammar-private-field-optional-chaining.js	assertions	complete	parse:SyntaxError
 language/statements/class/elements/init-value-defined-after-class.js	assertions+property-helper	complete	parse:SyntaxError
@@ -10964,9 +10956,6 @@ language/statements/class/elements/same-line-method-rs-static-privatename-identi
 language/statements/class/elements/same-line-method-string-literal-names.js	assertions+property-helper	complete	parse:SyntaxError
 language/statements/class/elements/static-as-valid-instance-field-assigned.js	assertions+property-helper	complete	parse:SyntaxError
 language/statements/class/elements/static-as-valid-instance-field.js	assertions+property-helper	complete	parse:SyntaxError
-language/statements/class/elements/static-as-valid-static-field-assigned.js	assertions+property-helper	complete	parse:SyntaxError
-language/statements/class/elements/static-as-valid-static-field.js	assertions+property-helper	complete	parse:SyntaxError
-language/statements/class/elements/static-field-declaration.js	assertions+property-helper	complete	parse:SyntaxError
 language/statements/class/elements/static-private-getter-access-on-inner-class.js	assertions	complete	parse:SyntaxError
 language/statements/class/elements/super-access-from-arrow-func-on-field.js	assertions	complete	parse:SyntaxError
 language/statements/class/elements/syntax/valid/grammar-field-classelementname-initializer-alt.js	assertions	complete	parse:SyntaxError
@@ -11194,7 +11183,6 @@ language/statements/class/subclass-builtins/subclass-Uint8ClampedArray.js	assert
 language/statements/class/subclass-builtins/subclass-WeakMap.js	assertions	complete	runtime:ReferenceError
 language/statements/class/subclass-builtins/subclass-WeakRef.js	assertions	complete	runtime:TypeError
 language/statements/class/subclass-builtins/subclass-WeakSet.js	assertions	complete	runtime:ReferenceError
-language/statements/class/syntax/class-body-method-definition-super-property.js	assertions	complete	runtime:TypeError
 language/statements/class/syntax/class-declaration-computed-method-generator-definition.js	assertions	complete	parse:SyntaxError
 language/statements/const/dstr/ary-ptrn-elem-ary-elision-init.js	assertions	complete	parse:SyntaxError
 language/statements/const/dstr/ary-ptrn-elem-ary-elision-iter.js	assertions	complete	parse:SyntaxError
