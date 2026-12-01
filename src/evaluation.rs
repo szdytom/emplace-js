@@ -2055,6 +2055,18 @@ fn construct_with_length(
 	install_call(heap, job, stack, resume, 1, Op::Construct)
 }
 
+fn script_construction_prototype(
+	heap: &mut Heap<'_>,
+	frame: Id,
+) -> Result<Option<Id>, MemoryError> {
+	let target = native::construction_target(heap, frame);
+	if target == Id::NONE {
+		return Ok(None);
+	}
+	let prototype = object::function_prototype(heap, target)?;
+	Ok(object::stores_properties(prototype).then_some(prototype.edges[1]))
+}
+
 fn request_array_like(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
@@ -5400,20 +5412,15 @@ fn invoke<C>(
 				element,
 				maximum,
 			} => {
-				let target = native::construction_target(heap, frame);
-				let prototype = if element.is_none() && target != Id::NONE {
-					let value = object::function_prototype(heap, target)?;
-					object::stores_properties(value).then_some(value.edges[1])
-				} else {
-					None
-				};
+				let prototype = script_construction_prototype(heap, frame)?;
 				let builder =
 					buffer::start(heap, length, element, prototype, maximum)?;
 				native::store_buffer_builder(heap, frame, builder);
 				return Ok(work);
 			}
 			buffer::Request::View(view) => {
-				let operand = buffer::create_view(heap, view)?;
+				let prototype = script_construction_prototype(heap, frame)?;
+				let operand = buffer::create_view(heap, view, prototype)?;
 				job.edges[STACK] = native::push_operand(
 					heap,
 					frame,

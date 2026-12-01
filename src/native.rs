@@ -646,7 +646,11 @@ pub(crate) fn step<C>(
 					&& !(function.data[0] == intrinsic::BUILTIN_FUNCTION
 						&& matches!(
 							Builtin::decode(function.data[1]),
-							Some(Builtin::DataView | Builtin::ArrayBuffer)
+							Some(
+								Builtin::DataView
+									| Builtin::ArrayBuffer
+									| Builtin::TypedArray
+							)
 						)) {
 					return (Outcome::NotCallable, 1);
 				}
@@ -1841,24 +1845,7 @@ pub(crate) fn step<C>(
 				return (array_buffer_step(heap, frame_id, frame), 1);
 			}
 			Builtin::TypedArray => {
-				if frame.data[CONSTRUCT] == 0 {
-					return (Outcome::NotCallable, 1);
-				}
-				let builder = frame.edges[NAME_CURSOR];
-				if builder != Id::NONE {
-					return (Outcome::BufferStep(builder), 1);
-				}
-				let element =
-					buffer::Element::decode(frame.data[BUILTIN_DIRECT])
-						.unwrap();
-				return (
-					Outcome::Buffer(buffer::request(
-						heap,
-						frame.edges[ARGUMENTS],
-						element,
-					)),
-					1,
-				);
+				return (typed_array_step(heap, frame_id, frame), 1);
 			}
 			Builtin::TypedArrayIntrinsic => return (Outcome::NotCallable, 1),
 			Builtin::Species => {
@@ -2327,9 +2314,14 @@ pub(crate) fn step<C>(
 				if parent.data[0] == intrinsic::BUILTIN_FUNCTION
 					&& matches!(
 						Builtin::decode(parent.data[1]),
-						Some(Builtin::DataView | Builtin::ArrayBuffer)
+						Some(
+							Builtin::DataView
+								| Builtin::ArrayBuffer
+								| Builtin::TypedArray
+						)
 					) {
 					frame.data[BUILTIN] = parent.data[1];
+					frame.data[BUILTIN_DIRECT] = parent.data[3];
 					frame.edges[NAME_CURSOR] = Id::NONE;
 					frame.data[PHASE] = INVOKE_BUILTIN;
 					heap.write(frame_id, frame);
@@ -2552,6 +2544,93 @@ fn array_buffer_receiver(
 	}
 	let id = input.edges[1];
 	Some((id, heap.read(id)))
+}
+
+fn typed_array_step(
+	heap: &mut Heap<'_>,
+	frame_id: Id,
+	mut frame: Record,
+) -> Outcome {
+	if frame.data[CONSTRUCT] == 0 {
+		return Outcome::NotCallable;
+	}
+	let cursor = frame.edges[NAME_CURSOR];
+	if heap
+		.get(cursor)
+		.is_some_and(|state| state.kind == Kind::BufferBuilder)
+	{
+		return Outcome::BufferStep(cursor);
+	}
+	let element = buffer::Element::decode(frame.data[BUILTIN_DIRECT]).unwrap();
+	let first = heap
+		.get(frame.edges[ARGUMENTS])
+		.unwrap_or_else(|| Record::new(Kind::Operand));
+	if first.data[0] == intrinsic::ARRAY_BUFFER {
+		let offset = heap.get(first.edges[0]);
+		if frame.data[LOOKUP_GLOBALS] == 0 {
+			let index = match to_number(
+				heap,
+				cursor,
+				offset.unwrap_or_else(|| Record::new(Kind::Operand)),
+			) {
+				Ok(number) => crate::coercion::to_index(number),
+				Err(outcome) => return outcome,
+			};
+			let Some(index) = index.filter(|index| {
+				index.is_multiple_of(u64::from(element.bytes()))
+			}) else {
+				return Outcome::ArrayRange;
+			};
+			frame.data[LOOKUP_GLOBALS] = 1;
+			frame.set_number(STATE, index);
+			frame.edges[NAME_CURSOR] = Id::NONE;
+			heap.write(frame_id, frame);
+			return Outcome::Pending;
+		}
+		let length = offset
+			.and_then(|offset| heap.get(offset.edges[0]))
+			.filter(|value| {
+				value.data[0] != intrinsic::PRIMITIVE
+					|| Value::decode(value) != Some(Value::Undefined)
+			});
+		let length = if let Some(length) = length {
+			let number = match to_number(heap, cursor, length) {
+				Ok(number) => number,
+				Err(outcome) => return outcome,
+			};
+			let Some(index) = crate::coercion::to_index(number) else {
+				return Outcome::ArrayRange;
+			};
+			Some(index)
+		} else {
+			None
+		};
+		return Outcome::Buffer(buffer::request_view(
+			heap,
+			first.edges[1],
+			element,
+			frame.number(STATE),
+			length,
+		));
+	}
+	if !crate::coercion::is_primitive(first) {
+		return Outcome::NotCallable;
+	}
+	let number = match to_number(heap, cursor, first) {
+		Ok(number) => number,
+		Err(outcome) => return outcome,
+	};
+	let length = crate::coercion::to_index(number).and_then(|index| {
+		u32::try_from(index * u64::from(element.bytes())).ok()
+	});
+	match length {
+		Some(length) => Outcome::Buffer(buffer::Request::Allocate {
+			length,
+			element: Some(element),
+			maximum: None,
+		}),
+		None => Outcome::ArrayRange,
+	}
 }
 
 fn array_buffer_step(
@@ -3376,7 +3455,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						} else if phase == INVOKE_BUILTIN
 							&& matches!(
 								builtin,
-								Some(Builtin::DataView | Builtin::ArrayBuffer)
+								Some(
+									Builtin::DataView
+										| Builtin::ArrayBuffer
+										| Builtin::TypedArray
+								)
 							) {
 							record.edges[GLOBAL] == Id::NONE
 								|| record.data[CONSTRUCT] == 1
@@ -3704,7 +3787,19 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					INVOKE_BUILTIN
 						if matches!(builtin, Some(Builtin::TypedArray)) =>
 					{
-						optional(record.edges[NAME_CURSOR], Kind::BufferBuilder)
+						(is(record.edges[NAME_CURSOR], Kind::BufferBuilder)
+							|| number_cursor(record.edges[NAME_CURSOR]))
+							&& record.data[LOOKUP_GLOBALS] <= 1
+							&& (record.data[LOOKUP_GLOBALS] == 0
+								|| record.number(STATE)
+									<= 9_007_199_254_740_991
+									&& heap
+										.get(record.edges[ARGUMENTS])
+										.is_some_and(|argument| {
+											argument.kind == Kind::Operand
+												&& argument.data[0]
+													== intrinsic::ARRAY_BUFFER
+										}))
 							&& buffer::Element::decode(
 								record.data[BUILTIN_DIRECT],
 							)

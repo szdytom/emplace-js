@@ -203,14 +203,6 @@ fn to_half(number: f64) -> u16 {
 	}
 }
 
-fn to_index(operand: Option<Record>) -> Option<u64> {
-	let number = operand
-		.as_ref()
-		.and_then(Value::decode)
-		.map_or(0.0, Value::numeric);
-	crate::coercion::to_index(number)
-}
-
 #[derive(Clone, Copy)]
 pub(crate) struct View {
 	pub buffer: Id,
@@ -230,74 +222,35 @@ pub(crate) enum Request {
 	Type,
 }
 
-pub(crate) fn request(heap: &Heap<'_>, args: Id, element: Element) -> Request {
-	let argument = heap.get(args);
-	if let Some(first) = argument
-		&& first.data[0] == intrinsic::ARRAY_BUFFER
-	{
-		let buffer = first.edges[1];
-		let backing = heap.read(buffer);
-		let offset = heap.get(first.edges[0]);
-		let Some(byte_offset) = to_index(offset) else {
-			return Request::Range;
-		};
-		let size = u64::from(element.bytes());
-		if !byte_offset.is_multiple_of(size) {
-			return Request::Range;
-		}
-		let length =
-			offset
-				.and_then(|entry| heap.get(entry.edges[0]))
-				.filter(|value| {
-					value.data[0] != intrinsic::PRIMITIVE
-						|| Value::decode(value) != Some(Value::Undefined)
-				});
-		let explicit = if let Some(length) = length {
-			let Some(count) = to_index(Some(length)) else {
-				return Request::Range;
-			};
-			Some(count)
-		} else {
-			None
-		};
-		if detached(backing) {
-			return Request::Type;
-		}
-		let Some(available) =
-			u64::from(byte_length(backing)).checked_sub(byte_offset)
-		else {
-			return Request::Range;
-		};
-		let count = match explicit {
-			Some(count) if count <= available / size => Some(count as u32),
-			Some(_) => return Request::Range,
-			None if resizable(backing) => None,
-			None if !available.is_multiple_of(size) => {
-				return Request::Range;
-			}
-			None => Some((available / size) as u32),
-		};
-		return Request::View(View {
-			buffer,
-			element,
-			offset: byte_offset as u32,
-			length: count,
-		});
-	}
-	if argument.is_some_and(|value| value.data[0] != intrinsic::PRIMITIVE) {
+pub(crate) fn request_view(
+	heap: &Heap<'_>,
+	buffer: Id,
+	element: Element,
+	offset: u64,
+	length: Option<u64>,
+) -> Request {
+	let backing = heap.read(buffer);
+	if detached(backing) {
 		return Request::Type;
 	}
-	let Some(count) = to_index(argument) else {
+	let Some(available) = u64::from(byte_length(backing)).checked_sub(offset)
+	else {
 		return Request::Range;
 	};
-	match u32::try_from(count * u64::from(element.bytes())).ok() {
-		Some(length) => Request::Allocate {
-			length,
-			element: Some(element),
-			maximum: None,
-		},
-		None => Request::Range,
-	}
+	let size = u64::from(element.bytes());
+	let length = match length {
+		Some(count) if count <= available / size => Some(count as u32),
+		Some(_) => return Request::Range,
+		None if resizable(backing) => None,
+		None if !available.is_multiple_of(size) => return Request::Range,
+		None => Some((available / size) as u32),
+	};
+	Request::View(View {
+		buffer,
+		element,
+		offset: offset as u32,
+		length,
+	})
 }
 
 pub(crate) fn start(
@@ -312,10 +265,12 @@ pub(crate) fn start(
 	buffer.set_word(LENGTH, length);
 	buffer.set_word(MAXIMUM, maximum.unwrap_or(length));
 	buffer.data[RESIZABLE] = u8::from(maximum.is_some());
-	if let Some(prototype) = prototype {
+	let mut builder = Record::new(Kind::BufferBuilder);
+	if element.is_some() {
+		builder.edges[1] = prototype.unwrap_or(Id::NONE);
+	} else if let Some(prototype) = prototype {
 		set_prototype(&mut buffer, prototype);
 	}
-	let mut builder = Record::new(Kind::BufferBuilder);
 	builder.edges[0] = heap.allocate(buffer)?;
 	builder.data[ELEMENT] = element.map_or(0, |kind| kind as u8);
 	builder.set_word(LENGTH, length.div_ceil(PAGE));
@@ -341,6 +296,7 @@ pub(crate) fn step(
 						offset: 0,
 						length: Some(buffer.word(LENGTH) / element.bytes()),
 					},
+					(builder.edges[1] != Id::NONE).then_some(builder.edges[1]),
 				)?
 			} else {
 				operand(intrinsic::ARRAY_BUFFER, buffer_id)
@@ -569,13 +525,19 @@ fn finish_transfer(
 pub(crate) fn create_view(
 	heap: &mut Heap<'_>,
 	view: View,
+	prototype: Option<Id>,
 ) -> Result<Record, MemoryError> {
-	let constructor =
-		crate::typed_array::constructor(heap, Some(view.element))?;
+	let prototype = match prototype {
+		Some(id) => id,
+		None => {
+			let constructor =
+				crate::typed_array::constructor(heap, Some(view.element))?;
+			crate::object::builtin_instance_prototype(heap, constructor)
+		}
+	};
 	let mut record = Record::new(Kind::TypedArray);
 	record.edges[0] = view.buffer;
-	record.edges[VIEW_PROTOTYPE] =
-		crate::object::builtin_instance_prototype(heap, constructor);
+	record.edges[VIEW_PROTOTYPE] = prototype;
 	record.set_word(LENGTH, view.length.unwrap_or(0));
 	record.set_word(OFFSET, view.offset);
 	record.data[ELEMENT] = view.element as u8;
@@ -817,8 +779,17 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		Kind::Bytes => optional(record.edges[0], Kind::Bytes),
 		Kind::BufferBuilder => {
 			is(record.edges[0], Kind::ArrayBuffer)
-				&& (record.data[ELEMENT] == 0
-					|| Element::decode(record.data[ELEMENT]).is_some())
+				&& if record.data[ELEMENT] == 0 {
+					record.edges[1] == Id::NONE
+				} else {
+					Element::decode(record.data[ELEMENT]).is_some()
+						&& (record.edges[1] == Id::NONE
+							|| crate::object::property_owner(
+								heap,
+								record.edges[1],
+							))
+				}
+				&& record.edges[2..].iter().all(|&edge| edge == Id::NONE)
 		}
 		Kind::BufferTransfer => {
 			let source = record.edges[TRANSFER_SOURCE];

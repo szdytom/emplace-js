@@ -169,6 +169,82 @@ fn typed_array_prototypes_keep_shared_accessors_and_constructor_identity() {
 }
 
 #[test]
+fn typed_array_construction_preserves_conversion_order_and_new_target() {
+	let mut bytes = [0; 128 * 1024];
+	let mut destination = [0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter
+		.start_module(
+			"
+		let log = '';
+		class Words extends Uint16Array {
+			offset = this.byteOffset;
+			constructor(...args) {
+				super(...args);
+				if (new.target !== Words) throw 1;
+			}
+		}
+		class Bytes extends Uint8Array {}
+		const backing = new ArrayBuffer(40, {maxByteLength: 80});
+		const view = new Words(backing, {
+			valueOf() { log += 'o'; return '32.9'; }
+		}, {
+			[Symbol.toPrimitive](hint) {
+				if (hint !== 'number') throw 2;
+				log += 'l';
+				backing.resize(70);
+				return '19';
+			}
+		});
+		if (log !== 'ol' || view.length !== 19 || view.offset !== 32 ||
+		    view.buffer !== backing || !(view instanceof Words) ||
+		    !(view instanceof Uint16Array) || view.constructor !== Words) throw 3;
+		const direct = new Bytes('7.6');
+		if (direct.length !== 7 || !(direct instanceof Bytes) ||
+		    Object.getPrototypeOf(direct) !== Bytes.prototype ||
+		    Object.getPrototypeOf(direct.buffer) !== ArrayBuffer.prototype) throw 4;
+		if (new Uint8ClampedArray(true).length !== 1 ||
+		    new Uint8Array(-0.9).length !== 0 ||
+		    new Uint8Array().length !== 0) throw 5;
+		try { new Uint8Array(Symbol()); throw 6; }
+		catch (e) { if (e.constructor !== TypeError) throw e; }
+		try { new Uint16Array(backing, 31, {valueOf() { throw 7; }}); throw 8; }
+		catch (e) { if (e.constructor !== RangeError) throw e; }
+		const detached = new ArrayBuffer(8);
+		try {
+			new Uint8Array(detached, {valueOf() { detached.transfer(); return 1; }},
+			    {valueOf() { return -1; }});
+			throw 9;
+		} catch (e) {
+			if (e.constructor !== RangeError || !detached.detached) throw e;
+		}
+		try { new Uint8Array(detached, 0, 0); throw 10; }
+		catch (e) { if (e.constructor !== TypeError) throw e; }
+		view[18] = 40;
+		direct[6] = 2;
+		throw view[18] + direct[6];
+	",
+		)
+		.unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in 0..1200 {
+		let status = interpreter.step(41);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		let mut restored = Interpreter::restore(&mut destination, &image)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+		assert_eq!(drive(&mut restored, 5), expected);
+	}
+	panic!("typed array construction did not finish");
+}
+
+#[test]
 fn a_buffer_builder_can_be_moved_and_restored_mid_allocation() {
 	let mut small = [0; 64 * 128];
 	let mut medium = [0; 64 * 150];
