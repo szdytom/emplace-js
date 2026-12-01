@@ -11,7 +11,7 @@ const LOWEST: usize = 3;
 const BUILDER: usize = 4;
 const INDEX: usize = 4;
 const DENSE_LENGTH: usize = 8;
-const INCLUDE_HIDDEN: usize = 1;
+const MODE: usize = 1;
 const VIRTUAL_KEY: usize = 2;
 
 const VIRTUAL_LENGTH: u8 = 1;
@@ -22,16 +22,48 @@ const DENSE_INDICES: u8 = 1;
 const OBJECT_INDICES: u8 = 2;
 const OTHER_KEYS: u8 = 3;
 const VIRTUAL: u8 = 4;
+const SYMBOL_KEYS: u8 = 5;
+
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub(crate) enum Mode {
+	Enumerable,
+	Names,
+	Symbols,
+	All,
+}
+
+impl Mode {
+	fn include_symbols(self) -> bool {
+		matches!(self, Self::Symbols | Self::All)
+	}
+}
+
+fn mode(state: Record) -> Mode {
+	match state.data[MODE] {
+		0 => Mode::Enumerable,
+		1 => Mode::Names,
+		2 => Mode::Symbols,
+		3 => Mode::All,
+		_ => unreachable!(),
+	}
+}
 
 pub(crate) fn start_any(
 	heap: &mut Heap<'_>,
 	input: Record,
-	include_hidden: bool,
+	mode: Mode,
 ) -> Result<Id, MemoryError> {
-	if input.data[0] == intrinsic::MODULE_NAMESPACE {
-		namespace_keys::start(heap, input.edges[1], include_hidden)
+	if input.data[0] == intrinsic::MODULE_NAMESPACE
+		&& !matches!(mode, Mode::Symbols)
+	{
+		namespace_keys::start(
+			heap,
+			input.edges[1],
+			!matches!(mode, Mode::Enumerable),
+		)
 	} else {
-		start(heap, input, include_hidden)
+		start(heap, input, mode)
 	}
 }
 
@@ -50,13 +82,18 @@ pub(crate) fn advance(
 pub(crate) fn start(
 	heap: &mut Heap<'_>,
 	input: Record,
-	include_hidden: bool,
+	mode: Mode,
 ) -> Result<Id, MemoryError> {
 	heap.require(2)?;
 	let mut state = Record::new(Kind::PropertyKeys);
 	state.edges[RESULT] = array::allocate(heap, 0)?;
 	state.edges[OWNER] = object::operand_id(input).unwrap_or(Id::NONE);
-	state.data[INCLUDE_HIDDEN] = u8::from(include_hidden);
+	state.data[MODE] = mode as u8;
+	if matches!(mode, Mode::Symbols) {
+		state.data[0] = SYMBOL_KEYS;
+		state.edges[CURSOR] = first_property(heap, state);
+		return heap.allocate(state);
+	}
 	let primitive = object::boxed_value(heap, input).unwrap_or(input);
 	if input.data[0] == intrinsic::ARRAY {
 		state.data[0] = ARRAY_INDICES;
@@ -74,7 +111,7 @@ pub(crate) fn start(
 		state.data[0] = OBJECT_INDICES;
 		state.edges[CURSOR] = first_property(heap, state);
 	}
-	if include_hidden {
+	if !matches!(mode, Mode::Enumerable) {
 		state.data[VIRTUAL_KEY] = match input.data[0] {
 			intrinsic::ARRAY => VIRTUAL_LENGTH,
 			_ if primitive.data[0] == intrinsic::TEXT => VIRTUAL_LENGTH,
@@ -148,7 +185,7 @@ pub(crate) fn step(
 				let lowest = heap
 					.get(state.edges[LOWEST])
 					.map_or(u32::MAX, object::property_index);
-				if (state.data[INCLUDE_HIDDEN] != 0
+				if (!matches!(mode(state), Mode::Enumerable)
 					|| object::enumerable(property))
 					&& state.word(INDEX) <= index
 					&& index < lowest
@@ -177,17 +214,22 @@ pub(crate) fn step(
 			array::append(heap, result, Some(text::operand(key)))?;
 			state.data[0] = OTHER_KEYS;
 		}
-		OTHER_KEYS => {
-			let Some(property) = heap.get(current) else {
+		OTHER_KEYS if current == Id::NONE => {
+			if !mode(state).include_symbols() {
 				return Ok(Some(object::from_id(heap, result).unwrap()));
-			};
+			}
+			state.data[0] = SYMBOL_KEYS;
+			state.edges[CURSOR] = first_property(heap, state);
+		}
+		OTHER_KEYS => {
+			let property = heap.read(current);
 			let Some(name) = object::property_key(property).name() else {
 				state.edges[CURSOR] = object::next_property(property);
 				heap.write(id, state);
 				return Ok(None);
 			};
 			let builder = state.edges[BUILDER];
-			if (state.data[INCLUDE_HIDDEN] == 0
+			if (matches!(mode(state), Mode::Enumerable)
 				&& !object::enumerable(property))
 				|| object::property_index(property) != u32::MAX
 			{
@@ -200,6 +242,21 @@ pub(crate) fn step(
 				state.edges[CURSOR] = object::next_property(property);
 			}
 		}
+		SYMBOL_KEYS => {
+			let Some(property) = heap.get(current) else {
+				return Ok(Some(object::from_id(heap, result).unwrap()));
+			};
+			if let object::PropertyKey::Symbol(symbol) =
+				object::property_key(property)
+			{
+				array::append(
+					heap,
+					result,
+					Some(crate::symbol::operand(symbol)),
+				)?;
+			}
+			state.edges[CURSOR] = object::next_property(property);
+		}
 		_ => unreachable!(),
 	}
 	heap.write(id, state);
@@ -210,9 +267,11 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 	let is = |id, kind| heap.get(id).is_some_and(|entry| entry.kind == kind);
 	let optional = |id, kind| id == Id::NONE || is(id, kind);
 	is(state.edges[RESULT], Kind::Array)
-		&& state.data[INCLUDE_HIDDEN] <= 1
+		&& state.data[MODE] <= Mode::All as u8
+		&& (!matches!(mode(state), Mode::Symbols)
+			|| state.data[0] == SYMBOL_KEYS)
 		&& (state.data[VIRTUAL_KEY] == 0
-			|| state.data[INCLUDE_HIDDEN] == 1
+			|| matches!(mode(state), Mode::Names | Mode::All)
 				&& matches!(
 					state.data[VIRTUAL_KEY],
 					VIRTUAL_LENGTH | VIRTUAL_PROTOTYPE
@@ -230,6 +289,10 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 			}
 			OBJECT_INDICES | OTHER_KEYS => {
 				optional(state.edges[CURSOR], Kind::Property)
+			}
+			SYMBOL_KEYS => {
+				mode(state).include_symbols()
+					&& optional(state.edges[CURSOR], Kind::Property)
 			}
 			VIRTUAL => {
 				state.data[VIRTUAL_KEY] != 0

@@ -39,7 +39,11 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 	let active = state.edges[KEYS];
 	if state.data[COLLECTED] == 0 {
 		if active == Id::NONE {
-			state.edges[KEYS] = property_keys::start_any(heap, input, true)?;
+			state.edges[KEYS] = property_keys::start_any(
+				heap,
+				input,
+				property_keys::Mode::Names,
+			)?;
 		} else {
 			match property_keys::advance(heap, active)? {
 				namespace_keys::Step::Pending => return Ok(Step::Pending),

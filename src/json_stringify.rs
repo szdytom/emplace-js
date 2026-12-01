@@ -184,8 +184,11 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 				heap.require(3)?;
 				text::write_ascii(heap, writer, b"{")?;
 				entry.data[0] = OBJECT_KEYS;
-				entry.edges[SUBTASK] =
-					property_keys::start(heap, value, false)?;
+				entry.edges[SUBTASK] = property_keys::start(
+					heap,
+					value,
+					property_keys::Mode::Enumerable,
+				)?;
 			}
 		}
 		ARRAY_ITEMS => {

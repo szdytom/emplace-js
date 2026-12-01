@@ -116,6 +116,8 @@ pub(crate) enum Builtin {
 	SymbolToString,
 	SymbolValueOf,
 	SymbolDescription,
+	ObjectGetOwnPropertySymbols,
+	ReflectOwnKeys,
 }
 
 impl Builtin {
@@ -207,6 +209,8 @@ impl Builtin {
 			84 => Self::SymbolToString,
 			85 => Self::SymbolValueOf,
 			86 => Self::SymbolDescription,
+			87 => Self::ObjectGetOwnPropertySymbols,
+			88 => Self::ReflectOwnKeys,
 			_ => return None,
 		})
 	}
@@ -255,6 +259,8 @@ impl Builtin {
 			Self::ArrayJoin => ("join", 1.0),
 			Self::ObjectValues => ("values", 1.0),
 			Self::ObjectEntries => ("entries", 1.0),
+			Self::ObjectGetOwnPropertySymbols => ("getOwnPropertySymbols", 1.0),
+			Self::ReflectOwnKeys => ("ownKeys", 1.0),
 			Self::Symbol => ("Symbol", 0.0),
 			Self::SymbolFor => ("for", 1.0),
 			Self::SymbolKeyFor => ("keyFor", 1.0),
@@ -483,6 +489,9 @@ fn property_method(
 			b"values" => Some(Builtin::ObjectValues),
 			b"entries" => Some(Builtin::ObjectEntries),
 			b"getOwnPropertyNames" => Some(Builtin::ObjectGetOwnPropertyNames),
+			b"getOwnPropertySymbols" => {
+				Some(Builtin::ObjectGetOwnPropertySymbols)
+			}
 			b"defineProperty" => Some(Builtin::ObjectDefineProperty),
 			b"preventExtensions" => Some(Builtin::ObjectPreventExtensions),
 			b"isExtensible" => Some(Builtin::ObjectIsExtensible),
@@ -548,6 +557,7 @@ fn property_method(
 		}
 		(REFLECT, b"isExtensible") => Some(Builtin::ReflectIsExtensible),
 		(REFLECT, b"deleteProperty") => Some(Builtin::ReflectDeleteProperty),
+		(REFLECT, b"ownKeys") => Some(Builtin::ReflectOwnKeys),
 		(REFLECT, b"apply") => Some(Builtin::ReflectApply),
 		(REFLECT, b"getOwnPropertyDescriptor") => {
 			Some(Builtin::ReflectGetOwnPropertyDescriptor)

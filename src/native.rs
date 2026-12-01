@@ -9,7 +9,7 @@ use crate::{
 };
 use crate::{ScriptError, evaluation};
 use crate::{array, buffer, compiler::Op, date};
-use crate::{finalizer, generated, math};
+use crate::{finalizer, generated, math, property_keys};
 
 pub(crate) const GLOBALS: usize = 2;
 const ARGUMENTS: usize = 0;
@@ -370,7 +370,7 @@ pub(crate) enum Outcome {
 	},
 	StartPropertyKeys {
 		input: Record,
-		include_hidden: bool,
+		mode: property_keys::Mode,
 	},
 	DeleteProperty {
 		owner: Id,
@@ -1236,6 +1236,8 @@ pub(crate) fn step<C>(
 			}
 			keys @ (Builtin::ObjectKeys
 			| Builtin::ObjectGetOwnPropertyNames
+			| Builtin::ObjectGetOwnPropertySymbols
+			| Builtin::ReflectOwnKeys
 			| Builtin::ObjectValues
 			| Builtin::ObjectEntries) => {
 				let values = matches!(
@@ -1254,11 +1256,13 @@ pub(crate) fn step<C>(
 				let Some(input) = heap.get(frame.edges[ARGUMENTS]) else {
 					return (Outcome::NotCallable, 1);
 				};
-				if input.data[0] == intrinsic::PRIMITIVE
-					&& matches!(
-						Value::decode(&input),
-						Some(Value::Null | Value::Undefined)
-					) {
+				if (matches!(keys, Builtin::ReflectOwnKeys)
+					&& crate::coercion::is_primitive(input))
+					|| (input.data[0] == intrinsic::PRIMITIVE
+						&& matches!(
+							Value::decode(&input),
+							Some(Value::Null | Value::Undefined)
+						)) {
 					return (Outcome::NotCallable, 1);
 				}
 				return (
@@ -1270,10 +1274,18 @@ pub(crate) fn step<C>(
 					} else {
 						Outcome::StartPropertyKeys {
 							input,
-							include_hidden: matches!(
-								keys,
-								Builtin::ObjectGetOwnPropertyNames
-							),
+							mode: match keys {
+								Builtin::ObjectGetOwnPropertyNames => {
+									property_keys::Mode::Names
+								}
+								Builtin::ObjectGetOwnPropertySymbols => {
+									property_keys::Mode::Symbols
+								}
+								Builtin::ReflectOwnKeys => {
+									property_keys::Mode::All
+								}
+								_ => property_keys::Mode::Enumerable,
+							},
 						}
 					},
 					1,
@@ -2608,6 +2620,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							Some(
 								Builtin::ObjectKeys
 									| Builtin::ObjectGetOwnPropertyNames
+									| Builtin::ObjectGetOwnPropertySymbols
+									| Builtin::ReflectOwnKeys
 							)
 						) =>
 					{

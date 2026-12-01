@@ -50,7 +50,11 @@ pub(crate) fn step(
 	let keys = state.edges[KEYS];
 	if state.data[PHASE] == COLLECT {
 		if keys == Id::NONE {
-			state.edges[KEYS] = property_keys::start_any(heap, owner, true)?;
+			state.edges[KEYS] = property_keys::start_any(
+				heap,
+				owner,
+				property_keys::Mode::Names,
+			)?;
 		} else {
 			let keys = match property_keys::advance(heap, keys)? {
 				namespace_keys::Step::Pending => return Ok(Step::Pending),

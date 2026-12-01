@@ -3,6 +3,28 @@ use emplace_js::{Interpreter, ScriptError, StepStatus, Value};
 const RESULT: StepStatus =
 	StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
 
+fn assert_snapshot_result(source: &str, budget: u64) {
+	let mut memory = vec![0; 128 * 1024];
+	let mut destination = vec![0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1000 {
+		let status = interpreter.step(budget);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, RESULT);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("symbol evaluation did not finish");
+}
+
 #[test]
 fn symbols_have_unique_identity_descriptions_and_strict_conversions() {
 	let source = r#"
@@ -48,25 +70,7 @@ fn symbol_registry_retains_key_identity_and_string_copy_progress_across_snapshot
 	"#,
 		length = key.chars().count() + 8
 	);
-	let mut memory = vec![0; 128 * 1024];
-	let mut destination = vec![0; 128 * 1024];
-	let mut interpreter = Interpreter::new(&mut memory).unwrap();
-	interpreter.start_module(&source).unwrap();
-	for boundary in 0..400 {
-		let status = interpreter.step(41);
-		if status != StepStatus::BudgetExhausted {
-			assert_eq!(status, RESULT);
-			return;
-		}
-		let mut snapshot = vec![0; interpreter.snapshot_size()];
-		interpreter.capture(&mut snapshot).unwrap();
-		core::mem::swap(&mut memory, &mut destination);
-		interpreter = Interpreter::restore(&mut memory, &snapshot)
-			.unwrap_or_else(|error| {
-				panic!("restore at boundary {boundary}: {error:?}")
-			});
-	}
-	panic!("symbol registry evaluation did not finish");
+	assert_snapshot_result(&source, 41);
 }
 
 #[test]
@@ -116,23 +120,37 @@ fn computed_symbol_keys_preserve_identity_attributes_and_receivers() {
 		if (count !== 1) throw 13;
 		throw 42;
 	"#;
-	let mut memory = vec![0; 128 * 1024];
-	let mut destination = vec![0; 128 * 1024];
-	let mut interpreter = Interpreter::new(&mut memory).unwrap();
-	interpreter.start_module(source).unwrap();
-	for boundary in 0..300 {
-		let status = interpreter.step(53);
-		if status != StepStatus::BudgetExhausted {
-			assert_eq!(status, RESULT);
-			return;
-		}
-		let mut snapshot = vec![0; interpreter.snapshot_size()];
-		interpreter.capture(&mut snapshot).unwrap();
-		core::mem::swap(&mut memory, &mut destination);
-		interpreter = Interpreter::restore(&mut memory, &snapshot)
-			.unwrap_or_else(|error| {
-				panic!("restore at boundary {boundary}: {error:?}")
-			});
-	}
-	panic!("symbol property evaluation did not finish");
+	assert_snapshot_result(source, 53);
+}
+
+#[test]
+fn reflect_own_keys_groups_indices_names_and_symbols_in_order() {
+	let source = r#"
+		const first = Symbol('key');
+		const second = Symbol('key');
+		const inherited = Symbol('inherited');
+		const input = Object.create({ [inherited]: 1 });
+		input[first] = 2;
+		input.b = 3;
+		input[12] = 4;
+		Object.defineProperty(input, second, { get() { throw 5; } });
+		input[2] = 6;
+		Object.defineProperty(input, 'a', { value: 7 });
+		const initial = Object.getOwnPropertySymbols(input);
+		if (initial.length !== 2 || initial[0] !== first || initial[1] !== second) throw 1;
+		delete input[first];
+		input[first] = 8;
+		const keys = Reflect.ownKeys(input);
+		if (keys.length !== 6 || keys[0] !== '2' || keys[1] !== '12'
+			|| keys[2] !== 'b' || keys[3] !== 'a' || keys[4] !== second || keys[5] !== first) throw 2;
+		const array = [0];
+		array[first] = 9;
+		const arrayKeys = Reflect.ownKeys(array);
+		if (arrayKeys.length !== 3 || arrayKeys[0] !== '0' || arrayKeys[1] !== 'length' || arrayKeys[2] !== first) throw 3;
+		if (Object.getOwnPropertySymbols('xy').length !== 0 || Object.getOwnPropertySymbols(first).length !== 0) throw 4;
+		try { Reflect.ownKeys(first); throw 6; } catch (e) { if (!(e instanceof TypeError)) throw e; }
+		try { Object.getOwnPropertySymbols(null); throw 7; } catch (e) { if (!(e instanceof TypeError)) throw e; }
+		throw 42;
+	"#;
+	assert_snapshot_result(source, 19);
 }

@@ -3307,12 +3307,8 @@ fn invoke<C>(
 				native::push_operand(heap, frame, job.edges[STACK], result);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
-		Outcome::StartPropertyKeys {
-			input,
-			include_hidden,
-		} => {
-			let cursor =
-				crate::property_keys::start_any(heap, input, include_hidden)?;
+		Outcome::StartPropertyKeys { input, mode } => {
+			let cursor = crate::property_keys::start_any(heap, input, mode)?;
 			native::set_builtin_cursor(heap, frame, cursor);
 			return Ok(work);
 		}
