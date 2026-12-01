@@ -45,11 +45,11 @@ All payload integers are unsigned unless otherwise specified.
 | 10 | Compiler task | Next task, pending branch, loop start | Task state |
 | 11 | Instruction | Next instruction, opcode-specific target, lexical code owner or export aliases, persistent module environment, compiler block metadata or cached import.meta object | Opcode at 0, value or call metadata |
 | 12 | Evaluation | Code instance, active phase, operand stack, JavaScript activation, native frame or completion operand | Phase at 0, memory recovery phase at 1, async job flag at 2, exception or await state at 3, error offset at 4 or thrown value, dependency task slot at 16, pending dependency and completion flags at 20 and 21, dependency revision at 24 |
-| 13 | Operand | Next operand, referenced value | Value or callable |
+| 13 | Operand | Next operand, referenced value, optional method receiver | Value or callable |
 | 14 | Global name | Next name, name source, optional object | Global binding state |
-| 15 | Native frame | Argument list, candidate name or reserved host completion, source or argument cursor, candidate cursor, reserved result operand | Native frame state |
+| 15 | Native frame | Argument list, candidate name or reserved host completion, source or argument cursor, candidate cursor or script receiver, reserved result operand | Native frame state |
 | 16 | Code instance | Full source, entry instruction, module subscribers, first import, last import | Identity-present flag at 0, 64-bit module identity at 8 |
-| 17 | JavaScript activation | Previous activation, saved operand stack, saved instruction, suspended native frame or async arguments, lexical environment or promise under construction | Activation type at 0, with root (0), function call (1), promise executor (2), and async function entry (3) |
+| 17 | JavaScript activation | Previous activation or async receiver, saved operand stack, saved instruction, suspended native frame or async arguments, lexical environment or promise under construction | Activation type at 0, with root (0), function call (1), promise callback (2), and async function entry (3) |
 | 18 | Module graph | Active task, first parked task, identity cache, load queues, last parked task | 64-bit request ID counter at 0, 32-bit parked and checked counts at 8 and 12, memory recovery phase at 16, 64-bit evaluation revision at 24 |
 | 19 | Cached module | Next module, evaluation | 64-bit module identity at 0 |
 | 20 | Parent module frame | Previous parent frame, parent evaluation | |
@@ -64,7 +64,7 @@ All payload integers are unsigned unless otherwise specified.
 | 29 | Lexical environment | Parent environment, first binding | |
 | 30 | Binding | Next binding, declaration, referenced value | Value payload and initialized flag at 32 |
 | 31 | Scope setup | Next declaration or binding, environment or initializing declaration, argument list or next enclosing environment, argument lookup cursor | Operation at 0, with scope opening (0), binding initialization (1), and per-iteration cloning (2), followed by parameter lookup state |
-| 32 | JavaScript function | Entry instruction, captured environment, optional generated code owner, first own property | Async flag at 0 |
+| 32 | JavaScript function | Entry instruction, captured environment, optional generated code owner, first own property, captured arrow receiver | Async and arrow flags at 0 and 1 |
 | 33 | Import name | Next import name, declaration | |
 | 34 | Explicit export lookup | Candidate binding or alias, original name source, two comparison cursors | Lookup state |
 | 35 | Own property | Next property, name source, referenced value | Value payload, 32-bit name length at 24, chunk offset at 28 |

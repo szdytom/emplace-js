@@ -28,6 +28,7 @@ pub(crate) const UPDATE_MODE: usize = 2;
 pub(crate) const UPDATE_PREFIX: u8 = 1;
 pub(crate) const UPDATE_DECREMENT: u8 = 2;
 pub(crate) const IMPORT_OPTIONS: usize = 1;
+pub(crate) const LEXICAL_THIS: usize = 3;
 const ARROW_FUNCTION: usize = 24;
 const DEFAULT_EXPORT: usize = 12;
 const FOR_HEADER: usize = 13;
@@ -114,10 +115,12 @@ pub(crate) enum Op {
 	UnsignedRightShift,
 	Exponent,
 	PromiseTryResult,
+	This,
+	GetValue,
 }
 
 impl Op {
-	const ALL: [Self; 73] = [
+	const ALL: [Self; 75] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -191,6 +194,8 @@ impl Op {
 		Self::UnsignedRightShift,
 		Self::Exponent,
 		Self::PromiseTryResult,
+		Self::This,
+		Self::GetValue,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -2086,6 +2091,10 @@ impl Compiler<'_, '_> {
 						task.set_word(4, token.word(4));
 						self.replace(id, task, Task::StringLiteral, arg);
 					}
+					Token::This => {
+						self.append(Op::This)?;
+						self.replace(id, task, Task::Infix, arg);
+					}
 					Token::LeftBracket => {
 						self.append(Op::CreateArray)?;
 						self.replace(id, task, Task::ArrayValue, arg);
@@ -2389,6 +2398,8 @@ impl Compiler<'_, '_> {
 					)?;
 					let mut entry = self.heap.read(function);
 					entry.data[2] = task.data[FUNCTION_ASYNC];
+					entry.data[LEXICAL_THIS] =
+						u8::from(task.data[ARROW_FUNCTION] != 0);
 					self.heap.write(function, entry);
 					self.patch(task.edges[1], function);
 					task.edges[1] = Id::NONE;
@@ -2608,7 +2619,7 @@ impl Compiler<'_, '_> {
 				self.replace(id, task, Task::LogicalEnd, arg);
 			}
 			Task::LogicalEnd | Task::ConditionalElse => {
-				let end = self.append(Op::Nop)?;
+				let end = self.append(Op::GetValue)?;
 				self.patch(task.edges[1], end);
 				task.edges[1] = Id::NONE;
 				self.replace(id, task, Task::Infix, arg);
@@ -2878,7 +2889,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::EnterLoop) => {
 						optional(record.edges[2], Kind::Instruction)
 					}
-					Some(Op::PushFunction) => record.data[2] <= 1,
+					Some(Op::PushFunction) => {
+						record.data[2] <= 1 && record.data[LEXICAL_THIS] <= 1
+					}
 					_ => true,
 				}
 				&& if matches!(

@@ -1216,6 +1216,24 @@ fn typescript_emitted_modules_run_with_a_small_shared_budget() {
 }
 
 #[test]
+fn a_namespace_method_receives_the_namespace_as_this() {
+	let mut memory = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_named_module(
+		ModuleId(1),
+		"import * as self from './self.js'; export function method() { return this === self; } throw self.method();"
+	).unwrap();
+	let request = waiting(run(&mut interpreter, &mut Vec::new(), 1));
+	interpreter
+		.provide_module(request, ModuleId(1), "")
+		.unwrap();
+	assert_eq!(
+		run(&mut interpreter, &mut Vec::new(), 1),
+		StepStatus::Failed(ScriptError::Thrown(Value::Boolean(true))),
+	);
+}
+
+#[test]
 fn star_exports_are_live_through_cycles_namespaces_and_snapshots() {
 	let mut memory = [0; 160 * 1024];
 	let mut destination = [0; 160 * 1024];

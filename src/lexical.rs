@@ -18,6 +18,8 @@ pub(crate) const BINDINGS: usize = 1;
 pub(crate) const EXPORT_ALIASES: usize = 2;
 pub(crate) const DEFINITION: usize = 1;
 pub(crate) const ACT_SCOPE: usize = 4;
+pub(crate) const ARROW_CLOSURE: usize = 1;
+pub(crate) const CAPTURED_THIS: usize = 4;
 
 const NEXT: usize = 0;
 const SCOPE: usize = 1;
@@ -35,11 +37,16 @@ pub(crate) fn closure(
 	entry: Id,
 	scope: Id,
 	asynchronous: bool,
+	lexical_this: Option<Id>,
 ) -> Result<Record, MemoryError> {
 	let mut function = Record::new(Kind::Function);
 	function.data[0] = u8::from(asynchronous);
 	function.edges[0] = entry;
 	function.edges[1] = scope;
+	if let Some(receiver) = lexical_this {
+		function.data[ARROW_CLOSURE] = 1;
+		function.edges[CAPTURED_THIS] = receiver;
+	}
 	let mut operand = Record::new(Kind::Operand);
 	operand.data[0] = intrinsic::SCRIPT_FUNCTION;
 	operand.edges[1] = heap.allocate(function)?;
@@ -85,6 +92,7 @@ pub(crate) fn scope_step(
 			definition.edges[2],
 			scope,
 			definition.data[0] & ASYNC_FUNCTION != 0,
+			None,
 		)?;
 		assign_value(&mut binding, value);
 	} else if definition.data[0] & PARAMETER != 0 {

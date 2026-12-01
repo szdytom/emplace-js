@@ -1013,7 +1013,8 @@ fn advance<C>(
 				return Ok(1);
 			}
 			if op == Op::Await {
-				let awaited = heap.read(job.edges[STACK]);
+				let slot = job.edges[STACK];
+				let mut awaited = heap.read(slot);
 				let continuation = if has_evaluation_parent(task) {
 					reaction::reserve_queue(heap, 2)?;
 					module::detach_evaluation(heap, graph, task)?
@@ -1021,6 +1022,8 @@ fn advance<C>(
 					task_id
 				};
 				reaction::wait(heap, continuation, awaited)?;
+				intrinsic::detach_receiver(&mut awaited);
+				heap.write(slot, awaited);
 				if task.data[0] != module::ASYNC_TASK
 					|| task.edges[module::PARENTS] == Id::NONE
 				{
@@ -1498,8 +1501,10 @@ fn array_index(
 		}
 		if write {
 			array::put(heap, base.edges[1], frame, result, value)?;
+			intrinsic::detach_receiver(&mut value);
 		} else if let array::Search::Found(item) = result {
 			value = array::operand(heap.read(item));
+			attach_receiver(heap, &mut value, base)?;
 		}
 	}
 	value.edges[0] = base.edges[0];
@@ -1618,6 +1623,7 @@ fn object_property(
 		} else {
 			Record::new(Kind::Operand)
 		};
+		attach_receiver(heap, &mut value, target)?;
 		value.edges[0] = target.edges[0];
 		heap.write(id, value);
 	} else {
@@ -1626,6 +1632,7 @@ fn object_property(
 		if matches!(op, Op::DefineProperty | Op::DefineIndex) {
 			job.edges[STACK] = target_id;
 		} else {
+			intrinsic::detach_receiver(&mut value);
 			value.edges[0] = target.edges[0];
 			heap.write(id, value);
 		}
@@ -1669,10 +1676,26 @@ fn namespace_property(
 			}
 		}
 	};
+	attach_receiver(heap, &mut result, object)?;
 	result.edges[0] = object.edges[0];
 	heap.write(job.edges[STACK], result);
 	job.edges[ACTIVE] = instruction.edges[0];
 	job.edges[NATIVE] = Id::NONE;
+	Ok(())
+}
+
+fn attach_receiver(
+	heap: &mut Heap<'_>,
+	value: &mut Record,
+	mut receiver: Record,
+) -> Result<(), MemoryError> {
+	if value.data[0] == intrinsic::SCRIPT_FUNCTION
+		&& heap.read(value.edges[1]).data[lexical::ARROW_CLOSURE] == 0
+	{
+		receiver.edges[0] = Id::NONE;
+		intrinsic::detach_receiver(&mut receiver);
+		value.edges[intrinsic::SCRIPT_RECEIVER] = heap.allocate(receiver)?;
+	}
 	Ok(())
 }
 
@@ -1775,7 +1798,10 @@ fn invoke<C>(
 				generated::Step::Ready { function, run } => {
 					let function = heap.allocate(function)?;
 					if run {
-						native::invoke_generated(heap, frame, function);
+						let receiver = current_receiver(heap, job);
+						native::invoke_generated(
+							heap, frame, function, receiver,
+						);
 						return Ok(work);
 					}
 					let mut result = Record::new(Kind::Operand);
@@ -2063,7 +2089,11 @@ fn invoke<C>(
 						Value::Number(updated).encode(&mut operand);
 						operand
 					} else {
-						heap.read(job.edges[STACK])
+						let id = job.edges[STACK];
+						let mut value = heap.read(id);
+						intrinsic::detach_receiver(&mut value);
+						heap.write(id, value);
+						value
 					};
 					lexical::store(heap, binding, cell, value);
 					job.edges[ACTIVE] = instruction.edges[0];
@@ -2148,6 +2178,17 @@ pub(crate) fn current_scope(heap: &Heap<'_>, job: &Record) -> Id {
 		.map_or(Id::NONE, |frame| frame.edges[lexical::ACT_SCOPE])
 }
 
+fn current_receiver(heap: &Heap<'_>, job: &Record) -> Id {
+	let Some(activation) = heap.get(job.edges[ACTIVATION]) else {
+		return Id::NONE;
+	};
+	match activation.data[0] {
+		SCRIPT_ACTIVATION => native::js_receiver(heap, activation.edges[3]),
+		ASYNC_ACTIVATION => activation.edges[0],
+		_ => Id::NONE,
+	}
+}
+
 pub(crate) fn module_scope(heap: &Heap<'_>, job: &Record) -> Id {
 	let code = heap.read(job.edges[CODE]);
 	heap.get(code.edges[1])
@@ -2166,6 +2207,7 @@ fn start_async_call(
 	let promise = heap.allocate(Record::new(Kind::Promise))?;
 	let mut activation = Record::new(Kind::Activation);
 	activation.data[0] = ASYNC_ACTIVATION;
+	activation.edges[0] = native::js_receiver(heap, frame);
 	activation.edges[3] = native::js_arguments(heap, frame);
 	activation.edges[lexical::ACT_SCOPE] = scope;
 	let mut job = Record::new(Kind::Evaluation);
@@ -2434,14 +2476,30 @@ fn execute(
 			operand.edges[0] = job.edges[STACK];
 			job.edges[STACK] = heap.allocate(operand)?;
 		}
+		Op::This => {
+			let mut operand = heap
+				.get(current_receiver(heap, job))
+				.unwrap_or_else(|| Record::new(Kind::Operand));
+			operand.edges[0] = job.edges[STACK];
+			job.edges[STACK] = heap.allocate(operand)?;
+		}
+		Op::GetValue => {
+			let id = job.edges[STACK];
+			let mut operand = heap.read(id);
+			intrinsic::detach_receiver(&mut operand);
+			heap.write(id, operand);
+		}
 		Op::Push | Op::PushFunction => {
 			let mut operand = if op == Op::PushFunction {
 				heap.require(2)?;
+				let receiver = (instruction.data[compiler::LEXICAL_THIS] != 0)
+					.then(|| current_receiver(heap, job));
 				lexical::closure(
 					heap,
 					instruction.edges[1],
 					current_scope(heap, job),
 					instruction.data[2] != 0,
+					receiver,
 				)?
 			} else {
 				Record::new(Kind::Operand)
@@ -2993,7 +3051,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			}) && match record.data[0] {
 				0 => record.edges[..4].iter().all(|&edge| edge == Id::NONE),
 				ASYNC_ACTIVATION => {
-					record.edges[..3].iter().all(|&edge| edge == Id::NONE)
+					optional(record.edges[0], Kind::Operand)
+						&& record.edges[1..3]
+							.iter()
+							.all(|&edge| edge == Id::NONE)
 						&& optional(record.edges[3], Kind::Operand)
 				}
 				SCRIPT_ACTIVATION | PROMISE_ACTIVATION => {
@@ -3013,6 +3074,15 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		}
 		Kind::Function => {
 			record.data[0] <= 1
+				&& record.data[lexical::ARROW_CLOSURE] <= 1
+				&& if record.data[lexical::ARROW_CLOSURE] != 0 {
+					optional(
+						record.edges[lexical::CAPTURED_THIS],
+						Kind::Operand,
+					)
+				} else {
+					record.edges[lexical::CAPTURED_THIS] == Id::NONE
+				}
 				&& is(record.edges[0], Kind::Instruction)
 				&& optional(record.edges[1], Kind::Environment)
 				&& optional(record.edges[2], Kind::Code)

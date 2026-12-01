@@ -11,6 +11,65 @@ fn drive(interpreter: &mut Interpreter<'_>) -> StepStatus {
 }
 
 #[test]
+fn script_calls_use_strict_this_and_extract_function_values() {
+	for source in [
+		"const obj = { n: 42, read: function () { return this.n; } }; throw obj.read();",
+		"const obj = { n: 42, read: function () { return this.n; } }; throw (obj['read'])();",
+		"const arr = [function () { return this[1]; }, 42]; throw arr[0]();",
+		"const obj = { read: function () { return this === undefined ? 42 : 0; } }; const f = obj.read; throw f();",
+		"const obj = { read: function () { return this === undefined ? 42 : 0; } }; throw (false || obj.read)();",
+		"const obj = { read: function () { return this === undefined ? 42 : 0; } }; throw (true ? obj.read : obj.read)();",
+		"let f; const obj = { read: function () { return this === undefined ? 42 : 0; } }; throw (f = obj.read)();",
+		"const a = {}; const obj = { read: function () { return this === undefined ? 42 : 0; } }; throw (a.f = obj.read)();",
+		"const arr = []; const obj = { read: function () { return this === undefined ? 42 : 0; } }; throw (arr[0] = obj.read)();",
+		"const obj = { read: function () { return this === undefined ? 42 : 0; } }; function call(f) { return f(); } throw call(obj.read);",
+		"const obj = { read: function () { return this === undefined ? 42 : 0; } }; throw (await obj.read)();",
+		"const obj = { n: 42, read: function () { return eval('this.n;'); } }; throw obj.read();",
+		"throw this === undefined ? 42 : 0;",
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert_eq!(
+			drive(&mut interpreter),
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
+			"{source}"
+		);
+	}
+}
+
+#[test]
+fn async_receivers_and_lexically_captured_this_survive_snapshots() {
+	let mut memory = [0; 96 * 1024];
+	let mut destination = [0; 96 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(
+		"const original = {
+		    n: 20,
+		    create: function () { return async () => { await 0; return this.n; }; }
+		 };
+		 const other = { n: 22, closure: original.create(), read: async function () { await 0; return this.n; } };
+		 throw (await other.closure()) + (await other.read());"
+	).unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in 0..300 {
+		let status = interpreter.step(11);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		let mut restored = Interpreter::restore(&mut destination, &image)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+		assert_eq!(drive(&mut restored), expected);
+	}
+	panic!("method calls did not finish");
+}
+
+#[test]
 fn block_scopes_and_assignments_follow_lexical_binding_rules() {
 	let cases = [
 		(

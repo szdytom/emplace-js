@@ -412,6 +412,7 @@ pub(crate) fn step<C>(
 		GATHER if frame.word(LEFT) != 0 => {
 			let mut operand = heap.read(*stack);
 			let next = operand.edges[0];
+			intrinsic::detach_receiver(&mut operand);
 			operand.edges[0] = frame.edges[ARGUMENTS];
 			heap.write(*stack, operand);
 			frame.edges[ARGUMENTS] = *stack;
@@ -505,6 +506,13 @@ pub(crate) fn step<C>(
 				}
 				intrinsic::SCRIPT_FUNCTION if frame.data[CONSTRUCT] == 0 => {
 					frame.edges[NAME_CURSOR] = function.edges[1];
+					let target = heap.read(function.edges[1]);
+					frame.edges[GLOBAL_CURSOR] =
+						if target.data[lexical::ARROW_CLOSURE] != 0 {
+							target.edges[lexical::CAPTURED_THIS]
+						} else {
+							function.edges[intrinsic::SCRIPT_RECEIVER]
+						};
 					frame.data[PHASE] = INVOKE_SCRIPT;
 				}
 				_ => return (Outcome::NotCallable, 1),
@@ -1238,9 +1246,19 @@ pub(crate) fn begin_generated(
 	Ok(())
 }
 
-pub(crate) fn invoke_generated(heap: &mut Heap<'_>, frame: Id, function: Id) {
+pub(crate) fn invoke_generated(
+	heap: &mut Heap<'_>,
+	frame: Id,
+	function: Id,
+	receiver: Id,
+) {
 	let mut native = heap.read(frame);
 	native.edges[NAME_CURSOR] = function;
+	native.edges[GLOBAL_CURSOR] = if native.data[BUILTIN_DIRECT] != 0 {
+		receiver
+	} else {
+		Id::NONE
+	};
 	native.data[PHASE] = INVOKE_SCRIPT;
 	heap.write(frame, native);
 }
@@ -1278,6 +1296,10 @@ pub(crate) fn js_arguments(heap: &Heap<'_>, frame: Id) -> Id {
 	heap.get(frame)
 		.filter(|record| record.data[PHASE] == INVOKE_SCRIPT)
 		.map_or(Id::NONE, |record| record.edges[ARGUMENTS])
+}
+
+pub(crate) fn js_receiver(heap: &Heap<'_>, frame: Id) -> Id {
+	heap.read(frame).edges[GLOBAL_CURSOR]
 }
 
 pub(crate) fn set_builtin_cursor(heap: &mut Heap<'_>, frame: Id, cursor: Id) {
@@ -1335,6 +1357,7 @@ pub(crate) fn deliver(
 		INVOKE
 	};
 	frame.edges[NAME_CURSOR] = Id::NONE;
+	frame.edges[GLOBAL_CURSOR] = Id::NONE;
 	heap.write(id, frame);
 }
 
@@ -1476,6 +1499,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					}
 					INVOKE_SCRIPT => {
 						is(record.edges[NAME_CURSOR], Kind::Function)
+							&& optional(
+								record.edges[GLOBAL_CURSOR],
+								Kind::Operand,
+							)
 					}
 					SCRIPT_RETURNED => {
 						matches!(record.data[RESUME], 1 | 2)
@@ -1488,6 +1515,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					),
 				}
 				&& (weak_reference
+					|| phase == INVOKE_SCRIPT
 					|| syntax::valid_cursor(
 						heap,
 						record.edges[GLOBAL_CURSOR],

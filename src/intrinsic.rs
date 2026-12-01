@@ -6,6 +6,7 @@ pub(crate) const NATIVE_FUNCTION: u8 = 1;
 pub(crate) const NAMESPACE: u8 = 2;
 pub(crate) const BUILTIN_FUNCTION: u8 = 3;
 pub(crate) const SCRIPT_FUNCTION: u8 = 4;
+pub(crate) const SCRIPT_RECEIVER: usize = 2;
 pub(crate) const PROMISE: u8 = 5;
 pub(crate) const MODULE_NAMESPACE: u8 = 6;
 pub(crate) const ORDINARY_OBJECT: u8 = 7;
@@ -293,6 +294,12 @@ pub(crate) fn callable(value: Record) -> bool {
 		&& matches!(value.data[1], DATE | PROMISE_CONSTRUCTOR)
 }
 
+pub(crate) fn detach_receiver(value: &mut Record) {
+	if value.data[0] == SCRIPT_FUNCTION {
+		value.edges[SCRIPT_RECEIVER] = Id::NONE;
+	}
+}
+
 pub(crate) fn initial_seed(seed: u64) -> [u64; 2] {
 	fn mix(mut word: u64) -> u64 {
 		word = (word ^ (word >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -389,7 +396,12 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 	if let Some(kind) = target_kind {
 		return heap
 			.get(operand.edges[1])
-			.is_some_and(|target| target.kind == kind);
+			.is_some_and(|target| target.kind == kind)
+			&& (operand.data[0] != SCRIPT_FUNCTION
+				|| operand.edges[SCRIPT_RECEIVER] == Id::NONE
+				|| heap.get(operand.edges[SCRIPT_RECEIVER]).is_some_and(
+					|receiver| receiver.kind == crate::heap::Kind::Operand,
+				));
 	}
 	operand.edges[1] == Id::NONE
 		&& match operand.data[0] {
