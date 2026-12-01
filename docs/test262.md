@@ -34,7 +34,33 @@ classifier. It writes the path, flags, and features for each file to the
 optional manifest. Published feature years inform the edition filter.
 [TC39 finished proposals](https://github.com/tc39/proposals/blob/main/finished-proposals.md)
 
-The release report is pending. The inventory leaves ordinary Script
-entry and host setup cases open for review. The eventual pass-rate
-denominator includes every applicable case, including failures from
-unsupported language features.
+## Initial module checks
+
+Run the checks with the Rust example and write individual results to
+the inventory manifest.
+
+```sh
+cargo build --release --example test262_module
+python3 tools/inventory-test262.py test262-checkout \
+  --engine target/release/examples/test262_module \
+  --manifest /tmp/emplace-test262-module-checks.jsonl
+```
+
+The driver supplies unmodified module sources and same-directory
+fixtures. It checks parse and resolution negatives with
+`$DONOTEVALUATE()` and synchronous positive raw modules. The example
+uses 2 MiB of interpreter memory and up to two million logical work
+units per case. The Python runner imposes a ten-second timeout.
+
+The baseline at interpreter commit `8f715a8` ran 232 checks. Of the 199
+passes, 197 were parse negatives and two were resolution negatives.
+The manifest records the 33 failures individually, including the
+expected and observed error phases. Another 452 module candidates
+are awaiting runtime harness support or lack the early-error sentinel.
+[Baseline failures](test262-module-failures.tsv)
+
+The release report is pending. Unsupported syntax can satisfy a parse
+negative, and the baseline does not verify ordinary Script adaptation
+or the runtime harness. The eventual pass-rate denominator includes
+every applicable case, including failures from unsupported language
+features.

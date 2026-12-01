@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Inventory a pinned Test262 checkout before per-test profile review."""
+"""Inventory a pinned Test262 checkout and optionally run module checks."""
 
 import argparse
 from collections import Counter
@@ -30,6 +30,7 @@ LATER_FEATURES = frozenset({
     "upsert",
 })
 ANNEX_B_FEATURES = frozenset({"IsHTMLDDA", "__getter__", "__setter__", "__proto__"})
+DO_NOT_EVALUATE = re.compile(r"(?m)^\s*\$DONOTEVALUATE\s*\(\s*\)")
 
 
 def disposition(path, metadata):
@@ -57,11 +58,44 @@ def disposition(path, metadata):
     return "candidate:script-profile-review"
 
 
+def check_module(engine, file, content, metadata):
+    flags = metadata.get("flags", ())
+    negative = metadata.get("negative", {})
+    phase = negative.get("phase")
+    if phase in {"parse", "resolution"} and DO_NOT_EVALUATE.search(content):
+        expected = f"{phase}:{negative['type']}"
+    elif "raw" in flags and "async" not in flags and not negative and not metadata.get("includes"):
+        expected = "complete"
+    elif phase in {"parse", "resolution"}:
+        return {"result": "unrun", "reason": "missing-early-error-sentinel"}
+    else:
+        return {"result": "unrun", "reason": "requires-runtime-harness"}
+
+    try:
+        completed = subprocess.run([engine, file], check=False, capture_output=True, text=True, timeout=10)
+    except subprocess.TimeoutExpired:
+        actual = "runner-timeout"
+    else:
+        if completed.returncode == 0:
+            actual = completed.stdout.strip()
+        else:
+            actual = "runner-error"
+    check = {"result": "pass" if actual == expected else "fail", "expected": expected, "actual": actual}
+    if actual == "runner-error":
+        check["diagnostic"] = completed.stderr.strip()
+    return check
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("checkout", type=Path)
     parser.add_argument("--manifest", type=Path, help="write JSON Lines with every file and its disposition")
+    parser.add_argument("--engine", type=Path, help="run module checks using the test262_module example")
     args = parser.parse_args()
+    if args.engine:
+        args.engine = args.engine.resolve(strict=True)
+        if args.manifest is None:
+            parser.error("--engine requires --manifest to record individual results")
     revision = subprocess.check_output(
         ["git", "-C", args.checkout, "rev-parse", "HEAD"], text=True
     ).strip()
@@ -77,6 +111,7 @@ def main():
     if not root.is_dir():
         parser.error(f"missing corpus directory {root}")
     counts = Counter()
+    module_checks = Counter()
     manifest = args.manifest.open("w", encoding="utf-8") if args.manifest else None
     try:
         for file in sorted(root.rglob("*.js")):
@@ -95,14 +130,22 @@ def main():
                 flags = metadata.get("flags", [])
             counts[status] += 1
             if manifest:
-                print(json.dumps({
+                entry = {
                     "file": path.as_posix(), "disposition": status,
                     "flags": flags, "features": features,
-                }), file=manifest)
+                }
+                if args.engine and status == "candidate:module":
+                    check = check_module(args.engine, file, content, metadata)
+                    entry["module_check"] = check
+                    module_checks[check["result"]] += 1
+                print(json.dumps(entry), file=manifest)
     finally:
         if manifest:
             manifest.close()
-    print(json.dumps({"revision": revision, "files": sum(counts.values()), "counts": counts}, indent=2, sort_keys=True))
+    summary = {"revision": revision, "files": sum(counts.values()), "counts": counts}
+    if args.engine:
+        summary["module_checks"] = module_checks
+    print(json.dumps(summary, indent=2, sort_keys=True))
     return 0
 
 
