@@ -1067,17 +1067,7 @@ fn advance<C>(
 				if target.data[0] == intrinsic::ARRAY
 					&& named(heap, instruction, b"length")
 				{
-					let number = Value::decode(&rhs).unwrap().numeric();
-					if let Some(length) = array::array_length(number) {
-						if array::resize_step(heap, target.edges[1], length) {
-							let mut rhs = rhs;
-							rhs.edges[0] = target.edges[0];
-							heap.write(job.edges[STACK], rhs);
-							job.edges[ACTIVE] = instruction.edges[0];
-						}
-					} else {
-						raise_runtime(heap, job, RANGE);
-					}
+					assign_array_length(heap, job, instruction, target, rhs);
 				} else if matches!(
 					target.data[0],
 					intrinsic::ORDINARY_OBJECT
@@ -1341,11 +1331,8 @@ fn index_property(
 	let top = job.edges[STACK];
 	let value = heap.read(top);
 	let write = op != Op::GetIndex;
-	let index = if write {
-		heap.read(value.edges[0])
-	} else {
-		value
-	};
+	let index_id = if write { value.edges[0] } else { top };
+	let index = heap.read(index_id);
 	let base = heap.read(index.edges[0]);
 	if base.data[0] == intrinsic::PRIMITIVE
 		&& matches!(Value::decode(&base), Some(Value::Undefined | Value::Null))
@@ -1353,7 +1340,9 @@ fn index_property(
 		raise_runtime(heap, job, TYPE);
 		return Ok(());
 	}
-	if base.data[0] == intrinsic::ARRAY {
+	if base.data[0] == intrinsic::ARRAY
+		&& text::index_key(heap, index).is_some()
+	{
 		return array_index(
 			heap,
 			job,
@@ -1364,12 +1353,56 @@ fn index_property(
 		);
 	}
 	if base.data[0] == intrinsic::TEXT && !write {
+		if let Some(name) = linking::Name::from_text(heap, index)
+			&& syntax::span_matches(
+				heap,
+				name.cursor,
+				name.offset,
+				name.length,
+				b"length",
+			) {
+			let mut length = text::length_operand(heap.read(base.edges[1]));
+			length.edges[0] = base.edges[0];
+			heap.write(top, length);
+			job.edges[ACTIVE] = instruction.edges[0];
+			return Ok(());
+		}
 		return text_index(heap, job, base, index, instruction.edges[0]);
 	}
+	if index.data[0] != intrinsic::TEXT
+		&& matches!(
+			base.data[0],
+			intrinsic::ORDINARY_OBJECT
+				| intrinsic::SCRIPT_FUNCTION
+				| intrinsic::ARRAY
+				| intrinsic::MODULE_NAMESPACE
+		) {
+		let key = object::boxed_value(heap, index).unwrap_or(index);
+		if let Some(string) = text::primitive_text(heap, key)? {
+			let mut operand = text::operand(string);
+			operand.edges[0] = index.edges[0];
+			heap.write(index_id, operand);
+			return Ok(());
+		}
+	}
 	if let Some(name) = linking::Name::from_text(heap, index) {
+		if base.data[0] == intrinsic::ARRAY
+			&& write
+			&& syntax::span_matches(
+				heap,
+				name.cursor,
+				name.offset,
+				name.length,
+				b"length",
+			) {
+			assign_array_length(heap, job, instruction, base, value);
+			return Ok(());
+		}
 		if matches!(
 			base.data[0],
-			intrinsic::ORDINARY_OBJECT | intrinsic::SCRIPT_FUNCTION
+			intrinsic::ORDINARY_OBJECT
+				| intrinsic::SCRIPT_FUNCTION
+				| intrinsic::ARRAY
 		) {
 			return object_property(
 				heap,
@@ -1391,10 +1424,7 @@ fn index_property(
 				base.data[0],
 				intrinsic::BUILTIN_FUNCTION | intrinsic::NAMESPACE
 			) {
-			let mut named = instruction;
-			named.edges[1] = name.cursor;
-			named.data[1] = name.offset;
-			named.set_word(16, name.length);
+			let named = name_instruction(instruction, name);
 			if let Some(mut result) = intrinsic::property(heap, base, named) {
 				result.edges[0] = base.edges[0];
 				heap.write(top, result);
@@ -1437,6 +1467,32 @@ fn index_property(
 	job.edges[ACTIVE] = instruction.edges[0];
 	job.edges[NATIVE] = Id::NONE;
 	Ok(())
+}
+
+fn name_instruction(mut instruction: Record, name: linking::Name) -> Record {
+	instruction.edges[1] = name.cursor;
+	instruction.data[1] = name.offset;
+	instruction.set_word(16, name.length);
+	instruction
+}
+
+fn assign_array_length(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	instruction: Record,
+	array: Record,
+	mut rhs: Record,
+) {
+	let number = Value::decode(&rhs).unwrap().numeric();
+	if let Some(length) = array::array_length(number) {
+		if array::resize_step(heap, array.edges[1], length) {
+			rhs.edges[0] = array.edges[0];
+			heap.write(job.edges[STACK], rhs);
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
+	} else {
+		raise_runtime(heap, job, RANGE);
+	}
 }
 
 fn text_index(
@@ -1614,7 +1670,8 @@ fn object_property(
 		let mut value = if let Some(property) = heap.get(property) {
 			object::operand(property)
 		} else if target.data[0] == intrinsic::ARRAY {
-			let (name, length) = intrinsic::read_name(heap, instruction);
+			let (name, length) =
+				intrinsic::read_name(heap, name_instruction(instruction, name));
 			if array::property_name(&name[..length]) {
 				array::property(heap, target.edges[1], &name[..length])
 			} else {

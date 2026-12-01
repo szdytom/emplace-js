@@ -52,6 +52,28 @@ fn object_literals_support_shorthand_and_methods_with_strict_receivers() {
 }
 
 #[test]
+fn computed_primitive_keys_use_string_property_names() {
+	for source in [
+		"const obj = { 1: 40, 2(delta) { return this[1] + delta; } }; throw obj[2](2);",
+		"const obj = { [-0]: 20, [null]: 10, [true]: 12 }; throw obj['0'] + obj[null] + obj[true];",
+		"const obj = {}; obj[new Number(2)] = 42; throw obj[2];",
+		"const arr = [1, 2, 3]; arr['length'] = 2; arr[-1] = 40; if (arr[2] === undefined) throw arr['length'] + arr['-1'];",
+		"const arr = []; arr['push'](40); arr['tag'] = 2; throw arr[0] + arr.tag;",
+		"throw '😀'['length'] + 40;",
+		"const obj = { async 42() { return await 42; } }; throw await obj[42]();",
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert_eq!(
+			drive(&mut interpreter),
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
+			"{source}",
+		);
+	}
+}
+
+#[test]
 fn ordinary_objects_keep_identity_and_properties_at_snapshot_boundaries() {
 	let mut memory = [0; 64 * 1024];
 	let mut other = [0; 64 * 1024];

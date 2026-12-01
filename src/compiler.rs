@@ -857,7 +857,10 @@ impl Compiler<'_, '_> {
 		let symbol = Token::decode(next.data[0]).unwrap();
 		next.data[1] == 0
 			&& (symbol.identifier_name()
-				|| matches!(symbol, Token::String | Token::LeftBracket))
+				|| matches!(
+					symbol,
+					Token::String | Token::Number | Token::LeftBracket
+				))
 	}
 
 	fn check_import_attribute(
@@ -2490,6 +2493,13 @@ impl Compiler<'_, '_> {
 				task.data[2] = 0;
 				self.consume(token);
 				self.replace(id, task, Task::ObjectStringKey, arg);
+			}
+			Task::ObjectKey if symbol == Token::Number => {
+				let value = Value::Number(f64::from_bits(token.number(16)));
+				self.emit(Op::Push, Id::NONE, value)?;
+				task.data[2] = 0;
+				self.consume(token);
+				self.replace(id, task, Task::ObjectComputedKey, arg);
 			}
 			Task::ObjectKey if symbol == Token::LeftBracket => {
 				self.push(Task::Expression, 0)?;
