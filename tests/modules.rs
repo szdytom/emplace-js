@@ -232,6 +232,104 @@ fn compiler_can_restore_while_decoding_and_comparing_import_attributes() {
 }
 
 #[test]
+fn dynamic_import_attributes_are_available_after_restoring_during_collection() {
+	let mut memory = [0; 96 * 1024];
+	let mut destination = [0; 96 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter
+		.start_module(
+			r#"const first = await import('./leaf.js', {
+				with: { ['kind']: 'source', type: 'first' }, ignored: 99
+			},);
+			const second = await import('./leaf.js', { with: [, 'second'] });
+			throw first.n + second.n;"#,
+		)
+		.unwrap();
+	let request = loop {
+		let status = interpreter.step(7);
+		if status != StepStatus::BudgetExhausted {
+			break waiting(status);
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		let mut restored =
+			Interpreter::restore(&mut destination, &snapshot).unwrap();
+		waiting(run(&mut restored, &mut Vec::new(), 1));
+	};
+	let pending = interpreter.pending_module_load().unwrap();
+	assert_eq!(pending.attributes().count(), 2);
+	assert!(pending.attributes().any(|attribute| {
+		attribute.key_utf16().eq("kind".encode_utf16())
+			&& attribute.value_utf16().eq("source".encode_utf16())
+	}));
+	interpreter
+		.provide_module(request, ModuleId(2), "export const n = 20;")
+		.unwrap();
+	let request = waiting(run(&mut interpreter, &mut Vec::new(), 1));
+	let pending = interpreter.pending_module_load().unwrap();
+	let attribute = pending.attributes().next().unwrap();
+	assert!(attribute.key_utf16().eq("1".encode_utf16()));
+	assert!(attribute.value_utf16().eq("second".encode_utf16()));
+	interpreter
+		.provide_module(request, ModuleId(3), "export const n = 22;")
+		.unwrap();
+	assert_eq!(
+		run(&mut interpreter, &mut Vec::new(), 1),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
+fn invalid_dynamic_import_options_reject_the_promise_without_loading() {
+	for options in [
+		"null",
+		"42",
+		"''",
+		"{ with: null }",
+		"{ with: { type: 42 } }",
+		"{ with: [false] }",
+	] {
+		let source = format!(
+			"const p = import('./leaf.js', {options}); try {{ await p; }} catch (err) {{ throw err.name === 'TypeError'; }}"
+		);
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(&source).unwrap();
+		assert_eq!(
+			run(&mut interpreter, &mut Vec::new(), 1),
+			StepStatus::Failed(ScriptError::Thrown(Value::Boolean(true))),
+			"{options}",
+		);
+		assert!(interpreter.pending_module_load().is_none());
+	}
+}
+
+#[test]
+fn unsupported_dynamic_import_attributes_reject_with_type_error() {
+	struct LoaderWithoutAttributes;
+	impl ModuleLoader for LoaderWithoutAttributes {
+		fn load(&mut self, _: ModuleRequest<'_, '_>) -> ModuleLoad<'_> {
+			panic!("unsupported attribute was sent to the loader");
+		}
+	}
+	let mut memory = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(
+		"try { await import('./leaf.js', { with: { type: 'script' } }); } catch (err) { throw err.name === 'TypeError'; }"
+	).unwrap();
+	waiting(run(&mut interpreter, &mut Vec::new(), 1));
+	assert!(
+		interpreter
+			.dispatch_module_load(&mut LoaderWithoutAttributes)
+			.unwrap()
+	);
+	assert_eq!(
+		run(&mut interpreter, &mut Vec::new(), 1),
+		StepStatus::Failed(ScriptError::Thrown(Value::Boolean(true)))
+	);
+}
+
+#[test]
 fn import_meta_is_shared_by_module_functions_and_survives_restoration() {
 	let mut initial = [0; 96 * 1024];
 	let mut destination = [0; 96 * 1024];

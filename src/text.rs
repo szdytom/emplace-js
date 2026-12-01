@@ -42,6 +42,13 @@ pub(crate) fn identifier(
 	build_span(heap, token.edges[1], token.data[2], token.word(8), true)
 }
 
+pub(crate) fn copy_name(
+	heap: &mut Heap<'_>,
+	name: crate::linking::Name,
+) -> Result<Id, MemoryError> {
+	build_span(heap, name.cursor, name.offset, name.length, true)
+}
+
 fn build_span(
 	heap: &mut Heap<'_>,
 	cursor: Id,

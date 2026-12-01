@@ -26,6 +26,7 @@ pub(crate) const OPTIONAL_NAME: usize = 2;
 pub(crate) const UPDATE_MODE: usize = 2;
 pub(crate) const UPDATE_PREFIX: u8 = 1;
 pub(crate) const UPDATE_DECREMENT: u8 = 2;
+pub(crate) const IMPORT_OPTIONS: usize = 1;
 const ARROW_FUNCTION: usize = 24;
 const DEFAULT_EXPORT: usize = 12;
 const FOR_HEADER: usize = 13;
@@ -270,10 +271,11 @@ enum Task {
 	ImportAttributeKey,
 	ImportAttributeValue,
 	ImportAttributeCheck,
+	DynamicImportOptions,
 }
 
 impl Task {
-	const ALL: [Self; 75] = [
+	const ALL: [Self; 76] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -349,6 +351,7 @@ impl Task {
 		Self::ImportAttributeKey,
 		Self::ImportAttributeValue,
 		Self::ImportAttributeCheck,
+		Self::DynamicImportOptions,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -780,6 +783,24 @@ impl Compiler<'_, '_> {
 		self.module_terminator()?;
 		module::finish_import(self.heap, task.edges[2], payload, task.word(4));
 		self.pop(task);
+		Ok(())
+	}
+
+	fn finish_dynamic_import(
+		&mut self,
+		id: Id,
+		task: Record,
+		arg: u8,
+		options: bool,
+	) -> Result<(), CompileError> {
+		self.expect(Token::RightParen)?;
+		let call = self.append(Op::DynamicImport)?;
+		let mut instruction = self.heap.read(call);
+		instruction.data[IMPORT_OPTIONS] = u8::from(options);
+		instruction.edges[2] = self.scope_context().edges[OWNER];
+		instruction.set_word(24, task.word(4));
+		self.heap.write(call, instruction);
+		self.replace(id, task, Task::Infix, arg);
 		Ok(())
 	}
 
@@ -2258,14 +2279,19 @@ impl Compiler<'_, '_> {
 			Task::DynamicImportEnd => {
 				if symbol == Token::Comma {
 					self.consume(token);
+					if self.token().data[0] != Token::RightParen as u8 {
+						self.push(Task::Expression, 0)?;
+						self.replace(id, task, Task::DynamicImportOptions, arg);
+						return Ok(());
+					}
 				}
-				self.expect(Token::RightParen)?;
-				let call = self.append(Op::DynamicImport)?;
-				let mut instruction = self.heap.read(call);
-				instruction.edges[2] = self.scope_context().edges[OWNER];
-				instruction.set_word(24, task.word(4));
-				self.heap.write(call, instruction);
-				self.replace(id, task, Task::Infix, arg);
+				self.finish_dynamic_import(id, task, arg, false)?;
+			}
+			Task::DynamicImportOptions => {
+				if symbol == Token::Comma {
+					self.consume(token);
+				}
+				self.finish_dynamic_import(id, task, arg, true)?;
 			}
 			Task::FunctionStart => {
 				self.expect(Token::LeftParen)?;
@@ -2799,9 +2825,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					|| record.data[1] <= 2)
 				&& optional(record.edges[0], Kind::Instruction)
 				&& match Op::decode(record.data[0]) {
-					Some(Op::DynamicImport | Op::ImportMeta) => {
+					Some(Op::DynamicImport) => {
 						is(record.edges[2], Kind::Code)
+							&& record.data[IMPORT_OPTIONS] <= 1
 					}
+					Some(Op::ImportMeta) => is(record.edges[2], Kind::Code),
 					Some(Op::Call | Op::Construct) => {
 						optional(record.edges[2], Kind::Code)
 					}

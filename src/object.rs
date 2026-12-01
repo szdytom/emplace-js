@@ -76,13 +76,29 @@ pub(crate) fn operand_id(operand: Record) -> Option<Id> {
 
 pub(crate) const FUNCTION_PROPERTIES: usize = 3;
 
-fn properties(record: &Record) -> usize {
+fn property_slot(record: &Record) -> Option<usize> {
 	match record.kind {
-		Kind::Object => PROPERTIES,
-		Kind::Array => crate::array::PROPERTIES,
-		Kind::Function => FUNCTION_PROPERTIES,
-		_ => unreachable!(),
+		Kind::Object => Some(PROPERTIES),
+		Kind::Array => Some(crate::array::PROPERTIES),
+		Kind::Function => Some(FUNCTION_PROPERTIES),
+		_ => None,
 	}
+}
+
+pub(crate) fn first_property(object: Record) -> Id {
+	property_slot(&object).map_or(Id::NONE, |slot| object.edges[slot])
+}
+
+pub(crate) fn property_name(property: Record) -> Name {
+	Name {
+		cursor: property.edges[KEY],
+		offset: property.data[OFFSET],
+		length: property.word(LENGTH),
+	}
+}
+
+pub(crate) fn next_property(property: Record) -> Id {
+	property.edges[NEXT]
 }
 
 pub(crate) fn prepare_search(
@@ -91,7 +107,7 @@ pub(crate) fn prepare_search(
 ) -> Result<Id, MemoryError> {
 	let mut search = Record::new(Kind::PropertySearch);
 	let object = heap.read(object);
-	search.edges[CANDIDATE] = object.edges[properties(&object)];
+	search.edges[CANDIDATE] = first_property(object);
 	heap.allocate(search)
 }
 
@@ -161,7 +177,7 @@ pub(crate) fn set_property(
 	if id == Id::NONE {
 		let mut owner = heap.read(object);
 		let mut property = Record::new(Kind::Property);
-		let next = properties(&owner);
+		let next = property_slot(&owner).unwrap();
 		property.edges[NEXT] = owner.edges[next];
 		property.edges[KEY] = name.cursor;
 		property.data[OFFSET] = name.offset;

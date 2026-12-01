@@ -92,6 +92,7 @@ pub(crate) enum Kind {
 	NumericString = 64,
 	ImportAttributes = 65,
 	ImportAttribute = 66,
+	ImportOptions = 67,
 }
 
 impl Kind {
@@ -163,6 +164,7 @@ impl Kind {
 			64 => Self::NumericString,
 			65 => Self::ImportAttributes,
 			66 => Self::ImportAttribute,
+			67 => Self::ImportOptions,
 			_ => return None,
 		})
 	}

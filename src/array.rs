@@ -38,6 +38,10 @@ pub(crate) fn first_item(array: Record) -> Id {
 	array.edges[HEAD]
 }
 
+pub(crate) fn indexed_item(item: Record) -> (Id, u32, Record) {
+	(item.edges[NEXT], item.word(INDEX), operand(item))
+}
+
 pub(crate) fn last_item(array: Record) -> Id {
 	array.edges[TAIL]
 }

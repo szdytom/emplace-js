@@ -14,6 +14,7 @@ mod evaluation;
 mod finalizer;
 mod generated;
 mod heap;
+mod import_options;
 mod intrinsic;
 mod lexical;
 mod linking;
@@ -565,6 +566,7 @@ impl<'mem> Interpreter<'mem> {
 						promise::valid(&heap, record)
 					}
 					Kind::PromiseCombinator => combinator::valid(&heap, record),
+					Kind::ImportOptions => import_options::valid(&heap, record),
 					Kind::Declaration
 					| Kind::Environment
 					| Kind::Binding

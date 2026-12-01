@@ -10,7 +10,7 @@ use crate::syntax::{self, LexStep};
 use crate::{
 	Interpreter, MemoryError, ScriptError, StartError, StepStatus, Value, error,
 };
-use crate::{array, buffer, date, finalizer, generated};
+use crate::{array, buffer, date, finalizer, generated, import_options};
 use crate::{promise, reaction};
 use crate::{text, truncated_modulo, weak};
 
@@ -879,13 +879,7 @@ fn advance<C>(
 				return Ok(1);
 			}
 			if op == Op::DynamicImport {
-				module::dynamic_import(
-					heap,
-					graph,
-					instruction,
-					job.edges[STACK],
-				)?;
-				job.edges[ACTIVE] = instruction.edges[0];
+				execute_dynamic_import(heap, job, graph, instruction)?;
 				return Ok(1);
 			}
 			if op == Op::ImportMeta {
@@ -1047,6 +1041,41 @@ fn numeric_operator(op: Op) -> Option<bool> {
 		| Op::UnsignedRightShift => Some(false),
 		_ => None,
 	}
+}
+
+fn execute_dynamic_import(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	graph: &mut Record,
+	instruction: Record,
+) -> Result<(), MemoryError> {
+	let top = job.edges[STACK];
+	if instruction.data[compiler::IMPORT_OPTIONS] == 0 {
+		module::dynamic_import(heap, graph, instruction, top)?;
+	} else {
+		let options = heap.read(top);
+		let slot = options.edges[0];
+		let stage = if job.edges[NATIVE] == Id::NONE {
+			import_options::start(
+				heap,
+				options,
+				heap.read(slot),
+				&mut job.edges[NATIVE],
+			)?
+		} else {
+			import_options::step(heap, job.edges[NATIVE])?
+		};
+		let payload = match stage {
+			import_options::Step::Pending => return Ok(()),
+			import_options::Step::Invalid => Id::NONE,
+			import_options::Step::Ready(payload) => payload,
+		};
+		module::finish_dynamic_import(heap, graph, instruction, slot, payload)?;
+		job.edges[STACK] = slot;
+		job.edges[NATIVE] = Id::NONE;
+	}
+	job.edges[ACTIVE] = instruction.edges[0];
+	Ok(())
 }
 
 fn coerce_numeric_text(
@@ -2637,6 +2666,13 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								}
 								Some(Op::Add) => {
 									is(record.edges[NATIVE], Kind::TextBuilder)
+								}
+								Some(Op::DynamicImport) => {
+									entry.data[compiler::IMPORT_OPTIONS] != 0
+										&& is(
+											record.edges[NATIVE],
+											Kind::ImportOptions,
+										)
 								}
 								Some(op) if numeric_operator(op).is_some() => {
 									is(

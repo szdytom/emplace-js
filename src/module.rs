@@ -128,7 +128,7 @@ impl ModuleRequest<'_, '_> {
 		text::units(self.heap, specifier)
 	}
 
-	/// Iterates the decoded static import attributes in source order.
+	/// Iterates the decoded import attributes. Static attributes use source order.
 	pub fn attributes(&self) -> impl Iterator<Item = ModuleAttribute<'_, '_>> {
 		let payload = self.heap.read(self.record.edges[SPECIFIER]);
 		let mut next = if payload.kind == Kind::ImportAttributes {
@@ -535,26 +535,30 @@ pub(crate) fn dynamic_import(
 	slot: Id,
 ) -> Result<(), MemoryError> {
 	let input = heap.read(slot);
-	let supported =
-		matches!(input.data[0], intrinsic::PRIMITIVE | intrinsic::TEXT);
-	let reserve = if supported {
-		2 + issue_slots(graph)
-			+ if input.data[0] == intrinsic::TEXT {
-				0
-			} else {
-				2
-			}
-	} else {
+	if input.data[0] == intrinsic::PRIMITIVE {
+		heap.require(4 + issue_slots(graph))?;
+	}
+	let payload = text::primitive_text(heap, input)?.unwrap_or(Id::NONE);
+	finish_dynamic_import(heap, graph, instruction, slot, payload)
+}
+
+pub(crate) fn finish_dynamic_import(
+	heap: &mut Heap<'_>,
+	graph: &mut Record,
+	instruction: Record,
+	slot: Id,
+	payload: Id,
+) -> Result<(), MemoryError> {
+	let reserve = if payload == Id::NONE {
 		1
+	} else {
+		2 + issue_slots(graph)
 	};
 	heap.require(reserve)?;
 	let promise = heap.allocate(Record::new(Kind::Promise))?;
-	if let Some(specifier) = text::primitive_text(heap, input)? {
-		let mut import = import_record(
-			instruction.edges[2],
-			specifier,
-			instruction.word(24),
-		);
+	if payload != Id::NONE {
+		let mut import =
+			import_record(instruction.edges[2], payload, instruction.word(24));
 		import.edges[PROMISE] = promise;
 		import.data[DYNAMIC] = 1;
 		let request = heap.allocate(import)?;
@@ -568,7 +572,7 @@ pub(crate) fn dynamic_import(
 		);
 	}
 	let mut result = promise::operand(promise);
-	result.edges[0] = input.edges[0];
+	result.edges[0] = heap.read(slot).edges[0];
 	heap.write(slot, result);
 	Ok(())
 }

@@ -99,6 +99,7 @@ All payload integers are unsigned unless otherwise specified.
 | 64 | String-to-number conversion | Input cursor, unused, unused, numeric start cursor, first significant digit | Scan mode and cursor offsets, number parsing state, optional sign at 32 |
 | 65 | Module attribute list | Decoded specifier, first attribute, last attribute | |
 | 66 | Module attribute | Next attribute, decoded key, decoded value | |
+| 67 | Dynamic import options | Specifier or attribute list, current property, current array element, attribute key builder | Option lookup or attribute collection phase at 0 |
 
 ## Evaluation state
 
