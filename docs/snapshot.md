@@ -64,7 +64,7 @@ All payload integers are unsigned unless otherwise specified.
 | 29 | Lexical environment | Parent environment, first binding | |
 | 30 | Binding | Next binding, declaration, referenced value | Value payload and initialized flag at 32 |
 | 31 | Scope setup | Next declaration or binding, environment or initializing declaration, argument list, argument lookup cursor | Operation and parameter lookup state |
-| 32 | JavaScript function | Entry instruction, captured environment, optional generated code owner | |
+| 32 | JavaScript function | Entry instruction, captured environment, optional generated code owner, first own property | |
 | 33 | Import name | Next import name, declaration | |
 | 34 | Export lookup | Candidate binding, original name source, two comparison cursors, optional import name | Lookup state |
 | 35 | Own property | Next property, name source, referenced value | Value payload, 32-bit name length at 24, chunk offset at 28 |
@@ -84,6 +84,9 @@ All payload integers are unsigned unless otherwise specified.
 | 49 | Typed array | Backing buffer | 32-bit element count and byte offset at 0 and 4, element kind at 8 |
 | 50 | Buffer builder | Partially allocated buffer | 32-bit remaining page count at 0, optional view element kind at 8 |
 | 51 | Buffer access | Current page | 32-bit remaining page count and in-page byte offset at 0 and 4, element kind at 8 |
+| 52 | Array | First item, last item, first own property | 32-bit length at 0 |
+| 53 | Array item | Next item, previous item, referenced value | Value payload and 32-bit index at 24 |
+| 54 | Array index lookup | Next candidate and previous item | 32-bit target index at 0 |
 
 ## Evaluation state
 
@@ -148,7 +151,7 @@ The name resolution, assignment, and property lookup opcodes store a chunk offse
 byte 1, a 32-bit name length at byte 16 and a 32-bit source position at
 byte 24. Operand byte 0 identifies a scalar, native function, built-in
 namespace, built-in function, JavaScript function, promise, or module
-namespace, ordinary object, string, Date object, weak reference, or finalization registry, ArrayBuffer, or typed array with tags 0 through 13. A native function stores its 64-bit binding ID at byte 16. A built-in
+namespace, ordinary object, string, Date object, weak reference, or finalization registry, ArrayBuffer, typed array, or ordinary array with tags 0 through 14. A native function stores its 64-bit binding ID at byte 16. A built-in
 namespace or function uses byte 1 for its discriminant, defined in
 `src/intrinsic.rs`. The call opcode stores a 32-bit argument count at
 byte 20.
@@ -255,6 +258,11 @@ elements use little-endian bytes. Element discriminants are defined by
 `Element` in `src/buffer.rs`. Buffer creation and indexed access keep
 their current page and offsets in resumable records. A buffer becomes
 visible to JavaScript after its pages have been allocated.
+
+An ordinary array stores items in index order and records its length
+separately. Holes have no item record. A native array append retains
+its unprocessed argument cursor between ticks. Length reduction deletes
+one occupied index per step until the new length can be committed.
 
 ## Restoration
 

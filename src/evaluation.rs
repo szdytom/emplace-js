@@ -11,7 +11,7 @@ use crate::syntax::{self, LexStep};
 use crate::{
 	Interpreter, MemoryError, ScriptError, StartError, StepStatus, Value,
 };
-use crate::{buffer, date, finalizer, generated};
+use crate::{array, buffer, date, finalizer, generated};
 use crate::{text, weak};
 
 pub(crate) const JOB: usize = 1;
@@ -566,6 +566,13 @@ fn advance<C>(
 				index_property(heap, job, instruction, op)?;
 				return Ok(1);
 			}
+			if matches!(
+				op,
+				Op::CreateArray | Op::ArrayInsert | Op::ArrayElision
+			) {
+				array_literal(heap, job, instruction, op)?;
+				return Ok(1);
+			}
 			if op == Op::CreateObject {
 				job.edges[STACK] = object::create(heap, job.edges[STACK])?;
 				job.edges[ACTIVE] = instruction.edges[0];
@@ -574,10 +581,29 @@ fn advance<C>(
 			if matches!(op, Op::DefineProperty | Op::SetProperty) {
 				let rhs = heap.read(job.edges[STACK]);
 				let target = heap.read(rhs.edges[0]);
-				if target.data[0] != intrinsic::ORDINARY_OBJECT {
-					stop(job, TYPE);
-				} else {
+				if target.data[0] == intrinsic::ARRAY
+					&& named(heap, instruction, b"length")
+				{
+					let number = Value::decode(&rhs).unwrap().numeric();
+					if let Some(length) = array::array_length(number) {
+						if array::resize_step(heap, target.edges[1], length) {
+							let mut rhs = rhs;
+							rhs.edges[0] = target.edges[0];
+							heap.write(job.edges[STACK], rhs);
+							job.edges[ACTIVE] = instruction.edges[0];
+						}
+					} else {
+						stop(job, RANGE);
+					}
+				} else if matches!(
+					target.data[0],
+					intrinsic::ORDINARY_OBJECT
+						| intrinsic::ARRAY
+						| intrinsic::SCRIPT_FUNCTION
+				) {
 					object_property(heap, job, target, instruction, op)?;
+				} else {
+					stop(job, TYPE);
 				}
 				return Ok(1);
 			}
@@ -588,7 +614,9 @@ fn advance<C>(
 						namespace_property(heap, job, target, instruction)?;
 						return Ok(1);
 					}
-					intrinsic::ORDINARY_OBJECT => {
+					intrinsic::ORDINARY_OBJECT
+					| intrinsic::ARRAY
+					| intrinsic::SCRIPT_FUNCTION => {
 						object_property(heap, job, target, instruction, op)?;
 						return Ok(1);
 					}
@@ -622,6 +650,46 @@ fn advance<C>(
 	Ok(1)
 }
 
+fn named(heap: &Heap<'_>, instruction: Record, name: &[u8]) -> bool {
+	syntax::span_matches(
+		heap,
+		instruction.edges[1],
+		instruction.data[1],
+		instruction.word(16),
+		name,
+	)
+}
+
+fn array_literal(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	instruction: Record,
+	op: Op,
+) -> Result<(), MemoryError> {
+	match op {
+		Op::CreateArray => {
+			heap.require(2)?;
+			let array = array::allocate(heap, 0)?;
+			let mut operand = object::from_id(heap, array).unwrap();
+			operand.edges[0] = job.edges[STACK];
+			job.edges[STACK] = heap.allocate(operand)?;
+		}
+		Op::ArrayInsert => {
+			let value = heap.read(job.edges[STACK]);
+			let array = heap.read(value.edges[0]);
+			array::append(heap, array.edges[1], Some(value))?;
+			job.edges[STACK] = value.edges[0];
+		}
+		Op::ArrayElision => {
+			let array = heap.read(job.edges[STACK]);
+			array::append(heap, array.edges[1], None)?;
+		}
+		_ => unreachable!(),
+	}
+	job.edges[ACTIVE] = instruction.edges[0];
+	Ok(())
+}
+
 fn index_property(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
@@ -642,6 +710,16 @@ fn index_property(
 	{
 		stop(job, TYPE);
 		return Ok(());
+	}
+	if base.data[0] == intrinsic::ARRAY {
+		return array_index(
+			heap,
+			job,
+			index,
+			base,
+			write,
+			instruction.edges[0],
+		);
 	}
 	let frame = job.edges[NATIVE];
 	let result = if base.data[0] != intrinsic::TYPED_ARRAY {
@@ -675,6 +753,45 @@ fn index_property(
 		write_scalar(heap, top, base.edges[0], result);
 	}
 	job.edges[ACTIVE] = instruction.edges[0];
+	job.edges[NATIVE] = Id::NONE;
+	Ok(())
+}
+
+fn array_index(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	index: Record,
+	base: Record,
+	write: bool,
+	next: Id,
+) -> Result<(), MemoryError> {
+	let top = job.edges[STACK];
+	let mut value = if write {
+		heap.read(top)
+	} else {
+		Record::new(Kind::Operand)
+	};
+	let frame = job.edges[NATIVE];
+	if frame == Id::NONE {
+		if let Some(index) = array::array_index(index) {
+			job.edges[NATIVE] =
+				array::start_search(heap, base.edges[1], index)?;
+			return Ok(());
+		}
+	} else {
+		let result = array::search(heap, frame);
+		if matches!(result, array::Search::Pending) {
+			return Ok(());
+		}
+		if write {
+			array::put(heap, base.edges[1], frame, result, value)?;
+		} else if let array::Search::Found(item) = result {
+			value = array::operand(heap.read(item));
+		}
+	}
+	value.edges[0] = base.edges[0];
+	heap.write(top, value);
+	job.edges[ACTIVE] = next;
 	job.edges[NATIVE] = Id::NONE;
 	Ok(())
 }
@@ -765,9 +882,18 @@ fn object_property(
 	};
 	let id = job.edges[STACK];
 	if op == Op::GetProperty {
-		let mut value = heap
-			.get(property)
-			.map_or_else(|| Record::new(Kind::Operand), object::operand);
+		let mut value = if let Some(property) = heap.get(property) {
+			object::operand(property)
+		} else if target.data[0] == intrinsic::ARRAY {
+			let (name, length) = intrinsic::read_name(heap, instruction);
+			if array::property_name(&name[..length]) {
+				array::property(heap, target.edges[1], &name[..length])
+			} else {
+				Record::new(Kind::Operand)
+			}
+		} else {
+			Record::new(Kind::Operand)
+		};
 		value.edges[0] = target.edges[0];
 		heap.write(id, value);
 	} else {
@@ -959,6 +1085,17 @@ fn invoke<C>(
 			job.edges[STACK] = Id::NONE;
 			job.edges[ACTIVE] = code;
 			job.edges[NATIVE] = Id::NONE;
+			return Ok(work);
+		}
+		Outcome::ArrayRange => stop(job, RANGE),
+		Outcome::ArrayBegin { length, items } => {
+			let array = array::allocate(heap, length)?;
+			native::array_begin(heap, frame, array, items);
+			return Ok(work);
+		}
+		Outcome::ArrayAppend { target, value } => {
+			array::append(heap, target, Some(value))?;
+			native::array_next(heap, frame, value.edges[0]);
 			return Ok(work);
 		}
 		Outcome::Buffer(request) => match request {
@@ -1478,7 +1615,8 @@ fn equal(left: &Record, right: &Record) -> bool {
 		| intrinsic::WEAK_REFERENCE
 		| intrinsic::REGISTRY
 		| intrinsic::ARRAY_BUFFER
-		| intrinsic::TYPED_ARRAY => left.edges[1] == right.edges[1],
+		| intrinsic::TYPED_ARRAY
+		| intrinsic::ARRAY => left.edges[1] == right.edges[1],
 		_ => unreachable!(),
 	}
 }
@@ -1574,6 +1712,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								}
 								Some(Op::GetIndex | Op::SetIndex) => {
 									is(record.edges[NATIVE], Kind::ByteAccess)
+										|| is(
+											record.edges[NATIVE],
+											Kind::ArraySearch,
+										)
 								}
 								_ => false,
 							}
@@ -1617,6 +1759,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			is(record.edges[0], Kind::Instruction)
 				&& optional(record.edges[1], Kind::Environment)
 				&& optional(record.edges[2], Kind::Code)
+				&& optional(
+					record.edges[object::FUNCTION_PROPERTIES],
+					Kind::Property,
+				)
 		}
 		_ => unreachable!(),
 	}

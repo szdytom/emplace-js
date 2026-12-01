@@ -77,6 +77,9 @@ pub(crate) enum Kind {
 	TypedArray = 49,
 	BufferBuilder = 50,
 	ByteAccess = 51,
+	Array = 52,
+	ArrayItem = 53,
+	ArraySearch = 54,
 }
 
 impl Kind {
@@ -133,6 +136,9 @@ impl Kind {
 			49 => Self::TypedArray,
 			50 => Self::BufferBuilder,
 			51 => Self::ByteAccess,
+			52 => Self::Array,
+			53 => Self::ArrayItem,
+			54 => Self::ArraySearch,
 			_ => return None,
 		})
 	}

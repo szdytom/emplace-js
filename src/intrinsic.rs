@@ -15,6 +15,7 @@ pub(crate) const WEAK_REFERENCE: u8 = 10;
 pub(crate) const REGISTRY: u8 = 11;
 pub(crate) const ARRAY_BUFFER: u8 = 12;
 pub(crate) const TYPED_ARRAY: u8 = 13;
+pub(crate) const ARRAY: u8 = 14;
 
 const MATH: u8 = 1;
 pub(crate) const DATE: u8 = 2;
@@ -38,6 +39,10 @@ pub(crate) enum Builtin {
 	ArrayBuffer,
 	TypedArray,
 	F16Round,
+	Array,
+	IsArray,
+	ArrayPush,
+	ArrayPop,
 }
 
 impl Builtin {
@@ -59,6 +64,10 @@ impl Builtin {
 			14 => Self::ArrayBuffer,
 			15 => Self::TypedArray,
 			16 => Self::F16Round,
+			17 => Self::Array,
+			18 => Self::IsArray,
+			19 => Self::ArrayPush,
+			20 => Self::ArrayPop,
 			_ => return None,
 		})
 	}
@@ -110,6 +119,10 @@ pub(crate) fn global(heap: &Heap<'_>, instruction: Record) -> Option<Record> {
 			operand.data[0] = BUILTIN_FUNCTION;
 			operand.data[1] = Builtin::FinalizationRegistry as u8;
 		}
+		b"Array" => {
+			operand.data[0] = BUILTIN_FUNCTION;
+			operand.data[1] = Builtin::Array as u8;
+		}
 		b"undefined" => Value::Undefined.encode(&mut operand),
 		b"Infinity" => Value::Number(f64::INFINITY).encode(&mut operand),
 		b"NaN" => Value::Number(f64::NAN).encode(&mut operand),
@@ -132,6 +145,17 @@ pub(crate) fn property(
 	object: Record,
 	instruction: Record,
 ) -> Option<Builtin> {
+	if object.data[0] == BUILTIN_FUNCTION
+		&& object.data[1] == Builtin::Array as u8
+		&& syntax::span_matches(
+			heap,
+			instruction.edges[1],
+			instruction.data[1],
+			instruction.word(16),
+			b"isArray",
+		) {
+		return Some(Builtin::IsArray);
+	}
 	if object.data[0] != NAMESPACE {
 		return None;
 	}
@@ -224,6 +248,7 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 		REGISTRY => Some(crate::heap::Kind::Registry),
 		ARRAY_BUFFER => Some(crate::heap::Kind::ArrayBuffer),
 		TYPED_ARRAY => Some(crate::heap::Kind::TypedArray),
+		ARRAY => Some(crate::heap::Kind::Array),
 		_ => None,
 	};
 	if let Some(kind) = target_kind {
@@ -259,6 +284,12 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 					operand.edges[2] == Id::NONE
 						&& crate::buffer::Element::decode(operand.data[3])
 							.is_some()
+				}
+				Some(Builtin::ArrayPush | Builtin::ArrayPop) => {
+					operand.edges[2] == Id::NONE
+						|| heap.get(operand.edges[2]).is_some_and(|array| {
+							array.kind == crate::heap::Kind::Array
+						})
 				}
 				Some(_) => operand.edges[2] == Id::NONE,
 				None => false,

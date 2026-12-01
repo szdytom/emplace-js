@@ -1,0 +1,278 @@
+use crate::heap::{Heap, Id, Kind, Record};
+use crate::{MemoryError, Value, intrinsic};
+
+const HEAD: usize = 0;
+const TAIL: usize = 1;
+pub(crate) const PROPERTIES: usize = 2;
+const NEXT: usize = 0;
+const PREVIOUS: usize = 1;
+const VALUE: usize = 2;
+const INDEX: usize = 24;
+
+pub(crate) fn allocate(
+	heap: &mut Heap<'_>,
+	length: u32,
+) -> Result<Id, MemoryError> {
+	let mut array = Record::new(Kind::Array);
+	array.set_word(0, length);
+	heap.allocate(array)
+}
+
+pub(crate) fn length(heap: &Heap<'_>, id: Id) -> u32 {
+	heap.read(id).word(0)
+}
+
+pub(crate) fn array_index(value: Record) -> Option<u32> {
+	let Some(Value::Number(number)) = Value::decode(&value) else {
+		return None;
+	};
+	let integer = number as u32;
+	(integer != u32::MAX && number == f64::from(integer)).then_some(integer)
+}
+
+pub(crate) fn array_length(value: f64) -> Option<u32> {
+	let integer = value as u32;
+	(value == f64::from(integer)).then_some(integer)
+}
+
+pub(crate) fn operand(item: Record) -> Record {
+	let mut value = Record::new(Kind::Operand);
+	value.edges[1] = item.edges[VALUE];
+	value.data[..INDEX].copy_from_slice(&item.data[..INDEX]);
+	value
+}
+
+fn set_value(item: &mut Record, value: Record) {
+	item.edges[VALUE] = value.edges[1];
+	item.data[..INDEX].copy_from_slice(&value.data[..INDEX]);
+	item.data[2] = 0;
+}
+
+fn insert(
+	heap: &mut Heap<'_>,
+	id: Id,
+	before: Id,
+	after: Id,
+	index: u32,
+	value: Record,
+) -> Result<(), MemoryError> {
+	let mut array = heap.read(id);
+	let mut item = Record::new(Kind::ArrayItem);
+	item.edges[PREVIOUS] = before;
+	item.edges[NEXT] = after;
+	item.set_word(INDEX, index);
+	set_value(&mut item, value);
+	let item = heap.allocate(item)?;
+	if let Some(mut predecessor) = heap.get(before) {
+		predecessor.edges[NEXT] = item;
+		heap.write(before, predecessor);
+	} else {
+		array.edges[HEAD] = item;
+	}
+	if let Some(mut successor) = heap.get(after) {
+		successor.edges[PREVIOUS] = item;
+		heap.write(after, successor);
+	} else {
+		array.edges[TAIL] = item;
+	}
+	array.set_word(0, array.word(0).max(index + 1));
+	heap.write(id, array);
+	Ok(())
+}
+
+pub(crate) fn append(
+	heap: &mut Heap<'_>,
+	id: Id,
+	value: Option<Record>,
+) -> Result<(), MemoryError> {
+	let mut array = heap.read(id);
+	let length = array.word(0);
+	if let Some(value) = value {
+		insert(heap, id, array.edges[TAIL], Id::NONE, length, value)?;
+	} else {
+		array.set_word(0, length + 1);
+		heap.write(id, array);
+	}
+	Ok(())
+}
+
+fn remove_tail(heap: &mut Heap<'_>, array: &mut Record, tail: Record) {
+	array.edges[TAIL] = tail.edges[PREVIOUS];
+	if let Some(mut last) = heap.get(tail.edges[PREVIOUS]) {
+		last.edges[NEXT] = Id::NONE;
+		heap.write(tail.edges[PREVIOUS], last);
+	} else {
+		array.edges[HEAD] = Id::NONE;
+	}
+}
+
+pub(crate) fn pop(heap: &mut Heap<'_>, id: Id) -> Record {
+	let mut array = heap.read(id);
+	let length = array.word(0);
+	let mut value = Record::new(Kind::Operand);
+	if length == 0 {
+		return value;
+	}
+	if let Some(tail) = heap
+		.get(array.edges[TAIL])
+		.filter(|tail| tail.word(INDEX) == length - 1)
+	{
+		value = operand(tail);
+		remove_tail(heap, &mut array, tail);
+	}
+	array.set_word(0, length - 1);
+	heap.write(id, array);
+	value
+}
+
+pub(crate) fn resize_step(heap: &mut Heap<'_>, id: Id, length: u32) -> bool {
+	let mut array = heap.read(id);
+	if let Some(tail) = heap
+		.get(array.edges[TAIL])
+		.filter(|tail| tail.word(INDEX) >= length)
+	{
+		remove_tail(heap, &mut array, tail);
+		heap.write(id, array);
+		false
+	} else {
+		array.set_word(0, length);
+		heap.write(id, array);
+		true
+	}
+}
+
+pub(crate) fn property_name(name: &[u8]) -> bool {
+	matches!(name, b"length" | b"push" | b"pop")
+}
+
+pub(crate) fn property(heap: &Heap<'_>, id: Id, name: &[u8]) -> Record {
+	let mut value = Record::new(Kind::Operand);
+	let method = match name {
+		b"push" => intrinsic::Builtin::ArrayPush,
+		b"pop" => intrinsic::Builtin::ArrayPop,
+		b"length" => {
+			Value::Number(f64::from(length(heap, id))).encode(&mut value);
+			return value;
+		}
+		_ => unreachable!(),
+	};
+	value.data[0] = intrinsic::BUILTIN_FUNCTION;
+	value.data[1] = method as u8;
+	value.edges[2] = id;
+	value
+}
+
+pub(crate) fn start_search(
+	heap: &mut Heap<'_>,
+	id: Id,
+	index: u32,
+) -> Result<Id, MemoryError> {
+	let mut search = Record::new(Kind::ArraySearch);
+	search.edges[0] = heap.read(id).edges[HEAD];
+	search.set_word(0, index);
+	heap.allocate(search)
+}
+
+pub(crate) enum Search {
+	Pending,
+	Found(Id),
+	Missing { before: Id, after: Id },
+}
+
+pub(crate) fn search(heap: &mut Heap<'_>, cursor: Id) -> Search {
+	let mut scan = heap.read(cursor);
+	let next = scan.edges[0];
+	let before = scan.edges[1];
+	let Some(item) = heap.get(next) else {
+		return Search::Missing {
+			before,
+			after: Id::NONE,
+		};
+	};
+	let index = scan.word(0);
+	match item.word(INDEX).cmp(&index) {
+		core::cmp::Ordering::Equal => Search::Found(next),
+		core::cmp::Ordering::Greater => Search::Missing {
+			before,
+			after: next,
+		},
+		core::cmp::Ordering::Less => {
+			scan.edges[0] = item.edges[NEXT];
+			scan.edges[1] = next;
+			heap.write(cursor, scan);
+			Search::Pending
+		}
+	}
+}
+
+pub(crate) fn put(
+	heap: &mut Heap<'_>,
+	array: Id,
+	frame: Id,
+	result: Search,
+	value: Record,
+) -> Result<(), MemoryError> {
+	match result {
+		Search::Found(id) => {
+			let mut entry = heap.read(id);
+			set_value(&mut entry, value);
+			heap.write(id, entry);
+			Ok(())
+		}
+		Search::Missing { before, after } => {
+			let index = heap.read(frame).word(0);
+			insert(heap, array, before, after, index, value)
+		}
+		Search::Pending => unreachable!(),
+	}
+}
+
+pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
+	let optional = |id, kind| {
+		id == Id::NONE || heap.get(id).is_some_and(|record| record.kind == kind)
+	};
+	match record.kind {
+		Kind::Array => {
+			let mut next = record.edges[HEAD];
+			let mut previous = Id::NONE;
+			let mut minimum = 0;
+			for _ in 0..heap.end() {
+				if next == Id::NONE {
+					break;
+				}
+				let Some(item) = heap
+					.get(next)
+					.filter(|entry| entry.kind == Kind::ArrayItem)
+				else {
+					return false;
+				};
+				let index = item.word(INDEX);
+				if item.edges[PREVIOUS] != previous
+					|| index < minimum
+					|| index >= record.word(0)
+				{
+					return false;
+				}
+				minimum = index + 1;
+				previous = next;
+				next = item.edges[NEXT];
+			}
+			next == Id::NONE
+				&& previous == record.edges[TAIL]
+				&& optional(record.edges[PROPERTIES], Kind::Property)
+		}
+		Kind::ArrayItem => {
+			let value = operand(record);
+			optional(record.edges[NEXT], Kind::ArrayItem)
+				&& optional(record.edges[PREVIOUS], Kind::ArrayItem)
+				&& Value::decode(&value).is_some()
+				&& intrinsic::valid_operand(heap, value)
+		}
+		Kind::ArraySearch => {
+			optional(record.edges[0], Kind::ArrayItem)
+				&& optional(record.edges[1], Kind::ArrayItem)
+				&& record.word(0) != u32::MAX
+		}
+		_ => unreachable!(),
+	}
+}

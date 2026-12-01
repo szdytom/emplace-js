@@ -7,7 +7,7 @@ use crate::{
 	HostCompletionId, HostValue, Interpreter, MemoryError, ObjectHandle, Value,
 	object, promise, syntax,
 };
-use crate::{buffer, compiler::Op, date};
+use crate::{array, buffer, compiler::Op, date};
 use crate::{finalizer, generated};
 
 pub(crate) const GLOBALS: usize = 2;
@@ -303,6 +303,15 @@ pub(crate) enum Outcome {
 	},
 	Buffer(buffer::Request),
 	BufferStep(Id),
+	ArrayRange,
+	ArrayBegin {
+		length: u32,
+		items: Id,
+	},
+	ArrayAppend {
+		target: Id,
+		value: Record,
+	},
 	Binding(Id),
 	Call {
 		code: Id,
@@ -386,6 +395,7 @@ pub(crate) fn step<C>(
 									| Builtin::FinalizationRegistry
 									| Builtin::ArrayBuffer
 									| Builtin::TypedArray
+									| Builtin::Array
 							)
 						) {
 						return (Outcome::NotCallable, 1);
@@ -401,6 +411,8 @@ pub(crate) fn step<C>(
 							Builtin::WeakDeref
 								| Builtin::Register
 								| Builtin::Unregister
+								| Builtin::ArrayPush
+								| Builtin::ArrayPop
 						)
 					) {
 						frame.edges[GLOBAL] = function.edges[2];
@@ -537,6 +549,69 @@ pub(crate) fn step<C>(
 					Outcome::Return(Value::Number((host.clock)() as f64)),
 					1,
 				);
+			}
+			Builtin::IsArray => {
+				let result = heap
+					.get(frame.edges[ARGUMENTS])
+					.is_some_and(|value| value.data[0] == intrinsic::ARRAY);
+				return (Outcome::Return(Value::Boolean(result)), 1);
+			}
+			Builtin::ArrayPop => {
+				let receiver = frame.edges[GLOBAL];
+				if receiver == Id::NONE {
+					return (Outcome::NotCallable, 1);
+				}
+				return (Outcome::Resolved(array::pop(heap, receiver)), 1);
+			}
+			Builtin::Array | Builtin::ArrayPush => {
+				let constructor = frame.data[BUILTIN] == Builtin::Array as u8;
+				if frame.data[LOOKUP_GLOBALS] == 0 {
+					if constructor {
+						let args = frame.edges[ARGUMENTS];
+						if let Some(arg) = heap.get(args)
+							&& arg.edges[0] == Id::NONE
+							&& let Some(Value::Number(number)) =
+								Value::decode(&arg)
+						{
+							return (
+								array::array_length(number).map_or(
+									Outcome::ArrayRange,
+									|length| Outcome::ArrayBegin {
+										length,
+										items: Id::NONE,
+									},
+								),
+								1,
+							);
+						}
+						return (
+							Outcome::ArrayBegin {
+								length: 0,
+								items: args,
+							},
+							1,
+						);
+					}
+					if frame.edges[GLOBAL] == Id::NONE {
+						return (Outcome::NotCallable, 1);
+					}
+					frame.edges[NAME_CURSOR] = frame.edges[ARGUMENTS];
+					frame.data[LOOKUP_GLOBALS] = 1;
+				} else if let Some(value) = heap.get(frame.edges[NAME_CURSOR]) {
+					let target = frame.edges[GLOBAL];
+					if array::length(heap, target) == u32::MAX {
+						return (Outcome::ArrayRange, 1);
+					}
+					return (Outcome::ArrayAppend { target, value }, 1);
+				} else if constructor {
+					let result =
+						object::from_id(heap, frame.edges[GLOBAL]).unwrap();
+					return (Outcome::Resolved(result), 1);
+				} else {
+					let length =
+						f64::from(array::length(heap, frame.edges[GLOBAL]));
+					return (Outcome::Return(Value::Number(length)), 1);
+				}
 			}
 			Builtin::F16Round => {
 				let value = heap
@@ -919,6 +994,25 @@ pub(crate) fn invoke_generated(heap: &mut Heap<'_>, frame: Id, function: Id) {
 	heap.write(frame, native);
 }
 
+pub(crate) fn array_begin(
+	heap: &mut Heap<'_>,
+	frame: Id,
+	array: Id,
+	items: Id,
+) {
+	let mut record = heap.read(frame);
+	record.edges[GLOBAL] = array;
+	record.edges[NAME_CURSOR] = items;
+	record.data[LOOKUP_GLOBALS] = 1;
+	heap.write(frame, record);
+}
+
+pub(crate) fn array_next(heap: &mut Heap<'_>, frame: Id, next: Id) {
+	let mut record = heap.read(frame);
+	record.edges[NAME_CURSOR] = next;
+	heap.write(frame, record);
+}
+
 pub(crate) fn store_buffer_builder(
 	heap: &mut Heap<'_>,
 	frame: Id,
@@ -1033,6 +1127,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							optional(record.edges[GLOBAL], Kind::DateObject)
 								|| is(record.edges[GLOBAL], Kind::Weak)
 								|| is(record.edges[GLOBAL], Kind::Registry)
+								|| is(record.edges[GLOBAL], Kind::Array)
 						} else {
 							record.edges[GLOBAL] == Id::NONE
 						}

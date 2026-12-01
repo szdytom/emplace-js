@@ -61,10 +61,13 @@ pub(crate) enum Op {
 	LooseNotEqual,
 	GetIndex,
 	SetIndex,
+	CreateArray,
+	ArrayInsert,
+	ArrayElision,
 }
 
 impl Op {
-	const ALL: [Self; 44] = [
+	const ALL: [Self; 47] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -109,6 +112,9 @@ impl Op {
 		Self::LooseNotEqual,
 		Self::GetIndex,
 		Self::SetIndex,
+		Self::CreateArray,
+		Self::ArrayInsert,
+		Self::ArrayElision,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -157,10 +163,12 @@ enum Task {
 	ConditionalElse,
 	Index,
 	IndexAssignment,
+	ArrayValue,
+	ArrayEnd,
 }
 
 impl Task {
-	const ALL: [Self; 38] = [
+	const ALL: [Self; 40] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -199,6 +207,8 @@ impl Task {
 		Self::ConditionalElse,
 		Self::Index,
 		Self::IndexAssignment,
+		Self::ArrayValue,
+		Self::ArrayEnd,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -896,6 +906,10 @@ impl Compiler<'_, '_> {
 						task.set_word(4, token.word(4));
 						self.replace(id, task, Task::StringLiteral, arg);
 					}
+					Token::LeftBracket => {
+						self.append(Op::CreateArray)?;
+						self.replace(id, task, Task::ArrayValue, arg);
+					}
 					Token::LeftBrace => {
 						self.append(Op::CreateObject)?;
 						self.replace(id, task, Task::ObjectKey, arg);
@@ -1058,6 +1072,33 @@ impl Compiler<'_, '_> {
 				task.edges[1] = Id::NONE;
 				task.edges[2] = Id::NONE;
 				self.replace(id, task, Task::Infix, arg);
+			}
+			Task::ArrayValue => match symbol {
+				Token::RightBracket => {
+					self.consume(token);
+					self.replace(id, task, Task::Infix, arg);
+				}
+				Token::Comma => {
+					self.append(Op::ArrayElision)?;
+					self.consume(token);
+				}
+				_ => {
+					self.push(Task::Expression, 0)?;
+					self.replace(id, task, Task::ArrayEnd, arg);
+				}
+			},
+			Task::ArrayEnd => {
+				if !matches!(symbol, Token::Comma | Token::RightBracket) {
+					return Err(CompileError::Syntax(token.word(4)));
+				}
+				self.append(Op::ArrayInsert)?;
+				self.consume(token);
+				let next = if symbol == Token::Comma {
+					Task::ArrayValue
+				} else {
+					Task::Infix
+				};
+				self.replace(id, task, next, arg);
 			}
 			Task::ObjectKey if symbol == Token::RightBrace => {
 				self.consume(token);

@@ -46,6 +46,7 @@ pub(crate) fn from_id(heap: &Heap<'_>, object: Id) -> Option<Record> {
 		Kind::Registry => intrinsic::REGISTRY,
 		Kind::ArrayBuffer => intrinsic::ARRAY_BUFFER,
 		Kind::TypedArray => intrinsic::TYPED_ARRAY,
+		Kind::Array => intrinsic::ARRAY,
 		_ => return None,
 	};
 	let mut operand = Record::new(Kind::Operand);
@@ -64,8 +65,20 @@ pub(crate) fn operand_id(operand: Record) -> Option<Id> {
 		| intrinsic::WEAK_REFERENCE
 		| intrinsic::REGISTRY
 		| intrinsic::ARRAY_BUFFER
-		| intrinsic::TYPED_ARRAY => Some(operand.edges[1]),
+		| intrinsic::TYPED_ARRAY
+		| intrinsic::ARRAY => Some(operand.edges[1]),
 		_ => None,
+	}
+}
+
+pub(crate) const FUNCTION_PROPERTIES: usize = 3;
+
+fn properties(record: &Record) -> usize {
+	match record.kind {
+		Kind::Object => PROPERTIES,
+		Kind::Array => crate::array::PROPERTIES,
+		Kind::Function => FUNCTION_PROPERTIES,
+		_ => unreachable!(),
 	}
 }
 
@@ -74,7 +87,8 @@ pub(crate) fn prepare_search(
 	object: Id,
 ) -> Result<Id, MemoryError> {
 	let mut search = Record::new(Kind::PropertySearch);
-	search.edges[CANDIDATE] = heap.read(object).edges[PROPERTIES];
+	let object = heap.read(object);
+	search.edges[CANDIDATE] = object.edges[properties(&object)];
 	heap.allocate(search)
 }
 
@@ -141,12 +155,13 @@ pub(crate) fn set_property(
 	if id == Id::NONE {
 		let mut owner = heap.read(object);
 		let mut property = Record::new(Kind::Property);
-		property.edges[NEXT] = owner.edges[PROPERTIES];
+		let next = properties(&owner);
+		property.edges[NEXT] = owner.edges[next];
 		property.edges[KEY] = name.cursor;
 		property.data[OFFSET] = name.offset;
 		property.set_word(LENGTH, name.length);
 		record_value(&mut property, value);
-		owner.edges[PROPERTIES] = heap.allocate(property)?;
+		owner.edges[next] = heap.allocate(property)?;
 		heap.write(object, owner);
 	} else {
 		let mut property = heap.read(id);
