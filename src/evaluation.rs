@@ -1017,11 +1017,65 @@ fn advance<C>(
 					return Ok(1);
 				}
 			}
+			if coerce_numeric_text(heap, job, op)? {
+				return Ok(1);
+			}
 			execute(heap, job, instruction, op)?;
 		}
 		_ => unreachable!(),
 	}
 	Ok(1)
+}
+
+fn numeric_operator(op: Op) -> Option<bool> {
+	match op {
+		Op::Positive | Op::Negative | Op::BitNot => Some(true),
+		Op::Subtract
+		| Op::Multiply
+		| Op::Divide
+		| Op::Remainder
+		| Op::BitAnd
+		| Op::BitOr
+		| Op::BitXor
+		| Op::LeftShift
+		| Op::RightShift
+		| Op::UnsignedRightShift => Some(false),
+		_ => None,
+	}
+}
+
+fn coerce_numeric_text(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	op: Op,
+) -> Result<bool, MemoryError> {
+	let Some(unary) = numeric_operator(op) else {
+		return Ok(false);
+	};
+	let top = job.edges[STACK];
+	let right = heap.read(top);
+	let (id, operand) = if !unary
+		&& let left = heap.read(right.edges[0])
+		&& left.data[0] == intrinsic::TEXT
+	{
+		(right.edges[0], left)
+	} else if right.data[0] == intrinsic::TEXT {
+		(top, right)
+	} else {
+		return Ok(false);
+	};
+	if job.edges[NATIVE] == Id::NONE {
+		job.edges[NATIVE] = syntax::start_numeric(heap, operand.edges[1])?;
+	} else {
+		let value = match syntax::step_numeric(heap, job.edges[NATIVE]) {
+			syntax::NumericStep::Running => return Ok(true),
+			syntax::NumericStep::Done(value) => value,
+			syntax::NumericStep::Invalid => f64::NAN,
+		};
+		write_scalar(heap, id, operand.edges[0], Value::Number(value));
+		job.edges[NATIVE] = Id::NONE;
+	}
+	Ok(true)
 }
 
 fn begin_link(heap: &Heap<'_>, job: &mut Record) {
@@ -2578,6 +2632,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								}
 								Some(Op::Add) => {
 									is(record.edges[NATIVE], Kind::TextBuilder)
+								}
+								Some(op) if numeric_operator(op).is_some() => {
+									is(
+										record.edges[NATIVE],
+										Kind::NumericString,
+									)
 								}
 								Some(
 									Op::GetIndex

@@ -541,9 +541,10 @@ impl<'mem> Interpreter<'mem> {
 			if let Some(record) = heap.get(id) {
 				let valid = match record.kind {
 					Kind::Root => false,
-					Kind::Source | Kind::Lexer | Kind::Token => {
-						syntax::valid(&heap, record)
-					}
+					Kind::Source
+					| Kind::Lexer
+					| Kind::Token
+					| Kind::NumericString => syntax::valid(&heap, record),
 					Kind::Compiler
 					| Kind::Task
 					| Kind::Instruction

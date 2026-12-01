@@ -96,6 +96,7 @@ All payload integers are unsigned unless otherwise specified.
 | 61 | Export alias validation | Candidate binding or alias, left and right comparison cursors | Validation stage at 0, comparison flag at 1, cursor offsets at 2 and 3, remaining name length at 4 |
 | 62 | Promise combinator | Result promise, next input array item, optional result array | 32-bit input length at 4, next input index at 8, and pending fulfillment count at 12 |
 | 63 | Compiler block metadata | Enclosing scope instruction, first variable declaration occurrence | |
+| 64 | String-to-number conversion | Input cursor, unused, unused, numeric start cursor, first significant digit | Scan mode and cursor offsets, number parsing state, optional sign at 32 |
 
 ## Evaluation state
 

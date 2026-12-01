@@ -53,6 +53,11 @@ const NEGATIVE_EXPONENT: u8 = 8;
 const STICKY_DECIMAL: u8 = 16;
 const DECIMAL_PREFIX: u32 = 768;
 const EXPONENT_LIMIT: u64 = u32::MAX as u64 + 1000;
+const MANTISSA_DIGIT: u8 = 32;
+const NUMERIC_TRAILING: u8 = 13;
+const NUMERIC_INFINITY: u8 = 14;
+const NUMERIC_SIGN: usize = 32;
+const INFINITY_TEXT: &[u8] = b"Infinity";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[repr(u8)]
@@ -593,14 +598,21 @@ fn decimal_value(heap: &Heap<'_>, state: &Record) -> Option<f64> {
 	core::str::from_utf8(&digits[..length]).ok()?.parse().ok()
 }
 
+pub(crate) enum NumericStep {
+	Running,
+	Done(f64),
+	Invalid,
+}
+
 fn decimal_step(
-	heap: &mut Heap<'_>,
+	heap: &Heap<'_>,
 	state: &mut Record,
 	input: Option<u8>,
-) -> Result<bool, MemoryError> {
+) -> NumericStep {
 	let phase = state.data[DECIMAL_PHASE];
 	let flags = state.data[DECIMAL_FLAGS];
 	let separator = flags & PENDING_SEPARATOR != 0;
+	let literal = state.kind == Kind::Lexer;
 	match (phase, input) {
 		(WHOLE, Some(ch))
 			if flags & LEADING_ZERO != 0
@@ -612,8 +624,8 @@ fn decimal_step(
 			state.data[RADIX_DIGIT] = 0;
 		}
 		(WHOLE | FRACTION, Some(ch @ b'0'..=b'9')) => {
-			if phase == WHOLE && flags & LEADING_ZERO != 0 {
-				return Ok(false);
+			if literal && phase == WHOLE && flags & LEADING_ZERO != 0 {
+				return NumericStep::Invalid;
 			}
 			if phase == WHOLE && ch == b'0' && length(state) == 0 {
 				state.data[DECIMAL_FLAGS] |= LEADING_ZERO;
@@ -621,12 +633,17 @@ fn decimal_step(
 			decimal_digit(state, ch);
 			state.data[DECIMAL_FLAGS] =
 				(state.data[DECIMAL_FLAGS] | LAST_DIGIT) & !PENDING_SEPARATOR;
+			if !literal {
+				state.data[DECIMAL_FLAGS] |= MANTISSA_DIGIT;
+			}
 		}
 		(WHOLE, Some(b'.')) if !separator => {
 			state.data[DECIMAL_PHASE] = FRACTION;
 			state.data[DECIMAL_FLAGS] &= !LAST_DIGIT;
 		}
-		(WHOLE | FRACTION, Some(b'e' | b'E')) if !separator => {
+		(WHOLE | FRACTION, Some(b'e' | b'E'))
+			if !separator && (literal || flags & MANTISSA_DIGIT != 0) =>
+		{
 			state.data[DECIMAL_PHASE] = EXPONENT_SIGN;
 			state.data[DECIMAL_FLAGS] &= !LAST_DIGIT;
 		}
@@ -644,7 +661,8 @@ fn decimal_step(
 				(flags | LAST_DIGIT) & !PENDING_SEPARATOR;
 		}
 		(_, Some(b'_'))
-			if flags & LAST_DIGIT != 0
+			if literal
+				&& flags & LAST_DIGIT != 0
 				&& (phase != WHOLE || flags & LEADING_ZERO == 0) =>
 		{
 			state.data[DECIMAL_FLAGS] =
@@ -652,22 +670,118 @@ fn decimal_step(
 		}
 		(_, next) => {
 			if separator
+				|| (!literal && flags & MANTISSA_DIGIT == 0)
 				|| (phase >= EXPONENT_SIGN && flags & LAST_DIGIT == 0)
 				|| next.is_some_and(|byte| {
 					byte.is_ascii_alphanumeric() || matches!(byte, b'$' | b'_')
 				}) {
-				return Ok(false);
+				return NumericStep::Invalid;
 			}
-			let Some(value) = decimal_value(heap, state) else {
-				return Ok(false);
+			return match decimal_value(heap, state) {
+				Some(value) => NumericStep::Done(value),
+				None => NumericStep::Invalid,
 			};
-			state.set_number(NUMBER, value.to_bits());
-			finish_token(heap, state, Token::Number)?;
-			return Ok(true);
 		}
 	}
 	advance(heap, state);
-	Ok(true)
+	NumericStep::Running
+}
+
+pub(crate) fn start_numeric(
+	heap: &mut Heap<'_>,
+	text: Id,
+) -> Result<Id, MemoryError> {
+	let mut state = Record::new(Kind::NumericString);
+	state.edges[INPUT] = heap.read(text).edges[0];
+	heap.allocate(state)
+}
+
+pub(crate) fn step_numeric(heap: &mut Heap<'_>, id: Id) -> NumericStep {
+	let mut state = heap.read(id);
+	let input = peek(heap, &state);
+	let whitespace = input.map_or(0, |byte| spacing(heap, &state, byte).0);
+	match state.data[MODE] {
+		SCAN => match input {
+			_ if whitespace != 0 && state.data[NUMERIC_SIGN] == 0 => {
+				for _ in 0..whitespace {
+					advance(heap, &mut state);
+				}
+			}
+			Some(b'+' | b'-') if state.data[NUMERIC_SIGN] == 0 => {
+				state.data[NUMERIC_SIGN] =
+					if input == Some(b'-') { 2 } else { 1 };
+				advance(heap, &mut state);
+			}
+			Some(b'0'..=b'9' | b'.') => begin(&mut state, DECIMAL),
+			Some(b'I') => begin(&mut state, NUMERIC_INFINITY),
+			None if state.data[NUMERIC_SIGN] == 0 => {
+				return NumericStep::Done(0.0);
+			}
+			_ => return NumericStep::Invalid,
+		},
+		DECIMAL => match decimal_step(heap, &mut state, input) {
+			NumericStep::Running => {
+				if state.data[MODE] == RADIX_INTEGER
+					&& state.data[NUMERIC_SIGN] != 0
+				{
+					return NumericStep::Invalid;
+				}
+			}
+			NumericStep::Done(value) => finish_numeric(&mut state, value),
+			NumericStep::Invalid => return NumericStep::Invalid,
+		},
+		RADIX_INTEGER => {
+			if let Some(digit) =
+				input.and_then(|byte| radix_digit(byte, state.data[WORD]))
+			{
+				push_radix_digit(&mut state, digit);
+				advance(heap, &mut state);
+			} else if state.data[RADIX_DIGIT] == 0 {
+				return NumericStep::Invalid;
+			} else {
+				let value = radix_value(&state);
+				finish_numeric(&mut state, value);
+			}
+		}
+		NUMERIC_INFINITY => {
+			let index = state.data[WORD] as usize;
+			if input != Some(INFINITY_TEXT[index]) {
+				return NumericStep::Invalid;
+			}
+			advance(heap, &mut state);
+			if index + 1 == INFINITY_TEXT.len() {
+				finish_numeric(&mut state, f64::INFINITY);
+			} else {
+				state.data[WORD] += 1;
+			}
+		}
+		NUMERIC_TRAILING => {
+			if input.is_none() {
+				return NumericStep::Done(f64::from_bits(state.number(NUMBER)));
+			}
+			if whitespace == 0 {
+				return NumericStep::Invalid;
+			}
+			for _ in 0..whitespace {
+				advance(heap, &mut state);
+			}
+		}
+		_ => unreachable!(),
+	}
+	heap.write(id, state);
+	NumericStep::Running
+}
+
+fn finish_numeric(state: &mut Record, magnitude: f64) {
+	let value = if state.data[NUMERIC_SIGN] == 2 {
+		-magnitude
+	} else {
+		magnitude
+	};
+	state.data[MODE] = NUMERIC_TRAILING;
+	state.set_number(NUMBER, value.to_bits());
+	state.edges[DECIMAL_FIRST] = Id::NONE;
+	state.edges[START] = Id::NONE;
 }
 
 fn finish_token(
@@ -802,11 +916,16 @@ pub(crate) fn step(
 			};
 			finish_token(heap, &mut state, token)?;
 		}
-		(DECIMAL, _) => {
-			if !decimal_step(heap, &mut state, input)? {
+		(DECIMAL, _) => match decimal_step(heap, &mut state, input) {
+			NumericStep::Running => {}
+			NumericStep::Done(value) => {
+				state.set_number(NUMBER, value.to_bits());
+				finish_token(heap, &mut state, Token::Number)?;
+			}
+			NumericStep::Invalid => {
 				return Ok(LexStep::Syntax(state.word(TOKEN_POSITION)));
 			}
-		}
+		},
 		(RADIX_INTEGER, Some(ch))
 			if let Some(digit) = radix_digit(ch, state.data[WORD]) =>
 		{
@@ -970,12 +1089,31 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			(1..=CHUNK_BYTES).contains(&(record.data[0] as usize))
 				&& optional(record.edges[0], Kind::Source)
 		}
-		Kind::Lexer => {
-			record.data[MODE] <= RADIX_INTEGER
-				&& record.word(TOKEN_POSITION) <= record.word(POSITION)
-				&& (record.data[MODE] != DECIMAL
+		Kind::Lexer | Kind::NumericString => {
+			let literal = record.kind == Kind::Lexer;
+			let mode = record.data[MODE];
+			(if literal {
+				mode <= RADIX_INTEGER
+					&& record.data[HASHBANG] <= 1
+					&& optional(record.edges[FIRST], Kind::Token)
+					&& optional(record.edges[LAST], Kind::Token)
+			} else {
+				matches!(
+					mode,
+					SCAN | DECIMAL
+						| RADIX_INTEGER
+						| NUMERIC_INFINITY
+						| NUMERIC_TRAILING
+				) && record.data[NUMERIC_SIGN] <= 2
+					&& (mode != NUMERIC_INFINITY
+						|| (record.data[WORD] as usize) < INFINITY_TEXT.len())
+					&& record.edges[FIRST] == Id::NONE
+					&& record.edges[LAST] == Id::NONE
+			}) && record.word(TOKEN_POSITION) <= record.word(POSITION)
+				&& (mode != DECIMAL
 					|| (record.data[DECIMAL_PHASE] <= EXPONENT_VALUE
-						&& record.data[DECIMAL_FLAGS] < 32
+						&& record.data[DECIMAL_FLAGS]
+							< if literal { 32 } else { 64 }
 						&& record.number(NUMBER) <= EXPONENT_LIMIT
 						&& record.word(DECIMAL_SIGNIFICANT) <= length(&record)
 						&& record.word(DECIMAL_FRACTION) <= length(&record)
@@ -985,18 +1123,15 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							record.edges[DECIMAL_FIRST],
 							record.data[DECIMAL_OFFSET],
 						)))
-				&& (record.data[MODE] != RADIX_INTEGER
+				&& (mode != RADIX_INTEGER
 					|| (matches!(record.data[WORD], 2 | 8 | 16)
 						&& record.data[RADIX_DIGIT] <= 1
 						&& record.data[RADIX_SEPARATOR] <= 1
 						&& record.data[RADIX_STICKY] <= 1
 						&& record.word(RADIX_BITS) <= 1025))
-				&& record.data[HASHBANG] <= 1
 				&& cursor(record.edges[INPUT], record.data[OFFSET])
 				&& (record.edges[START] == Id::NONE
 					|| cursor(record.edges[START], record.data[START_OFFSET]))
-				&& optional(record.edges[FIRST], Kind::Token)
-				&& optional(record.edges[LAST], Kind::Token)
 		}
 		Kind::Token => {
 			let token = Token::decode(record.data[0]);

@@ -31,6 +31,73 @@ fn bitwise_operators_use_32_bit_coercion_and_javascript_precedence() {
 }
 
 #[test]
+fn numeric_operators_convert_strings_with_ecmascript_number_syntax() {
+	for (expression, expected) in [
+		(r#"+"\u00a0+42\u2029""#, 42.0),
+		(r#""00012.5e1" / 5"#, 25.0),
+		(r#""0x2A" | 0"#, 42.0),
+		(r#""0b101010" * "1""#, 42.0),
+		(r#""0o52" & "255""#, 42.0),
+		(r#"+" .42e+2 ""#, 42.0),
+		(r#"-"-42""#, 42.0),
+		(r#"1 / "-0""#, f64::NEG_INFINITY),
+		(r#"+"-Infinity""#, f64::NEG_INFINITY),
+		(r#"+"\t\uFEFF""#, 0.0),
+		(r#"+"1_2""#, f64::NAN),
+		(r#"+"0b102""#, f64::NAN),
+		(r#"+"-0x2a""#, f64::NAN),
+		(r#"+"+ 42""#, f64::NAN),
+		(r#"+"1." + +".e2""#, f64::NAN),
+		(r#"+"Infinity.more""#, f64::NAN),
+	] {
+		let mut memory = [0; 48 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter
+			.start_module(&format!("throw {expression};"))
+			.unwrap();
+		let StepStatus::Failed(ScriptError::Thrown(Value::Number(actual))) =
+			run(&mut interpreter, 1)
+		else {
+			panic!("expected a number from {expression}");
+		};
+		if expected.is_nan() {
+			assert!(actual.is_nan(), "{expression} yielded {actual}");
+		} else {
+			assert_eq!(actual.to_bits(), expected.to_bits(), "{expression}");
+		}
+	}
+}
+
+#[test]
+fn string_to_number_conversion_can_resume_across_source_chunks() {
+	let mut memory = [0; 64 * 1024];
+	let mut destination = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	let space = " ".repeat(200);
+	let zeros = "0".repeat(200);
+	interpreter
+		.start_module(&format!("throw +'{space}+{zeros}42.00{space}';"))
+		.unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	let mut tested = 0;
+	for _ in 0..500 {
+		let status = interpreter.step(11);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			assert!(tested > 15);
+			return;
+		}
+		tested += 1;
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		let mut restored =
+			Interpreter::restore(&mut destination, &image).unwrap();
+		assert_eq!(run(&mut restored, 7), expected, "boundary {tested}");
+	}
+	panic!("numeric conversion did not complete");
+}
+
+#[test]
 fn var_hoists_to_the_module_or_function_and_preserves_existing_values() {
 	for source in [
 		"if (n === undefined) { { let other = 2; var n = 40 + other; } } var n; throw n;",

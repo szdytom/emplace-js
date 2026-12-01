@@ -89,6 +89,7 @@ pub(crate) enum Kind {
 	ExportValidation = 61,
 	PromiseCombinator = 62,
 	CompilerScope = 63,
+	NumericString = 64,
 }
 
 impl Kind {
@@ -157,6 +158,7 @@ impl Kind {
 			61 => Self::ExportValidation,
 			62 => Self::PromiseCombinator,
 			63 => Self::CompilerScope,
+			64 => Self::NumericString,
 			_ => return None,
 		})
 	}
