@@ -1183,7 +1183,8 @@ fn advance<C>(
 						)?;
 						return Ok(1);
 					}
-					intrinsic::ORDINARY_OBJECT
+					intrinsic::TEXT
+					| intrinsic::ORDINARY_OBJECT
 					| intrinsic::ARRAY
 					| intrinsic::SCRIPT_FUNCTION => {
 						object_property(
@@ -1506,31 +1507,15 @@ fn index_property(
 			instruction.edges[0],
 		);
 	}
-	if base.data[0] == intrinsic::TEXT && !write {
-		if let Some(name) = linking::Name::from_text(heap, index)
-			&& syntax::span_matches(
-				heap,
-				name.cursor,
-				name.offset,
-				name.length,
-				b"length",
-			) {
-			let mut length = text::length_operand(heap.read(base.edges[1]));
-			length.edges[0] = base.edges[0];
-			heap.write(top, length);
-			job.edges[ACTIVE] = instruction.edges[0];
-			return Ok(());
-		}
-		return text_index(heap, job, base, index, instruction.edges[0]);
-	}
 	if index.data[0] != intrinsic::TEXT
-		&& matches!(
-			base.data[0],
-			intrinsic::ORDINARY_OBJECT
-				| intrinsic::SCRIPT_FUNCTION
-				| intrinsic::ARRAY
-				| intrinsic::MODULE_NAMESPACE
-		)
+		&& (base.data[0] == intrinsic::TEXT && !write
+			|| matches!(
+				base.data[0],
+				intrinsic::ORDINARY_OBJECT
+					| intrinsic::SCRIPT_FUNCTION
+					| intrinsic::ARRAY
+					| intrinsic::MODULE_NAMESPACE
+			))
 		&& rewrite_property_key(heap, index_id, index)?
 	{
 		return Ok(());
@@ -1548,12 +1533,13 @@ fn index_property(
 			assign_array_length(heap, job, instruction, base, value);
 			return Ok(());
 		}
-		if matches!(
-			base.data[0],
-			intrinsic::ORDINARY_OBJECT
-				| intrinsic::SCRIPT_FUNCTION
-				| intrinsic::ARRAY
-		) {
+		if base.data[0] == intrinsic::TEXT && !write
+			|| matches!(
+				base.data[0],
+				intrinsic::ORDINARY_OBJECT
+					| intrinsic::SCRIPT_FUNCTION
+					| intrinsic::ARRAY
+			) {
 			return object_property(
 				heap,
 				job,
@@ -1645,40 +1631,6 @@ fn assign_array_length(
 	} else {
 		raise_runtime(heap, job, RANGE);
 	}
-}
-
-fn text_index(
-	heap: &mut Heap<'_>,
-	job: &mut Record,
-	base: Record,
-	key: Record,
-	next: Id,
-) -> Result<(), MemoryError> {
-	let string = heap.read(base.edges[1]);
-	let frame = job.edges[NATIVE];
-	let mut value = if frame != Id::NONE {
-		let Some(unit) = text::access(heap, frame) else {
-			return Ok(());
-		};
-		text::operand(text::single_unit(heap, unit)?)
-	} else if let Some(index) =
-		text::index_key(heap, key).filter(|&index| index < string.word(0))
-	{
-		job.edges[NATIVE] = text::start_access(heap, string, index)?;
-		return Ok(());
-	} else if key.data[0] == intrinsic::TEXT && {
-		let key = heap.read(key.edges[1]);
-		syntax::span_matches(heap, key.edges[0], 0, key.word(4), b"length")
-	} {
-		text::length_operand(string)
-	} else {
-		Record::new(Kind::Operand)
-	};
-	value.edges[0] = base.edges[0];
-	heap.write(job.edges[STACK], value);
-	job.edges[ACTIVE] = next;
-	job.edges[NATIVE] = Id::NONE;
-	Ok(())
 }
 
 fn array_index(
@@ -1816,7 +1768,14 @@ fn object_property(
 	let frame = job.edges[NATIVE];
 	let read = matches!(op, Op::GetProperty | Op::GetIndex);
 	let assignment = matches!(op, Op::SetProperty | Op::SetIndex);
-	if let Some(string) = object::boxed_string(heap, heap.read(target.edges[1]))
+	let data = heap.read(target.edges[1]);
+	let primitive_string = target.data[0] == intrinsic::TEXT;
+	let string = if primitive_string {
+		Some(data)
+	} else {
+		object::boxed_string(heap, data)
+	};
+	if let Some(string) = string
 		&& let Some(property) = text::own_property(heap, string, name)
 	{
 		if !read {
@@ -1862,8 +1821,13 @@ fn object_property(
 	let property = if function_prototype {
 		Id::NONE
 	} else if frame == Id::NONE {
+		let owner = if primitive_string {
+			object::string_prototype(heap)?
+		} else {
+			target.edges[1]
+		};
 		job.edges[NATIVE] =
-			object::prepare_search(heap, target.edges[1], read || assignment)?;
+			object::prepare_search(heap, owner, read || assignment)?;
 		return Ok(());
 	} else {
 		match object::search(heap, frame, name)? {
@@ -2433,6 +2397,10 @@ fn instance_of(
 				&& right.data[1] == intrinsic::Builtin::Object as u8
 			{
 				object::object_prototype(heap)?
+			} else if right.data[0] == intrinsic::BUILTIN_FUNCTION
+				&& right.data[1] == intrinsic::Builtin::String as u8
+			{
+				object::string_prototype(heap)?
 			} else if right.data[0] == intrinsic::SCRIPT_FUNCTION
 				&& lexical::is_constructor(heap.read(right.edges[1]))
 			{
@@ -2760,6 +2728,37 @@ fn invoke<C>(
 					object::ordinary(prototype),
 				)
 			};
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
+		Outcome::GetStringPrototype => {
+			let prototype = object::ordinary(object::string_prototype(heap)?);
+			job.edges[STACK] =
+				native::push_operand(heap, frame, job.edges[STACK], prototype);
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
+		Outcome::ConvertString { input, boxed } => {
+			if input.is_some_and(|value| {
+				!matches!(value.data[0], intrinsic::PRIMITIVE | intrinsic::TEXT)
+			}) {
+				raise_runtime(heap, job, TYPE);
+				return Ok(work);
+			}
+			if boxed {
+				let text_slots = input.map_or(1, |value| {
+					2 * u32::from(value.data[0] != intrinsic::TEXT)
+				});
+				heap.require(text_slots + object::string_wrapper_slots(heap))?;
+			}
+			let text = match input {
+				Some(value) => text::primitive_text(heap, value)?.unwrap(),
+				None => text::ascii(heap, "")?,
+			};
+			let mut value = text::operand(text);
+			if boxed {
+				value = object::wrap(heap, Some(value))?;
+			}
+			job.edges[STACK] =
+				native::push_operand(heap, frame, job.edges[STACK], value);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
 		Outcome::HasProperty {
@@ -3957,16 +3956,6 @@ fn execute(
 					property.data[3] = method as u8;
 					property.edges[2] = operand.edges[1];
 				}
-			} else if operand.data[0] == intrinsic::TEXT
-				&& syntax::span_matches(
-					heap,
-					instruction.edges[1],
-					instruction.data[1],
-					instruction.word(16),
-					b"length",
-				) {
-				property = text::length_operand(heap.read(operand.edges[1]));
-				property.edges[0] = operand.edges[0];
 			} else if let Some(mut value) =
 				intrinsic::property(heap, operand, instruction)?
 			{

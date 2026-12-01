@@ -95,6 +95,9 @@ pub(crate) enum Builtin {
 	ObjectToString,
 	ObjectValueOf,
 	ObjectGetOwnPropertyNames,
+	String,
+	StringToString,
+	StringValueOf,
 }
 
 impl Builtin {
@@ -166,6 +169,9 @@ impl Builtin {
 			64 => Self::ObjectToString,
 			65 => Self::ObjectValueOf,
 			66 => Self::ObjectGetOwnPropertyNames,
+			67 => Self::String,
+			68 => Self::StringToString,
+			69 => Self::StringValueOf,
 			_ => return None,
 		})
 	}
@@ -177,6 +183,8 @@ impl Builtin {
 				| Self::PropertyIsEnumerable
 				| Self::ObjectToString
 				| Self::ObjectValueOf
+				| Self::StringToString
+				| Self::StringValueOf
 		)
 	}
 }
@@ -251,6 +259,7 @@ pub(crate) fn global(heap: &Heap<'_>, instruction: Record) -> Option<Record> {
 			operand.data[0] = BUILTIN_FUNCTION;
 			operand.data[1] = Builtin::Number as u8;
 		}
+		b"String" => return Some(callable_value(Builtin::String)),
 		b"undefined" => Value::Undefined.encode(&mut operand),
 		b"Infinity" => Value::Number(f64::INFINITY).encode(&mut operand),
 		b"NaN" => Value::Number(f64::NAN).encode(&mut operand),
@@ -291,6 +300,9 @@ pub(crate) fn property(
 	if owner.data[0] == BUILTIN_FUNCTION {
 		if owner.data[1] == Builtin::Object as u8 && name == b"prototype" {
 			return Ok(Some(object::ordinary(object::object_prototype(heap)?)));
+		}
+		if owner.data[1] == Builtin::String as u8 && name == b"prototype" {
+			return Ok(Some(object::ordinary(object::string_prototype(heap)?)));
 		}
 		if owner.data[1] == Builtin::Number as u8
 			&& let Some(value) = number_constant(name)

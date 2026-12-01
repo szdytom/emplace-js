@@ -320,8 +320,13 @@ pub(crate) enum Outcome {
 	BufferStep(Id),
 	WrapObject(Option<Record>),
 	Ascii(&'static str),
+	ConvertString {
+		input: Option<Record>,
+		boxed: bool,
+	},
 	CreateWithPrototype(Id),
 	GetObjectPrototype(Record),
+	GetStringPrototype,
 	HasProperty {
 		owner: Id,
 		key: Id,
@@ -529,6 +534,7 @@ pub(crate) fn step<C>(
 									| Builtin::Array
 									| Builtin::Object
 									| Builtin::Number
+									| Builtin::String
 									| Builtin::ErrorConstructor
 							)
 						) {
@@ -919,6 +925,9 @@ pub(crate) fn step<C>(
 					{
 						Outcome::GetObjectPrototype(heap.read(value.edges[1]))
 					}
+					Some(value) if value.data[0] == intrinsic::TEXT => {
+						Outcome::GetStringPrototype
+					}
 					Some(value)
 						if value.data[0] == intrinsic::MODULE_NAMESPACE =>
 					{
@@ -926,6 +935,28 @@ pub(crate) fn step<C>(
 					}
 					_ => Outcome::NotCallable,
 				};
+				return (outcome, 1);
+			}
+			Builtin::String => {
+				let input = heap.get(frame.edges[ARGUMENTS]).map(|value| {
+					object::boxed_value(heap, value).unwrap_or(value)
+				});
+				return (
+					Outcome::ConvertString {
+						input,
+						boxed: frame.data[CONSTRUCT] != 0,
+					},
+					1,
+				);
+			}
+			Builtin::StringToString | Builtin::StringValueOf => {
+				let outcome = heap
+					.get(frame.edges[GLOBAL])
+					.map(|value| {
+						object::boxed_value(heap, value).unwrap_or(value)
+					})
+					.filter(|value| value.data[0] == intrinsic::TEXT)
+					.map_or(Outcome::NotCallable, Outcome::Resolved);
 				return (outcome, 1);
 			}
 			Builtin::ObjectSetPrototypeOf | Builtin::ReflectSetPrototypeOf => {

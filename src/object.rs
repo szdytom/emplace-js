@@ -25,7 +25,9 @@ const PROTOTYPE_OWNER: usize = 3;
 const PREVIOUS_PROPERTY: usize = 4;
 const COMPARING: u8 = 1;
 const GLOBAL_OBJECT: usize = 1;
+const STRING_PROTOTYPE: usize = 2;
 const OBJECT_PROTOTYPE_SLOTS: u32 = 12;
+const STRING_PROTOTYPE_SLOTS: u32 = 8;
 pub(crate) const NON_EXTENSIBLE: usize = 31;
 
 pub(crate) const WRITABLE: u8 = 1;
@@ -53,8 +55,10 @@ pub(crate) fn wrap(
 	let mut object = Record::new(Kind::Object);
 	if let Some(value) = primitive {
 		if value.data[0] == intrinsic::TEXT {
+			heap.require(string_wrapper_slots(heap))?;
 			object.data[BOXED] = BOXED_STRING;
 			object.edges[BOXED_TEXT] = value.edges[1];
+			object.edges[PROTOTYPE] = string_prototype(heap)?;
 		} else {
 			object.data[BOXED] = BOXED_SCALAR;
 			Value::decode(&value).unwrap().encode(&mut object);
@@ -80,8 +84,12 @@ pub(crate) fn boxed_value(heap: &Heap<'_>, operand: Record) -> Option<Record> {
 }
 
 pub(crate) fn boxed_string(heap: &Heap<'_>, object: Record) -> Option<Record> {
-	(object.kind == Kind::Object && object.data[BOXED] == BOXED_STRING)
-		.then(|| heap.read(object.edges[BOXED_TEXT]))
+	if object.kind == Kind::Object && object.data[BOXED] == BOXED_STRING {
+		heap.get(object.edges[BOXED_TEXT])
+			.filter(|text| text.kind == Kind::Text)
+	} else {
+		None
+	}
 }
 
 pub(crate) fn ordinary(object: Id) -> Record {
@@ -133,6 +141,51 @@ pub(crate) fn object_prototype(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 	realm.edges[0] = prototype;
 	let id = heap.allocate(realm)?;
 	heap.attach_realm(id);
+	Ok(prototype)
+}
+
+fn string_prototype_slots(heap: &Heap<'_>) -> u32 {
+	match heap.get(heap.realm()) {
+		None => OBJECT_PROTOTYPE_SLOTS + STRING_PROTOTYPE_SLOTS,
+		Some(realm) if realm.edges[STRING_PROTOTYPE] == Id::NONE => {
+			STRING_PROTOTYPE_SLOTS
+		}
+		Some(_) => 0,
+	}
+}
+
+pub(crate) fn string_wrapper_slots(heap: &Heap<'_>) -> u32 {
+	1 + string_prototype_slots(heap)
+}
+
+pub(crate) fn string_prototype(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
+	let slots = string_prototype_slots(heap);
+	if slots == 0 {
+		return Ok(heap.read(heap.realm()).edges[STRING_PROTOTYPE]);
+	}
+	heap.require(slots)?;
+	let parent = object_prototype(heap)?;
+	let mut prototype = Record::new(Kind::Object);
+	prototype.data[BOXED] = BOXED_STRING;
+	prototype.edges[PROTOTYPE] = parent;
+	prototype.edges[BOXED_TEXT] = crate::text::ascii(heap, "")?;
+	let prototype = heap.allocate(prototype)?;
+	for (name, builtin) in [
+		("constructor", intrinsic::Builtin::String),
+		("toString", intrinsic::Builtin::StringToString),
+		("valueOf", intrinsic::Builtin::StringValueOf),
+	] {
+		add_intrinsic_property(
+			heap,
+			prototype,
+			name,
+			intrinsic::callable_value(builtin),
+		)?;
+	}
+	let realm_id = heap.realm();
+	let mut realm = heap.read(realm_id);
+	realm.edges[STRING_PROTOTYPE] = prototype;
+	heap.write(realm_id, realm);
 	Ok(prototype)
 }
 
@@ -290,11 +343,19 @@ pub(crate) fn prevent_extensions(heap: &mut Heap<'_>, id: Id) -> bool {
 
 pub(crate) fn valid_realm(heap: &Heap<'_>, realm: Record) -> bool {
 	let global = realm.edges[GLOBAL_OBJECT];
+	let string = realm.edges[STRING_PROTOTYPE];
 	(global == Id::NONE
 		|| global != realm.edges[0]
 			&& heap
 				.get(global)
 				.is_some_and(|value| value.kind == Kind::Object))
+		&& (string == Id::NONE
+			|| heap
+				.get(string)
+				.and_then(|object| boxed_string(heap, object))
+				.is_some_and(|text| {
+					text.kind == Kind::Text && text.word(0) == 0
+				}))
 		&& heap.get(realm.edges[0]).is_some_and(|prototype| {
 			prototype.kind == Kind::Object
 				&& prototype.data[NULL_PROTOTYPE] == 1

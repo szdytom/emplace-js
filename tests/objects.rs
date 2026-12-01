@@ -285,6 +285,36 @@ fn object_prototype_conversion_uses_the_explicit_receiver() {
 }
 
 #[test]
+fn string_conversion_and_prototype_methods_use_primitive_and_boxed_receivers() {
+	let source = "
+		if (String() !== '' || String(undefined) !== 'undefined' || String(null) !== 'null'
+			|| String(true) !== 'true' || String(-0) !== '0' || String(1e21) !== '1e+21'
+			|| String(Object('🎮')) !== '🎮' || String.prototype.valueOf() !== '') throw 1;
+		const boxed = new String('🎮');
+		if (!(boxed instanceof String) || !(boxed instanceof Object) || '🎮' instanceof String
+			|| boxed.length !== 2 || boxed[1] !== '\\uDFAE' || boxed['toString']() !== '🎮'
+			|| Object.getPrototypeOf('') !== String.prototype
+			|| Object.getPrototypeOf(boxed) !== String.prototype
+			|| Object.getPrototypeOf(String.prototype) !== Object.prototype) throw 2;
+		String.prototype.receiver = function () { return typeof this; };
+		const inherited = Object.create(String.prototype);
+		if (!(inherited instanceof String) || 'x'.constructor !== String
+			|| 'x'.receiver() !== 'string' || boxed.receiver() !== 'object'
+			|| 'x'.toString() !== 'x' || String.prototype.valueOf.call('hi') !== 'hi') throw 3;
+		try { inherited.valueOf(); } catch (error) {
+			if (error instanceof TypeError) throw 42;
+		}
+	";
+	let mut memory = [0; 96 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	assert_eq!(
+		drive(&mut interpreter),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
 fn boxed_string_indices_are_read_only_and_survive_resuming_lookup() {
 	let source = "
 		const boxed = Object('abcdefghijklmnopqrstuvwxyz01234567890123456789🎮');
