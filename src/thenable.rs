@@ -4,11 +4,14 @@ use crate::{MemoryError, intrinsic, object, promise, reaction, syntax};
 const TARGET: usize = 0;
 const RECEIVER: usize = 1;
 const PROPERTY: usize = 2;
+const OWNER: usize = 3;
 
 pub(crate) fn probe(heap: &Heap<'_>, value: Record) -> Option<(Id, Id)> {
 	let receiver = object::operand_id(value)?;
-	let property = object::first_property(heap.read(receiver));
-	(property != Id::NONE).then_some((receiver, property))
+	let owner = heap.read(receiver);
+	let property = object::first_property(owner);
+	(property != Id::NONE || object::known_prototype(heap, owner) != Id::NONE)
+		.then_some((receiver, property))
 }
 
 pub(crate) fn start(
@@ -21,6 +24,7 @@ pub(crate) fn start(
 	lookup.edges[TARGET] = target;
 	lookup.edges[RECEIVER] = receiver;
 	lookup.edges[PROPERTY] = property;
+	lookup.edges[OWNER] = receiver;
 	heap.allocate(lookup)
 }
 
@@ -81,6 +85,14 @@ pub(crate) fn step(
 			heap.write(id, lookup);
 			return Ok(Some(target));
 		}
+	} else if let Some(owner) = heap.get(lookup.edges[OWNER]) {
+		let prototype = object::known_prototype(heap, owner);
+		if let Some(parent) = heap.get(prototype) {
+			lookup.edges[OWNER] = prototype;
+			lookup.edges[PROPERTY] = object::first_property(parent);
+			heap.write(id, lookup);
+			return Ok(None);
+		}
 	}
 	let value = object::from_id(heap, receiver).unwrap();
 	promise::settle_value(heap, target, value, false);
@@ -94,6 +106,8 @@ pub(crate) fn valid(heap: &Heap<'_>, lookup: Record) -> bool {
 	is(lookup.edges[TARGET], Kind::Promise)
 		&& lookup.data[0] <= 1
 		&& object::from_id(heap, lookup.edges[RECEIVER]).is_some()
+		&& (lookup.edges[OWNER] == lookup.edges[RECEIVER]
+			|| is(lookup.edges[OWNER], Kind::Object))
 		&& (lookup.edges[PROPERTY] == Id::NONE
 			|| is(lookup.edges[PROPERTY], Kind::Property))
 }

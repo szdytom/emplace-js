@@ -118,10 +118,22 @@ pub(crate) fn prototype(
 	heap: &mut Heap<'_>,
 	object: Record,
 ) -> Result<Id, MemoryError> {
-	if object.data[NULL_PROTOTYPE] != 0 || object.edges[PROTOTYPE] != Id::NONE {
-		return Ok(object.edges[PROTOTYPE]);
+	let prototype = known_prototype(heap, object);
+	if prototype == Id::NONE && object.data[NULL_PROTOTYPE] == 0 {
+		return object_prototype(heap);
 	}
-	object_prototype(heap)
+	Ok(prototype)
+}
+
+pub(crate) fn known_prototype(heap: &Heap<'_>, object: Record) -> Id {
+	if object.kind != Kind::Object || object.data[NULL_PROTOTYPE] != 0 {
+		return Id::NONE;
+	}
+	if object.edges[PROTOTYPE] != Id::NONE {
+		return object.edges[PROTOTYPE];
+	}
+	heap.get(heap.realm())
+		.map_or(Id::NONE, |realm| realm.edges[0])
 }
 
 pub(crate) fn valid_realm(heap: &Heap<'_>, realm: Record) -> bool {

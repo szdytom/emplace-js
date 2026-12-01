@@ -71,6 +71,9 @@ fn promise_resolution_captures_then_and_calls_it_in_a_later_job() {
 		"throw await Promise.try(() => ({ then(resolve) { resolve(42); } }));",
 		"async function f() { return { then(resolve) { resolve(42); } }; } throw await f();",
 		"const values = await Promise.all([{ then(resolve) { resolve(40); } }, 2]); throw values[0] + values[1];",
+		"const proto = { then(resolve) { resolve(this.n); } }; const value = Object.create(Object.create(proto)); value.n = 42; const p = Promise.resolve(value); proto.then = undefined; throw await p;",
+		"const proto = { then() { throw 900; } }; const value = Object.create(proto); value.then = null; value.n = 42; throw (await value).n;",
+		"Object.prototype.then = function (resolve) { resolve(42); }; throw await {};",
 	] {
 		let mut memory = [0; 96 * 1024];
 		let mut interpreter = Interpreter::new(&mut memory).unwrap();
@@ -86,7 +89,10 @@ fn thenable_lookup_and_a_suspended_then_callback_restore_from_snapshots() {
 	let mut interpreter = Interpreter::new(&mut memory).unwrap();
 	interpreter.start_module(
 		"async function f() {
-		    return { async then(resolve) { await 0; resolve(this.n); }, a: 1, b: 2, c: 3, n: 42 };
+		    const proto = { async then(resolve) { await 0; resolve(this.n); }, a: 1, b: 2, c: 3 };
+		    const value = Object.create(Object.create(proto));
+		    value.n = 42;
+		    return value;
 		 }
 		 throw await f();"
 	).unwrap();

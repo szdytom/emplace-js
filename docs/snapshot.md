@@ -1,6 +1,6 @@
 # Snapshot format
 
-Version 11 is an implementation format for this development version of Emplace
+Version 12 is an implementation format for this development version of Emplace
 JS. A snapshot contains an explicit little-endian encoding of state. All
 offsets below are byte offsets. Reserved bytes must be zero.
 
@@ -9,7 +9,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 11 |
+| 8 | 4 | Format version, currently 12 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -104,7 +104,7 @@ All payload integers are unsigned unless otherwise specified.
 | 69 | Export resolution frame | Parent frame, module evaluation, explicit export lookup, visit or star import cursor, name comparison or candidate binding | Frame phase at 0 |
 | 70 | Visited export pair | Next visit, frame with module and requested name | |
 | 71 | Promise resolving-function cell | Target promise | Shared claimed flag at 0 |
-| 72 | Thenable lookup | Target promise, receiver object, current property | Completion flag at 0 |
+| 72 | Thenable lookup | Target promise, receiver object, current property, current property owner | Completion flag at 0 |
 | 73 | Realm | Shared `Object.prototype` | |
 
 ## Evaluation state
