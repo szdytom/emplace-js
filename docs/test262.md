@@ -48,14 +48,12 @@ python3 tools/inventory-test262.py test262-checkout \
 
 The driver supplies unmodified module sources and same-directory
 fixtures, including JSON loaded with the `type: "json"` attribute.
-Early-error cases use `$DONOTEVALUATE()`. Positive cases without
-extra harness requirements use basic assertions installed through the
-Rust embedding API. The assertion implementation supports `assert`,
-`assert.sameValue`, `assert.notSameValue`, and `assert.throws`.
-Cases that request `compareArray.js` also receive `compareArray` and
-`assert.compareArray`. The helper compares lengths and elements in the
-pinned harness's order and reports mismatches through the standard
-assertion failure signal. [Pinned compareArray helper](https://github.com/tc39/test262/blob/6a73fa8f114611269ce4442e8f19a31239cb3827/harness/compareArray.js)
+Early-error cases use `$DONOTEVALUATE()`. For assertion checks, the
+driver loads the pinned `assert.js` and installs its `assert` binding
+through the Rust embedding API. [Pinned assertion harness](https://github.com/tc39/test262/blob/6a73fa8f114611269ce4442e8f19a31239cb3827/harness/assert.js)
+
+Cases that request `compareArray.js` load the pinned helper, which
+provides `compareArray` and `assert.compareArray`. [Pinned compareArray helper](https://github.com/tc39/test262/blob/6a73fa8f114611269ce4442e8f19a31239cb3827/harness/compareArray.js)
 Cases requesting `propertyHelper.js` use the source from the pinned
 suite. The driver exposes its bindings in the test realm, so checks of
 assignments, enumeration, and deletion exercise the interpreter.

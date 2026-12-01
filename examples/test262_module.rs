@@ -9,41 +9,6 @@ use emplace_js::{
 
 const ENTRY: ModuleId = ModuleId(1);
 const HARNESS: ModuleId = ModuleId(0);
-const ASSERTIONS: &str = r#"
-	function fail() { throw new Test262Error('assertion failed'); }
-	function same(left, right) {
-		if (left !== right) return left !== left && right !== right;
-		if (left !== 0) return true;
-		return 1 / left === 1 / right;
-	}
-	export function assert(condition) { if (condition !== true) fail(); }
-	assert._isSameValue = same;
-	assert.sameValue = (actual, expected) => { if (!same(actual, expected)) fail(); };
-	assert.notSameValue = (actual, unexpected) => { if (same(actual, unexpected)) fail(); };
-	assert.throws = (constructor, callback) => {
-		if (typeof callback !== 'function') fail();
-		try {
-			callback();
-		} catch (value) {
-			if (value !== null && typeof value === 'object' && value.constructor === constructor) return;
-		}
-		fail();
-	};
-	export function $DONE(reason) { $test262Signal(reason === undefined); }
-"#;
-const COMPARE_ARRAY: &str = r#"
-	export function compareArray(actual, expected) {
-		if (expected.length !== actual.length) return false;
-		for (let i = 0; i < actual.length; i++) {
-			if (!compareArray.isSameValue(expected[i], actual[i])) return false;
-		}
-		return true;
-	}
-	compareArray.isSameValue = same;
-	assert.compareArray = (actual, expected) => {
-		if (actual == null || expected == null || !compareArray(actual, expected)) fail();
-	};
-"#;
 const PROPERTY_HELPERS: &[&str] = &[
 	"verifyProperty",
 	"verifyCallableProperty",
@@ -125,22 +90,28 @@ fn install_assertions(
 	compare_array: bool,
 	property_helper: bool,
 ) -> Result<(), String> {
-	let mut source = ASSERTIONS.to_owned();
-	source.push_str(
-		&std::fs::read_to_string(harness_directory.join("sta.js"))
-			.map_err(|error| format!("read startup harness: {error}"))?,
-	);
-	source.push_str("\nexport { Test262Error };\n");
+	let mut source = String::new();
+	for filename in ["sta.js", "assert.js"]
+		.into_iter()
+		.chain(compare_array.then_some("compareArray.js"))
+		.chain(property_helper.then_some("propertyHelper.js"))
+	{
+		let script = std::fs::read_to_string(harness_directory.join(filename))
+			.map_err(|error| format!("read harness {filename}: {error}"))?;
+		source.push_str(&script);
+		source.push('\n');
+	}
+	source.push_str("export { assert, Test262Error };\n");
+	if asynchronous {
+		source.push_str(
+			"export function $DONE(reason) { $test262Signal(reason === undefined); }\n",
+		);
+	}
 	if compare_array {
-		source.push_str(COMPARE_ARRAY);
+		source.push_str("export { compareArray };\n");
 	}
 	if property_helper {
-		let helper = std::fs::read_to_string(
-			harness_directory.join("propertyHelper.js"),
-		)
-		.map_err(|error| format!("read property helper: {error}"))?;
-		source.push_str(&helper);
-		source.push_str("\nexport {");
+		source.push_str("export {");
 		source.push_str(&PROPERTY_HELPERS.join(", "));
 		source.push_str("};\n");
 	}
@@ -348,6 +319,34 @@ mod tests {
 		std::fs::write(
 			directory.join("sta.js"),
 			"function Test262Error(message) { this.message = message; }",
+		)
+		.unwrap();
+		std::fs::write(
+			directory.join("assert.js"),
+			r#"
+			function assert(condition) { if (condition !== true) throw new Test262Error('assertion failed'); }
+			assert.sameValue = (actual, expected) => assert(Object.is(actual, expected));
+			assert.notSameValue = (actual, expected) => assert(!Object.is(actual, expected));
+			assert.throws = (constructor, fn) => {
+				try { fn(); }
+				catch (error) { assert.sameValue(error.constructor, constructor); return; }
+				assert(false);
+			};
+			"#,
+		)
+		.unwrap();
+		std::fs::write(
+			directory.join("compareArray.js"),
+			r#"
+			function compareArray(actual, expected) {
+				if (actual.length !== expected.length) return false;
+				for (let i = 0; i < actual.length; ++i) {
+					if (!Object.is(actual[i], expected[i])) return false;
+				}
+				return true;
+			}
+			assert.compareArray = (actual, expected) => assert(compareArray(actual, expected));
+			"#,
 		)
 		.unwrap();
 
