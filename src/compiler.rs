@@ -18,8 +18,8 @@ const FUNCTION_DEPTH: usize = 0;
 const FINALLY_DEPTH: usize = 4;
 const LOOP_DEPTH: usize = 8;
 const ASYNC_CONTEXT: usize = 12;
-const UNARY_PRECEDENCE: u8 = 13;
-const CONSTRUCTOR_HEAD: u8 = 15;
+const UNARY_PRECEDENCE: u8 = 21;
+const CONSTRUCTOR_HEAD: u8 = 23;
 const LOGICAL_KIND: usize = 35;
 const FUNCTION_BODY: u8 = 3;
 pub(crate) const OPTIONAL_NAME: usize = 2;
@@ -103,10 +103,17 @@ pub(crate) enum Op {
 	CloneLoopScope,
 	UpdateName,
 	ImportMeta,
+	BitAnd,
+	BitOr,
+	BitXor,
+	BitNot,
+	LeftShift,
+	RightShift,
+	UnsignedRightShift,
 }
 
 impl Op {
-	const ALL: [Self; 64] = [
+	const ALL: [Self; 71] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -171,6 +178,13 @@ impl Op {
 		Self::CloneLoopScope,
 		Self::UpdateName,
 		Self::ImportMeta,
+		Self::BitAnd,
+		Self::BitOr,
+		Self::BitXor,
+		Self::BitNot,
+		Self::LeftShift,
+		Self::RightShift,
+		Self::UnsignedRightShift,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -1989,11 +2003,16 @@ impl Compiler<'_, '_> {
 							};
 						self.replace(id, task, Task::PrefixName, arg);
 					}
-					Token::Plus | Token::Minus | Token::Not | Token::Void => {
+					Token::Plus
+					| Token::Minus
+					| Token::Not
+					| Token::BitNot
+					| Token::Void => {
 						let op = match symbol {
 							Token::Plus => Op::Positive,
 							Token::Minus => Op::Negative,
 							Token::Void => Op::Void,
+							Token::BitNot => Op::BitNot,
 							_ => Op::Not,
 						};
 						self.push(Task::Expression, UNARY_PRECEDENCE)?;
@@ -2473,19 +2492,25 @@ fn logical(token: Token) -> Option<(u8, u8)> {
 
 fn infix(token: Token) -> Option<(Op, u8)> {
 	Some(match token {
-		Token::StrictEqual => (Op::StrictEqual, 5),
-		Token::StrictNotEqual => (Op::StrictNotEqual, 5),
-		Token::LooseEqual => (Op::LooseEqual, 5),
-		Token::LooseNotEqual => (Op::LooseNotEqual, 5),
-		Token::Less => (Op::Less, 7),
-		Token::LessEqual => (Op::LessEqual, 7),
-		Token::Greater => (Op::Greater, 7),
-		Token::GreaterEqual => (Op::GreaterEqual, 7),
-		Token::Plus => (Op::Add, 9),
-		Token::Minus => (Op::Subtract, 9),
-		Token::Multiply => (Op::Multiply, 11),
-		Token::Divide => (Op::Divide, 11),
-		Token::Remainder => (Op::Remainder, 11),
+		Token::BitOr => (Op::BitOr, 5),
+		Token::BitXor => (Op::BitXor, 7),
+		Token::BitAnd => (Op::BitAnd, 9),
+		Token::StrictEqual => (Op::StrictEqual, 11),
+		Token::StrictNotEqual => (Op::StrictNotEqual, 11),
+		Token::LooseEqual => (Op::LooseEqual, 11),
+		Token::LooseNotEqual => (Op::LooseNotEqual, 11),
+		Token::Less => (Op::Less, 13),
+		Token::LessEqual => (Op::LessEqual, 13),
+		Token::Greater => (Op::Greater, 13),
+		Token::GreaterEqual => (Op::GreaterEqual, 13),
+		Token::LeftShift => (Op::LeftShift, 15),
+		Token::RightShift => (Op::RightShift, 15),
+		Token::UnsignedRightShift => (Op::UnsignedRightShift, 15),
+		Token::Plus => (Op::Add, 17),
+		Token::Minus => (Op::Subtract, 17),
+		Token::Multiply => (Op::Multiply, 19),
+		Token::Divide => (Op::Divide, 19),
+		Token::Remainder => (Op::Remainder, 19),
 		_ => return None,
 	})
 }

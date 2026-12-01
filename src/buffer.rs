@@ -1,5 +1,5 @@
 use crate::heap::{Heap, Id, Kind, Record};
-use crate::{MemoryError, Value, intrinsic};
+use crate::{MemoryError, Value, intrinsic, truncated_modulo};
 
 const PAGE: u32 = 32;
 const LENGTH: usize = 0;
@@ -157,12 +157,6 @@ fn to_half(number: f64) -> u16 {
 	} else {
 		sign | ((((exponent + 15) as u16) << 10) + (rounded - 1024))
 	}
-}
-
-fn truncated_modulo(value: f64, bits: u32) -> u32 {
-	let max = 1i64 << bits;
-	let reduced = (value % max as f64) as i64;
-	reduced.rem_euclid(max) as u32
 }
 
 fn to_index(operand: Option<Record>) -> Option<u32> {

@@ -12,7 +12,7 @@ use crate::{
 };
 use crate::{array, buffer, date, finalizer, generated};
 use crate::{promise, reaction};
-use crate::{text, weak};
+use crate::{text, truncated_modulo, weak};
 
 pub(crate) const JOB: usize = 1;
 pub(crate) const CODE: usize = 0;
@@ -2333,10 +2333,13 @@ fn execute(
 						next = instruction.edges[1];
 					}
 				}
-				Op::Positive | Op::Negative | Op::Not => {
+				Op::Positive | Op::Negative | Op::Not | Op::BitNot => {
 					let result = match op {
 						Op::Positive => Value::Number(value.numeric()),
 						Op::Negative => Value::Number(-value.numeric()),
+						Op::BitNot => Value::Number(f64::from(
+							!(truncated_modulo(value.numeric(), 32) as i32),
+						)),
 						_ => Value::Boolean(!truthy(heap, &operand)),
 					};
 					write_scalar(heap, top, operand.edges[0], result);
@@ -2457,7 +2460,24 @@ fn binary(op: Op, left: Value, right: Value) -> Value {
 		Op::LessEqual => Value::Boolean(a <= b),
 		Op::Greater => Value::Boolean(a > b),
 		Op::GreaterEqual => Value::Boolean(a >= b),
-
+		Op::BitAnd => Value::Number(f64::from(
+			(truncated_modulo(a, 32) & truncated_modulo(b, 32)) as i32,
+		)),
+		Op::BitOr => Value::Number(f64::from(
+			(truncated_modulo(a, 32) | truncated_modulo(b, 32)) as i32,
+		)),
+		Op::BitXor => Value::Number(f64::from(
+			(truncated_modulo(a, 32) ^ truncated_modulo(b, 32)) as i32,
+		)),
+		Op::LeftShift => Value::Number(f64::from(
+			(truncated_modulo(a, 32) << truncated_modulo(b, 5)) as i32,
+		)),
+		Op::RightShift => Value::Number(f64::from(
+			(truncated_modulo(a, 32) as i32) >> truncated_modulo(b, 5),
+		)),
+		Op::UnsignedRightShift => Value::Number(f64::from(
+			truncated_modulo(a, 32) >> truncated_modulo(b, 5),
+		)),
 		_ => unreachable!(),
 	}
 }

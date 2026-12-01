@@ -120,10 +120,17 @@ pub(crate) enum Token {
 	Increment,
 	Decrement,
 	Var,
+	BitAnd,
+	BitOr,
+	BitXor,
+	BitNot,
+	LeftShift,
+	RightShift,
+	UnsignedRightShift,
 }
 
 impl Token {
-	const ALL: [Self; 63] = [
+	const ALL: [Self; 70] = [
 		Self::End,
 		Self::Name,
 		Self::Number,
@@ -187,6 +194,13 @@ impl Token {
 		Self::Increment,
 		Self::Decrement,
 		Self::Var,
+		Self::BitAnd,
+		Self::BitOr,
+		Self::BitXor,
+		Self::BitNot,
+		Self::LeftShift,
+		Self::RightShift,
+		Self::UnsignedRightShift,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -759,6 +773,8 @@ pub(crate) fn step(
 					b':' => Token::Colon,
 					b'*' => Token::Multiply,
 					b'%' => Token::Remainder,
+					b'^' => Token::BitXor,
+					b'~' => Token::BitNot,
 					_ => {
 						return Ok(LexStep::Syntax(state.word(POSITION)));
 					}
@@ -853,19 +869,27 @@ pub(crate) fn step(
 					advance(heap, &mut state);
 					finish_token(heap, &mut state, Token::Decrement)?;
 				}
-				(b'<', _, Some(b'=')) => {
+				(b'<', 1, Some(b'<')) | (b'>', 1 | 2, Some(b'>')) => {
+					advance(heap, &mut state);
+				}
+				(b'<', 1, Some(b'=')) => {
 					advance(heap, &mut state);
 					finish_token(heap, &mut state, Token::LessEqual)?;
 				}
-				(b'>', _, Some(b'=')) => {
+				(b'>', 1, Some(b'=')) => {
 					advance(heap, &mut state);
 					finish_token(heap, &mut state, Token::GreaterEqual)?;
 				}
 				_ => {
 					let token = match (first, size) {
 						(b'/', _) => Token::Divide,
-						(b'<', _) => Token::Less,
-						(b'>', _) => Token::Greater,
+						(b'<', 1) => Token::Less,
+						(b'>', 1) => Token::Greater,
+						(b'<', 2) => Token::LeftShift,
+						(b'>', 2) => Token::RightShift,
+						(b'>', 3) => Token::UnsignedRightShift,
+						(b'&', 1) => Token::BitAnd,
+						(b'|', 1) => Token::BitOr,
 						(b'+', _) => Token::Plus,
 						(b'-', _) => Token::Minus,
 						(b'=', 1) => Token::Assign,

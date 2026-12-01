@@ -1,6 +1,36 @@
 use emplace_js::{Interpreter, ScriptError, StartError, StepStatus, Value};
 
 #[test]
+fn bitwise_operators_use_32_bit_coercion_and_javascript_precedence() {
+	for (expression, expected) in [
+		("1 << 2 + 1", 8.0),
+		("2 + 1 << 3", 24.0),
+		("1 | 6 ^ 3 & 5", 7.0),
+		("0 || 4 & 7", 4.0),
+		("1 | 2 === 1", 1.0),
+		("2 << 3 << 2", 64.0),
+		("-2.9 >> 1", -1.0),
+		("-2.9 >>> 1", 2_147_483_647.0),
+		("1 << -1", -2_147_483_648.0),
+		("0x1_0000_0001 | 0", 1.0),
+		("~undefined", -1.0),
+		("~(1 & false)", -1.0),
+		("true | Infinity", 1.0),
+	] {
+		let mut memory = [0; 48 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter
+			.start_module(&format!("throw {expression};"))
+			.unwrap();
+		assert_eq!(
+			run(&mut interpreter, 1),
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(expected))),
+			"{expression}"
+		);
+	}
+}
+
+#[test]
 fn var_hoists_to_the_module_or_function_and_preserves_existing_values() {
 	for source in [
 		"if (n === undefined) { { let other = 2; var n = 40 + other; } } var n; throw n;",

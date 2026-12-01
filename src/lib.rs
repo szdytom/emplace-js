@@ -116,6 +116,12 @@ impl Value {
 	}
 }
 
+fn truncated_modulo(value: f64, bits: u32) -> u32 {
+	let modulus = 1i64 << bits;
+	let reduced = (value % modulus as f64) as i64;
+	reduced.rem_euclid(modulus) as u32
+}
+
 /// A JavaScript parse failure or an uncaught exception.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ScriptError {
@@ -231,7 +237,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
