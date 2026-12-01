@@ -1,3 +1,4 @@
+pub(crate) mod group_by;
 pub(crate) mod iterator;
 
 use core::cmp::Ordering;
@@ -184,7 +185,7 @@ pub(crate) fn constructor(
 	let slots = object::builtin_slots(heap)
 		+ 20
 		+ 2 * methods.clone().count() as u32
-		+ 2 * u32::from(flavor == Flavor::Set);
+		+ 2;
 	heap.require(slots + species + tag + iterator)?;
 	let prototype = object::with_prototype(heap, parent)?;
 	let constructor = object::allocate_builtin(
@@ -244,6 +245,14 @@ pub(crate) fn constructor(
 			prototype,
 			"keys",
 			iterating,
+			object::WRITABLE | object::CONFIGURABLE,
+		)?;
+	} else {
+		object::add_intrinsic_property(
+			heap,
+			constructor,
+			"groupBy",
+			intrinsic::callable_value(Builtin::MapGroupBy),
 			object::WRITABLE | object::CONFIGURABLE,
 		)?;
 	}
@@ -370,6 +379,48 @@ fn compare_text(
 	Ok(Id::NONE)
 }
 
+enum Search {
+	Pending,
+	Found(Record),
+	Missing,
+}
+
+fn search(
+	heap: &mut Heap<'_>,
+	operation: &mut Record,
+	wanted: Record,
+) -> Result<Search, MemoryError> {
+	let Some(entry) = heap.get(operation.edges[CANDIDATE]) else {
+		return Ok(Search::Missing);
+	};
+	let comparison = operation.edges[COMPARISON];
+	let found = if comparison != Id::NONE {
+		let Some(order) = text::compare_step(heap, comparison) else {
+			return Ok(Search::Pending);
+		};
+		order == Ordering::Equal
+	} else if let Some(stored) = heap.get(entry.edges[KEY]) {
+		if same_key(wanted, stored) {
+			true
+		} else {
+			let comparison = compare_text(heap, wanted, stored)?;
+			if comparison != Id::NONE {
+				operation.edges[COMPARISON] = comparison;
+				return Ok(Search::Pending);
+			}
+			false
+		}
+	} else {
+		false
+	};
+	if found {
+		return Ok(Search::Found(entry));
+	}
+	operation.edges[CANDIDATE] = entry.edges[NEXT];
+	operation.edges[COMPARISON] = Id::NONE;
+	Ok(Search::Pending)
+}
+
 pub(crate) fn step(
 	heap: &mut Heap<'_>,
 	id: Id,
@@ -385,40 +436,16 @@ pub(crate) fn step(
 		remove(heap, collection, head);
 		return Ok(None);
 	}
-	let current = operation.edges[CANDIDATE];
 	let wanted = operand(heap, operation.edges[ARGUMENTS]);
-	if let Some(entry) = heap.get(current) {
-		let comparison = operation.edges[COMPARISON];
-		let found = if comparison != Id::NONE {
-			let Some(order) = text::compare_step(heap, comparison) else {
-				return Ok(None);
-			};
-			order == Ordering::Equal
-		} else if entry.edges[KEY] == Id::NONE {
-			false
-		} else {
-			let stored = heap.read(entry.edges[KEY]);
-			if same_key(wanted, stored) {
-				true
-			} else {
-				let comparison = compare_text(heap, wanted, stored)?;
-				if comparison != Id::NONE {
-					operation.edges[COMPARISON] = comparison;
-					heap.write(id, operation);
-					return Ok(None);
-				}
-				false
-			}
-		};
-		if found {
-			return matched(heap, operation, entry, method).map(Some);
+	match search(heap, &mut operation, wanted)? {
+		Search::Pending => {
+			heap.write(id, operation);
+			Ok(None)
 		}
-		operation.edges[CANDIDATE] = entry.edges[NEXT];
-		operation.edges[COMPARISON] = Id::NONE;
-		heap.write(id, operation);
-		Ok(None)
-	} else {
-		match method {
+		Search::Found(entry) => {
+			matched(heap, operation, entry, method).map(Some)
+		}
+		Search::Missing => match method {
 			Method::MapGet => Ok(Some(scalar(Value::Undefined))),
 			Method::MapSet | Method::SetAdd => {
 				let value = if matches!(method, Method::MapSet) {
@@ -430,7 +457,7 @@ pub(crate) fn step(
 				Ok(Some(heap.read(operation.edges[RECEIVER])))
 			}
 			_ => Ok(Some(scalar(Value::Boolean(false)))),
-		}
+		},
 	}
 }
 

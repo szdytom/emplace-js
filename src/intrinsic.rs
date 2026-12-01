@@ -224,6 +224,8 @@ pub(crate) enum Builtin {
 	IteratorCreateHelper,
 	IteratorHelperNext,
 	IteratorHelperReturn,
+	ObjectGroupBy,
+	MapGroupBy,
 }
 
 impl Builtin {
@@ -425,6 +427,8 @@ impl Builtin {
 			194 => Self::IteratorCreateHelper,
 			195 => Self::IteratorHelperNext,
 			196 => Self::IteratorHelperReturn,
+			197 => Self::ObjectGroupBy,
+			198 => Self::MapGroupBy,
 			_ => return None,
 		})
 	}
@@ -675,6 +679,7 @@ impl Builtin {
 			}
 			Self::ObjectCreate => ("create", 2.0),
 			Self::ObjectAssign => ("assign", 2.0),
+			Self::ObjectGroupBy | Self::MapGroupBy => ("groupBy", 2.0),
 			Self::ObjectSeal => ("seal", 1.0),
 			Self::ObjectFreeze => ("freeze", 1.0),
 			Self::ObjectIsSealed => ("isSealed", 1.0),
@@ -1078,6 +1083,7 @@ fn property_method(
 			b"is" => Some(Builtin::ObjectIs),
 			b"create" => Some(Builtin::ObjectCreate),
 			b"assign" => Some(Builtin::ObjectAssign),
+			b"groupBy" => Some(Builtin::ObjectGroupBy),
 			b"getPrototypeOf" => Some(Builtin::ObjectGetPrototypeOf),
 			b"setPrototypeOf" => Some(Builtin::ObjectSetPrototypeOf),
 			b"hasOwn" => Some(Builtin::ObjectHasOwn),

@@ -566,6 +566,12 @@ pub(crate) enum Outcome {
 		flavor: crate::collection::Flavor,
 		input: Id,
 	},
+	StartGroupBy {
+		input: Id,
+		callback: Id,
+		object_keys: bool,
+	},
+	StepGroupBy(Id),
 	StepCollectionInput(Id),
 	StartCollectionMethod {
 		method: crate::collection::Method,
@@ -1583,6 +1589,30 @@ pub(crate) fn step<C>(
 						Outcome::NotCallable,
 						Outcome::StepCollectionIterator,
 					),
+					1,
+				);
+			}
+			builtin @ (Builtin::ObjectGroupBy | Builtin::MapGroupBy) => {
+				let cursor = frame.edges[NAME_CURSOR];
+				if cursor != Id::NONE {
+					return (Outcome::StepGroupBy(cursor), 1);
+				}
+				let input = frame.edges[ARGUMENTS];
+				let Some(value) =
+					heap.get(input).filter(|&value| !object::is_nullish(value))
+				else {
+					return (Outcome::NotCallable, 1);
+				};
+				let callback = value.edges[0];
+				if !heap.get(callback).is_some_and(intrinsic::callable) {
+					return (Outcome::NotCallable, 1);
+				}
+				return (
+					Outcome::StartGroupBy {
+						input,
+						callback,
+						object_keys: matches!(builtin, Builtin::ObjectGroupBy),
+					},
 					1,
 				);
 			}
@@ -4430,6 +4460,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								record.data[BUILTIN_DIRECT],
 							)
 							.is_some()
+					}
+					INVOKE_BUILTIN
+						if matches!(builtin, Some(Builtin::ObjectGroupBy | Builtin::MapGroupBy)) =>
+					{
+						optional(record.edges[NAME_CURSOR], Kind::GroupBy)
 					}
 					INVOKE_BUILTIN
 						if matches!(

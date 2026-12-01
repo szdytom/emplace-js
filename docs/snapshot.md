@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 185 |
+| 8 | 4 | Format version, currently 186 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -182,6 +182,7 @@ All payload integers are unsigned unless otherwise specified.
 | 148 | Iterator auxiliary prototypes | Wrapped iterator prototype, Iterator helper prototype | |
 | 149 | Iterator helper state | Optional direct iterator protocol, optional callback, optional pending element or output, optional wide remaining count, optional inner iterator protocol | Kind at 0, phase at 1, unlimited flag at 2, 64-bit callback index at 8, and 64-bit remaining count at 16. Completion clears the references. |
 | 150 | Iterator limit limbs | Optional chunk of more significant limbs | Nine little-endian 32-bit limbs beginning at 0. At most four records hold a finite binary64 integer limit. |
+| 151 | Grouping state | Optional iterator protocol, callback or result object, group Map operand, optional current element, optional Map lookup or entry cursor | Phase and property-key flag at 0 and 1, 64-bit input index at 8. |
 
 ## Evaluation state
 
@@ -208,6 +209,11 @@ marks it done when an underlying call or callback throws. `flatMap`
 retains a second iterator protocol until the callback result is exhausted.
 While driving the inner iterator, a binding handler closes the outer
 iterator on abrupt completion.
+
+Grouping retains the iterator and current element while the callback and
+property-key conversion run. Groups accumulate in insertion order. For
+`Object.groupBy`, the cursor publishes one own property per step on the
+null-prototype result.
 
 JSON parsing converts its input before lexing. With a reviver, a
 post-order traversal reads each property, calls the reviver, and applies

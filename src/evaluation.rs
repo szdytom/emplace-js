@@ -3134,6 +3134,72 @@ fn leave_iterator_body(heap: &mut Heap<'_>, job: &mut Record, protocol: Id) {
 	crate::iterator_protocol::leave_body(heap, protocol);
 }
 
+fn drive_group_by(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	frame: Id,
+	state: Id,
+) -> Result<Option<Record>, MemoryError> {
+	use crate::collection::group_by::{self, Step};
+	use crate::iterator_protocol::{Mode, Step as Protocol};
+	let mut action = group_by::step(heap, state)?;
+	if let Step::Read(protocol) = action {
+		action = match drive_iterator_protocol(
+			heap,
+			job,
+			protocol,
+			frame,
+			Mode::Read,
+		)? {
+			Some(Protocol::Value) => {
+				group_by::yielded(heap, state);
+				Step::Pending
+			}
+			Some(Protocol::Done) => group_by::exhausted(heap, state)?,
+			Some(Protocol::Invalid) => {
+				raise_runtime(heap, job, TYPE);
+				Step::Pending
+			}
+			None => Step::Pending,
+			_ => unreachable!(),
+		};
+	}
+	match action {
+		Step::Done(value) => return Ok(Some(value)),
+		Step::Pending => {}
+		Step::IndexLimit(iterator) => {
+			heap.require(2)?;
+			guard_iterator_body(heap, job, iterator)?;
+			raise_runtime(heap, job, TYPE);
+		}
+		Step::Callback {
+			iterator,
+			callback,
+			element,
+			index,
+		} => {
+			heap.require(8)?;
+			guard_iterator_body(heap, job, iterator)?;
+			let mut resume = Record::new(Kind::Instruction);
+			resume.data[0] = Op::GroupByKey as u8;
+			resume.edges[1] = frame;
+			resume.edges[2] = state;
+			let mut position = Record::new(Kind::Operand);
+			Value::Number(index as f64).encode(&mut position);
+			call_with_arguments(
+				heap,
+				job,
+				resume,
+				heap.read(callback),
+				Record::new(Kind::Operand),
+				&[heap.read(element), position],
+			)?;
+		}
+		Step::Read(_) => unreachable!(),
+	}
+	Ok(None)
+}
+
 fn finish_iterator_helper(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
@@ -5449,6 +5515,28 @@ fn invoke<C>(
 			)?;
 			native::set_builtin_cursor(heap, frame, state);
 			return Ok(work);
+		}
+		Outcome::StartGroupBy {
+			input,
+			callback,
+			object_keys,
+		} => {
+			let state = crate::collection::group_by::start(
+				heap,
+				input,
+				callback,
+				object_keys,
+			)?;
+			native::set_builtin_cursor(heap, frame, state);
+			return Ok(work);
+		}
+		Outcome::StepGroupBy(state) => {
+			let Some(value) = drive_group_by(heap, job, frame, state)? else {
+				return Ok(work);
+			};
+			job.edges[STACK] =
+				native::push_operand(heap, frame, job.edges[STACK], value);
+			job.edges[ACTIVE] = instruction.edges[0];
 		}
 		Outcome::StepIteratorConsumer(state) => {
 			use crate::iterator_consumer;
@@ -8469,6 +8557,27 @@ fn execute(
 				instruction.edges[2],
 				job.edges[STACK],
 			);
+			job.edges[NATIVE] = instruction.edges[1];
+		}
+		Op::GroupByKey => {
+			use crate::collection::group_by;
+			let slot = job.edges[STACK];
+			let state = instruction.edges[2];
+			if instruction.data[1] == 0 && group_by::property_keys(heap, state)
+			{
+				heap.require(2)?;
+				let mut resume = instruction;
+				resume.data[1] = 1;
+				let mut convert = Record::new(Kind::Instruction);
+				convert.data[0] = Op::ToPropertyKey as u8;
+				convert.edges[0] = heap.allocate(resume)?;
+				job.edges[ACTIVE] = heap.allocate(convert)?;
+				return Ok(());
+			}
+			let guard = heap.read(slot).edges[0];
+			let iterator = group_by::receive(heap, state, slot)?;
+			job.edges[STACK] = guard;
+			leave_iterator_body(heap, job, iterator);
 			job.edges[NATIVE] = instruction.edges[1];
 		}
 		Op::JsonReviveValue => {

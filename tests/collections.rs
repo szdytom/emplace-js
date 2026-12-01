@@ -235,3 +235,47 @@ fn collection_for_each_resumes_callbacks_with_live_mutations() {
 	"#;
 	check_snapshots(source);
 }
+
+#[test]
+fn grouping_resumes_callbacks_key_conversion_and_iterator_cleanup() {
+	check_snapshots(
+		r#"
+		const symbol = Symbol('group');
+		const object = {};
+		const map = Map.groupBy.call(null, [7, 2, 5, 10, 19], function (value, index) {
+			if (this !== undefined || arguments.length !== 2) throw 1;
+			return [NaN, -0, NaN, 0, object][index];
+		});
+		const keys = [...map.keys()];
+		if (Object.getPrototypeOf(map) !== Map.prototype || map.size !== 3 ||
+		    map.get(NaN).join(',') !== '7,5' || map.get(0).join(',') !== '2,10' ||
+		    map.get(object)[0] !== 19 || !Object.is(keys[1], +0)) throw 2;
+		let trace = '';
+		const grouped = Object.groupBy('abcde', (char, index) => ({
+			[Symbol.toPrimitive](hint) {
+				if (hint !== 'string') throw 3;
+				trace += char;
+				return [symbol, '__proto__', symbol, 12, '__' + 'proto__'][index];
+			}
+		}));
+		if (trace !== 'abcde' || Object.getPrototypeOf(grouped) !== null ||
+		    grouped[symbol].join(',') !== 'a,c' || grouped.__proto__.join(',') !== 'b,e' ||
+		    grouped[12][0] !== 'd' || Object.keys(grouped).join(',') !== '12,__proto__') throw 4;
+
+		function* source() {
+			try { yield 1; yield 2; }
+			finally { trace += 'close;'; }
+		}
+		const error = {};
+		try { Map.groupBy(source(), () => { throw error; }); throw 5; }
+		catch (caught) { if (caught !== error) throw caught; }
+		try { Object.groupBy(source(), () => ({ toString() { throw error; } })); throw 6; }
+		catch (caught) { if (caught !== error) throw caught; }
+		if (trace !== 'abcdeclose;close;') throw 7;
+		const input = { get [Symbol.iterator]() { throw 8; } };
+		try { Map.groupBy(input, null); throw 9; }
+		catch (caught) { if (!(caught instanceof TypeError)) throw caught; }
+		throw 42;
+	"#,
+	);
+}
