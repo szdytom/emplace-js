@@ -39,6 +39,10 @@ pub(crate) enum Kind {
 	Native = 15,
 	Code = 16,
 	Activation = 17,
+	ModuleGraph = 18,
+	Module = 19,
+	ModuleParent = 20,
+	Import = 21,
 }
 
 impl Kind {
@@ -61,6 +65,10 @@ impl Kind {
 			15 => Self::Native,
 			16 => Self::Code,
 			17 => Self::Activation,
+			18 => Self::ModuleGraph,
+			19 => Self::Module,
+			20 => Self::ModuleParent,
+			21 => Self::Import,
 			_ => return None,
 		})
 	}

@@ -33,7 +33,7 @@ All payload integers are unsigned unless otherwise specified.
 
 | Kind | Name | References in order | Payload |
 | ---: | --- | --- | --- |
-| 1 | Root | Snapshot registration list, entry evaluation, native names | Two 64-bit xoroshiro128++ state words at 0 and 8 |
+| 1 | Root | Snapshot registration list, entry evaluation, native names, module graph | Two 64-bit xoroshiro128++ state words at 0 and 8 |
 | 2 | Host handle | Object | 64-bit handle serial |
 | 3 | Snapshot registration | Object, next registration | 64-bit snapshot key |
 | 4 | Object | | |
@@ -41,15 +41,19 @@ All payload integers are unsigned unless otherwise specified.
 | 6 | Source | Next source chunk | Byte count at 0, UTF-8 bytes from 1 |
 | 7 | Lexer | Input cursor, first token, last token, token start cursor | Lexer state |
 | 8 | Token | Next token, source cursor | Token state |
-| 9 | Compiler | Current token, first instruction, last instruction, top task | 32-bit function nesting depth at 0 |
+| 9 | Compiler | Current token, first instruction, last instruction, top task, code instance | 32-bit function nesting depth at 0 |
 | 10 | Compiler task | Next task, pending branch, loop start | Task state |
 | 11 | Instruction | Next instruction, branch or function entry target or name cursor | Opcode at 0, value or call metadata |
 | 12 | Evaluation | Code instance, active phase, operand stack, JavaScript activation, active native frame | Phase at 0, memory recovery phase at 1, error offset at 4 or thrown value |
 | 13 | Operand | Next operand, JavaScript function code | Value or callable |
 | 14 | Native name | Next name, name source | 32-bit length at 4, 64-bit binding ID at 8 |
 | 15 | Native frame | Argument list, candidate name, source or argument cursor, candidate cursor, reserved result operand | Native frame state |
-| 16 | Code instance | Full source, entry instruction | |
+| 16 | Code instance | Full source, entry instruction, unused, first import, last import | Identity-present flag at 0, 64-bit module identity at 8 |
 | 17 | JavaScript activation | Previous activation, saved operand stack, saved instruction, suspended native frame | |
+| 18 | Module graph | Current evaluation, parent stack, identity cache | Last issued 64-bit request ID at 0 |
+| 19 | Cached module | Next module, evaluation | 64-bit module identity at 0 |
+| 20 | Parent module frame | Previous parent frame, parent evaluation | |
+| 21 | Static import | Next import, specifier source cursor, resolved evaluation | Import state |
 
 ## Evaluation state
 
@@ -72,7 +76,10 @@ and 2. Task discriminants and instruction opcodes are listed in the
 Evaluation phases 0 through 9 represent lexing, compilation, execution,
 normal completion, a syntax error, an uncaught throw, an unresolved global
 reference, an incompatible native continuation, a native work limit
-violation, and a type error, respectively. A reference error records the 32-bit source
+violation, and a type error, respectively. Phases 10 through 13 represent
+linking, linked, evaluating dependencies, and a module load error.
+The active reference holds the import cursor while linking or
+evaluating dependencies. A reference error records the 32-bit source
 position at byte 4. Native errors store the 64-bit binding ID at byte 8.
 Recovery phases 0 through 3 represent normal allocation, finishing a
 previous collection cycle, starting and finishing a new collection
@@ -110,6 +117,17 @@ in the third reference. All active arguments are
 represented as operand slots. The result slot is reserved before invoking
 the native implementation, so committing a returned value requires no
 additional allocation.
+
+## Module loads
+
+An import holds a state label at payload byte 0. Tags 0 through 3
+represent unrequested, waiting for the host, loaded, and failed.
+Byte 1 stores the cursor's offset in its source chunk. Byte 2 records
+normal loading (0) or a load reissued after restoring a snapshot (1).
+Byte 3 records whether a request has been dispatched to an adapter.
+The quoted span length and source position are 32-bit words at 4 and 8.
+The 64-bit request ID starts at byte 16. Restoration makes outstanding
+requests eligible for dispatch in restore mode.
 
 ## Restoration
 

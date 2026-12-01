@@ -6,6 +6,7 @@ const TOKEN: usize = 0;
 const FIRST: usize = 1;
 const LAST: usize = 2;
 const TOP: usize = 3;
+const CODE_OWNER: usize = 4;
 const FUNCTION_DEPTH: usize = 0;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -92,10 +93,12 @@ enum Task {
 	CallArgument,
 	FunctionStart,
 	FunctionBody,
+	ModuleImport,
+	ModuleExport,
 }
 
 impl Task {
-	const ALL: [Self; 15] = [
+	const ALL: [Self; 17] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -111,6 +114,8 @@ impl Task {
 		Self::CallArgument,
 		Self::FunctionStart,
 		Self::FunctionBody,
+		Self::ModuleImport,
+		Self::ModuleExport,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -138,10 +143,12 @@ impl From<MemoryError> for CompileError {
 pub(crate) fn start(
 	heap: &mut Heap<'_>,
 	tokens: Id,
+	owner: Id,
 ) -> Result<Id, MemoryError> {
 	heap.require(2)?;
 	let mut compiler = Record::new(Kind::Compiler);
 	compiler.edges[TOKEN] = tokens;
+	compiler.edges[CODE_OWNER] = owner;
 	compiler.edges[TOP] = heap.allocate(Record::new(Kind::Task))?;
 	heap.allocate(compiler)
 }
@@ -239,6 +246,17 @@ impl Compiler<'_, '_> {
 		self.heap.write(branch, instruction);
 	}
 
+	fn module_terminator(&mut self) -> Result<(), CompileError> {
+		let token = self.token();
+		match Token::decode(token.data[0]).unwrap() {
+			Token::Semicolon => self.consume(token),
+			Token::End => {}
+			_ if token.data[1] != 0 => {}
+			_ => return Err(CompileError::Syntax(token.word(4))),
+		}
+		Ok(())
+	}
+
 	fn emit_name(&mut self, op: Op, token: Record) -> Result<(), MemoryError> {
 		let id = self.emit(op, token.edges[1], Value::Undefined)?;
 		let mut instruction = self.heap.read(id);
@@ -280,8 +298,17 @@ impl Compiler<'_, '_> {
 				self.consume(token);
 				self.pop(task);
 			}
-			Task::Statements => self.push(Task::Statement, 0)?,
+			Task::Statements => self.push(Task::Statement, arg)?,
 			Task::Statement => match symbol {
+				Token::Import | Token::Export if arg == 0 => {
+					let next = if symbol == Token::Import {
+						Task::ModuleImport
+					} else {
+						Task::ModuleExport
+					};
+					self.consume(token);
+					self.replace(id, task, next, 0);
+				}
 				Token::Function => {
 					return Err(CompileError::Syntax(token.word(4)));
 				}
@@ -350,7 +377,7 @@ impl Compiler<'_, '_> {
 				self.expect(Token::RightParen)?;
 				self.heap.require(2)?;
 				task.edges[1] = self.append(Op::JumpFalse)?;
-				self.push(Task::Statement, 0)?;
+				self.push(Task::Statement, 1)?;
 				self.replace(id, task, Task::ControlBody, 0);
 			}
 			Task::ControlBody if task.edges[2] != Id::NONE => {
@@ -367,12 +394,28 @@ impl Compiler<'_, '_> {
 				self.patch(task.edges[1], start);
 				task.edges[1] = jump;
 				self.consume(token);
-				self.push(Task::Statement, 0)?;
+				self.push(Task::Statement, 1)?;
 				self.replace(id, task, Task::Alternate, 0);
 			}
 			Task::ControlBody | Task::Alternate => {
 				let end = self.append(Op::Nop)?;
 				self.patch(task.edges[1], end);
+				self.pop(task);
+			}
+			Task::ModuleImport => {
+				self.expect(Token::String)?;
+				self.module_terminator()?;
+				crate::module::add_import(
+					self.heap,
+					self.state.edges[CODE_OWNER],
+					token,
+				)?;
+				self.pop(task);
+			}
+			Task::ModuleExport => {
+				self.expect(Token::LeftBrace)?;
+				self.expect(Token::RightBrace)?;
+				self.module_terminator()?;
 				self.pop(task);
 			}
 			Task::Terminator => {
@@ -558,6 +601,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	match record.kind {
 		Kind::Compiler => {
 			is(record.edges[TOKEN], Kind::Token)
+				&& is(record.edges[CODE_OWNER], Kind::Code)
 				&& optional(record.edges[FIRST], Kind::Instruction)
 				&& optional(record.edges[LAST], Kind::Instruction)
 				&& optional(record.edges[TOP], Kind::Task)
@@ -599,10 +643,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				) {
 					record.word(16) != 0
 						&& record.edges[1] != Id::NONE
-						&& crate::syntax::valid_cursor(
+						&& crate::syntax::has_span(
 							heap,
 							record.edges[1],
 							record.data[1],
+							record.word(16),
 						)
 				} else {
 					optional(record.edges[1], Kind::Instruction)

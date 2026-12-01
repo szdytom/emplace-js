@@ -1,6 +1,7 @@
 use crate::compiler::{self, CompileStep, Op};
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::intrinsic;
+use crate::module::{self, ModuleId};
 use crate::native::{self, HostTick, NativeBinding, Outcome};
 use crate::syntax::{self, LexStep};
 use crate::{
@@ -8,7 +9,7 @@ use crate::{
 };
 
 pub(crate) const JOB: usize = 1;
-const CODE: usize = 0;
+pub(crate) const CODE: usize = 0;
 const ACTIVE: usize = 1;
 const STACK: usize = 2;
 const ACTIVATION: usize = 3;
@@ -24,6 +25,10 @@ const REFERENCE: u8 = 6;
 const INCOMPATIBLE: u8 = 7;
 const WORK_LIMIT: u8 = 8;
 const TYPE: u8 = 9;
+const LINK: u8 = 10;
+const LINKED: u8 = 11;
+const DEPENDENCIES: u8 = 12;
+const LOAD_FAILED: u8 = 13;
 
 const NORMAL: u8 = 0;
 const FINISH_COLLECTION: u8 = 1;
@@ -36,21 +41,7 @@ impl Interpreter<'_> {
 	/// This copies the caller's source into interpreter memory. Lexer and
 	/// compiler work begins when the host calls [`Self::step`].
 	pub fn start_module(&mut self, source: &str) -> Result<(), StartError> {
-		let mut root = self.heap.read(self.root);
-		if let Some(job) = self.heap.get(root.edges[JOB])
-			&& status(&job).is_none()
-		{
-			return Err(StartError::Busy);
-		}
-		let source = syntax::store_source(&mut self.heap, source, 3)?;
-		let mut code = Record::new(Kind::Code);
-		code.edges[0] = source;
-		let mut job = Record::new(Kind::Evaluation);
-		job.edges[CODE] = self.heap.allocate(code)?;
-		job.edges[ACTIVE] = self.heap.allocate(syntax::start(source))?;
-		root.edges[JOB] = self.heap.allocate(job)?;
-		self.heap.write(self.root, root);
-		Ok(())
+		start(self, None, source)
 	}
 
 	/// Drives the current evaluation with at most the supplied logical work.
@@ -86,18 +77,36 @@ impl Interpreter<'_> {
 			clock,
 		};
 		let root = self.heap.read(self.root);
-		let id = root.edges[JOB];
+		let graph_id = root.edges[module::GRAPH];
 		let globals = root.edges[native::GLOBALS];
-		if id == Id::NONE {
+		if graph_id == Id::NONE {
 			return StepStatus::Idle;
 		}
 		loop {
+			let mut graph = self.heap.read(graph_id);
+			let id = graph.edges[module::CURRENT];
 			let mut job = self.heap.read(id);
-			if let Some(status) = status(&job) {
+			let terminal = status(&job);
+			if let Some(status) = terminal
+				&& graph.edges[module::PARENTS] == Id::NONE
+			{
+				return status;
+			}
+			if let Some(import) =
+				waiting_import(job).and_then(|id| self.heap.get(id))
+				&& let Some(status) = module::waiting(&import)
+			{
 				return status;
 			}
 			if budget == 0 {
 				return StepStatus::BudgetExhausted;
+			}
+			if terminal.is_some() || job.data[0] == LINKED {
+				return_to_parent(&mut self.heap, &mut graph, &mut job);
+				self.heap.write(id, job);
+				self.heap.write(graph_id, graph);
+				budget -= 1;
+				continue;
 			}
 			let work = match job.data[1] {
 				FINISH_COLLECTION | COLLECT => {
@@ -107,8 +116,13 @@ impl Interpreter<'_> {
 					1
 				}
 				recovery => {
-					match advance(&mut self.heap, &mut job, globals, &mut host)
-					{
+					match advance(
+						&mut self.heap,
+						&mut job,
+						&mut graph,
+						globals,
+						&mut host,
+					) {
 						Ok(work) => {
 							job.data[1] = NORMAL;
 							work
@@ -128,9 +142,157 @@ impl Interpreter<'_> {
 				}
 			};
 			self.heap.write(id, job);
+			self.heap.write(graph_id, graph);
 			budget = budget.saturating_sub(work);
 		}
 	}
+}
+
+pub(crate) fn start(
+	interpreter: &mut Interpreter<'_>,
+	identity: Option<ModuleId>,
+	source: &str,
+) -> Result<(), StartError> {
+	let heap = &mut interpreter.heap;
+	let root_id = interpreter.root;
+	let mut root = heap.read(root_id);
+	if let Some(job) = heap.get(root.edges[JOB])
+		&& status(&job).is_none()
+	{
+		return Err(StartError::Busy);
+	}
+
+	let graph_id = root.edges[module::GRAPH];
+	let mut graph = heap
+		.get(graph_id)
+		.unwrap_or_else(|| Record::new(Kind::ModuleGraph));
+	let job = if let Some(existing) =
+		identity.and_then(|id| module::cached(heap, graph, id))
+	{
+		existing
+	} else {
+		let reserved =
+			3 + u32::from(identity.is_some()) + u32::from(graph_id == Id::NONE);
+		let source = syntax::store_source(heap, source, reserved)?;
+		let job = allocate_job(heap, source, identity)?;
+		if let Some(identity) = identity {
+			module::cache(heap, &mut graph, identity, job)?;
+		}
+		job
+	};
+	graph.edges[module::CURRENT] = job;
+	if graph_id == Id::NONE {
+		root.edges[module::GRAPH] = heap.allocate(graph)?;
+	} else {
+		heap.write(graph_id, graph);
+	}
+	root.edges[JOB] = job;
+	heap.write(root_id, root);
+	Ok(())
+}
+
+pub(crate) fn allocate_job(
+	heap: &mut Heap<'_>,
+	source: Id,
+	identity: Option<ModuleId>,
+) -> Result<Id, MemoryError> {
+	let mut code = Record::new(Kind::Code);
+	code.edges[0] = source;
+	if let Some(identity) = identity {
+		code.data[0] = 1;
+		code.set_number(8, identity.0);
+	}
+	let mut job = Record::new(Kind::Evaluation);
+	job.edges[CODE] = heap.allocate(code)?;
+	job.edges[ACTIVE] = heap.allocate(syntax::start(source))?;
+	heap.allocate(job)
+}
+
+pub(crate) fn waiting_import(job: Record) -> Option<Id> {
+	(job.data[0] == LINK && job.edges[ACTIVE] != Id::NONE)
+		.then_some(job.edges[ACTIVE])
+}
+
+fn return_to_parent(heap: &mut Heap<'_>, graph: &mut Record, job: &mut Record) {
+	if let Some(parent) = module::pop(heap, graph) {
+		if job.data[0] != LINKED && job.data[0] != COMPLETE {
+			let mut parent_state = heap.read(parent);
+			stop(&mut parent_state, job.data[0]);
+			parent_state.data[4..16].copy_from_slice(&job.data[4..16]);
+			heap.write(parent, parent_state);
+		}
+	} else {
+		start_dependencies(heap, job);
+	}
+}
+
+fn start_dependencies(heap: &Heap<'_>, job: &mut Record) {
+	job.data[0] = DEPENDENCIES;
+	job.edges[ACTIVE] = heap.read(job.edges[CODE]).edges[module::FIRST_IMPORT];
+}
+
+fn link_step(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	graph: &mut Record,
+) -> Result<(), MemoryError> {
+	let id = job.edges[ACTIVE];
+	let Some(import) = heap.get(id) else {
+		job.data[0] = LINKED;
+		return Ok(());
+	};
+	match module::state(&import) {
+		module::NEW => module::issue(heap, graph, id, import),
+		module::LOADED => {
+			let target = import.edges[module::TARGET];
+			let dependency = heap.read(target);
+			match dependency.data[0] {
+				LEX | COMPILE => module::push(heap, graph, target)?,
+				LINK | LINKED | COMPLETE => {
+					job.edges[ACTIVE] = import.edges[module::NEXT_IMPORT]
+				}
+				error => {
+					stop(job, error);
+					job.data[4..16].copy_from_slice(&dependency.data[4..16]);
+				}
+			}
+		}
+		module::FAILED => {
+			stop(job, LOAD_FAILED);
+			job.set_word(4, module::failure_offset(&import));
+		}
+		_ => unreachable!(),
+	}
+	Ok(())
+}
+
+fn evaluate_dependencies(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	graph: &mut Record,
+) -> Result<(), MemoryError> {
+	let Some(import) = heap.get(job.edges[ACTIVE]) else {
+		job.data[0] = RUN;
+		job.edges[ACTIVE] = heap.read(job.edges[CODE]).edges[1];
+		return Ok(());
+	};
+	let target = import.edges[module::TARGET];
+	let mut dependency = heap.read(target);
+	match dependency.data[0] {
+		LINKED => {
+			module::push(heap, graph, target)?;
+			start_dependencies(heap, &mut dependency);
+			heap.write(target, dependency);
+		}
+		DEPENDENCIES | COMPLETE => {
+			job.edges[ACTIVE] = import.edges[module::NEXT_IMPORT]
+		}
+		error => {
+			stop(job, error);
+			job.data[4..16].copy_from_slice(&dependency.data[4..16]);
+		}
+	}
+	Ok(())
 }
 
 fn status(job: &Record) -> Option<StepStatus> {
@@ -152,6 +314,9 @@ fn status(job: &Record) -> Option<StepStatus> {
 			native::BindingId(job.number(8)),
 		)),
 		TYPE => StepStatus::Failed(ScriptError::Type),
+		LOAD_FAILED => StepStatus::Failed(ScriptError::ModuleLoad {
+			offset: job.word(4),
+		}),
 		_ => return None,
 	})
 }
@@ -159,6 +324,7 @@ fn status(job: &Record) -> Option<StepStatus> {
 fn advance<C>(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
+	graph: &mut Record,
 	globals: Id,
 	host: &mut HostTick<'_, C>,
 ) -> Result<u64, MemoryError> {
@@ -166,7 +332,8 @@ fn advance<C>(
 		LEX => match syntax::step(heap, job.edges[ACTIVE])? {
 			LexStep::Running => {}
 			LexStep::Finished(tokens) => {
-				job.edges[ACTIVE] = compiler::start(heap, tokens)?;
+				job.edges[ACTIVE] =
+					compiler::start(heap, tokens, job.edges[CODE])?;
 				job.data[0] = COMPILE;
 			}
 			LexStep::Syntax(offset) => syntax_error(job, offset),
@@ -174,15 +341,17 @@ fn advance<C>(
 		COMPILE => match compiler::step(heap, job.edges[ACTIVE])? {
 			CompileStep::Running => {}
 			CompileStep::Finished(code) => {
-				job.edges[ACTIVE] = code;
 				let id = job.edges[CODE];
 				let mut owner = heap.read(id);
 				owner.edges[1] = code;
 				heap.write(id, owner);
-				job.data[0] = RUN;
+				job.edges[ACTIVE] = owner.edges[module::FIRST_IMPORT];
+				job.data[0] = LINK;
 			}
 			CompileStep::Syntax(offset) => syntax_error(job, offset),
 		},
+		LINK => link_step(heap, job, graph)?,
+		DEPENDENCIES => evaluate_dependencies(heap, job, graph)?,
 		RUN => {
 			if job.edges[ACTIVE] == Id::NONE {
 				job.data[0] = COMPLETE;
@@ -449,6 +618,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				LEX => is(active, Kind::Lexer),
 				COMPILE => is(active, Kind::Compiler),
 				RUN => optional(active, Kind::Instruction),
+				LINK | DEPENDENCIES => optional(active, Kind::Import),
+				LINKED | LOAD_FAILED => active == Id::NONE,
 				COMPLETE | SYNTAX | THROW | REFERENCE | INCOMPATIBLE
 				| WORK_LIMIT => active == Id::NONE,
 				_ => false,
@@ -475,8 +646,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& intrinsic::valid_operand(heap, record)
 		}
 		Kind::Code => {
-			optional(record.edges[0], Kind::Source)
+			record.data[0] <= 1
+				&& optional(record.edges[0], Kind::Source)
 				&& optional(record.edges[1], Kind::Instruction)
+				&& optional(record.edges[module::FIRST_IMPORT], Kind::Import)
+				&& optional(record.edges[4], Kind::Import)
 		}
 		Kind::Activation => {
 			optional(record.edges[0], Kind::Activation)

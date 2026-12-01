@@ -66,10 +66,12 @@ pub(crate) enum Token {
 	Function,
 	Return,
 	Dot,
+	Import,
+	Export,
 }
 
 impl Token {
-	const ALL: [Self; 33] = [
+	const ALL: [Self; 35] = [
 		Self::End,
 		Self::Name,
 		Self::Number,
@@ -103,6 +105,8 @@ impl Token {
 		Self::Function,
 		Self::Return,
 		Self::Dot,
+		Self::Import,
+		Self::Export,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -120,6 +124,8 @@ impl Token {
 			b"null" => Self::Null,
 			b"function" => Self::Function,
 			b"return" => Self::Return,
+			b"import" => Self::Import,
+			b"export" => Self::Export,
 			_ => Self::Name,
 		}
 	}
@@ -168,6 +174,33 @@ pub(crate) fn valid_cursor(heap: &Heap<'_>, id: Id, offset: u8) -> bool {
 			chunk.kind == Kind::Source && offset < chunk.data[0]
 		})
 	}
+}
+
+pub(crate) fn has_span(
+	heap: &Heap<'_>,
+	mut cursor: Id,
+	mut offset: u8,
+	mut len: u32,
+) -> bool {
+	for _ in 0..heap.end() {
+		if len == 0 {
+			return true;
+		}
+		let Some(chunk) = heap.get(cursor) else {
+			return false;
+		};
+		if chunk.kind != Kind::Source || offset >= chunk.data[0] {
+			return false;
+		}
+		let available = u32::from(chunk.data[0] - offset);
+		if len <= available {
+			return true;
+		}
+		len -= available;
+		cursor = chunk.edges[0];
+		offset = 0;
+	}
+	len == 0
 }
 
 pub(crate) fn start(source: Id) -> Record {
@@ -411,15 +444,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	let optional = |id, kind| {
 		id == Id::NONE || heap.get(id).is_some_and(|entry| entry.kind == kind)
 	};
-	let cursor = |id, offset| {
-		if id == Id::NONE {
-			offset == 0
-		} else {
-			heap.get(id).is_some_and(|chunk| {
-				chunk.kind == Kind::Source && offset < chunk.data[0]
-			})
-		}
-	};
+	let cursor = |id, offset| valid_cursor(heap, id, offset);
 	match record.kind {
 		Kind::Source => {
 			(1..=CHUNK_BYTES).contains(&(record.data[0] as usize))
@@ -435,9 +460,24 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& optional(record.edges[LAST], Kind::Token)
 		}
 		Kind::Token => {
-			Token::decode(record.data[0]).is_some()
+			let token = Token::decode(record.data[0]);
+			let length_valid = match token {
+				Some(Token::End) => {
+					record.word(8) == 0 && record.edges[1] == Id::NONE
+				}
+				Some(Token::String) => record.word(8) >= 2,
+				Some(_) => record.word(8) != 0,
+				None => false,
+			};
+			length_valid
 				&& optional(record.edges[0], Kind::Token)
 				&& cursor(record.edges[1], record.data[2])
+				&& has_span(
+					heap,
+					record.edges[1],
+					record.data[2],
+					record.word(8),
+				)
 		}
 		_ => unreachable!(),
 	}

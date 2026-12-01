@@ -8,11 +8,16 @@ mod compiler;
 mod evaluation;
 mod heap;
 mod intrinsic;
+mod module;
 mod native;
 mod syntax;
 
 use heap::{Heap, Id, Kind, Record, SLOT_BYTES};
 
+pub use module::{
+	ModuleId, ModuleLoad, ModuleLoadError, ModuleLoadMode, ModuleLoader,
+	ModuleRequest, ModuleRequestId,
+};
 pub use native::{
 	BindingId, DefineNativeError, NativeAction, NativeBinding, NativeFrame,
 	NativeResume, NativeState, NativeStep,
@@ -100,6 +105,7 @@ impl Value {
 pub enum ScriptError {
 	Syntax { offset: u32 },
 	Reference { offset: u32 },
+	ModuleLoad { offset: u32 },
 	Type,
 	Thrown(Value),
 	NativeContinuation(BindingId),
@@ -112,6 +118,7 @@ pub enum StepStatus {
 	Idle,
 	BudgetExhausted,
 	MemoryExhausted,
+	WaitingForModule(ModuleRequestId),
 	Complete,
 	Failed(ScriptError),
 }
@@ -445,6 +452,19 @@ impl<'mem> Interpreter<'mem> {
 		{
 			return Err(SnapshotError::Malformed);
 		}
+		let graph = record.edges[module::GRAPH];
+		let entry = record.edges[evaluation::JOB];
+		if graph == Id::NONE {
+			if entry != Id::NONE {
+				return Err(SnapshotError::Malformed);
+			}
+		} else if entry == Id::NONE
+			|| heap.get(graph).is_none_or(|graph| {
+				graph.kind != Kind::ModuleGraph
+					|| !module::valid_graph(&heap, graph, entry)
+			}) {
+			return Err(SnapshotError::Malformed);
+		}
 		let mut remaining = count - 1;
 		let mut next = record.edges[0];
 		while next != Id::NONE {
@@ -485,6 +505,10 @@ impl<'mem> Interpreter<'mem> {
 						compiler::valid(&heap, record)
 					}
 					Kind::Global | Kind::Native => native::valid(&heap, record),
+					Kind::ModuleGraph
+					| Kind::Module
+					| Kind::ModuleParent
+					| Kind::Import => module::valid(&heap, record),
 					Kind::Evaluation
 					| Kind::Operand
 					| Kind::Code
@@ -496,6 +520,8 @@ impl<'mem> Interpreter<'mem> {
 				}
 				if record.kind == Kind::Handle {
 					heap.write(id, Record::new(Kind::Handle));
+				} else if record.kind == Kind::Import {
+					module::reissue(&mut heap, id, record);
 				}
 				heap.pin(id, false);
 			}
