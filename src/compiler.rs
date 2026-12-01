@@ -218,10 +218,11 @@ pub(crate) enum Op {
 	ArrayTraversalResult,
 	ThenableGetterResult,
 	FinishAsyncThenable,
+	PromiseCatchMethod,
 }
 
 impl Op {
-	const ALL: [Self; 128] = [
+	const ALL: [Self; 129] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -350,6 +351,7 @@ impl Op {
 		Self::ArrayTraversalResult,
 		Self::ThenableGetterResult,
 		Self::FinishAsyncThenable,
+		Self::PromiseCatchMethod,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {

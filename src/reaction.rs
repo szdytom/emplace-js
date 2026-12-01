@@ -119,7 +119,6 @@ pub(crate) fn then(
 	let second = first.and_then(|value| heap.get(value.edges[0]));
 	let (fulfilled, rejected) = match method {
 		intrinsic::Builtin::PromiseThen => (callback(first), callback(second)),
-		intrinsic::Builtin::PromiseCatch => (None, callback(first)),
 		intrinsic::Builtin::PromiseFinally => (callback(first), None),
 		_ => unreachable!(),
 	};

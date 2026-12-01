@@ -458,6 +458,10 @@ pub(crate) enum Outcome {
 		arguments: Id,
 		method: Builtin,
 	},
+	PromiseCatch {
+		receiver: Record,
+		callback: Record,
+	},
 	PromiseExecutor(Record),
 	PromiseTry {
 		callback: Record,
@@ -924,9 +928,16 @@ pub(crate) fn step<C>(
 				};
 				return (outcome, 1);
 			}
-			method @ (Builtin::PromiseThen
-			| Builtin::PromiseCatch
-			| Builtin::PromiseFinally) => {
+			Builtin::PromiseCatch => {
+				let receiver = heap
+					.get(frame.edges[GLOBAL])
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				let callback = heap
+					.get(frame.edges[ARGUMENTS])
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				return (Outcome::PromiseCatch { receiver, callback }, 1);
+			}
+			method @ (Builtin::PromiseThen | Builtin::PromiseFinally) => {
 				let Some(receiver) = heap
 					.get(frame.edges[GLOBAL])
 					.filter(|receiver| receiver.data[0] == intrinsic::PROMISE)

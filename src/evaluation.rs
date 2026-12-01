@@ -2023,13 +2023,7 @@ fn schedule_array_like_request(
 	read.edges[0] = resume;
 	let (mut receiver, op, index) = match request {
 		Request::Length(receiver) => {
-			let name = linking::Name {
-				cursor: syntax::store_source(heap, "length", 0)?,
-				offset: 0,
-				length: 6,
-			};
-			read = name_instruction(read, name);
-			(receiver, Op::GetProperty, None)
+			return schedule_named_read(heap, job, resume, receiver, "length");
 		}
 		Request::Element { receiver, index } => {
 			(receiver, Op::GetIndex, Some(index))
@@ -2059,6 +2053,28 @@ fn schedule_array_like_request(
 	}
 	job.edges[STACK] = stack;
 	job.edges[ACTIVE] = next;
+	job.edges[NATIVE] = Id::NONE;
+	Ok(())
+}
+
+fn schedule_named_read(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	resume: Id,
+	mut receiver: Record,
+	name: &str,
+) -> Result<(), MemoryError> {
+	let mut read = Record::new(Kind::Instruction);
+	read.data[0] = Op::GetProperty as u8;
+	read.edges[0] = resume;
+	let name = linking::Name {
+		cursor: syntax::store_source(heap, name, 0)?,
+		offset: 0,
+		length: name.len() as u32,
+	};
+	receiver.edges[0] = job.edges[STACK];
+	job.edges[STACK] = heap.allocate(receiver)?;
+	job.edges[ACTIVE] = heap.allocate(name_instruction(read, name))?;
 	job.edges[NATIVE] = Id::NONE;
 	Ok(())
 }
@@ -4337,19 +4353,10 @@ fn invoke<C>(
 			let mut resume = Record::new(Kind::Instruction);
 			resume.data[0] = Op::ArrayToStringMethod as u8;
 			resume.edges[0] = instruction.edges[0];
-			let mut read = Record::new(Kind::Instruction);
-			read.data[0] = Op::GetProperty as u8;
-			read.edges[0] = heap.allocate(resume)?;
-			let name = linking::Name {
-				cursor: syntax::store_source(heap, "join", 0)?,
-				offset: 0,
-				length: 4,
-			};
-			job.edges[ACTIVE] = heap.allocate(name_instruction(read, name))?;
+			let resume = heap.allocate(resume)?;
 			receiver.edges[0] = job.edges[STACK];
-			receiver.edges[0] = heap.allocate(receiver)?;
 			job.edges[STACK] = heap.allocate(receiver)?;
-			job.edges[NATIVE] = Id::NONE;
+			schedule_named_read(heap, job, resume, receiver, "join")?;
 			return Ok(work);
 		}
 		Outcome::StartArrayTraversal {
@@ -4543,6 +4550,20 @@ fn invoke<C>(
 				promise::operand(target),
 			);
 			job.edges[ACTIVE] = instruction.edges[0];
+		}
+		Outcome::PromiseCatch {
+			receiver,
+			mut callback,
+		} => {
+			heap.require(5)?;
+			let mut resume = Record::new(Kind::Instruction);
+			resume.data[0] = Op::PromiseCatchMethod as u8;
+			resume.edges[0] = instruction.edges[0];
+			let resume = heap.allocate(resume)?;
+			callback.edges[0] = job.edges[STACK];
+			job.edges[STACK] = heap.allocate(callback)?;
+			schedule_named_read(heap, job, resume, receiver, "then")?;
+			return Ok(work);
 		}
 		Outcome::PromiseExecutor(callback) => {
 			start_promise_executor(heap, job, callback, instruction.edges[2])?;
@@ -5484,6 +5505,18 @@ fn execute(
 			thenable::receive(heap, handler.edges[3], slot);
 			job.edges[STACK] = handler.edges[0];
 			job.edges[NATIVE] = handler.edges[2];
+		}
+		Op::PromiseCatchMethod => {
+			heap.require(4)?;
+			let mut method = heap.read(job.edges[STACK]);
+			let mut rejected = heap.read(method.edges[0]);
+			method.edges[0] = rejected.edges[0];
+			let mut fulfilled = Record::new(Kind::Operand);
+			fulfilled.edges[0] = heap.allocate(method)?;
+			rejected.edges[0] = heap.allocate(fulfilled)?;
+			let stack = heap.allocate(rejected)?;
+			install_accessor_call(heap, job, stack, next, 2)?;
+			return Ok(());
 		}
 		Op::FinishAsyncThenable => {
 			stop(job, COMPLETE);

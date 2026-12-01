@@ -14,6 +14,28 @@ fn drive(interpreter: &mut Interpreter<'_>) -> StepStatus {
 	panic!("evaluation did not finish");
 }
 
+fn assert_snapshot_result(source: &str, capacity: usize, budget: u64) {
+	let mut memory = vec![0; capacity];
+	let mut destination = vec![0; capacity];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..900 {
+		let status = interpreter.step(budget);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, thrown(42.0));
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter =
+			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}");
+			});
+	}
+	panic!("Promise evaluation did not finish");
+}
+
 #[test]
 fn promise_prototype_is_shared_and_methods_use_the_actual_receiver() {
 	let source = r#"
@@ -47,25 +69,7 @@ fn promise_prototype_is_shared_and_methods_use_the_actual_receiver() {
 		if (reads !== 1) throw 9;
 		throw value;
 	"#;
-	let mut memory = [0; 128 * 1024];
-	let mut destination = [0; 128 * 1024];
-	let mut interpreter = Interpreter::new(&mut memory).unwrap();
-	interpreter.start_module(source).unwrap();
-	for boundary in 0..900 {
-		let status = interpreter.step(11);
-		if status != StepStatus::BudgetExhausted {
-			assert_eq!(status, thrown(42.0));
-			return;
-		}
-		let mut image = vec![0; interpreter.snapshot_size()];
-		interpreter.capture(&mut image).unwrap();
-		core::mem::swap(&mut memory, &mut destination);
-		interpreter =
-			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
-				panic!("restore at boundary {boundary}: {error:?}");
-			});
-	}
-	panic!("Promise prototype test did not finish");
+	assert_snapshot_result(source, 128 * 1024, 11);
 }
 
 #[test]
@@ -120,25 +124,46 @@ fn promise_properties_and_prototypes_survive_settlement_and_restoration() {
 		catch (error) { if (!(error instanceof TypeError)) throw error; }
 		throw 42;
 	"#;
-	let mut memory = [0; 192 * 1024];
-	let mut destination = [0; 192 * 1024];
-	let mut interpreter = Interpreter::new(&mut memory).unwrap();
-	interpreter.start_module(source).unwrap();
-	for boundary in 0..900 {
-		let status = interpreter.step(17);
-		if status != StepStatus::BudgetExhausted {
-			assert_eq!(status, thrown(42.0));
-			return;
+	assert_snapshot_result(source, 192 * 1024, 17);
+}
+
+#[test]
+fn promise_catch_delegates_to_the_receivers_then_method() {
+	let source = r#"
+		let gets = 0;
+		let calls = 0;
+		const fallback = () => { throw 1; };
+		const p = {get then() {
+			if (this !== p) throw 2;
+			gets++;
+			return function (fulfilled, rejected) {
+				if (this !== p || arguments.length !== 2 || fulfilled !== undefined ||
+						rejected !== fallback) throw 3;
+				calls++;
+				return 42;
+			};
+		}};
+		const c = Promise.prototype.catch;
+		if (c.call(p, fallback) !== 42 || gets !== 1 || calls !== 1) throw 4;
+		try { c.call({get then() { throw 5; }}); throw 6; }
+		catch (error) { if (error !== 5) throw error; }
+		for (const receiver of [null, {then: 'not callable'}]) {
+			try { c.call(receiver); throw 7; }
+			catch (error) { if (!(error instanceof TypeError)) throw error; }
 		}
-		let mut image = vec![0; interpreter.snapshot_size()];
-		interpreter.capture(&mut image).unwrap();
-		core::mem::swap(&mut memory, &mut destination);
-		interpreter =
-			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
-				panic!("restore at boundary {boundary}: {error:?}");
-			});
-	}
-	panic!("Promise property test did not finish");
+		const rejected = Promise.reject(41);
+		const then = rejected.then;
+		let reads = 0;
+		Object.defineProperty(rejected, 'then', {get() {
+			if (this !== rejected) throw 8;
+			reads++;
+			return then;
+		}});
+		const result = await rejected.catch(reason => reason + 1);
+		if (reads !== 1) throw 9;
+		throw result;
+	"#;
+	assert_snapshot_result(source, 128 * 1024, 11);
 }
 
 #[test]
@@ -248,25 +273,7 @@ fn suspended_thenable_getters_restore_their_resolution_and_exception_state() {
 		catch (error) { if (calls === 2) throw first + error; }
 		throw 2;
 	"#;
-	let mut memory = [0; 128 * 1024];
-	let mut destination = [0; 128 * 1024];
-	let mut interpreter = Interpreter::new(&mut memory).unwrap();
-	interpreter.start_module(source).unwrap();
-	for boundary in 0..900 {
-		let status = interpreter.step(11);
-		if status != StepStatus::BudgetExhausted {
-			assert_eq!(status, thrown(42.0));
-			return;
-		}
-		let mut image = vec![0; interpreter.snapshot_size()];
-		interpreter.capture(&mut image).unwrap();
-		core::mem::swap(&mut memory, &mut destination);
-		interpreter =
-			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
-				panic!("restore at boundary {boundary}: {error:?}");
-			});
-	}
-	panic!("thenable getter did not finish");
+	assert_snapshot_result(source, 128 * 1024, 11);
 }
 
 #[test]
