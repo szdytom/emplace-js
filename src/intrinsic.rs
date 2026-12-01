@@ -206,6 +206,9 @@ pub(crate) enum Builtin {
 	DatePrimitive,
 	DateSetter,
 	DateToJson,
+	NumberValueOf,
+	NumberToString,
+	NumberToLocaleString,
 }
 
 impl Builtin {
@@ -389,6 +392,9 @@ impl Builtin {
 			176 => Self::DatePrimitive,
 			177 => Self::DateSetter,
 			178 => Self::DateToJson,
+			179 => Self::NumberValueOf,
+			180 => Self::NumberToString,
+			181 => Self::NumberToLocaleString,
 			_ => return None,
 		})
 	}
@@ -402,6 +408,7 @@ impl Builtin {
 				| Self::Map
 				| Self::Set
 				| Self::Date
+				| Self::Number
 		)
 	}
 
@@ -438,6 +445,9 @@ impl Builtin {
 				| Self::DatePrimitive
 				| Self::DateSetter
 				| Self::DateToJson
+				| Self::NumberValueOf
+				| Self::NumberToString
+				| Self::NumberToLocaleString
 				| Self::ArrayValues
 				| Self::ArrayKeys
 				| Self::ArrayEntries
@@ -577,6 +587,14 @@ impl Builtin {
 			Self::DatePrimitive => ("[Symbol.toPrimitive]", 1.0),
 			Self::DateSetter => crate::date::setter::signature(method)?,
 			Self::DateToJson => ("toJSON", 1.0),
+			Self::Number => ("Number", 1.0),
+			Self::NumberValueOf => ("valueOf", 0.0),
+			Self::NumberToString => ("toString", 1.0),
+			Self::NumberToLocaleString => ("toLocaleString", 0.0),
+			Self::NumberIsFinite => ("isFinite", 1.0),
+			Self::NumberIsInteger => ("isInteger", 1.0),
+			Self::NumberIsNaN => ("isNaN", 1.0),
+			Self::NumberIsSafeInteger => ("isSafeInteger", 1.0),
 			Self::DateUtc => ("UTC", 7.0),
 			Self::DateParse => ("parse", 1.0),
 			Self::CollectionNext => {
@@ -784,6 +802,7 @@ pub(crate) fn materialize(
 		}
 		Some(Builtin::ArrayBuffer) => object::array_buffer_constructor(heap)?,
 		Some(Builtin::Date) => crate::date::constructor(heap)?,
+		Some(Builtin::Number) => crate::number::constructor(heap)?,
 		Some(Builtin::Map) => crate::collection::constructor(
 			heap,
 			crate::collection::Flavor::Map,
@@ -904,13 +923,6 @@ pub(crate) fn property(
 		if owner.data[1] == Builtin::Array as u8 && name == b"prototype" {
 			let id = object::array_prototype(heap)?;
 			return Ok(object::from_id(heap, id));
-		}
-		if owner.data[1] == Builtin::Number as u8
-			&& let Some(value) = number_constant(name)
-		{
-			let mut operand = Record::new(crate::heap::Kind::Operand);
-			value.encode(&mut operand);
-			return Ok(Some(operand));
 		}
 	}
 	if is_math(owner) {
@@ -1039,18 +1051,6 @@ fn property_method(
 		) {
 		return Some(Builtin::IsArray);
 	}
-	if object.data[0] == BUILTIN_FUNCTION
-		&& object.data[1] == Builtin::Number as u8
-	{
-		let (name, length) = read_name(heap, instruction);
-		return match &name[..length] {
-			b"isFinite" => Some(Builtin::NumberIsFinite),
-			b"isNaN" => Some(Builtin::NumberIsNaN),
-			b"isInteger" => Some(Builtin::NumberIsInteger),
-			b"isSafeInteger" => Some(Builtin::NumberIsSafeInteger),
-			_ => None,
-		};
-	}
 	if object.data[0] != NAMESPACE {
 		return None;
 	}
@@ -1090,21 +1090,6 @@ fn property_method(
 		}
 		_ => None,
 	}
-}
-
-fn number_constant(name: &[u8]) -> Option<Value> {
-	Some(Value::Number(match name {
-		b"length" => 1.0,
-		b"EPSILON" => f64::EPSILON,
-		b"MAX_VALUE" => f64::MAX,
-		b"MIN_VALUE" => f64::from_bits(1),
-		b"MAX_SAFE_INTEGER" => 9_007_199_254_740_991.0,
-		b"MIN_SAFE_INTEGER" => -9_007_199_254_740_991.0,
-		b"POSITIVE_INFINITY" => f64::INFINITY,
-		b"NEGATIVE_INFINITY" => f64::NEG_INFINITY,
-		b"NaN" => f64::NAN,
-		_ => return None,
-	}))
 }
 
 pub(crate) fn callable(value: Record) -> bool {
@@ -1212,12 +1197,6 @@ pub(crate) fn builtin_instance(
 					|| heap.read(instance.edges[1]).data
 						[crate::lexical::FUNCTION_INTRINSIC]
 						== 0)
-		}
-		Builtin::Number => {
-			object::boxed_value(heap, instance).is_some_and(|number| {
-				number.data[0] == PRIMITIVE
-					&& matches!(Value::decode(&number), Some(Value::Number(_)))
-			})
 		}
 		Builtin::ErrorConstructor => {
 			matches_tag(ERROR_OBJECT) && {
@@ -1361,7 +1340,7 @@ pub(crate) fn math_argument_chunk(
 	let mut work = 0;
 	while work < MATH_ARGUMENT_CHUNK && next != Id::NONE {
 		let argument = heap.read(next);
-		let value = object::unbox_scalar(heap, argument);
+		let value = object::unbox_boolean(heap, argument);
 		if matches!(value.data[0], TEXT | SYMBOL)
 			|| object::stores_properties(value)
 		{

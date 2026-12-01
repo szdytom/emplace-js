@@ -47,6 +47,7 @@ mod math;
 mod module;
 mod namespace_keys;
 mod native;
+mod number;
 mod object;
 mod object_assign;
 mod object_tag;
@@ -293,7 +294,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 175;
+const VERSION: u32 = 176;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 

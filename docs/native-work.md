@@ -15,3 +15,17 @@ cargo test --release intrinsic::tests::calibrate_variadic_chunk -- --ignored --n
 An x86-64 run averaged 4.6 µs for a full `max` chunk and 5.1 µs for a
 full `hypot` chunk with warm operands. The runtime uses logical work units
 for accounting.
+
+Number formatting handles one binary64 value per step. Evaluation charges
+one unit for invocation and one unit per UTF-16 code unit produced. For
+nondecimal formatting, binary64 bounds the integer part to 1,024 digits and
+the fractional part to 1,074 digits. Power-of-two radices derive fractional
+digits directly from the significand.
+
+On an x86-64 Intel Xeon Gold 5315Y, a release build averaged 9.1 µs for the
+largest finite value in radix 2, 8.8 µs in radix 3, and 1.3 µs for the
+smallest positive subnormal in radix 2.
+
+```sh
+cargo test --release --lib calibrate_radix_conversion -- --ignored --nocapture
+```

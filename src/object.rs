@@ -186,6 +186,8 @@ pub(crate) fn wrap(
 			object.edges[BOXED_TEXT] = value.edges[1];
 			heap.require(1 + crate::symbol::prototype_slots(heap))?;
 			object.edges[PROTOTYPE] = crate::symbol::prototype(heap)?;
+		} else if let Some(number) = crate::number::primitive(value) {
+			return boxed_number(heap, number, None);
 		} else {
 			object.data[BOXED] = BOXED_SCALAR;
 			Value::decode(&value).unwrap().encode(&mut object);
@@ -194,9 +196,29 @@ pub(crate) fn wrap(
 	Ok(ordinary(heap.allocate(object)?))
 }
 
+pub(crate) fn boxed_number(
+	heap: &mut Heap<'_>,
+	number: f64,
+	prototype: Option<Id>,
+) -> Result<Record, MemoryError> {
+	let parent = match prototype {
+		Some(parent) => parent,
+		None => crate::number::prototype(heap)?,
+	};
+	let value = with_prototype(heap, parent)?;
+	let mut wrapper = heap.read(value);
+	wrapper.data[BOXED] = BOXED_SCALAR;
+	Value::Number(number).encode(&mut wrapper);
+	heap.write(value, wrapper);
+	Ok(ordinary(value))
+}
+
 pub(crate) fn wrapper_slots(heap: &Heap<'_>, input: Record) -> u32 {
 	match input.data[0] {
-		intrinsic::PRIMITIVE => 1,
+		intrinsic::PRIMITIVE => {
+			1 + crate::number::primitive(input)
+				.map_or(0, |_| crate::number::slots(heap))
+		}
 		intrinsic::TEXT => string_wrapper_slots(heap),
 		intrinsic::SYMBOL => 1 + crate::symbol::prototype_slots(heap),
 		_ => 0,
@@ -278,9 +300,11 @@ pub(crate) fn boxed_value(heap: &Heap<'_>, operand: Record) -> Option<Record> {
 	}
 }
 
-pub(crate) fn unbox_scalar(heap: &Heap<'_>, operand: Record) -> Record {
+pub(crate) fn unbox_boolean(heap: &Heap<'_>, operand: Record) -> Record {
 	boxed_value(heap, operand)
-		.filter(|primitive| primitive.data[0] == intrinsic::PRIMITIVE)
+		.filter(|primitive| {
+			matches!(Value::decode(primitive), Some(Value::Boolean(_)))
+		})
 		.unwrap_or(operand)
 }
 
@@ -414,6 +438,18 @@ pub(crate) fn string_prototype(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 	Ok(prototype)
 }
 
+pub(crate) fn function_prototype_slots(heap: &Heap<'_>) -> u32 {
+	if heap.get(heap.realm()).is_some_and(|realm| {
+		realm.edges[FUNCTION_PROTOTYPE_INTRINSIC] != Id::NONE
+	}) {
+		0
+	} else {
+		FUNCTION_PROTOTYPE_SLOTS
+			+ OBJECT_PROTOTYPE_SLOTS * u32::from(heap.realm() == Id::NONE)
+			+ builtin_slots(heap)
+	}
+}
+
 pub(crate) fn function_prototype_intrinsic(
 	heap: &mut Heap<'_>,
 ) -> Result<Id, MemoryError> {
@@ -422,11 +458,7 @@ pub(crate) fn function_prototype_intrinsic(
 	{
 		return Ok(realm.edges[FUNCTION_PROTOTYPE_INTRINSIC]);
 	}
-	heap.require(
-		FUNCTION_PROTOTYPE_SLOTS
-			+ OBJECT_PROTOTYPE_SLOTS * u32::from(heap.realm() == Id::NONE)
-			+ builtin_slots(heap),
-	)?;
+	heap.require(function_prototype_slots(heap))?;
 	object_prototype(heap)?;
 	let mut entry = Record::new(Kind::Instruction);
 	entry.data[0] = crate::compiler::Op::ReturnUndefined as u8;
@@ -932,6 +964,7 @@ pub(crate) fn backed_builtin(value: Record) -> bool {
 					| intrinsic::Builtin::Map
 					| intrinsic::Builtin::Set
 					| intrinsic::Builtin::Date
+					| intrinsic::Builtin::Number
 			)
 		)
 }
@@ -1170,6 +1203,11 @@ pub(crate) fn operand_prototype(
 			intrinsic::MODULE_NAMESPACE => Id::NONE,
 			intrinsic::NAMESPACE => object_prototype(heap)?,
 			intrinsic::TEXT if box_strings => string_prototype(heap)?,
+			intrinsic::PRIMITIVE
+				if box_strings && crate::number::primitive(value).is_some() =>
+			{
+				crate::number::prototype(heap)?
+			}
 			intrinsic::SYMBOL if box_strings => crate::symbol::prototype(heap)?,
 			_ => return Ok(None),
 		}
@@ -1384,6 +1422,7 @@ fn builtin_index(record: Record) -> Option<u8> {
 		intrinsic::Builtin::Map if variant == 0 => Some(16),
 		intrinsic::Builtin::Set if variant == 0 => Some(17),
 		intrinsic::Builtin::Date if variant == 0 => Some(18),
+		intrinsic::Builtin::Number if variant == 0 => Some(19),
 		_ => None,
 	}
 }

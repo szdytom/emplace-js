@@ -176,7 +176,7 @@ fn find_method(
 		return Ok(Step::Invalid);
 	}
 	if index == FIRST_ORDINARY && state.data[ORDINARY_ONLY] == 0 {
-		let value = object::unbox_scalar(heap, receiver);
+		let value = object::unbox_boolean(heap, receiver);
 		if is_primitive(value) {
 			state.edges[VALUE] = heap.allocate(value)?;
 			state.data[0] = PRIMITIVE;

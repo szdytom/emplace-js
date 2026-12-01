@@ -1417,6 +1417,7 @@ fn advance<C>(
 						tag,
 						intrinsic::TEXT | intrinsic::SYMBOL
 					) || object::stores_properties(target)
+						|| crate::number::primitive(target).is_some()
 						|| target.kind == Kind::SuperReference =>
 					{
 						object_property(
@@ -1923,9 +1924,11 @@ fn index_property(
 		);
 	}
 	let named_properties = object::stores_properties(base) && !typed_numeric;
-	if !matches!(index.data[0], intrinsic::TEXT | intrinsic::SYMBOL)
+	let primitive_properties = !write
 		&& (matches!(base.data[0], intrinsic::TEXT | intrinsic::SYMBOL)
-			&& !write
+			|| crate::number::primitive(base).is_some());
+	if !matches!(index.data[0], intrinsic::TEXT | intrinsic::SYMBOL)
+		&& (primitive_properties
 			|| base.data[0] == intrinsic::MODULE_NAMESPACE
 			|| named_properties)
 		&& rewrite_property_key(heap, index_id, index)?
@@ -1940,9 +1943,7 @@ fn index_property(
 			assign_array_length(heap, job, instruction, base, value)?;
 			return Ok(());
 		}
-		if matches!(base.data[0], intrinsic::TEXT | intrinsic::SYMBOL) && !write
-			|| named_properties
-		{
+		if primitive_properties || named_properties {
 			return object_property(
 				heap,
 				job,
@@ -2555,13 +2556,13 @@ fn object_property(
 		job.edges[ACTIVE] = instruction.edges[0];
 		return Ok(());
 	}
-	let data = heap.read(target.edges[1]);
-	let primitive_string = target.data[0] == intrinsic::TEXT;
-	let string = if primitive_string {
-		Some(data)
-	} else {
-		object::boxed_string(heap, data)
-	};
+	let string = heap.get(target.edges[1]).and_then(|data| {
+		if target.data[0] == intrinsic::TEXT {
+			Some(data)
+		} else {
+			object::boxed_string(heap, data)
+		}
+	});
 	if target.data[0] == intrinsic::ARRAY
 		&& read
 		&& key.matches(heap, b"length")
@@ -2616,6 +2617,7 @@ fn object_property(
 		let owner = match target.data[0] {
 			intrinsic::TEXT => object::string_prototype(heap)?,
 			intrinsic::SYMBOL => crate::symbol::prototype(heap)?,
+			intrinsic::PRIMITIVE => crate::number::prototype(heap)?,
 			_ => target.edges[1],
 		};
 		job.edges[NATIVE] =
@@ -3912,14 +3914,6 @@ pub(crate) fn has_property(
 				0
 			} else if name_is(heap, b"length") || name_is(heap, b"name") {
 				object::CONFIGURABLE
-			} else if owner.data[0] == intrinsic::BUILTIN_FUNCTION
-				&& owner.data[1] == intrinsic::Builtin::Number as u8
-				&& !name_is(heap, b"isFinite")
-				&& !name_is(heap, b"isInteger")
-				&& !name_is(heap, b"isSafeInteger")
-				&& !name_is(heap, b"isNaN")
-			{
-				0
 			} else {
 				object::WRITABLE | object::CONFIGURABLE
 			};
@@ -4187,7 +4181,7 @@ fn invoke<C>(
 		job.edges[NATIVE] = frame;
 		return Ok(1);
 	}
-	let (outcome, work) = native::step(
+	let (outcome, mut work) = native::step(
 		heap,
 		frame,
 		&mut job.edges[STACK],
@@ -5818,6 +5812,21 @@ fn invoke<C>(
 					job.edges[ACTIVE] = instruction.edges[0];
 				}
 			}
+		}
+		Outcome::NumberObject(number) => {
+			let prototype = script_construction_prototype(heap, frame)?;
+			let value = object::boxed_number(heap, number, prototype)?;
+			job.edges[STACK] =
+				native::push_operand(heap, frame, job.edges[STACK], value);
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
+		Outcome::NumberText { value, radix } => {
+			let text = crate::number::text(heap, value, radix)?;
+			work += u64::from(heap.read(text).word(0));
+			let value = text::operand(text);
+			job.edges[STACK] =
+				native::push_operand(heap, frame, job.edges[STACK], value);
+			job.edges[ACTIVE] = instruction.edges[0];
 		}
 		Outcome::StartNumberConversion(text) => {
 			let conversion = syntax::start_numeric(heap, text)?;

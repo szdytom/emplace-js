@@ -592,6 +592,11 @@ pub(crate) enum Outcome {
 		state: Id,
 		reflect: bool,
 	},
+	NumberObject(f64),
+	NumberText {
+		value: f64,
+		radix: u8,
+	},
 	StartNumberConversion(Id),
 	StartNumberCoercion(Record),
 	StepNumberCoercion(Id),
@@ -1893,9 +1898,42 @@ pub(crate) fn step<C>(
 				if frame.data[CONSTRUCT] == 0 {
 					return (Outcome::Return(value), 1);
 				}
-				let mut operand = Record::new(Kind::Operand);
-				value.encode(&mut operand);
-				return (Outcome::WrapObject(Some(operand)), 1);
+				return (Outcome::NumberObject(number), 1);
+			}
+			builtin @ (Builtin::NumberValueOf
+			| Builtin::NumberToString
+			| Builtin::NumberToLocaleString) => {
+				let receiver = heap.get(frame.edges[GLOBAL]);
+				let Some(value) = receiver
+					.and_then(|receiver| crate::number::value(heap, receiver))
+				else {
+					return (Outcome::NotCallable, 1);
+				};
+				if matches!(builtin, Builtin::NumberValueOf) {
+					return (Outcome::Return(Value::Number(value)), 1);
+				}
+				let mut radix = 10;
+				if matches!(builtin, Builtin::NumberToString)
+					&& let Some(argument) =
+						heap.get(frame.edges[ARGUMENTS]).filter(|argument| {
+							argument.data[0] != intrinsic::PRIMITIVE
+								|| Value::decode(argument)
+									!= Some(Value::Undefined)
+						}) {
+					let converted = match to_number(
+						heap,
+						frame.edges[NAME_CURSOR],
+						argument,
+					) {
+						Ok(number) => libm::trunc(number),
+						Err(outcome) => return (outcome, 1),
+					};
+					if !(2.0..=36.0).contains(&converted) {
+						return (Outcome::ArrayRange, 1);
+					}
+					radix = converted as u8;
+				}
+				return (Outcome::NumberText { value, radix }, 1);
 			}
 			method @ (Builtin::NumberIsFinite
 			| Builtin::NumberIsNaN
@@ -4250,7 +4288,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						}
 					}
 					INVOKE_BUILTIN
-						if matches!(builtin, Some(Builtin::Number)) =>
+						if matches!(builtin, Some(Builtin::Number | Builtin::NumberToString)) =>
 					{
 						number_cursor(record.edges[NAME_CURSOR])
 					}

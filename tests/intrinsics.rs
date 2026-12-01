@@ -203,10 +203,10 @@ fn date_calendar_converts_components_in_order_across_snapshots() {
 		if (Date.UTC.name !== 'UTC' || Date.UTC.length !== 7 || Date.length !== 7) throw 6;
 		throw 42;
 	"#;
-	check_date_snapshots(source);
+	check_intrinsic_snapshots(source);
 }
 
-fn check_date_snapshots(source: &str) {
+fn check_intrinsic_snapshots(source: &str) {
 	let mut memory = vec![0; 192 * 1024];
 	let mut destination = vec![0; 192 * 1024];
 	let mut interpreter = Interpreter::new(&mut memory).unwrap();
@@ -228,7 +228,7 @@ fn check_date_snapshots(source: &str) {
 				panic!("restore at boundary {boundary}: {error:?}")
 			});
 	}
-	panic!("date operation did not finish");
+	panic!("intrinsic operation did not finish");
 }
 
 #[test]
@@ -273,7 +273,7 @@ fn date_parsing_uses_utc_and_resumes_primitive_conversion() {
 		catch (error) { if (error.constructor !== TypeError) throw error; }
 		throw 42;
 	"#;
-	check_date_snapshots(source);
+	check_intrinsic_snapshots(source);
 }
 
 #[test]
@@ -324,7 +324,7 @@ fn date_prototype_exposes_methods_and_resumes_ordinary_conversion() {
 			throw 9;
 		throw 42;
 	"#;
-	check_date_snapshots(source);
+	check_intrinsic_snapshots(source);
 }
 
 #[test]
@@ -368,7 +368,7 @@ fn date_setters_resume_coercion_and_commit_against_the_original_time() {
 		if (missing === missing || d.getTime() === d.getTime()) throw 9;
 		throw 42;
 	"#;
-	check_date_snapshots(source);
+	check_intrinsic_snapshots(source);
 }
 
 #[test]
@@ -405,5 +405,42 @@ fn date_to_json_resumes_conversion_and_invokes_the_current_iso_method() {
 		catch (thrown) { if (thrown !== error) throw thrown; }
 		throw 42;
 	"#;
-	check_date_snapshots(source);
+	check_intrinsic_snapshots(source);
+}
+
+#[test]
+fn number_wrappers_inherit_the_number_prototype_and_coerce_observably() {
+	let source = r#"
+		if (Number.name !== 'Number' || Number.length !== 1 ||
+		    Number.prototype.constructor !== Number || Number.prototype.valueOf() !== 0 ||
+		    Object.getPrototypeOf(42) !== Number.prototype ||
+		    Object.getPrototypeOf(Object(42)) !== Number.prototype) throw 1;
+		const constant = Object.getOwnPropertyDescriptor(Number, 'MAX_SAFE_INTEGER');
+		if (constant.value !== 9007199254740991 || constant.configurable ||
+		    constant.enumerable || constant.writable || !Number.isSafeInteger(constant.value)) throw 2;
+		class Measured extends Number {}
+		const instance = new Measured(42);
+		if (Object.getPrototypeOf(instance) !== Measured.prototype || !(instance instanceof Number) ||
+		    !(instance instanceof Measured) || instance.valueOf() !== 42) throw 3;
+		let trace = '';
+		instance.valueOf = function () { trace += 'v'; return -1; };
+		instance.toString = function () { trace += 's'; return '42'; };
+		if (Number(instance) !== -1 || String(instance) !== '42' ||
+		    Math.max(instance, -2) !== -1 || trace !== 'vsv') throw 4;
+		const radix = {valueOf() { trace += 'r'; return 16; }};
+		if ((255).toString(radix) !== 'ff' || trace !== 'vsvr' ||
+		    (-4.5)['toString'](2) !== '-100.1' || (42).toLocaleString() !== '42' ||
+		    (1.5).toString(3) !== '1.111111111111111111111111111111112' ||
+		    (35).toString(36) !== 'z' ||
+		    (-0).toString(36) !== '0' || (255).toString(undefined) !== '255') throw 5;
+		try { Number.prototype.valueOf.call({}); throw 6; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		try { (NaN).toString(1); throw 7; }
+		catch (error) { if (!(error instanceof RangeError)) throw error; }
+		const extreme = Number.MIN_VALUE.toString(2);
+		if (extreme.length !== 1076 || !extreme.startsWith('0.000') || !extreme.endsWith('1') ||
+		    Number.MAX_VALUE.toString(2).length !== 1024) throw 8;
+		throw 42;
+	"#;
+	check_intrinsic_snapshots(source);
 }
