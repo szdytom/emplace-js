@@ -878,6 +878,77 @@ fn typed_array_fill_rechecks_live_bounds_after_converting_value_and_range() {
 }
 
 #[test]
+fn typed_array_subarray_shares_buffers_and_preserves_length_tracking() {
+	let mut bytes = [0; 128 * 1024];
+	let mut destination = [0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter.start_module("
+		class Words extends Uint16Array {}
+		const backing = new ArrayBuffer(20, {maxByteLength: 32});
+		const source = new Words(backing, 4);
+		const tracked = source.subarray(-3);
+		const explicit = source.subarray(-3, undefined);
+		const fixed = source.subarray(2, 4);
+		if (!(tracked instanceof Words) || !(fixed instanceof Words) ||
+		    tracked.buffer !== backing || tracked.byteOffset !== 14 ||
+		    tracked.length !== 3 || fixed.byteOffset !== 8 || fixed.length !== 2 ||
+		    source.subarray.length !== 2 || source.subarray(4, 2).length !== 0) throw 1;
+		tracked[0] = 40;
+		if (source[5] !== 40) throw 2;
+		backing.resize(28);
+		if (tracked.length !== 7 || explicit.length !== 7 || fixed.length !== 2) throw 3;
+		const replacement = new Uint8Array([2]);
+		let log = '';
+		Object.defineProperty(source, 'constructor', {configurable: true, get() {
+			log += 'c';
+			return {get [Symbol.species]() {
+				log += 'p';
+				return function Species(buffer, offset, count) {
+					log += 'k';
+					if (buffer !== backing || offset !== 6 || count !== 3 ||
+					    arguments.length !== 3) throw 4;
+					return replacement;
+				};
+			}};
+		}});
+		const alternate = source.subarray(
+			{valueOf() { log += 's'; return 1.9; }},
+			{valueOf() { log += 'e'; return 4; }}
+		);
+		if (alternate !== replacement || log !== 'secpk') throw 5;
+		const answer = source[5] + alternate[0];
+		backing.transfer();
+		Object.defineProperty(source, 'constructor', {value: {
+			[Symbol.species]: function(buffer, offset, length) {
+				if (!buffer.detached || offset !== 4 || length !== 0) throw 6;
+				return replacement;
+			}
+		}});
+		if (source.subarray(7, 10) !== replacement) throw 7;
+		Object.defineProperty(source, 'constructor', {value: undefined});
+		try { source.subarray(0); throw 8; }
+		catch (e) { if (e.constructor !== TypeError) throw e; }
+		throw answer;
+	").unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in 0..1200 {
+		let status = interpreter.step(53);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		let mut restored = Interpreter::restore(&mut destination, &image)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+		assert_eq!(drive(&mut restored, 5), expected);
+	}
+	panic!("typed array subarray did not finish");
+}
+
+#[test]
 fn a_buffer_builder_can_be_moved_and_restored_mid_allocation() {
 	let mut small = [0; 64 * 220];
 	let mut medium = [0; 64 * 244];

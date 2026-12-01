@@ -2109,20 +2109,34 @@ fn request_conversion(
 fn construct_with_length(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
-	mut resume: Record,
-	mut function: Record,
+	resume: Record,
+	function: Record,
 	length: u64,
 ) -> Result<(), MemoryError> {
-	heap.require(4)?;
+	let mut argument = Record::new(Kind::Operand);
+	Value::Number(length as f64).encode(&mut argument);
+	construct_with_arguments(heap, job, resume, function, &[argument])
+}
+
+fn construct_with_arguments(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	mut resume: Record,
+	mut function: Record,
+	arguments: &[Record],
+) -> Result<(), MemoryError> {
+	let count = arguments.len() as u32;
+	heap.require(3 + count)?;
 	resume.edges[0] = job.edges[ACTIVE];
 	let resume = heap.allocate(resume)?;
 	intrinsic::detach_receiver(&mut function);
 	function.edges[0] = job.edges[STACK];
-	let mut argument = Record::new(Kind::Operand);
-	Value::Number(length as f64).encode(&mut argument);
-	argument.edges[0] = heap.allocate(function)?;
-	let stack = heap.allocate(argument)?;
-	install_call(heap, job, stack, resume, 1, Op::Construct)
+	let mut stack = heap.allocate(function)?;
+	for mut argument in arguments.iter().copied() {
+		argument.edges[0] = stack;
+		stack = heap.allocate(argument)?;
+	}
+	install_call(heap, job, stack, resume, count, Op::Construct)
 }
 
 fn script_construction_prototype(
@@ -5752,6 +5766,57 @@ fn invoke<C>(
 				Step::TypeError => raise_runtime(heap, job, TYPE),
 			}
 		}
+		Outcome::StartTypedArraySubarray { target, arguments } => {
+			let state =
+				crate::typed_array_subarray::start(heap, target, arguments)?;
+			native::set_builtin_cursor(heap, frame, state);
+			return Ok(work);
+		}
+		Outcome::StepTypedArraySubarray(state) => {
+			use crate::typed_array_subarray::{self, Step};
+			match typed_array_subarray::step(heap, state)? {
+				Step::Pending => return Ok(work),
+				Step::Request(request) => {
+					request_array_like(
+						heap,
+						job,
+						frame,
+						state,
+						Op::TypedArraySubarrayValue,
+						request,
+					)?;
+					return Ok(work);
+				}
+				Step::Construct {
+					function,
+					arguments,
+					count,
+				} => {
+					let mut resume = Record::new(Kind::Instruction);
+					resume.data[0] = Op::TypedArraySubarrayValue as u8;
+					resume.edges[1] = frame;
+					resume.edges[2] = state;
+					construct_with_arguments(
+						heap,
+						job,
+						resume,
+						function,
+						&arguments[..count],
+					)?;
+					return Ok(work);
+				}
+				Step::Done(result) => {
+					job.edges[STACK] = native::push_operand(
+						heap,
+						frame,
+						job.edges[STACK],
+						result,
+					);
+					job.edges[ACTIVE] = instruction.edges[0];
+				}
+				Step::TypeError => raise_runtime(heap, job, TYPE),
+			}
+		}
 		Outcome::FinalizationRegistry(callback) => {
 			let id = finalizer::registry(heap, callback, job.edges[CODE])?;
 			let operand = object::from_id(heap, id).unwrap();
@@ -6533,6 +6598,14 @@ fn execute(
 		}
 		Op::TypedArrayFillValue => {
 			job.edges[STACK] = crate::typed_array_fill::receive(
+				heap,
+				instruction.edges[2],
+				job.edges[STACK],
+			);
+			job.edges[NATIVE] = instruction.edges[1];
+		}
+		Op::TypedArraySubarrayValue => {
+			job.edges[STACK] = crate::typed_array_subarray::receive(
 				heap,
 				instruction.edges[2],
 				job.edges[STACK],

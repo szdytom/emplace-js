@@ -584,6 +584,10 @@ pub(crate) fn view_offset(heap: &Heap<'_>, view: Record) -> u32 {
 	view_count(heap, view).map_or(0, |_| view.word(OFFSET))
 }
 
+pub(crate) fn view_length_tracking(view: Record) -> bool {
+	view.data[AUTO_LENGTH] != 0
+}
+
 pub(crate) fn view_byte_offset(view: Record) -> u32 {
 	view.word(OFFSET)
 }

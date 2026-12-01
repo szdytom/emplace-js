@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 147 |
+| 8 | 4 | Format version, currently 148 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -157,6 +157,7 @@ All payload integers are unsigned unless otherwise specified.
 | 123 | Typed array input | Source operand, optional instance prototype or destination page, buffer builder or result view, iterator collection or current input item or page, optional operand awaiting conversion | Phase at byte 0, destination element kind at 1, input kind at 2, source and destination page offsets at 3 and 4. The 32-bit element count, copy position, and source pages to skip are at 8, 12, and 16. The converted binary64 value is at 24. Completion retains only the result view. |
 | 124 | Typed array set | Target view, optional source operand, optional pending value or source clone, optional source and target pages | Phase at byte 0, source and target page offsets at 1 and 2, element kinds at 3 and 4. The 64-bit target index at 8 becomes two 32-bit page skip counts in the copy phase. Captured target length, element count, and element position are 32-bit words at 16, 20, and 24. |
 | 125 | Typed array fill | Target view, optional unprocessed arguments, optional destination page | Phase at byte 0, destination page offset at 1, captured 32-bit length, start and end at 4, 8, and 12, converted binary64 value at 16, 32-bit remaining elements and pages to skip at 24 and 28. |
+| 126 | Typed array subarray | Source view, optional unprocessed arguments, constructor operand or result view | Phase at byte 0, length-tracking result flag at 1, 32-bit captured length, start index, and result element count at 4, 8, and 12. Completion retains the result view. |
 
 ## Evaluation state
 
@@ -383,6 +384,9 @@ convert each element in order.
 Typed-array filling captures its initial range before conversion and
 checks the view again before writing. Each step fills at most one page
 with the converted element value.
+Typed-array subarrays pass the original backing buffer and computed
+byte offset to the species constructor. A length-tracking source
+with an undefined end omits the element count.
 
 A DataView constructor or numeric method retains pending arguments and
 the converted position during coercion. A derived DataView construction
