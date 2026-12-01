@@ -60,15 +60,15 @@ The example uses 2 MiB of interpreter memory and up to two million
 logical work units per case. The Python runner imposes a ten-second
 timeout.
 
-The report at commit `9a67ddd` covers 646 module checks.
+The report at commit `a4e9126` covers 646 module checks.
 
 | Check | Passed | Failed |
 | --- | ---: | ---: |
 | Parse and resolution negatives with the sentinel | 224 | 7 |
-| Synchronous positives with basic assertions | 161 | 187 |
-| Asynchronous positives with basic assertions | 28 | 38 |
+| Synchronous positives with basic assertions | 164 | 184 |
+| Asynchronous positives with basic assertions | 29 | 37 |
 | Synchronous raw positives | 1 | 0 |
-| Total run | 414 | 232 |
+| Total run | 418 | 228 |
 
 The other 38 module candidates are awaiting more harness support or
 lack the early-error sentinel. The manifest records each result and the

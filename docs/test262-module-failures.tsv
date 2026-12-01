@@ -102,7 +102,6 @@ language/module-code/namespace/internals/get-own-property-str-found-init.js	asse
 language/module-code/namespace/internals/get-own-property-str-found-uninit.js	assertions	complete	runtime:throw
 language/module-code/namespace/internals/get-own-property-str-not-found.js	assertions	complete	runtime:TypeError
 language/module-code/namespace/internals/get-own-property-sym.js	assertions	complete	runtime:ReferenceError
-language/module-code/namespace/internals/get-prototype-of.js	assertions	complete	parse:SyntaxError
 language/module-code/namespace/internals/get-sym-found.js	assertions	complete	runtime:ReferenceError
 language/module-code/namespace/internals/get-sym-not-found.js	assertions	complete	runtime:ReferenceError
 language/module-code/namespace/internals/has-property-str-found-init.js	assertions	complete	parse:SyntaxError
@@ -117,8 +116,6 @@ language/module-code/namespace/internals/object-propertyIsEnumerable-binding-uni
 language/module-code/namespace/internals/own-property-keys-binding-types.js	assertions	complete	runtime:TypeError
 language/module-code/namespace/internals/own-property-keys-sort.js	assertions	complete	parse:SyntaxError
 language/module-code/namespace/internals/prevent-extensions.js	assertions	complete	runtime:TypeError
-language/module-code/namespace/internals/set-prototype-of-null.js	assertions	complete	runtime:throw
-language/module-code/namespace/internals/set-prototype-of.js	assertions	complete	runtime:throw
 language/module-code/namespace/internals/set.js	assertions	complete	runtime:ReferenceError
 language/module-code/privatename-valid-no-earlyerr.js	assertions	complete	parse:SyntaxError
 language/module-code/top-level-await/async-module-does-not-block-sibling-modules.js	assertions-async	complete	dependency-parse:SyntaxError
@@ -127,9 +124,8 @@ language/module-code/top-level-await/await-expr-regexp.js	assertions-async	compl
 language/module-code/top-level-await/await-expr-reject-throws.js	assertions-async	complete	runtime:throw
 language/module-code/top-level-await/await-expr-resolution.js	assertions-async	complete	runtime:ReferenceError
 language/module-code/top-level-await/dfs-invariant.js	assertions	complete	dependency-parse:SyntaxError
-language/module-code/top-level-await/dynamic-import-rejection.js	assertions-async	complete	parse:SyntaxError
 language/module-code/top-level-await/if-await-expr.js	assertions-async	complete	parse:SyntaxError
-language/module-code/top-level-await/module-import-unwrapped.js	assertions-async	complete	parse:SyntaxError
+language/module-code/top-level-await/module-import-unwrapped.js	assertions-async	complete	runtime:TypeError
 language/module-code/top-level-await/new-await-parens.js	assertions-async	complete	runtime:TypeError
 language/module-code/top-level-await/syntax/block-await-expr-regexp.js	assertions	complete	parse:SyntaxError
 language/module-code/top-level-await/syntax/block-await-expr-template-literal.js	assertions	complete	parse:SyntaxError
