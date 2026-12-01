@@ -89,12 +89,15 @@ fn install_assertions(
 	asynchronous: bool,
 	compare_array: bool,
 	property_helper: bool,
+	async_helpers: bool,
 ) -> Result<(), String> {
 	let mut source = String::new();
 	for filename in ["sta.js", "assert.js"]
 		.into_iter()
 		.chain(compare_array.then_some("compareArray.js"))
 		.chain(property_helper.then_some("propertyHelper.js"))
+		.chain(asynchronous.then_some("doneprintHandle.js"))
+		.chain(async_helpers.then_some("asyncHelpers.js"))
 	{
 		let script = std::fs::read_to_string(harness_directory.join(filename))
 			.map_err(|error| format!("read harness {filename}: {error}"))?;
@@ -104,8 +107,13 @@ fn install_assertions(
 	source.push_str("export { assert, Test262Error };\n");
 	if asynchronous {
 		source.push_str(
-			"export function $DONE(reason) { $test262Signal(reason === undefined); }\n",
+			"function print(message) { $test262Signal(message === 'Test262:AsyncTestComplete'); }\n\
+			 globalThis.$DONE = $DONE;\n\
+			 export { $DONE };\n",
 		);
+	}
+	if async_helpers {
+		source.push_str("export { asyncTest };\n");
 	}
 	if compare_array {
 		source.push_str("export { compareArray };\n");
@@ -127,12 +135,19 @@ fn install_assertions(
 	} else {
 		&[]
 	};
-	for name in ["assert", "Test262Error", "$DONE", "compareArray"]
-		.into_iter()
-		.chain(property_exports.iter().copied())
+	for name in [
+		"assert",
+		"Test262Error",
+		"$DONE",
+		"compareArray",
+		"asyncTest",
+	]
+	.into_iter()
+	.chain(property_exports.iter().copied())
 	{
 		if name == "$DONE" && !asynchronous
 			|| name == "compareArray" && !compare_array
+			|| name == "asyncTest" && !async_helpers
 		{
 			continue;
 		}
@@ -157,6 +172,7 @@ fn drive(
 	harness: Harness,
 	harness_directory: &Path,
 	property_helper: bool,
+	async_helpers: bool,
 ) -> Result<&'static str, Box<dyn std::error::Error>> {
 	let mut bytes = vec![0; 2 * 1024 * 1024];
 	let mut interpreter = Interpreter::new(&mut bytes)
@@ -181,6 +197,7 @@ fn drive(
 			asynchronous,
 			compare_array,
 			property_helper,
+			async_helpers,
 		)?;
 	}
 	let source = std::fs::read_to_string(entry)?;
@@ -274,12 +291,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 		);
 	};
 	let mode = harness.to_str().ok_or("unknown harness mode")?;
+	let (mode, async_helpers) = mode
+		.strip_suffix("+async-helpers")
+		.map_or((mode, false), |base| (base, true));
 	let (mode, property_helper) = mode
 		.strip_suffix("+property-helper")
 		.map_or((mode, false), |base| (base, true));
 	let harness = match mode {
-		"bare" if !property_helper => Harness::Bare,
-		"early-error" if !property_helper => Harness::EarlyError,
+		"bare" if !property_helper && !async_helpers => Harness::Bare,
+		"early-error" if !property_helper && !async_helpers => {
+			Harness::EarlyError
+		}
 		"assertions" => Harness::Assertions,
 		"assertions-async" => Harness::AssertionsAsync,
 		"assertions+compare-array" => Harness::AssertionsCompareArray,
@@ -294,7 +316,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 			&Path::new(entry).canonicalize()?,
 			harness,
 			Path::new(directory),
-			property_helper
+			property_helper,
+			async_helpers,
 		)?
 	);
 	Ok(())
@@ -346,6 +369,21 @@ mod tests {
 				return true;
 			}
 			assert.compareArray = (actual, expected) => assert(compareArray(actual, expected));
+			"#,
+		)
+		.unwrap();
+		std::fs::write(
+			directory.join("doneprintHandle.js"),
+			"function $DONE(error) { print(error ? 'failure' : 'Test262:AsyncTestComplete'); }",
+		)
+		.unwrap();
+		std::fs::write(
+			directory.join("asyncHelpers.js"),
+			r#"
+			function asyncTest(callback) {
+				if (!Object.prototype.hasOwnProperty.call(globalThis, '$DONE')) throw new Test262Error();
+				callback().then(() => $DONE(), error => $DONE(error));
+			}
 			"#,
 		)
 		.unwrap();
@@ -441,17 +479,19 @@ mod tests {
 				Harness::AssertionsAsync,
 				"async-failure",
 			),
+			("$DONE(false);", Harness::AssertionsAsync, "complete"),
 		] {
 			std::fs::write(&entry, source).unwrap();
 			assert_eq!(
-				drive(&entry, harness, &directory, false).unwrap(),
+				drive(&entry, harness, &directory, false, false).unwrap(),
 				expected
 			);
 		}
 		std::fs::write(&entry, "throw new Test262Error('test failure');")
 			.unwrap();
 		assert_ne!(
-			drive(&entry, Harness::Assertions, &directory, false).unwrap(),
+			drive(&entry, Harness::Assertions, &directory, false, false)
+				.unwrap(),
 			"complete"
 		);
 		let property_helper = directory.join("propertyHelper.js");
@@ -468,7 +508,28 @@ mod tests {
 			std::fs::write(&entry, format!("verifyProperty({argument});"))
 				.unwrap();
 			assert_eq!(
-				drive(&entry, Harness::Assertions, &directory, true).unwrap(),
+				drive(&entry, Harness::Assertions, &directory, true, false)
+					.unwrap(),
+				expected
+			);
+		}
+		for (source, expected) in [
+			("asyncTest(async () => await 42);", "complete"),
+			(
+				"asyncTest(async () => { throw new Error(); });",
+				"async-failure",
+			),
+		] {
+			std::fs::write(&entry, source).unwrap();
+			assert_eq!(
+				drive(
+					&entry,
+					Harness::AssertionsAsync,
+					&directory,
+					false,
+					true
+				)
+				.unwrap(),
 				expected
 			);
 		}

@@ -61,7 +61,10 @@ assignments, enumeration, and deletion exercise the interpreter.
 The runner loads `Test262Error` from the pinned `sta.js`, so tests can
 construct, catch, and compare instances of the same error type that the
 assertion helpers use. [Pinned startup harness](https://github.com/tc39/test262/blob/6a73fa8f114611269ce4442e8f19a31239cb3827/harness/sta.js)
-Supported asynchronous cases must also complete successfully through `$DONE()`.
+Asynchronous cases use the pinned `doneprintHandle.js`. The driver
+checks its completion message and rejects duplicate signals. Tests that
+request `asyncHelpers.js` can call `asyncTest` and
+`assert.throwsAsync`. [Pinned async completion handler](https://github.com/tc39/test262/blob/6a73fa8f114611269ce4442e8f19a31239cb3827/harness/doneprintHandle.js), [pinned async helpers](https://github.com/tc39/test262/blob/6a73fa8f114611269ce4442e8f19a31239cb3827/harness/asyncHelpers.js)
 The runner also checks synchronous runtime negatives for `RangeError`,
 `ReferenceError`, and `TypeError`. It compares the uncaught error class
 against the test metadata.
