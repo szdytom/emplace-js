@@ -852,3 +852,64 @@ fn spread_consumes_iterators_in_argument_and_literal_evaluation_order() {
 	"#;
 	assert_snapshot_result(source);
 }
+
+#[test]
+fn iterator_from_caches_next_and_wraps_direct_iterators_across_snapshots() {
+	assert_snapshot_result(
+		r#"
+		if (Iterator.name !== 'Iterator' || Iterator.length !== 0 || Iterator.from.length !== 1 ||
+		    Object.getPrototypeOf(Iterator.prototype) !== Object.prototype ||
+		    Object.getPrototypeOf(Object.getPrototypeOf([].values())) !== Iterator.prototype)
+			throw 1;
+		try { Iterator(); throw 2; } catch (error) { if (!(error instanceof TypeError)) throw error; }
+		try { new Iterator(); throw 3; } catch (error) { if (!(error instanceof TypeError)) throw error; }
+		class Derived extends Iterator {
+			next() { return { value: 7, done: false }; }
+		}
+		const derived = new Derived();
+		if (!(derived instanceof Derived) || !(derived instanceof Iterator) ||
+		    Iterator.from(derived) !== derived || derived.next().value !== 7)
+			throw 4;
+		const tag = Object.getOwnPropertyDescriptor(Iterator.prototype, Symbol.toStringTag);
+		const ctor = Object.getOwnPropertyDescriptor(Iterator.prototype, 'constructor');
+		if (tag.get.call(null) !== 'Iterator' || !tag.configurable || tag.enumerable ||
+		    ctor.get.call(null) !== Iterator || !ctor.configurable || ctor.enumerable)
+			throw 5;
+		const inheritor = Object.create(Iterator.prototype);
+		inheritor.constructor = 1;
+		inheritor[Symbol.toStringTag] = 'Tagged';
+		if (inheritor.constructor !== 1 || Iterator.prototype.constructor !== Iterator ||
+		    Object.prototype.toString.call(inheritor) !== '[object Tagged]') throw 6;
+		try { Iterator.prototype[Symbol.toStringTag] = 'Tag'; throw 7; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		let trace = '';
+		const result = { value: 42, done: false };
+		const direct = {
+			[Symbol.iterator]: null,
+			get next() {
+				trace += 'get';
+				return function () {
+					trace += 'next';
+					return this === direct && arguments.length === 0 ? result : null;
+				};
+			}
+		};
+		const iter = Iterator.from(direct);
+		Object.defineProperty(direct, 'next', { value: () => null });
+		if (!(iter instanceof Iterator) || iter === direct || iter.next(2) !== result ||
+		    trace !== 'getnext') throw 8;
+		if (!iter.return().done) throw 9;
+		direct.return = function () { trace += 'return'; return this === direct ? 123 : 0; };
+		if (iter.return(1) !== 123 || trace !== 'getnextreturn') throw 10;
+		const string = Iterator.from('🎮a');
+		if (string.next().value !== '🎮' || string.next().value !== 'a' ||
+		    !string.next().done || Iterator.from(string) !== string) throw 11;
+		try { Iterator.from(null); throw 12; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		const sentinel = {};
+		try { Iterator.from({ get next() { throw sentinel; } }); throw 13; }
+		catch (error) { if (error !== sentinel) throw error; }
+		throw 42;
+	"#,
+	);
+}

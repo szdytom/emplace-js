@@ -10,6 +10,7 @@ const ITERATOR_KIND: usize = 2;
 const RESULT_DONE: usize = 3;
 const CLOSING: usize = 4;
 const DEFER_SYNC_CLOSE: usize = 5;
+const DIRECT_FALLBACK: usize = 6;
 
 const SYNC: u8 = 0;
 const ASYNC: u8 = 1;
@@ -63,6 +64,16 @@ pub(crate) enum Step {
 
 pub(crate) fn start(heap: &mut Heap<'_>, input: Id) -> Result<Id, MemoryError> {
 	start_with_kind(heap, input, SYNC)
+}
+
+pub(crate) fn start_flattenable(
+	heap: &mut Heap<'_>,
+	input: Id,
+) -> Result<Id, MemoryError> {
+	let mut state = Record::new(Kind::IteratorProtocol);
+	state.edges[SOURCE] = input;
+	state.data[DIRECT_FALLBACK] = 1;
+	heap.allocate(state)
 }
 
 pub(crate) fn start_with_method(
@@ -179,6 +190,15 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id, skip: bool) -> Id {
 		GET_ITERATOR if kind == ASYNC && crate::object::is_nullish(value) => {
 			state.data[ITERATOR_KIND] = ASYNC_FROM_SYNC;
 			GET_ITERATOR
+		}
+		GET_ITERATOR
+			if state.data[DIRECT_FALLBACK] != 0
+				&& crate::object::is_nullish(value)
+				&& !coercion::is_primitive(heap.read(state.edges[SOURCE])) =>
+		{
+			state.edges[ITERATOR] = state.edges[SOURCE];
+			state.edges[SOURCE] = Id::NONE;
+			GET_NEXT
 		}
 		GET_ITERATOR => {
 			state.edges[METHOD] = slot;
@@ -403,6 +423,8 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 	let kind = state.data[ITERATOR_KIND];
 	let from_sync = kind == ASYNC_FROM_SYNC;
 	kind <= ASYNC_FROM_SYNC
+		&& (state.data[DIRECT_FALLBACK] == 0
+			|| state.data[DIRECT_FALLBACK] == 1 && kind == SYNC)
 		&& state.edges[4] == Id::NONE
 		&& state.data[RESULT_DONE] <= 1
 		&& state.data[CLOSING] <= 1

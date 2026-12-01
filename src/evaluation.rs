@@ -3110,6 +3110,101 @@ fn drive_object_assignment(
 	Ok(None)
 }
 
+fn set_iterator_property(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	frame: Id,
+	receiver: Record,
+	mut value: Record,
+	property: crate::iterator_constructor::Property,
+	cursor: Id,
+) -> Result<(), MemoryError> {
+	use crate::iterator_constructor::Property;
+	let next = heap.read(job.edges[ACTIVE]).edges[0];
+	if !object::stores_properties(receiver)
+		|| receiver.edges[1] == crate::iterator_object::base_prototype(heap)?
+	{
+		raise_runtime(heap, job, TYPE);
+		return Ok(());
+	}
+	let owner = receiver.edges[1];
+	if cursor == Id::NONE {
+		let cursor = object::prepare_search(heap, owner, false)?;
+		native::set_builtin_cursor(heap, frame, cursor);
+		return Ok(());
+	}
+	let key = match property {
+		Property::Constructor => None,
+		Property::Tag => Some(PropertyKey::Symbol(crate::symbol::well_known(
+			heap,
+			crate::symbol::TO_STRING_TAG,
+		)?)),
+	};
+	let search = if let Some(key) = key {
+		object::search(heap, cursor, key)?
+	} else {
+		object::search_known_name(heap, cursor, b"constructor")?
+	};
+	match search {
+		object::Search::Pending => return Ok(()),
+		object::Search::Missing if object::is_extensible(heap.read(owner)) => {
+			if let Some(key) = key {
+				object::set_property(heap, owner, Id::NONE, key, value)?;
+			} else {
+				heap.require(2)?;
+				object::add_intrinsic_property(
+					heap,
+					owner,
+					"constructor",
+					value,
+					object::DATA_ATTRIBUTES,
+				)?;
+			}
+		}
+		object::Search::Found(property) => {
+			let entry = heap.read(property);
+			if let Some(accessor) = object::accessor(entry)
+				&& let Some(mut setter) =
+					object::accessor_method(heap, accessor, true)
+			{
+				heap.require(5)?;
+				let mut discard = Record::new(Kind::Instruction);
+				discard.data[0] = Op::Void as u8;
+				discard.edges[0] = next;
+				let discard = heap.allocate(discard)?;
+				attach_receiver(heap, &mut setter, receiver)?;
+				setter.edges[0] = job.edges[STACK];
+				value.edges[0] = heap.allocate(setter)?;
+				let stack = heap.allocate(value)?;
+				install_accessor_call(heap, job, stack, discard, 1)?;
+				return Ok(());
+			}
+			if object::accessor(entry).is_some()
+				|| object::attributes(entry) & object::WRITABLE == 0
+			{
+				raise_runtime(heap, job, TYPE);
+				return Ok(());
+			}
+			object::set_property(
+				heap,
+				owner,
+				property,
+				object::property_key(entry),
+				value,
+			)?;
+		}
+		object::Search::Missing => {
+			raise_runtime(heap, job, TYPE);
+			return Ok(());
+		}
+	}
+	job.edges[STACK] =
+		native::push_result(heap, frame, job.edges[STACK], Value::Undefined);
+	job.edges[ACTIVE] = next;
+	job.edges[NATIVE] = Id::NONE;
+	Ok(())
+}
+
 fn drive_iterator_protocol(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
@@ -5103,6 +5198,96 @@ fn invoke<C>(
 		Outcome::StartStringify(arguments) => {
 			let cursor = crate::json_stringify::start(heap, arguments)?;
 			native::set_builtin_cursor(heap, frame, cursor);
+			return Ok(work);
+		}
+		Outcome::IteratorConstructor => {
+			let constructor = crate::iterator_constructor::constructor(heap)?;
+			let value = object::from_id(heap, constructor).unwrap();
+			job.edges[STACK] =
+				native::push_operand(heap, frame, job.edges[STACK], value);
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
+		Outcome::AbstractIterator => {
+			let prototype = match script_construction_prototype(heap, frame)? {
+				Some(prototype) => prototype,
+				None => crate::iterator_object::base_prototype(heap)?,
+			};
+			let value =
+				object::ordinary(object::with_prototype(heap, prototype)?);
+			job.edges[STACK] =
+				native::push_operand(heap, frame, job.edges[STACK], value);
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
+		Outcome::IteratorSetProperty {
+			receiver,
+			value,
+			property,
+			cursor,
+		} => {
+			set_iterator_property(
+				heap, job, frame, receiver, value, property, cursor,
+			)?;
+			return Ok(work);
+		}
+		Outcome::StartIteratorFrom(input) => {
+			let cursor = crate::iterator_constructor::start(heap, input)?;
+			native::set_builtin_cursor(heap, frame, cursor);
+			return Ok(work);
+		}
+		Outcome::StepIteratorFrom(cursor) => {
+			use crate::iterator_protocol::{Mode, Step};
+			if let Some(protocol) =
+				crate::iterator_constructor::protocol(heap, cursor)
+			{
+				match drive_iterator_protocol(
+					heap,
+					job,
+					protocol,
+					frame,
+					Mode::Acquire,
+				)? {
+					None => return Ok(work),
+					Some(Step::Invalid) => {
+						raise_runtime(heap, job, TYPE);
+						return Ok(work);
+					}
+					Some(Step::Ready) => {}
+					_ => unreachable!(),
+				}
+			}
+			let Some(value) =
+				crate::iterator_constructor::finish(heap, cursor)?
+			else {
+				return Ok(work);
+			};
+			job.edges[STACK] =
+				native::push_operand(heap, frame, job.edges[STACK], value);
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
+		Outcome::IteratorWrappedNext {
+			mut receiver,
+			method,
+		} => {
+			receiver.edges[0] = job.edges[STACK];
+			call_getter(
+				heap,
+				job,
+				method,
+				receiver,
+				instruction.edges[0],
+				false,
+			)?;
+			return Ok(work);
+		}
+		Outcome::IteratorWrappedReturn(mut receiver) => {
+			heap.require(5)?;
+			let mut resume = Record::new(Kind::Instruction);
+			resume.data[0] = Op::IteratorWrappedReturn as u8;
+			resume.edges[0] = instruction.edges[0];
+			let resume = heap.allocate(resume)?;
+			receiver.edges[0] = job.edges[STACK];
+			job.edges[STACK] = heap.allocate(receiver)?;
+			schedule_named_read(heap, job, resume, receiver, "return")?;
 			return Ok(work);
 		}
 		Outcome::StartArrayJoin {
@@ -8063,6 +8248,23 @@ fn execute(
 				job.edges[STACK],
 			);
 			job.edges[NATIVE] = instruction.edges[1];
+		}
+		Op::IteratorWrappedReturn => {
+			let slot = job.edges[STACK];
+			let method = heap.read(slot);
+			let receiver = heap.read(method.edges[0]);
+			if object::is_nullish(method) {
+				let mut result = crate::iterator_object::result(
+					heap,
+					Record::new(Kind::Operand),
+					true,
+				)?;
+				result.edges[0] = receiver.edges[0];
+				heap.write(slot, result);
+			} else {
+				call_getter(heap, job, method, receiver, next, false)?;
+				return Ok(());
+			}
 		}
 		Op::ArrayToStringMethod => {
 			let method = heap.read(job.edges[STACK]);

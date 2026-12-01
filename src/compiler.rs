@@ -307,10 +307,11 @@ pub(crate) enum Op {
 	DateSetterValue,
 	JsonStringifyValue,
 	JsonReviveValue,
+	IteratorWrappedReturn,
 }
 
 impl Op {
-	const ALL: [Self; 183] = [
+	const ALL: [Self; 184] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -494,6 +495,7 @@ impl Op {
 		Self::DateSetterValue,
 		Self::JsonStringifyValue,
 		Self::JsonReviveValue,
+		Self::IteratorWrappedReturn,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {

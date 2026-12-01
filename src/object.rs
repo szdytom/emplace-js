@@ -965,6 +965,7 @@ pub(crate) fn backed_builtin(value: Record) -> bool {
 					| intrinsic::Builtin::Set
 					| intrinsic::Builtin::Date
 					| intrinsic::Builtin::Number
+					| intrinsic::Builtin::Iterator
 			)
 		)
 }
@@ -1423,6 +1424,7 @@ fn builtin_index(record: Record) -> Option<u8> {
 		intrinsic::Builtin::Set if variant == 0 => Some(17),
 		intrinsic::Builtin::Date if variant == 0 => Some(18),
 		intrinsic::Builtin::Number if variant == 0 => Some(19),
+		intrinsic::Builtin::Iterator if variant == 0 => Some(20),
 		_ => None,
 	}
 }
@@ -1475,7 +1477,11 @@ pub(crate) fn valid_builtin(heap: &Heap<'_>, record: Record) -> bool {
 		&& (record.edges[INTERNAL] == Id::NONE
 			|| matches!(
 				intrinsic::Builtin::decode(record.data[BUILTIN_CODE]),
-				Some(intrinsic::Builtin::Map | intrinsic::Builtin::Set)
+				Some(
+					intrinsic::Builtin::Map
+						| intrinsic::Builtin::Set
+						| intrinsic::Builtin::Iterator
+				)
 			) && kind(record.edges[INTERNAL], Kind::Object))
 		&& record.data[NON_EXTENSIBLE] <= 1
 }
@@ -2040,7 +2046,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					|| record.data[BOXED] == 0
 						&& record.data[ARGUMENTS] == 0
 						&& record.edges[3] == Id::NONE
-						&& (is(record.edges[INTERNAL], Kind::DateObject)
+						&& (heap.get(record.edges[INTERNAL]).is_some_and(
+							|data| {
+								data.kind == Kind::IteratorProtocol
+									&& crate::iterator_protocol::ready(data)
+							},
+						) || is(record.edges[INTERNAL], Kind::DateObject)
 							|| is(record.edges[INTERNAL], Kind::DataView)
 							|| is(record.edges[INTERNAL], Kind::Collection)
 							|| is(

@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 180 |
+| 8 | 4 | Format version, currently 181 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -35,7 +35,7 @@ All payload integers are unsigned unless otherwise specified.
 | 1 | Root | Snapshot registration list, entry evaluation, native names, module graph, pending host completions | Two 64-bit xoroshiro128++ state words at 0 and 8, 64-bit host completion counter at 16 |
 | 2 | Host handle | Object | 64-bit handle serial |
 | 3 | Snapshot registration | Object, next registration | 64-bit snapshot key |
-| 4 | Object | First own property, optional boxed string or symbol, explicit prototype, optional iterator cursor, generator context or async generator state, optional Date backing, DataView backing, keyed collection backing, or collection iterator cursor | Null prototype flag at 0, boxed value type at 1, arguments object flag at 2, iterator mode at 3 (5 for a generator, 6 for an async generator), iterator callback running at 4, optional scalar value at 7, non-extensible flag at 31 |
+| 4 | Object | First own property, optional boxed string or symbol, explicit prototype, optional iterator cursor, generator context or async generator state, optional Date backing, DataView backing, keyed collection backing, collection iterator cursor, or wrapped iterator protocol | Null prototype flag at 0, boxed value type at 1, arguments object flag at 2, iterator mode at 3 (5 for a generator, 6 for an async generator), iterator callback running at 4, optional scalar value at 7, non-extensible flag at 31 |
 | 5 | Weak edge | Target (weak) | |
 | 6 | Source | Next source chunk | Byte count at 0, UTF-8 bytes from 1 |
 | 7 | Lexer | Input cursor, first token, last token, token start cursor, first significant decimal digit cursor or identifier text builder | Lexer state. Identifier modes retain a builder when an escaped name or a raw astral code point needs normalization. |
@@ -127,7 +127,7 @@ All payload integers are unsigned unless otherwise specified.
 | 93 | Symbol string conversion | Output builder, current description chunk | Chunk offset at 0, remaining UTF-16 units at 4 |
 | 94 | Object string tag | Receiver operand, optional `Symbol.toStringTag` key, optional property search, optional output builder, current tag chunk | Phase at 0, chunk offset at 1, remaining UTF-16 units at 4 |
 | 95 | Iterator prototypes | Shared iterator prototype, array iterator prototype, string iterator prototype, optional generator prototype, optional generator function prototype | |
-| 96 | Iterator protocol | Input operand, iteration result, or yielded value, iterator operand, cached `next` operand, optional iterator or cleanup method operand | Phase at 0, active loop body flag at 1, iterator kind at 2 (synchronous, asynchronous, or adapted synchronous), pending result done flag at 3, pending adapted cleanup flag at 4, deferred synchronous close error flag at 5 |
+| 96 | Iterator protocol | Input operand, iteration result, or yielded value, iterator operand, cached `next` operand, optional iterator or cleanup method operand | Phase at 0, active loop body flag at 1, iterator kind at 2 (synchronous, asynchronous, or adapted synchronous), pending result done flag at 3, pending adapted cleanup flag at 4, deferred synchronous close error flag at 5, direct iterator fallback at 6 |
 | 97 | Bulk property definitions | Target object, descriptor source operand, current enumeration state or key item or ordered descriptor list, collected descriptor list, active lookup or definition | Phase at 0 |
 | 98 | Object property copying | Target operand, current source operand, key enumerator or current key, own-property lookup, pending write value | Phase at 0, object spread flag at 1 |
 | 99 | Object binding pattern | Previous stack slot, source operand, excluded-property object | |
@@ -153,7 +153,7 @@ All payload integers are unsigned unless otherwise specified.
 | 119 | Buffer transfer | Source buffer, optional destination builder, current source and destination pages, optional result buffer | Allocation (0), copying (1), or complete (2) phase at byte 0, 32-bit remaining bytes at 4. Completion clears the source and copy cursors. |
 | 120 | Buffer slice | Source buffer, optional argument cursor, constructor or species operand or result buffer, source page or allocation builder, destination page | Phase at byte 0, 32-bit captured byte length at 4, start index at 8, result length at 12, remaining bytes at 16, and source pages to skip at 20. Source and destination byte offsets are at 24 and 25. Completion clears the source and copy cursors. |
 | 121 | Array concatenation | Current source operand, unprocessed arguments, pending constructor, species or length operand, array output, optional array item cursor | Phase at byte 0, flag for an unspread source at byte 1, 64-bit source index at 8, captured source length at 16, and array revision at 24. |
-| 122 | Builtin object | Optional own properties, optional next builtin object, optional prototype, intrinsic instance prototype, optional collection iterator prototype | Null prototype flag at byte 0, builtin and subtype discriminants at 4 and 5, extensibility flag at 31 as for ordinary objects. The realm stores ArrayBuffer, typed-array, Function, GeneratorFunction, AsyncFunction, AsyncGeneratorFunction, Map, Set, Date, and Number constructors in this list. |
+| 122 | Builtin object | Optional own properties, optional next builtin object, optional prototype, intrinsic instance prototype, optional collection or wrapping iterator prototype | Null prototype flag at byte 0, builtin and subtype discriminants at 4 and 5, extensibility flag at 31 as for ordinary objects. The realm stores ArrayBuffer, typed-array, Function, GeneratorFunction, AsyncFunction, AsyncGeneratorFunction, Map, Set, Date, Number, and Iterator constructors in this list. |
 | 123 | Typed array input | Source operand, optional instance prototype or destination page, buffer builder or result view, iterator collection or current input item or page, optional operand awaiting conversion | Phase at byte 0, destination element kind at 1, input kind at 2, source and destination page offsets at 3 and 4. The 32-bit element count, copy position, and source pages to skip are at 8, 12, and 16. The converted binary64 value is at 24. Completion retains only the result view. |
 | 124 | Typed array set | Target view, optional source operand, optional pending value or source clone, optional source and target pages | Phase at byte 0, source and target page offsets at 1 and 2, element kinds at 3 and 4. The 64-bit target index at 8 becomes two 32-bit page skip counts in the copy phase. Captured target length, element count, and element position are 32-bit words at 16, 20, and 24. |
 | 125 | Typed array fill | Target view, optional unprocessed arguments, optional destination page | Phase at byte 0, destination page offset at 1, captured 32-bit length, start and end at 4, 8, and 12, converted binary64 value at 16, 32-bit remaining elements and pages to skip at 24 and 28. |
@@ -179,6 +179,8 @@ All payload integers are unsigned unless otherwise specified.
 
 | 144 | JSON revival | Reviver operand, active traversal frame | |
 | 145 | JSON revival frame | Optional parent frame, holder operand, key text, optional original or replacement operand, optional property enumeration or next key | Phase at 0, next array element index and captured array length at 4 and 8. |
+
+| 146 | Iterator acquisition | Iterator protocol, optional prototype cursor | Prototype traversal flag at 0. |
 
 ## Evaluation state
 

@@ -212,6 +212,14 @@ pub(crate) enum Builtin {
 	NumberToFixed,
 	NumberToExponential,
 	NumberToPrecision,
+	Iterator,
+	IteratorFrom,
+	IteratorWrapNext,
+	IteratorWrapReturn,
+	IteratorConstructorGetter,
+	IteratorConstructorSetter,
+	IteratorTagGetter,
+	IteratorTagSetter,
 }
 
 impl Builtin {
@@ -401,6 +409,14 @@ impl Builtin {
 			182 => Self::NumberToFixed,
 			183 => Self::NumberToExponential,
 			184 => Self::NumberToPrecision,
+			185 => Self::Iterator,
+			186 => Self::IteratorFrom,
+			187 => Self::IteratorWrapNext,
+			188 => Self::IteratorWrapReturn,
+			189 => Self::IteratorConstructorGetter,
+			190 => Self::IteratorConstructorSetter,
+			191 => Self::IteratorTagGetter,
+			192 => Self::IteratorTagSetter,
 			_ => return None,
 		})
 	}
@@ -415,6 +431,7 @@ impl Builtin {
 				| Self::Set
 				| Self::Date
 				| Self::Number
+				| Self::Iterator
 		)
 	}
 
@@ -465,6 +482,10 @@ impl Builtin {
 				| Self::ArrayIteratorNext
 				| Self::StringIteratorNext
 				| Self::IteratorIdentity
+				| Self::IteratorWrapNext
+				| Self::IteratorWrapReturn
+				| Self::IteratorConstructorSetter
+				| Self::IteratorTagSetter
 				| Self::TypedArrayValues
 				| Self::DataViewMethod
 				| Self::ArrayBufferGetter
@@ -603,6 +624,14 @@ impl Builtin {
 			Self::NumberToFixed => ("toFixed", 1.0),
 			Self::NumberToExponential => ("toExponential", 1.0),
 			Self::NumberToPrecision => ("toPrecision", 1.0),
+			Self::Iterator => ("Iterator", 0.0),
+			Self::IteratorFrom => ("from", 1.0),
+			Self::IteratorWrapNext => ("next", 0.0),
+			Self::IteratorWrapReturn => ("return", 0.0),
+			Self::IteratorConstructorGetter => ("get constructor", 0.0),
+			Self::IteratorConstructorSetter => ("set constructor", 1.0),
+			Self::IteratorTagGetter => ("get [Symbol.toStringTag]", 0.0),
+			Self::IteratorTagSetter => ("set [Symbol.toStringTag]", 1.0),
 			Self::NumberIsFinite => ("isFinite", 1.0),
 			Self::NumberIsInteger => ("isInteger", 1.0),
 			Self::NumberIsNaN => ("isNaN", 1.0),
@@ -729,6 +758,7 @@ pub(crate) fn global(heap: &Heap<'_>, instruction: Record) -> Option<Record> {
 			operand.data[1] = MATH;
 		}
 		b"Date" => return Some(callable_value(Builtin::Date)),
+		b"Iterator" => return Some(callable_value(Builtin::Iterator)),
 		b"Promise" => return Some(promise_constructor()),
 		b"JSON" => {
 			operand.data[0] = NAMESPACE;
@@ -814,6 +844,9 @@ pub(crate) fn materialize(
 		}
 		Some(Builtin::ArrayBuffer) => object::array_buffer_constructor(heap)?,
 		Some(Builtin::Date) => crate::date::constructor(heap)?,
+		Some(Builtin::Iterator) => {
+			crate::iterator_constructor::constructor(heap)?
+		}
 		Some(Builtin::Number) => crate::number::constructor(heap)?,
 		Some(Builtin::Map) => crate::collection::constructor(
 			heap,
@@ -1142,6 +1175,7 @@ pub(crate) fn constructable(heap: &Heap<'_>, value: Record) -> bool {
 					| Builtin::Map
 					| Builtin::Set
 					| Builtin::Date
+					| Builtin::Iterator
 					| Builtin::Object
 					| Builtin::Number
 					| Builtin::String

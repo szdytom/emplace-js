@@ -66,7 +66,7 @@ pub(crate) fn prototypes(heap: &mut Heap<'_>) -> Result<Record, MemoryError> {
 	let parent = object::object_prototype(heap)?;
 	let iterator = symbol::well_known(heap, symbol::ITERATOR)?;
 	let tag = symbol::well_known(heap, symbol::TO_STRING_TAG)?;
-	heap.require(15)?;
+	heap.require(24)?;
 	let base = object::with_prototype(heap, parent)?;
 	object::set_data_property(
 		heap,
@@ -76,6 +76,7 @@ pub(crate) fn prototypes(heap: &mut Heap<'_>) -> Result<Record, MemoryError> {
 		intrinsic::callable_value(Builtin::IteratorIdentity),
 		object::WRITABLE | object::CONFIGURABLE,
 	)?;
+	crate::iterator_constructor::install_base_properties(heap, base, tag)?;
 	let mut prototypes = Record::new(Kind::IteratorPrototypes);
 	prototypes.edges[ITERATOR_PROTOTYPE] = base;
 	for (slot, builtin, name) in [

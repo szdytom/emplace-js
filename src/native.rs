@@ -338,6 +338,21 @@ pub(crate) enum Outcome {
 		method: Option<date::Method>,
 	},
 	ConvertBuiltinInput(Record, Op),
+	AbstractIterator,
+	IteratorConstructor,
+	IteratorSetProperty {
+		receiver: Record,
+		value: Record,
+		property: crate::iterator_constructor::Property,
+		cursor: Id,
+	},
+	StartIteratorFrom(Id),
+	StepIteratorFrom(Id),
+	IteratorWrappedNext {
+		receiver: Record,
+		method: Record,
+	},
+	IteratorWrappedReturn(Record),
 	StartJsonRevive {
 		value: Record,
 		callback: Id,
@@ -1943,6 +1958,86 @@ pub(crate) fn step<C>(
 					_ => false,
 				};
 				return (Outcome::Return(Value::Boolean(result)), 1);
+			}
+			Builtin::Iterator => {
+				return (
+					if frame.data[CONSTRUCT] != 0
+						&& frame.edges[GLOBAL] != Id::NONE
+					{
+						Outcome::AbstractIterator
+					} else {
+						Outcome::NotCallable
+					},
+					1,
+				);
+			}
+			Builtin::IteratorConstructorGetter => {
+				return (Outcome::IteratorConstructor, 1);
+			}
+			Builtin::IteratorTagGetter => {
+				return (Outcome::StaticText("Iterator"), 1);
+			}
+			builtin @ (Builtin::IteratorConstructorSetter
+			| Builtin::IteratorTagSetter) => {
+				let receiver = heap
+					.get(frame.edges[GLOBAL])
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				let value = heap
+					.get(frame.edges[ARGUMENTS])
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				let property =
+					if matches!(builtin, Builtin::IteratorConstructorSetter) {
+						crate::iterator_constructor::Property::Constructor
+					} else {
+						crate::iterator_constructor::Property::Tag
+					};
+				return (
+					Outcome::IteratorSetProperty {
+						receiver,
+						value,
+						property,
+						cursor: frame.edges[NAME_CURSOR],
+					},
+					1,
+				);
+			}
+			Builtin::IteratorFrom => {
+				let cursor = frame.edges[NAME_CURSOR];
+				if cursor != Id::NONE {
+					return (Outcome::StepIteratorFrom(cursor), 1);
+				}
+				let arguments = frame.edges[ARGUMENTS];
+				return (
+					if heap.get(arguments).is_some_and(|input| {
+						input.data[0] == intrinsic::TEXT
+							|| !crate::coercion::is_primitive(input)
+					}) {
+						Outcome::StartIteratorFrom(arguments)
+					} else {
+						Outcome::NotCallable
+					},
+					1,
+				);
+			}
+			builtin @ (Builtin::IteratorWrapNext
+			| Builtin::IteratorWrapReturn) => {
+				let Some(state) =
+					heap.get(frame.edges[GLOBAL]).and_then(|receiver| {
+						crate::iterator_constructor::backing(heap, receiver)
+					})
+				else {
+					return (Outcome::NotCallable, 1);
+				};
+				let (receiver, method) =
+					crate::iterator_protocol::acquired(heap, state);
+				return (
+					if matches!(builtin, Builtin::IteratorWrapNext) {
+						Outcome::IteratorWrappedNext { receiver, method }
+					} else {
+						Outcome::IteratorWrappedReturn(receiver)
+					},
+					1,
+				);
 			}
 			Builtin::ArrayPop => {
 				let receiver = heap
@@ -4422,6 +4517,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						cursor == Id::NONE || heap.get(cursor).is_some_and(|entry| {
 							entry.kind == Kind::JsonRevive || entry.kind == Kind::Operand && entry.data[0] == intrinsic::TEXT
 						})
+					}
+					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::IteratorFrom)) => {
+						optional(record.edges[NAME_CURSOR], Kind::IteratorFrom)
+					}
+					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::IteratorConstructorSetter | Builtin::IteratorTagSetter)) => {
+						optional(record.edges[NAME_CURSOR], Kind::PropertySearch)
 					}
 					INVOKE_BUILTIN
 						if matches!(builtin, Some(Builtin::JsonStringify)) =>
