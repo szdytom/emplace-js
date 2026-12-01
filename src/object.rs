@@ -12,9 +12,11 @@ const BOXED_STRING: u8 = 2;
 const NEXT: usize = 0;
 const KEY: usize = 1;
 const VALUE: usize = 2;
+const LAST_PROPERTY: usize = 3;
 const LENGTH: usize = 24;
 const OFFSET: usize = 28;
 const NON_ENUMERABLE: usize = 29;
+const ARRAY_INDEX: usize = 32;
 
 const CANDIDATE: usize = 0;
 const LEFT: usize = 1;
@@ -264,6 +266,14 @@ pub(crate) fn next_property(property: Record) -> Id {
 	property.edges[NEXT]
 }
 
+pub(crate) fn enumerable(property: Record) -> bool {
+	property.data[NON_ENUMERABLE] == 0
+}
+
+pub(crate) fn property_index(property: Record) -> u32 {
+	property.word(ARRAY_INDEX)
+}
+
 pub(crate) fn prepare_search(
 	heap: &mut Heap<'_>,
 	object: Id,
@@ -358,14 +368,31 @@ pub(crate) fn set_property(
 	if id == Id::NONE {
 		let mut owner = heap.read(object);
 		let mut property = Record::new(Kind::Property);
-		let next = property_slot(&owner).unwrap();
-		property.edges[NEXT] = owner.edges[next];
+		let head = property_slot(&owner).unwrap();
 		property.edges[KEY] = name.cursor;
 		property.data[OFFSET] = name.offset;
 		property.set_word(LENGTH, name.length);
+		property.set_word(
+			ARRAY_INDEX,
+			crate::text::index_name(heap, name).unwrap_or(u32::MAX),
+		);
 		record_value(&mut property, value);
-		owner.edges[next] = heap.allocate(property)?;
-		heap.write(object, owner);
+		let property = heap.allocate(property)?;
+		let first = owner.edges[head];
+		if let Some(mut current) = heap.get(first) {
+			let last = current.edges[LAST_PROPERTY];
+			if let Some(mut tail) = heap.get(last) {
+				tail.edges[NEXT] = property;
+				heap.write(last, tail);
+			} else {
+				current.edges[NEXT] = property;
+			}
+			current.edges[LAST_PROPERTY] = property;
+			heap.write(first, current);
+		} else {
+			owner.edges[head] = property;
+			heap.write(object, owner);
+		}
 	} else {
 		let mut property = heap.read(id);
 		record_value(&mut property, value);
@@ -400,6 +427,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		Kind::Property => {
 			let value = operand(record);
 			optional(record.edges[NEXT], Kind::Property)
+				&& optional(record.edges[LAST_PROPERTY], Kind::Property)
 				&& record.data[NON_ENUMERABLE] <= 1
 				&& (record.word(LENGTH) != 0 || record.edges[KEY] == Id::NONE)
 				&& syntax::has_span(
@@ -410,6 +438,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				)
 				&& Value::decode(&value).is_some()
 				&& intrinsic::valid_operand(heap, value)
+				&& crate::text::index_name(heap, property_name(record))
+					.unwrap_or(u32::MAX)
+					== record.word(ARRAY_INDEX)
 		}
 		Kind::PropertySearch => {
 			optional(record.edges[CANDIDATE], Kind::Property)

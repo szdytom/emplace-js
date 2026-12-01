@@ -318,6 +318,8 @@ pub(crate) enum Outcome {
 		cursor: Id,
 		own: bool,
 	},
+	StartPropertyKeys(Record),
+	StepPropertyKeys(Id),
 	StartNumberConversion(Id),
 	StartTextComparison {
 		left: Id,
@@ -900,6 +902,23 @@ pub(crate) fn step<C>(
 					},
 					1,
 				);
+			}
+			Builtin::ObjectKeys => {
+				let cursor = frame.edges[NAME_CURSOR];
+				if cursor != Id::NONE {
+					return (Outcome::StepPropertyKeys(cursor), 1);
+				}
+				let Some(input) = heap.get(frame.edges[ARGUMENTS]) else {
+					return (Outcome::NotCallable, 1);
+				};
+				if input.data[0] == intrinsic::PRIMITIVE
+					&& matches!(
+						Value::decode(&input),
+						Some(Value::Null | Value::Undefined)
+					) {
+					return (Outcome::NotCallable, 1);
+				}
+				return (Outcome::StartPropertyKeys(input), 1);
 			}
 			Builtin::ObjectIs => {
 				let left = heap
@@ -1858,6 +1877,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						if matches!(builtin, Some(Builtin::ObjectIs)) =>
 					{
 						optional(record.edges[NAME_CURSOR], Kind::TextCompare)
+					}
+					INVOKE_BUILTIN
+						if matches!(builtin, Some(Builtin::ObjectKeys)) =>
+					{
+						optional(record.edges[NAME_CURSOR], Kind::PropertyKeys)
 					}
 					INVOKE_BUILTIN
 						if matches!(

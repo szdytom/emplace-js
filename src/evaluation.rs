@@ -2402,6 +2402,19 @@ fn invoke<C>(
 				}
 			}
 		}
+		Outcome::StartPropertyKeys(input) => {
+			let cursor = crate::property_keys::start(heap, input)?;
+			native::set_builtin_cursor(heap, frame, cursor);
+			return Ok(work);
+		}
+		Outcome::StepPropertyKeys(cursor) => {
+			let Some(result) = crate::property_keys::step(heap, cursor)? else {
+				return Ok(work);
+			};
+			job.edges[STACK] =
+				native::push_operand(heap, frame, job.edges[STACK], result);
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
 		Outcome::StartNumberConversion(text) => {
 			let conversion = syntax::start_numeric(heap, text)?;
 			native::set_builtin_cursor(heap, frame, conversion);

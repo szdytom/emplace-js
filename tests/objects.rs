@@ -178,6 +178,41 @@ fn own_property_queries_and_reflect_has_use_the_correct_lookup_scope() {
 }
 
 #[test]
+fn object_keys_orders_indices_before_insertion_order_and_survives_snapshots() {
+	let mut memory = [0; 64 * 1024];
+	let mut destination = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module("const base = {hidden: 1};
+		const value = Object.create(base);
+		value.b = 1; value[9] = 1; value['04'] = 1; value[2] = 1;
+		value['a long property name across several source chunks'] = 1; value.b = 8;
+		const keys = Object.keys(value);
+		const sparse = [42, , 12]; sparse.extra = 1;
+		const array = Object.keys(sparse);
+		const units = Object.keys('🎮');
+		if (keys.length === 5 && keys[0] === '2' && keys[1] === '9' && keys[2] === 'b' && keys[3] === '04'
+			&& keys[4] === 'a long property name across several source chunks' && array.length === 3
+			&& array[0] === '0' && array[1] === '2' && array[2] === 'extra' && units.length === 2
+			&& units[0] === '0' && units[1] === '1' && Object.keys(Object.prototype).length === 0) throw 42;").unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in 0..1000 {
+		let status = interpreter.step(11);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		let mut restored = Interpreter::restore(&mut destination, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+		assert_eq!(drive(&mut restored), expected);
+	}
+	panic!("object key enumeration did not finish");
+}
+
+#[test]
 fn prototype_mutation_rejects_cycles_and_restores_during_the_check() {
 	let source = "
 		const target = {};

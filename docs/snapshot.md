@@ -1,6 +1,6 @@
 # Snapshot format
 
-Version 22 is an implementation format for this development version of Emplace
+Version 23 is an implementation format for this development version of Emplace
 JS. A snapshot contains an explicit little-endian encoding of state. All
 offsets below are byte offsets. Reserved bytes must be zero.
 
@@ -9,7 +9,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 22 |
+| 8 | 4 | Format version, currently 23 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -67,7 +67,7 @@ All payload integers are unsigned unless otherwise specified.
 | 32 | JavaScript function | Entry instruction, captured environment, optional generated code owner, first own property, captured arrow receiver or constructor prototype operand | Async, arrow, and method flags at 0 through 2 |
 | 33 | Import name | Next import name, declaration | |
 | 34 | Explicit export lookup | Candidate binding or alias, original name source, two comparison cursors | Lookup state |
-| 35 | Own property | Next property, name source, referenced value | Value payload, 32-bit name length at 24, chunk offset at 28, non-enumerable flag at 29 |
+| 35 | Own property | Next property in insertion order, name source, referenced value, last property on the first entry | Value payload, 32-bit name length at 24, chunk offset at 28, non-enumerable flag at 29, canonical array index or maximum 32-bit value at 32 |
 | 36 | Property lookup | Candidate property, two comparison cursors, object whose prototype is next to search | Phase at 0, comparison offsets at 1 and 2, 32-bit remaining length at 4 |
 | 37 | String | First text chunk | 32-bit UTF-16 unit count at 0 and encoded byte count at 4 |
 | 38 | String builder | Input cursor, output string, last output chunk, second string for concatenation | String builder state |
@@ -107,6 +107,7 @@ All payload integers are unsigned unless otherwise specified.
 | 72 | Thenable lookup | Target promise, receiver object, current property or namespace export resolution, current property owner | Completion flag at 0 |
 | 73 | Realm | Shared `Object.prototype` | |
 | 74 | Spread | Next array item or source chunk, destination array | Source index at 0, source length at 4, string input flag at 8, chunk offset at 9 |
+| 75 | Own-key enumeration | Optional owner, result array, current array item or property, lowest remaining index property, optional key builder | Phase at 0, next index at 4, UTF-16 length of a string input at 8 |
 
 ## Evaluation state
 

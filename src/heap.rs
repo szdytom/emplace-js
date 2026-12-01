@@ -100,6 +100,7 @@ pub(crate) enum Kind {
 	ThenableLookup = 72,
 	Realm = 73,
 	ArraySpread = 74,
+	PropertyKeys = 75,
 }
 
 impl Kind {
@@ -179,6 +180,7 @@ impl Kind {
 			72 => Self::ThenableLookup,
 			73 => Self::Realm,
 			74 => Self::ArraySpread,
+			75 => Self::PropertyKeys,
 			_ => return None,
 		})
 	}

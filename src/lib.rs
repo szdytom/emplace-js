@@ -23,6 +23,7 @@ mod module;
 mod native;
 mod object;
 mod promise;
+mod property_keys;
 mod reaction;
 mod syntax;
 mod text;
@@ -248,7 +249,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 22;
+const VERSION: u32 = 23;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -553,6 +554,7 @@ impl<'mem> Interpreter<'mem> {
 				let valid = match record.kind {
 					Kind::Root => false,
 					Kind::Realm => object::valid_realm(&heap, record),
+					Kind::PropertyKeys => property_keys::valid(&heap, record),
 					Kind::Source
 					| Kind::Lexer
 					| Kind::Token

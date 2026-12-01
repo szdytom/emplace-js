@@ -79,6 +79,7 @@ pub(crate) enum Builtin {
 	FunctionCall,
 	ObjectHasOwn,
 	ReflectHas,
+	ObjectKeys,
 }
 
 impl Builtin {
@@ -134,6 +135,7 @@ impl Builtin {
 			48 => Self::FunctionCall,
 			49 => Self::ObjectHasOwn,
 			50 => Self::ReflectHas,
+			51 => Self::ObjectKeys,
 			_ => return None,
 		})
 	}
@@ -273,6 +275,7 @@ fn property_method(
 			b"getPrototypeOf" => Some(Builtin::ObjectGetPrototypeOf),
 			b"setPrototypeOf" => Some(Builtin::ObjectSetPrototypeOf),
 			b"hasOwn" => Some(Builtin::ObjectHasOwn),
+			b"keys" => Some(Builtin::ObjectKeys),
 			_ => None,
 		};
 	}

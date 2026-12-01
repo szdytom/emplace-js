@@ -526,13 +526,22 @@ pub(crate) fn index_key(heap: &Heap<'_>, operand: Record) -> Option<u32> {
 		return (integer != u32::MAX && number == f64::from(integer))
 			.then_some(integer);
 	}
-	let key = heap.read(operand.edges[1]);
-	let length = key.word(4);
+	index_name(
+		heap,
+		crate::linking::Name::from_text(heap, operand).unwrap(),
+	)
+}
+
+pub(crate) fn index_name(
+	heap: &Heap<'_>,
+	name: crate::linking::Name,
+) -> Option<u32> {
+	let length = name.length;
 	if !(1..=10).contains(&length) {
 		return None;
 	}
-	let mut id = key.edges[0];
-	let mut offset = 0;
+	let mut id = name.cursor;
+	let mut offset = name.offset;
 	let mut index = 0u32;
 	for position in 0..length {
 		let (byte, next, next_offset) = syntax::read_source(heap, id, offset);
