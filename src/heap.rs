@@ -140,6 +140,7 @@ pub(crate) enum Kind {
 	TemplateSite = 112,
 	TemplateFragment = 113,
 	StringRaw = 114,
+	StringAssembly = 115,
 }
 
 impl Kind {
@@ -259,6 +260,7 @@ impl Kind {
 			112 => Self::TemplateSite,
 			113 => Self::TemplateFragment,
 			114 => Self::StringRaw,
+			115 => Self::StringAssembly,
 			_ => return None,
 		})
 	}

@@ -431,6 +431,12 @@ pub(crate) enum Outcome {
 		argument: Id,
 	},
 	StepStringIndex(Id),
+	StartStringAssembly {
+		method: Builtin,
+		receiver: Id,
+		arguments: Id,
+	},
+	StepStringAssembly(Id),
 	StartStringRaw(Id),
 	StepStringRaw(Id),
 	StepStringify(Id),
@@ -1222,28 +1228,39 @@ pub(crate) fn step<C>(
 			| Builtin::StringCharCodeAt
 			| Builtin::StringCodePointAt
 			| Builtin::StringSlice
-			| Builtin::StringSubstring) => {
-				if frame.edges[NAME_CURSOR] != Id::NONE {
+			| Builtin::StringSubstring
+			| Builtin::StringConcat
+			| Builtin::StringRepeat) => {
+				let assembly = method.string_assembly();
+				let cursor = frame.edges[NAME_CURSOR];
+				if cursor != Id::NONE {
 					return (
-						Outcome::StepStringIndex(frame.edges[NAME_CURSOR]),
+						if assembly {
+							Outcome::StepStringAssembly(cursor)
+						} else {
+							Outcome::StepStringIndex(cursor)
+						},
 						1,
 					);
 				}
 				let receiver = frame.edges[GLOBAL];
-				if heap.get(receiver).is_none_or(|value| {
-					value.data[0] == intrinsic::PRIMITIVE
-						&& matches!(
-							Value::decode(&value),
-							Some(Value::Undefined | Value::Null)
-						)
-				}) {
+				if heap.get(receiver).is_none_or(object::is_nullish) {
 					return (Outcome::NotCallable, 1);
 				}
+				let arguments = frame.edges[ARGUMENTS];
 				return (
-					Outcome::StartStringIndex {
-						method,
-						receiver,
-						argument: frame.edges[ARGUMENTS],
+					if assembly {
+						Outcome::StartStringAssembly {
+							method,
+							receiver,
+							arguments,
+						}
+					} else {
+						Outcome::StartStringIndex {
+							method,
+							receiver,
+							argument: arguments,
+						}
 					},
 					1,
 				);
@@ -3081,6 +3098,14 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						if builtin.is_some_and(Builtin::string_index) =>
 					{
 						optional(record.edges[NAME_CURSOR], Kind::StringIndex)
+					}
+					INVOKE_BUILTIN
+						if builtin.is_some_and(Builtin::string_assembly) =>
+					{
+						optional(
+							record.edges[NAME_CURSOR],
+							Kind::StringAssembly,
+						)
 					}
 					INVOKE_BUILTIN
 						if matches!(builtin, Some(Builtin::StringRaw)) =>

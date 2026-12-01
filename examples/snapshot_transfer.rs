@@ -134,7 +134,9 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		                           return Number(`${String.raw({raw: [{toString() {
 		                             switch ('1') {
 		                               default: return '';
-		                               case '1'.slice(0, {valueOf() { return '1'.at(position); }}):
+		                               case '1'.slice(0, {valueOf() {
+		                                 return ''.concat({toString() { return '1'.at(position); }});
+		                               }}):
 		                                 return '1';
 		                             }
 		                           }}]})}`);

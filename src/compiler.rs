@@ -269,10 +269,11 @@ pub(crate) enum Op {
 	MatchSwitchCase,
 	SwitchDefault,
 	FinishSwitch,
+	StringAssemblyValue,
 }
 
 impl Op {
-	const ALL: [Self; 153] = [
+	const ALL: [Self; 154] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -426,6 +427,7 @@ impl Op {
 		Self::MatchSwitchCase,
 		Self::SwitchDefault,
 		Self::FinishSwitch,
+		Self::StringAssemblyValue,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -6322,6 +6324,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::StringRawValue) => {
 						is(record.edges[2], Kind::StringRaw)
 					}
+					Some(Op::StringAssemblyValue) => {
+						is(record.edges[2], Kind::StringAssembly)
+					}
 					Some(Op::Call | Op::Construct) => {
 						optional(record.edges[2], Kind::Code)
 							&& record.data[SUPER_CALL]
@@ -6509,6 +6514,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							| Op::ArrayTraversalResult
 							| Op::StringIndexValue
 							| Op::StringRawValue
+							| Op::StringAssemblyValue
 							| Op::OwnValueResult
 							| Op::ObjectTagResult
 							| Op::BulkDescriptorValue

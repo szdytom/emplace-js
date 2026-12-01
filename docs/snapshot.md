@@ -146,6 +146,7 @@ All payload integers are unsigned unless otherwise specified.
 | 112 | Tagged template site | First fragment, last fragment, cooked array, raw array under construction, current fragment | Cached-object flag at 0 |
 | 113 | Tagged template fragment | Next fragment, optional cooked string, raw string | |
 | 114 | Raw string assembly | Template or raw operand, next substitution operand, optional pending length or segment operand, text builder | Phase at 0, 64-bit segment index at 8 and captured length at 16 |
+| 115 | String assembly | Receiver operand or converted string, remaining argument cursor, optional output writer | Built-in at 0, phase at 1, binary64 converted repetition count or 32-bit remaining repetitions at 8 |
 
 ## Evaluation state
 
@@ -212,6 +213,9 @@ checks the following unit when the selected unit begins a surrogate pair.
 `slice` and `substring` convert both positions before copying. Their range
 cursor advances through the original UTF-16 units as the writer builds
 the selected substring.
+`concat` uses the same output writer for the converted receiver and each
+argument. `repeat` retains the converted string and the remaining number
+of copies while the writer appends the current copy.
 `Array.prototype.at` retains the captured length through index conversion
 (array traversal phase 8) and stores the indexed value until return (phase 9).
 The `map` and `filter` traversal retains the captured length through species

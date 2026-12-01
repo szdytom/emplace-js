@@ -157,6 +157,8 @@ pub(crate) enum Builtin {
 	ObjectIsFrozen,
 	StringSlice,
 	StringSubstring,
+	StringConcat,
+	StringRepeat,
 }
 
 impl Builtin {
@@ -289,12 +291,17 @@ impl Builtin {
 			125 => Self::ObjectIsFrozen,
 			126 => Self::StringSlice,
 			127 => Self::StringSubstring,
+			128 => Self::StringConcat,
+			129 => Self::StringRepeat,
 			_ => return None,
 		})
 	}
 
 	pub(crate) fn object_receiver(self) -> bool {
-		if self.array_traversal() || self.string_index() {
+		if self.array_traversal()
+			|| self.string_index()
+			|| self.string_assembly()
+		{
 			return true;
 		}
 		matches!(
@@ -337,6 +344,10 @@ impl Builtin {
 				| Self::StringSlice
 				| Self::StringSubstring
 		)
+	}
+
+	pub(crate) fn string_assembly(self) -> bool {
+		matches!(self, Self::StringConcat | Self::StringRepeat)
 	}
 
 	pub(crate) fn array_traversal(self) -> bool {
@@ -439,6 +450,8 @@ impl Builtin {
 			Self::StringCodePointAt => ("codePointAt", 1.0),
 			Self::StringSlice => ("slice", 2.0),
 			Self::StringSubstring => ("substring", 2.0),
+			Self::StringConcat => ("concat", 1.0),
+			Self::StringRepeat => ("repeat", 1.0),
 			Self::StringRaw => ("raw", 1.0),
 			_ => return None,
 		})

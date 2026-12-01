@@ -172,6 +172,67 @@ fn a_string_range_copies_across_chunks_after_restoration() {
 }
 
 #[test]
+fn string_concat_and_repeat_use_ordered_conversions_and_range_errors() {
+	let mut bytes = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter.start_module("
+		let effects = '';
+		const receiver = { toString() { effects += 'r'; return 'α'; } };
+		const part = { toString() { effects += 'c'; return '😀'; } };
+		const count = { valueOf() { effects += 'n'; return 2.8; } };
+		if (String.prototype.concat.call(receiver, part, 2, undefined) !== 'α😀2undefined' ||
+		    String.prototype.repeat.call(receiver, count) !== 'αα' ||
+		    effects !== 'rcrn' || 'a'.repeat() !== '' || 'a'.repeat(-0.5) !== '' ||
+		    ''.repeat(1e100) !== '' || 'x'.concat() !== 'x') throw false;
+		for (const amount of [-1, Infinity, -Infinity, 4294967296]) {
+			try { 'x'.repeat(amount); throw false; }
+			catch (e) { if (e.constructor !== RangeError) throw e; }
+		}
+		try { 'x'.concat(Symbol(), part); throw false; }
+		catch (e) { if (e.constructor !== TypeError) throw e; }
+		try { String.prototype.repeat.call(null, count); throw false; }
+		catch (e) { if (e.constructor !== TypeError) throw e; }
+		throw effects === 'rcrn';
+	").unwrap();
+	assert_eq!(
+		drive(&mut interpreter),
+		StepStatus::Failed(ScriptError::Thrown(Value::Boolean(true)))
+	);
+}
+
+#[test]
+fn repeated_and_concatenated_text_keeps_its_output_after_restoration() {
+	let prefix = "x😀α".repeat(32);
+	let source = format!(
+		"let effects = 0;
+		 const result = 'x😀α'.repeat({{valueOf() {{ effects++; return 32; }}}})
+		   .concat({{toString() {{ effects++; return 'x'; }}}}, '{prefix}');
+		 throw result === '{prefix}x{prefix}' && effects === 2;"
+	);
+	let mut bytes = [0; 64 * 1024];
+	let mut destination = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter.start_module(&source).unwrap();
+	let expected =
+		StepStatus::Failed(ScriptError::Thrown(Value::Boolean(true)));
+	for boundary in 0..900 {
+		let status = interpreter.step(23);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		let mut restored = Interpreter::restore(&mut destination, &image)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+		assert_eq!(drive(&mut restored), expected);
+	}
+	panic!("string assembly did not finish");
+}
+
+#[test]
 fn template_literals_resume_lexing_coercion_and_unicode_output() {
 	let source = r#"
 		let order = '';

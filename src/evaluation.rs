@@ -4874,6 +4874,41 @@ fn invoke<C>(
 				}
 			}
 		}
+		Outcome::StartStringAssembly {
+			method,
+			receiver,
+			arguments,
+		} => {
+			let state = crate::string_assembly::start(
+				heap, method, receiver, arguments,
+			)?;
+			native::set_builtin_cursor(heap, frame, state);
+			return Ok(work);
+		}
+		Outcome::StepStringAssembly(cursor) => {
+			use crate::string_assembly::Step;
+			match crate::string_assembly::advance(heap, cursor)? {
+				Step::Pending => return Ok(work),
+				Step::Convert(op, value) => {
+					let mut resume = Record::new(Kind::Instruction);
+					resume.data[0] = Op::StringAssemblyValue as u8;
+					resume.edges[1] = frame;
+					resume.edges[2] = cursor;
+					request_conversion(heap, job, resume, op, value)?;
+					return Ok(work);
+				}
+				Step::Done(value) => {
+					job.edges[STACK] = native::push_operand(
+						heap,
+						frame,
+						job.edges[STACK],
+						value,
+					);
+					job.edges[ACTIVE] = instruction.edges[0];
+				}
+				Step::RangeError => raise_runtime(heap, job, RANGE),
+			}
+		}
 		Outcome::StartStringRaw(arguments) => {
 			if let Some(cursor) = crate::string_raw::start(heap, arguments)? {
 				native::set_builtin_cursor(heap, frame, cursor);
@@ -6024,6 +6059,12 @@ fn execute(
 		Op::StringIndexValue => {
 			let result = heap.read(job.edges[STACK]);
 			crate::string_index::receive(heap, instruction.edges[2], result);
+			job.edges[STACK] = result.edges[0];
+			job.edges[NATIVE] = instruction.edges[1];
+		}
+		Op::StringAssemblyValue => {
+			let result = heap.read(job.edges[STACK]);
+			crate::string_assembly::receive(heap, instruction.edges[2], result);
 			job.edges[STACK] = result.edges[0];
 			job.edges[NATIVE] = instruction.edges[1];
 		}

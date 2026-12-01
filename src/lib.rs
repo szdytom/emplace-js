@@ -46,6 +46,7 @@ mod promise;
 mod property_definition;
 mod property_keys;
 mod reaction;
+mod string_assembly;
 mod string_index;
 mod string_raw;
 mod symbol;
@@ -698,6 +699,9 @@ impl<'mem> Interpreter<'mem> {
 					| Kind::TextAccess => text::valid(&heap, record),
 					Kind::StringIndex => string_index::valid(&heap, record),
 					Kind::StringRaw => string_raw::valid(&heap, record),
+					Kind::StringAssembly => {
+						string_assembly::valid(&heap, record)
+					}
 					Kind::TemplateSite | Kind::TemplateFragment => {
 						template::valid(&heap, record)
 					}
