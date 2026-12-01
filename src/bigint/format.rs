@@ -1,6 +1,6 @@
 use super::{
 	BUILDING, HEAD, LENGTH, LIMBS, NEXT, PREVIOUS, SIGN, TAIL, append_limb,
-	limb_count_valid,
+	limb_count_valid, trim_last,
 };
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::{MemoryError, text};
@@ -55,7 +55,7 @@ pub(crate) fn step(
 	let index = state.word(INDEX);
 	let current = state.edges[CURSOR];
 	let scratch = state.edges[QUOTIENT];
-	let mut quotient = heap.read(scratch);
+	let quotient = heap.read(scratch);
 	let output = state.edges[OUTPUT];
 	match state.data[PHASE] {
 		COPY if index == state.word(INPUT_LENGTH) => {
@@ -85,18 +85,7 @@ pub(crate) fn step(
 				state.edges[CURSOR] = chunk.edges[PREVIOUS];
 			}
 			if index == quotient.word(LENGTH) && digit == 0 {
-				quotient.set_word(LENGTH, index - 1);
-				if offset == 0 {
-					let tail = chunk.edges[PREVIOUS];
-					quotient.edges[TAIL] = tail;
-					if let Some(mut previous) = heap.get(tail) {
-						previous.edges[NEXT] = Id::NONE;
-						heap.write(tail, previous);
-					} else {
-						quotient.edges[HEAD] = Id::NONE;
-					}
-				}
-				heap.write(scratch, quotient);
+				trim_last(heap, scratch, quotient);
 			}
 			state.set_word(INDEX, index - 1);
 		}

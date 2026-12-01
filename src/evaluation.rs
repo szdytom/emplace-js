@@ -2678,16 +2678,36 @@ fn bigint_operator(
 			return format_integer_slot(heap, job, right.edges[0], left);
 		}
 	}
-	if left_bigint && right_bigint && matches!(op, Op::Add | Op::Subtract) {
+	if left_bigint
+		&& right_bigint
+		&& matches!(op, Op::Add | Op::Subtract | Op::Multiply)
+	{
 		let cursor = job.edges[NATIVE];
-		if cursor == Id::NONE {
+		let value = if op == Op::Multiply {
+			let a = heap.read(left.edges[1]);
+			let b = heap.read(right.edges[1]);
+			if bigint::is_zero(a) {
+				Some(left.edges[1])
+			} else if bigint::is_zero(b) {
+				Some(right.edges[1])
+			} else if cursor == Id::NONE {
+				job.edges[NATIVE] = bigint::multiply::start(heap, a, b)?;
+				None
+			} else {
+				bigint::multiply::step(heap, cursor, b)?
+			}
+		} else if cursor == Id::NONE {
 			job.edges[NATIVE] = bigint::start_sum(
 				heap,
 				left.edges[1],
 				right.edges[1],
 				op == Op::Subtract,
 			)?;
-		} else if let Some(value) = bigint::sum_step(heap, cursor)? {
+			None
+		} else {
+			bigint::sum_step(heap, cursor)?
+		};
+		if let Some(value) = value {
 			let id = right.edges[0];
 			let mut result = bigint::operand(value);
 			result.edges[0] = left.edges[0];
@@ -11115,6 +11135,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 											record.edges[NATIVE],
 											Kind::BigIntSum,
 										))
+										|| (op == Op::Multiply
+											&& is(
+												record.edges[NATIVE],
+												Kind::BigIntMultiply,
+											))
 										|| is(
 											record.edges[NATIVE],
 											Kind::NumericString,

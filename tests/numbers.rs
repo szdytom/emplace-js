@@ -503,3 +503,42 @@ fn bigint_formatting_resumes_through_string_methods_and_property_keys() {
 	}
 	panic!("BigInt formatting did not finish");
 }
+
+#[test]
+fn bigint_multiplication_resumes_cross_chunk_products() {
+	let source = r#"
+		const a = 0x200000000000000000000000000000000000000000000000000000000000000000000000000123abcn;
+		const b = 0x7ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff3502n;
+		const expected = 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe6a040091d5dffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff18b916178n;
+		let trace = '';
+		const left = { valueOf() { trace += 'left;'; return a; } };
+		const right = { [Symbol.toPrimitive]() { trace += 'right;'; return -b; } };
+		if (left * right !== -expected || trace !== 'left;right;' ||
+		    -b * -a !== expected || a * 0n !== 0n || 0n * -a !== 0n ||
+		    0xffffffffn * 0xffffffffn !== 0xfffffffe00000001n ||
+		    0x100000000n * 0x100000000n !== 0x10000000000000000n ||
+		    a * 1n !== a) throw 1;
+		try { a * 2; throw 2; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		throw Number(6n * 7n);
+	"#;
+	let mut memory = vec![0; 256 * 1024];
+	let mut other = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1200 {
+		let status = interpreter.step(47);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, number(42.0));
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut other);
+		interpreter =
+			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("BigInt multiplication did not finish");
+}

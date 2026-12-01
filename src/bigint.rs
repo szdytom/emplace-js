@@ -1,4 +1,5 @@
 pub(crate) mod format;
+pub(crate) mod multiply;
 
 use core::cmp::Ordering;
 
@@ -164,6 +165,21 @@ fn append_limb(
 	Ok(())
 }
 
+fn trim_last(heap: &mut Heap<'_>, id: Id, mut value: Record) {
+	let last = value.word(LENGTH) - 1;
+	value.set_word(LENGTH, last);
+	if (last as usize).is_multiple_of(LIMBS) {
+		let tail = heap.read(value.edges[TAIL]).edges[PREVIOUS];
+		value.edges[TAIL] = tail;
+		if let Some(mut previous) = heap.get(tail) {
+			previous.edges[NEXT] = Id::NONE;
+			heap.write(tail, previous);
+		} else {
+			value.edges[HEAD] = Id::NONE;
+		}
+	}
+	heap.write(id, value);
+}
 pub(crate) fn start_literal(
 	heap: &mut Heap<'_>,
 	mut name: Name,
