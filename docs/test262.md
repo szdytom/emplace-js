@@ -47,7 +47,8 @@ python3 tools/inventory-test262.py test262-checkout \
 ```
 
 The driver supplies unmodified module sources and same-directory
-fixtures. Early-error cases use `$DONOTEVALUATE()`. Positive cases without
+fixtures, including JSON loaded with the `type: "json"` attribute.
+Early-error cases use `$DONOTEVALUATE()`. Positive cases without
 extra harness requirements use basic assertions installed through the
 Rust embedding API. The assertion implementation supports `assert`,
 `assert.sameValue`, `assert.notSameValue`, and `assert.throws`.
@@ -59,15 +60,15 @@ The example uses 2 MiB of interpreter memory and up to two million
 logical work units per case. The Python runner imposes a ten-second
 timeout.
 
-The report at interpreter commit `51dbf83` covers 646 module checks.
+The report at commit `9a67ddd` covers 646 module checks.
 
 | Check | Passed | Failed |
 | --- | ---: | ---: |
-| Parse and resolution negatives with the sentinel | 223 | 8 |
-| Synchronous positives with basic assertions | 134 | 214 |
-| Asynchronous positives with basic assertions | 26 | 40 |
+| Parse and resolution negatives with the sentinel | 224 | 7 |
+| Synchronous positives with basic assertions | 161 | 187 |
+| Asynchronous positives with basic assertions | 28 | 38 |
 | Synchronous raw positives | 1 | 0 |
-| Total run | 384 | 262 |
+| Total run | 414 | 232 |
 
 The other 38 module candidates are awaiting more harness support or
 lack the early-error sentinel. The manifest records each result and the
@@ -76,6 +77,8 @@ expected and observed outcome. [Individual module failures](test262-module-failu
 Four earlier passes came from a missing `Object` binding raising the
 `ReferenceError` expected by namespace reflection assertions. Those
 cases now report failures after resolving `Object`.
+The driver records an invalid JSON fixture as a dependency parse
+failure. Test262 expects a resolution failure for that case.
 
 ## Strict expression probes
 
