@@ -17,6 +17,7 @@ mod generated;
 mod heap;
 mod import_options;
 mod intrinsic;
+mod iteration;
 mod json_stringify;
 mod lexical;
 mod linking;
@@ -252,7 +253,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 41;
+const VERSION: u32 = 42;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -558,6 +559,7 @@ impl<'mem> Interpreter<'mem> {
 					Kind::Root => false,
 					Kind::Realm => object::valid_realm(&heap, record),
 					Kind::PropertyKeys => property_keys::valid(&heap, record),
+					Kind::Iteration => iteration::valid(&heap, record),
 					Kind::NamespaceKeys
 					| Kind::NamespaceKeyFrame
 					| Kind::NamespaceKey => namespace_keys::valid(&heap, record),

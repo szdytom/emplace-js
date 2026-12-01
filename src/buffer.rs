@@ -323,6 +323,10 @@ pub(crate) fn operand(tag: u8, id: Id) -> Record {
 	value
 }
 
+pub(crate) fn element_count(view: Record) -> u32 {
+	view.word(LENGTH)
+}
+
 pub(crate) fn object_tag(heap: &Heap<'_>, id: Id) -> &'static str {
 	match Element::decode(heap.read(id).data[ELEMENT]).unwrap() {
 		Element::U8 => "[object Uint8Array]",

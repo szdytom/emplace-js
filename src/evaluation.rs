@@ -3708,6 +3708,25 @@ fn execute(
 		Op::LeaveHandler | Op::LeaveLoop => {
 			job.edges[STACK] = heap.read(job.edges[STACK]).edges[0]
 		}
+		Op::StartIteration => {
+			let source = heap.read(job.edges[STACK]);
+			let Some(iterator) = crate::iteration::start(heap, source)? else {
+				raise_runtime(heap, job, TYPE);
+				return Ok(());
+			};
+			job.edges[STACK] = iterator;
+		}
+		Op::NextIteration => {
+			let handler = job.edges[STACK];
+			let iterator = heap.read(handler).edges[0];
+			match crate::iteration::step(heap, iterator, handler)? {
+				crate::iteration::Step::Pending => return Ok(()),
+				crate::iteration::Step::Done => next = instruction.edges[1],
+				crate::iteration::Step::Value(value) => {
+					job.edges[STACK] = value
+				}
+			}
+		}
 		Op::BreakLoop | Op::ContinueLoop => {
 			job.data[0] = UNWIND;
 			job.data[EXCEPTION] = if op == Op::BreakLoop {
@@ -4198,8 +4217,12 @@ fn binary(op: Op, left: Value, right: Value) -> Value {
 pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	let is = |id, kind| heap.get(id).is_some_and(|entry| entry.kind == kind);
 	let optional = |id, kind| id == Id::NONE || is(id, kind);
-	let stack =
-		|id| id == Id::NONE || is(id, Kind::Operand) || is(id, Kind::Handler);
+	let stack = |id| {
+		id == Id::NONE
+			|| is(id, Kind::Operand)
+			|| is(id, Kind::Handler)
+			|| is(id, Kind::Iteration)
+	};
 	match record.kind {
 		Kind::Evaluation => {
 			let active = record.edges[ACTIVE];

@@ -75,18 +75,21 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		 globalThis.saved = object;
 		 Math.random();
 		 throw 100 + bridge(function () {
-		   checkpoint();
-		   if (!(saved instanceof Box) || !('value' in object) || Object.getPrototypeOf(Box.prototype) !== root
-		       || Object.getOwnPropertyNames(Box.prototype)[1] !== 'read') throw 0;
-		   return object.read();
+		   for (const value of [object]) {
+		     checkpoint();
+		     if (!(saved instanceof Box) || !('value' in object) || Object.getPrototypeOf(Box.prototype) !== root
+		         || Object.getOwnPropertyNames(Box.prototype)[1] !== 'read' || value !== object) throw 0;
+		     return value.read();
+		   }
 		 }) + Math.random();"
 	};
 	interpreter.start_module(source).unwrap();
 	let mut calls = 0;
-	assert_eq!(
-		interpreter.step_with(1800, &mut calls, &BINDINGS),
-		StepStatus::BudgetExhausted
-	);
+	let status = (0..8).find_map(|_| {
+		let status = interpreter.step_with(1800, &mut calls, &BINDINGS);
+		(status != StepStatus::BudgetExhausted || calls == 2).then_some(status)
+	});
+	assert_eq!(status, Some(StepStatus::BudgetExhausted));
 	assert_eq!(calls, 2);
 	interpreter.capture(snapshot).unwrap()
 }

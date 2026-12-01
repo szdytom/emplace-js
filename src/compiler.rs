@@ -55,6 +55,10 @@ const QUOTED_EXPORT_NAMESPACE: u8 = 3;
 const MODULE_NAME_SCANNING: usize = 2;
 const MODULE_NAME_OFFSET: usize = 3;
 const MODULE_NAME_HIGH_SURROGATE: usize = 4;
+const FOR_OF_EXISTING: u8 = 0;
+const FOR_OF_VAR: u8 = 1;
+const FOR_OF_LET: u8 = 2;
+const FOR_OF_CONST: u8 = 3;
 const PARAMETER_NAME: u8 = 0;
 const PARAMETER_SEPARATOR: u8 = 1;
 const REST_NAME: u8 = 2;
@@ -151,10 +155,12 @@ pub(crate) enum Op {
 	DeleteValue,
 	DefineClassIndex,
 	DuplicatePair,
+	StartIteration,
+	NextIteration,
 }
 
 impl Op {
-	const ALL: [Self; 88] = [
+	const ALL: [Self; 90] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -243,6 +249,8 @@ impl Op {
 		Self::DeleteValue,
 		Self::DefineClassIndex,
 		Self::DuplicatePair,
+		Self::StartIteration,
+		Self::NextIteration,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -350,10 +358,13 @@ enum Task {
 	ClassComputed,
 	ClassString,
 	QuotedModuleName,
+	ForOfHead,
+	ForOfIterable,
+	ForOfBody,
 }
 
 impl Task {
-	const ALL: [Self; 97] = [
+	const ALL: [Self; 100] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -451,6 +462,9 @@ impl Task {
 		Self::ClassComputed,
 		Self::ClassString,
 		Self::QuotedModuleName,
+		Self::ForOfHead,
+		Self::ForOfIterable,
+		Self::ForOfBody,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -695,6 +709,129 @@ impl Compiler<'_, '_> {
 		let end = self.append(Op::Nop)?;
 		self.patch(task.edges[1], leave);
 		self.patch(task.edges[3], end);
+		self.state
+			.set_word(LOOP_DEPTH, self.state.word(LOOP_DEPTH) - 1);
+		self.pop(task);
+		Ok(())
+	}
+
+	fn for_of_name(&self, first: Record) -> Option<Id> {
+		let binding = if matches!(
+			Token::decode(first.data[0]),
+			Some(Token::Let | Token::Const | Token::Var)
+		) {
+			first.edges[0]
+		} else {
+			self.state.edges[TOKEN]
+		};
+		let name = self.heap.read(binding);
+		let following = self.heap.get(name.edges[0])?;
+		(name.data[0] == Token::Name as u8
+			&& following.data[0] == Token::Name as u8
+			&& syntax::matches_text(self.heap, following, b"of"))
+		.then_some(binding)
+	}
+
+	fn start_for_of(
+		&mut self,
+		id: Id,
+		mut task: Record,
+		first: Record,
+		name_id: Id,
+	) -> Result<(), CompileError> {
+		let kind = match Token::decode(first.data[0]).unwrap() {
+			Token::Let => FOR_OF_LET,
+			Token::Const => FOR_OF_CONST,
+			Token::Var => FOR_OF_VAR,
+			_ => FOR_OF_EXISTING,
+		};
+		let name = self.heap.read(name_id);
+		if kind == FOR_OF_EXISTING {
+			if [b"arguments".as_slice(), b"eval", b"async"].iter().any(
+				|name_text| syntax::matches_text(self.heap, name, name_text),
+			) {
+				return Err(CompileError::Syntax(name.word(4)));
+			}
+			self.consume(name);
+		} else {
+			self.heap.require(1 + 2 * u32::from(kind >= FOR_OF_LET))?;
+			if kind >= FOR_OF_LET {
+				task.edges[2] = self.enter_scope(&mut task)?;
+			}
+			self.push(
+				Task::DeclarationName,
+				if kind == FOR_OF_CONST {
+					lexical::CONSTANT
+				} else {
+					0
+				},
+			)?;
+			let child = self.state.edges[TOP];
+			let mut declaration = self.heap.read(child);
+			declaration.data[FOR_HEADER] = 2;
+			declaration.data[VAR_STATEMENT] = u8::from(kind == FOR_OF_VAR);
+			self.heap.write(child, declaration);
+			self.consume(first);
+		}
+		task.edges[3] = name_id;
+		self.replace(id, task, Task::ForOfHead, kind);
+		Ok(())
+	}
+
+	fn for_of_body(
+		&mut self,
+		id: Id,
+		mut task: Record,
+		kind: u8,
+	) -> Result<(), CompileError> {
+		self.expect(Token::RightParen)?;
+		let lexical = kind >= FOR_OF_LET;
+		self.heap.require(if lexical { 8 } else { 6 })?;
+		let declaration = task.edges[4];
+		let outer = task.edges[1];
+		let name = task.edges[3];
+		if lexical {
+			self.emit(Op::CloseScope, task.edges[2], Value::Undefined)?;
+			self.leave_scope(outer);
+		}
+		self.append(Op::StartIteration)?;
+		let handler = self.append(Op::EnterLoop)?;
+		let next = self.append(Op::NextIteration)?;
+		self.set_continue_target(handler, next);
+		task.edges[2] = if lexical {
+			let scope = self.enter_scope(&mut task)?;
+			let mut open = self.heap.read(scope);
+			open.edges[1] = declaration;
+			self.heap.write(scope, open);
+			self.emit(Op::Initialize, declaration, Value::Undefined)?;
+			scope
+		} else {
+			self.emit_name(Op::SetName, self.heap.read(name))?;
+			self.append(Op::Drop)?;
+			Id::NONE
+		};
+		task.edges[1] = next;
+		task.edges[3] = handler;
+		task.edges[4] = outer;
+		self.state
+			.set_word(LOOP_DEPTH, self.state.word(LOOP_DEPTH) + 1);
+		self.push(Task::Statement, 2)?;
+		self.replace(id, task, Task::ForOfBody, kind);
+		Ok(())
+	}
+
+	fn finish_for_of(&mut self, task: Record) -> Result<(), MemoryError> {
+		let scope = task.edges[2];
+		self.heap.require(3 + u32::from(scope != Id::NONE))?;
+		if scope != Id::NONE {
+			self.emit(Op::CloseScope, scope, Value::Undefined)?;
+			self.leave_scope(task.edges[4]);
+		}
+		self.emit(Op::Jump, task.edges[1], Value::Undefined)?;
+		let leave = self.append(Op::LeaveLoop)?;
+		let drop = self.append(Op::Drop)?;
+		self.patch(task.edges[1], leave);
+		self.patch(task.edges[3], drop);
 		self.state
 			.set_word(LOOP_DEPTH, self.state.word(LOOP_DEPTH) - 1);
 		self.pop(task);
@@ -2261,6 +2398,25 @@ impl Compiler<'_, '_> {
 				task.edges[1] = self.append(Op::JumpFalse)?;
 				self.close_loop(task, task.edges[2])?;
 			}
+			Task::ForStart if self.for_of_name(token).is_some() => {
+				self.start_for_of(
+					id,
+					task,
+					token,
+					self.for_of_name(token).unwrap(),
+				)?;
+			}
+			Task::ForOfHead => {
+				self.heap.require(1)?;
+				if !syntax::matches_text(self.heap, token, b"of") {
+					return Err(CompileError::Syntax(token.word(4)));
+				}
+				self.consume(token);
+				self.push(Task::Expression, 0)?;
+				self.replace(id, task, Task::ForOfIterable, arg);
+			}
+			Task::ForOfIterable => self.for_of_body(id, task, arg)?,
+			Task::ForOfBody => self.finish_for_of(task)?,
 			Task::ForStart if symbol == Token::Semicolon => {
 				self.consume(token);
 				self.open_loop(&mut task, 0)?;
@@ -2708,6 +2864,15 @@ impl Compiler<'_, '_> {
 			Task::DeclarationCheck => self.check_declaration(id, task, arg)?,
 			Task::DeclarationCompare => {
 				self.compare_declaration(id, task, arg)?
+			}
+			Task::DeclarationValue if task.data[FOR_HEADER] == 2 => {
+				let parent_id = task.edges[0];
+				let mut parent = self.heap.read(parent_id);
+				if parent.data[1] >= FOR_OF_LET {
+					parent.edges[4] = task.edges[1];
+					self.heap.write(parent_id, parent);
+				}
+				self.pop(task);
 			}
 			Task::DeclarationValue if arg & lexical::CATCH != 0 => {
 				self.emit(Op::Initialize, task.edges[1], Value::Undefined)?;
@@ -3902,6 +4067,20 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							_ => false,
 						}
 				}
+				Task::ForOfHead | Task::ForOfIterable => {
+					record.data[1] <= FOR_OF_CONST
+						&& optional(record.edges[1], Kind::Instruction)
+						&& optional(record.edges[2], Kind::Instruction)
+						&& is(record.edges[3], Kind::Token)
+						&& optional(record.edges[4], Kind::Declaration)
+				}
+				Task::ForOfBody => {
+					record.data[1] <= FOR_OF_CONST
+						&& is(record.edges[1], Kind::Instruction)
+						&& optional(record.edges[2], Kind::Instruction)
+						&& is(record.edges[3], Kind::Instruction)
+						&& optional(record.edges[4], Kind::Instruction)
+				}
 				Task::ImportList
 				| Task::ImportFrom
 				| Task::ImportNamespace
@@ -3938,6 +4117,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					}
 					Some(Op::EnterLoop) => {
 						optional(record.edges[2], Kind::Instruction)
+					}
+					Some(Op::NextIteration) => {
+						optional(record.edges[1], Kind::Instruction)
 					}
 					Some(Op::PushFunction) => {
 						record.data[2] <= 1

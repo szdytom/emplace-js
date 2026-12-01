@@ -107,6 +107,7 @@ pub(crate) enum Kind {
 	NamespaceKeys = 79,
 	NamespaceKeyFrame = 80,
 	NamespaceKey = 81,
+	Iteration = 82,
 }
 
 impl Kind {
@@ -193,6 +194,7 @@ impl Kind {
 			79 => Self::NamespaceKeys,
 			80 => Self::NamespaceKeyFrame,
 			81 => Self::NamespaceKey,
+			82 => Self::Iteration,
 			_ => return None,
 		})
 	}

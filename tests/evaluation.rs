@@ -200,6 +200,86 @@ fn compound_property_assignments_preserve_order_and_short_circuit_after_restore(
 }
 
 #[test]
+fn for_of_uses_fresh_bindings_and_unwinds_break_continue_and_return() {
+	let source = "
+		const closures = [];
+		let seen = 0;
+		for (const n of [0, 20, 22, 1, 90]) {
+			try {
+				if (n === 0) continue;
+				if (n === 1) break;
+				closures.push(() => n);
+			} finally { seen++; }
+		}
+		if (seen !== 4 || closures.length !== 2 || closures[0]() !== 20 || closures[1]() !== 22) throw 1;
+		let existing = 0;
+		for (existing of [40]) {}
+		for (var v of [2]) {}
+		const shadowed = [900];
+		try { for (let shadowed of shadowed) throw 0; }
+		catch (error) { if (!(error instanceof ReferenceError)) throw error; }
+		function first(values) { for (const value of values) return value; }
+		if (first([]) === undefined) throw first([existing + v, 900]);
+	";
+	let mut memory = [0; 96 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	assert_eq!(
+		run(&mut interpreter, 3),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
+fn for_of_visits_live_array_items_unicode_code_points_and_typed_elements() {
+	let source = "
+		let observed = '';
+		const values = [1, , 3];
+		for (const item of values) {
+			observed += '/' + item;
+			if (item === 1) {
+				delete values[2];
+				values[1] = 2;
+				values.push(4);
+			}
+		}
+		if (observed !== '/1/2/undefined/4') throw 1;
+		let widths = '';
+		for (const point of new String('a🎮b')) widths += point.length;
+		if (widths !== '121') throw 2;
+		const view = new Int16Array(3);
+		view[0] = 12;
+		view[2] = 30;
+		let sum = 0;
+		for (const item of view) sum += item;
+		try { for (const item of null) throw 3; }
+		catch (error) { if (error instanceof TypeError) throw sum; }
+	";
+	let mut memory = [0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	let capture = |interpreter: Interpreter<'_>| {
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		snapshot
+	};
+	for boundary in 0..2500 {
+		let status = interpreter.step(7);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let snapshot = capture(interpreter);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("iteration did not finish");
+}
+
+#[test]
 fn numeric_operators_convert_strings_with_ecmascript_number_syntax() {
 	for (expression, expected) in [
 		(r#"+"\u00a0+42\u2029""#, 42.0),

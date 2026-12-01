@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 41 |
+| 8 | 4 | Format version, currently 42 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -83,7 +83,7 @@ All payload integers are unsigned unless otherwise specified.
 | 49 | Typed array | Backing buffer | 32-bit element count and byte offset at 0 and 4, element kind at 8 |
 | 50 | Buffer builder | Partially allocated buffer | 32-bit remaining page count at 0, optional view element kind at 8 |
 | 51 | Buffer access | Current page | 32-bit remaining page count and in-page byte offset at 0 and 4, element kind at 8 |
-| 52 | Array | First item, last item, first own property | 32-bit length at 0, non-extensible flag at 31 |
+| 52 | Array | First item, last item, first own property | 32-bit length at 0, 64-bit item-list revision at 8, non-extensible flag at 31 |
 | 53 | Array item | Next item, previous item, referenced value | Value payload and 32-bit index at 24 |
 | 54 | Array index lookup | Next candidate and previous item | 32-bit target index at 0 |
 | 55 | Control-flow handler | Previous stack slot, handler instruction, saved lexical environment, pending abrupt operand or continue target | Handler type at 0, pending completion at 1, saved error payload at 4 |
@@ -113,6 +113,7 @@ All payload integers are unsigned unless otherwise specified.
 | 79 | Module namespace keys | Root module, active visit or name, visited modules or result array, sorted names, pending insertion, export resolution, or text builder | Phase at 0, check binding initialization at 1 |
 | 80 | Module namespace visit | Parent visit, module, cursor through previous visits, bindings, aliases, or imports, previous completed visit | Phase at 0 |
 | 81 | Module namespace name | Next name, source, insertion predecessor, insertion successor, active comparison | Source offset at 0, byte length at 4 |
+| 82 | Iteration | Previous stack slot, iterable data, next item or source chunk, optional indexed lookup | String chunk offset at 0, next index at 4, observed array revision at 8 |
 
 ## Evaluation state
 

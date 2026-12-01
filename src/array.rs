@@ -8,6 +8,7 @@ const NEXT: usize = 0;
 const PREVIOUS: usize = 1;
 const VALUE: usize = 2;
 const INDEX: usize = 24;
+const REVISION: usize = 8;
 const SPREAD_CURSOR: usize = 0;
 const SPREAD_TARGET: usize = 1;
 const SPREAD_INDEX: usize = 0;
@@ -26,6 +27,10 @@ pub(crate) fn allocate(
 
 pub(crate) fn length(heap: &Heap<'_>, id: Id) -> u32 {
 	heap.read(id).word(0)
+}
+
+pub(crate) fn revision(array: Record) -> u64 {
+	array.number(REVISION)
 }
 
 pub(crate) fn array_length(value: f64) -> Option<u32> {
@@ -160,6 +165,7 @@ fn insert(
 		array.edges[TAIL] = item;
 	}
 	array.set_word(0, array.word(0).max(index + 1));
+	array.set_number(REVISION, revision(array).wrapping_add(1));
 	heap.write(id, array);
 	Ok(())
 }
@@ -181,6 +187,7 @@ pub(crate) fn append(
 }
 
 fn unlink(heap: &mut Heap<'_>, array: &mut Record, item: Record) {
+	array.set_number(REVISION, revision(*array).wrapping_add(1));
 	let previous = item.edges[PREVIOUS];
 	let next = item.edges[NEXT];
 	if let Some(mut predecessor) = heap.get(previous) {
