@@ -174,6 +174,12 @@ pub(crate) fn closeable(heap: &Heap<'_>, id: Id) -> bool {
 	heap.read(id).data[BODY_ACTIVE] != 0
 }
 
+pub(crate) fn enter_body(heap: &mut Heap<'_>, id: Id) {
+	let mut state = heap.read(id);
+	state.data[BODY_ACTIVE] = 1;
+	heap.write(id, state);
+}
+
 pub(crate) fn leave_body(heap: &mut Heap<'_>, id: Id) {
 	let mut state = heap.read(id);
 	if state.data[BODY_ACTIVE] != 0 {

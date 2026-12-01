@@ -636,3 +636,78 @@ fn object_binding_patterns_initialize_in_order_across_compiler_and_runtime_pause
 	}
 	panic!("object binding evaluation did not finish");
 }
+
+#[test]
+fn array_binding_patterns_close_iterators_after_initialization_or_failure() {
+	let source = r#"
+		let log = '';
+		const symbol = Symbol.iterator;
+		function make(mode) {
+			return {
+				[symbol]() {
+					let index = 0;
+					return {
+						get next() {
+							log += 'next;';
+							return function() {
+								if (mode === 'step') throw 1;
+								log += 'step;';
+								return { value: mode === 'value' ? 42 : undefined, done: index++ > 0 };
+							};
+						},
+						get return() {
+							log += 'get;';
+							return function() { log += 'close;'; if (mode === 'cleanup') throw 2; return {}; };
+						}
+					};
+				}
+			};
+		}
+		const [full] = make('value');
+		if (full !== 42 || log !== 'next;step;get;close;') throw 3;
+		log = '';
+		const [] = make('value');
+		if (log !== 'next;get;close;') throw 4;
+		log = '';
+		const [a = 40, b = 2, c] = make('done');
+		if (a + b !== 42 || c !== undefined || log !== 'next;step;step;') throw 5;
+		log = '';
+		try { const [d] = make('step'); throw 6; }
+		catch (err) { if (err !== 1 || log !== 'next;') throw err; }
+		log = '';
+		try { const [x] = make('cleanup'); throw 7; }
+		catch (err) { if (err !== 2 || log !== 'next;step;get;close;') throw err; }
+		log = '';
+		function bad() { throw 8; }
+		try { const [x = bad()] = make('cleanup'); throw 9; }
+		catch (err) { if (err !== 8 || log !== 'next;step;get;close;') throw err; }
+		const [[first, second] = [40, 2], { value }] = [undefined, { value: 42 }];
+		const { source: [unit] } = { source: '🎮X' };
+		if (first + second !== value || unit !== '🎮') throw 10;
+		try { const [x] = 5; throw 11; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		throw first + second;
+	"#;
+	let mut memory = vec![0; 256 * 1024];
+	let mut destination = vec![0; 256 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..800 {
+		let status = interpreter.step(31);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("array binding evaluation did not finish");
+}

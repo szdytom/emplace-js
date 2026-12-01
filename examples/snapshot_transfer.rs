@@ -67,11 +67,12 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		"throw 100 + bridge(function () {
 		   const iterable = { [Symbol.iterator]() {
 		     return {
-		       next() { return { value: 1 }; },
+		       next() { return { value: undefined }; },
 		       return() { checkpoint(); throw 99; }
 		     };
 		   } };
-		   for (const value of iterable) { throw 83; }
+		   function fail() { throw 83; }
+		   const [value = fail()] = iterable;
 		 });"
 	} else {
 		"const root = globalThis.Object.prototype;

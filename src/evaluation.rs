@@ -67,6 +67,8 @@ const FINALLY_HANDLER: u8 = 1;
 const FINALLY_COMPLETION: u8 = 2;
 const LOOP_HANDLER: u8 = 3;
 const ITERATOR_CLOSE_HANDLER: u8 = 4;
+const BINDING_ITERATOR_HANDLER: u8 = 5;
+const BINDING_COMPLETE: u8 = 0;
 const HANDLER_RESULT: usize = 1;
 const SCRIPT_ACTIVATION: u8 = 1;
 const PROMISE_ACTIVATION: u8 = 2;
@@ -891,14 +893,20 @@ fn unwind(heap: &mut Heap<'_>, job: &mut Record) -> Result<(), MemoryError> {
 			}
 			return Ok(());
 		}
-		if entry.data[0] == LOOP_HANDLER {
+		if matches!(entry.data[0], LOOP_HANDLER | BINDING_ITERATOR_HANDLER) {
 			if completion != CONTINUE_COMPLETION
 				&& let Some(state) = heap
 					.get(entry.edges[0])
 					.and_then(crate::iteration::protocol)
 				&& crate::iterator_protocol::closeable(heap, state)
 			{
-				begin_iterator_close(heap, job, stack, entry, state)?;
+				begin_iterator_close(
+					heap, job, stack, entry, state, completion,
+				)?;
+				return Ok(());
+			}
+			if entry.data[0] == BINDING_ITERATOR_HANDLER {
+				job.edges[STACK] = entry.edges[0];
 				return Ok(());
 			}
 			let mut entry = entry;
@@ -950,8 +958,9 @@ fn begin_iterator_close(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
 	stack: Id,
-	loop_handler: Record,
+	previous: Record,
 	state: Id,
+	completion: u8,
 ) -> Result<(), MemoryError> {
 	heap.require(2)?;
 	let mut instruction = Record::new(Kind::Instruction);
@@ -959,11 +968,11 @@ fn begin_iterator_close(
 	instruction.edges[2] = state;
 	let mut handler = Record::new(Kind::Handler);
 	handler.data[0] = ITERATOR_CLOSE_HANDLER;
-	handler.data[HANDLER_RESULT] = job.data[EXCEPTION];
+	handler.data[HANDLER_RESULT] = completion;
 	handler.data[4..16].copy_from_slice(&job.data[4..16]);
 	handler.edges[0] = stack;
 	handler.edges[1] = heap.allocate(instruction)?;
-	handler.edges[2] = loop_handler.edges[2];
+	handler.edges[2] = previous.edges[2];
 	handler.edges[3] = job.edges[NATIVE];
 	job.edges[STACK] = heap.allocate(handler)?;
 	crate::iterator_protocol::begin_close(heap, state);
@@ -4743,8 +4752,9 @@ fn execute(
 		Op::LeaveHandler | Op::LeaveLoop => {
 			job.edges[STACK] = heap.read(job.edges[STACK]).edges[0]
 		}
-		Op::StartIteration => {
+		Op::StartIteration | Op::StartBindingIteration => {
 			use crate::iterator_protocol::Step;
+			let binding = op == Op::StartBindingIteration;
 			let input = job.edges[STACK];
 			let source = heap.read(input);
 			let iterator = if instruction.data[compiler::ENUMERATE_KEYS] != 0 {
@@ -4763,20 +4773,30 @@ fn execute(
 						return Ok(());
 					}
 					Some(Step::Ready) => {
+						heap.require(1 + u32::from(binding))?;
 						let iterator = crate::iteration::attach_protocol(
 							heap,
 							state,
 							source.edges[0],
 						)?;
 						job.edges[NATIVE] = Id::NONE;
-						iterator
+						if binding {
+							crate::iterator_protocol::enter_body(heap, state);
+							let mut handler = Record::new(Kind::Handler);
+							handler.data[0] = BINDING_ITERATOR_HANDLER;
+							handler.edges[0] = iterator;
+							handler.edges[2] = current_scope(heap, job);
+							heap.allocate(handler)?
+						} else {
+							iterator
+						}
 					}
 					_ => unreachable!(),
 				}
 			};
 			job.edges[STACK] = iterator;
 		}
-		Op::NextIteration => {
+		Op::NextIteration | Op::NextBindingValue => {
 			use crate::iterator_protocol::{self, Step};
 			let handler = job.edges[STACK];
 			let iterator = heap.read(handler).edges[0];
@@ -4791,6 +4811,11 @@ fn execute(
 					false,
 				)? {
 					None => return Ok(()),
+					Some(Step::Done) if op == Op::NextBindingValue => {
+						let mut value = Record::new(Kind::Operand);
+						value.edges[0] = handler;
+						job.edges[STACK] = heap.allocate(value)?;
+					}
 					Some(Step::Done) => next = instruction.edges[1],
 					Some(Step::Value) => {
 						let slot =
@@ -4820,6 +4845,27 @@ fn execute(
 				}
 			}
 		}
+		Op::EndBindingIteration => {
+			let stack = job.edges[STACK];
+			let mut handler = heap.read(stack);
+			let iterator = heap.read(handler.edges[0]);
+			let state = crate::iteration::protocol(iterator).unwrap();
+			if crate::iterator_protocol::closeable(heap, state) {
+				heap.require(2)?;
+				handler.edges[1] = next;
+				heap.write(stack, handler);
+				begin_iterator_close(
+					heap,
+					job,
+					stack,
+					handler,
+					state,
+					BINDING_COMPLETE,
+				)?;
+				return Ok(());
+			}
+			job.edges[STACK] = iterator.edges[0];
+		}
 		Op::CloseIteration => {
 			use crate::iterator_protocol::Step;
 			match drive_iterator_protocol(
@@ -4831,7 +4877,14 @@ fn execute(
 			)? {
 				None => {}
 				Some(Step::Done) => {
-					restore_completion(job, heap.read(job.edges[STACK]));
+					let cleanup = heap.read(job.edges[STACK]);
+					if cleanup.data[HANDLER_RESULT] == BINDING_COMPLETE {
+						let binding = heap.read(cleanup.edges[0]);
+						job.edges[STACK] = heap.read(binding.edges[0]).edges[0];
+						job.edges[ACTIVE] = binding.edges[1];
+					} else {
+						restore_completion(job, cleanup);
+					}
 				}
 				Some(Step::Invalid) => raise_runtime(heap, job, TYPE),
 				_ => unreachable!(),
@@ -5590,7 +5643,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								) => {
 									is(record.edges[NATIVE], Kind::ObjectAssign)
 								}
-								Some(Op::StartIteration) => is(
+								Some(
+									Op::StartIteration
+									| Op::StartBindingIteration,
+								) => is(
 									record.edges[NATIVE],
 									Kind::IteratorProtocol,
 								),
@@ -5770,17 +5826,31 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		}
 		Kind::Handler => {
 			stack(record.edges[0])
-				&& is(record.edges[1], Kind::Instruction)
+				&& if record.data[0] == BINDING_ITERATOR_HANDLER {
+					optional(record.edges[1], Kind::Instruction)
+				} else {
+					is(record.edges[1], Kind::Instruction)
+				}
 				&& optional(record.edges[2], Kind::Environment)
 				&& match record.data[0] {
 					CATCH_HANDLER | FINALLY_HANDLER => {
 						record.edges[3] == Id::NONE
 					}
 					LOOP_HANDLER => is(record.edges[3], Kind::Instruction),
+					BINDING_ITERATOR_HANDLER => {
+						record.edges[3] == Id::NONE
+							&& heap
+								.get(record.edges[0])
+								.and_then(crate::iteration::protocol)
+								.is_some()
+					}
 					ITERATOR_CLOSE_HANDLER => {
 						heap.get(record.edges[0]).is_some_and(|handler| {
 							handler.kind == Kind::Handler
-								&& handler.data[0] == LOOP_HANDLER
+								&& (handler.data[0] == BINDING_ITERATOR_HANDLER
+									|| handler.data[0] == LOOP_HANDLER
+										&& record.data[HANDLER_RESULT]
+											!= BINDING_COMPLETE)
 						}) && heap.get(record.edges[1]).is_some_and(
 							|instruction| {
 								instruction.kind == Kind::Instruction
@@ -5793,7 +5863,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								optional(record.edges[3], Kind::Operand)
 							}
 							phase => {
-								(phase == BREAK_COMPLETION || catchable(phase))
+								(matches!(
+									phase,
+									BREAK_COMPLETION | BINDING_COMPLETE
+								) || catchable(phase))
 									&& record.edges[3] == Id::NONE
 							}
 						}
