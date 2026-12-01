@@ -1,34 +1,273 @@
-file	expected	actual
-language/comments/hashbang/module.js	complete	parse:SyntaxError
-language/import/import-attributes/json-invalid.js	resolution:SyntaxError	parse:SyntaxError
-language/import/import-attributes/json-named-bindings.js	resolution:SyntaxError	parse:SyntaxError
-language/module-code/early-super.js	parse:SyntaxError	evaluated-sentinel
-language/module-code/import-attributes/import-attribute-key-identifiername.js	resolution:SyntaxError	parse:SyntaxError
-language/module-code/import-attributes/import-attribute-key-string-double.js	resolution:SyntaxError	parse:SyntaxError
-language/module-code/import-attributes/import-attribute-key-string-single.js	resolution:SyntaxError	parse:SyntaxError
-language/module-code/import-attributes/import-attribute-many.js	resolution:SyntaxError	parse:SyntaxError
-language/module-code/import-attributes/import-attribute-newlines.js	resolution:SyntaxError	parse:SyntaxError
-language/module-code/import-attributes/import-attribute-trlng-comma.js	resolution:SyntaxError	parse:SyntaxError
-language/module-code/import-attributes/import-attribute-value-string-double.js	resolution:SyntaxError	parse:SyntaxError
-language/module-code/import-attributes/import-attribute-value-string-single.js	resolution:SyntaxError	parse:SyntaxError
-language/module-code/instn-iee-err-ambiguous-as.js	resolution:SyntaxError	parse:SyntaxError
-language/module-code/instn-iee-err-ambiguous.js	resolution:SyntaxError	parse:SyntaxError
-language/module-code/instn-iee-err-circular-as.js	resolution:SyntaxError	parse:SyntaxError
-language/module-code/instn-iee-err-circular.js	resolution:SyntaxError	parse:SyntaxError
-language/module-code/instn-iee-err-dflt-thru-star-as.js	resolution:SyntaxError	parse:SyntaxError
-language/module-code/instn-iee-err-dflt-thru-star.js	resolution:SyntaxError	parse:SyntaxError
-language/module-code/instn-iee-err-not-found-as.js	resolution:SyntaxError	parse:SyntaxError
-language/module-code/instn-iee-err-not-found.js	resolution:SyntaxError	parse:SyntaxError
-language/module-code/instn-named-err-ambiguous-as.js	resolution:SyntaxError	dependency-parse:SyntaxError
-language/module-code/instn-named-err-ambiguous.js	resolution:SyntaxError	dependency-parse:SyntaxError
-language/module-code/instn-named-err-dflt-thru-star-as.js	resolution:SyntaxError	dependency-parse:SyntaxError
-language/module-code/instn-named-err-dflt-thru-star-dflt.js	resolution:SyntaxError	parse:SyntaxError
-language/module-code/instn-named-err-not-found-dflt.js	resolution:SyntaxError	parse:SyntaxError
-language/module-code/instn-resolve-empty-export.js	resolution:SyntaxError	parse:SyntaxError
-language/module-code/instn-resolve-empty-import.js	resolution:SyntaxError	dependency-parse:SyntaxError
-language/module-code/instn-resolve-err-syntax-1.js	resolution:SyntaxError	runtime:ReferenceError
-language/module-code/instn-resolve-err-syntax-2.js	resolution:SyntaxError	dependency-parse:SyntaxError
-language/module-code/instn-resolve-order-depth.js	resolution:SyntaxError	dependency-parse:SyntaxError
-language/module-code/instn-resolve-order-src.js	resolution:SyntaxError	dependency-parse:SyntaxError
-language/module-code/instn-star-err-not-found.js	resolution:SyntaxError	parse:SyntaxError
-language/module-code/parse-err-yield.js	parse:SyntaxError	evaluated-sentinel
+file	harness	expected	actual
+built-ins/Proxy/preventExtensions/trap-is-undefined-target-is-proxy.js	assertions	complete	parse:SyntaxError
+language/expressions/class/elements/class-name-static-initializer-default-export.js	assertions	complete	parse:SyntaxError
+language/expressions/import.meta/distinct-for-each-module.js	assertions	complete	parse:SyntaxError
+language/expressions/import.meta/same-object-returned.js	assertions	complete	parse:SyntaxError
+language/expressions/import.meta/syntax/goal-module-nested-function.js	assertions	complete	parse:SyntaxError
+language/expressions/import.meta/syntax/goal-module.js	assertions	complete	parse:SyntaxError
+language/import/import-attributes/json-invalid.js	early-error	resolution:SyntaxError	parse:SyntaxError
+language/import/import-attributes/json-named-bindings.js	early-error	resolution:SyntaxError	parse:SyntaxError
+language/import/import-attributes/json-value-array.js	assertions	complete	parse:SyntaxError
+language/import/import-attributes/json-value-boolean.js	assertions	complete	parse:SyntaxError
+language/import/import-attributes/json-value-null.js	assertions	complete	parse:SyntaxError
+language/import/import-attributes/json-value-number.js	assertions	complete	parse:SyntaxError
+language/import/import-attributes/json-value-string.js	assertions	complete	parse:SyntaxError
+language/import/import-attributes/json-via-namespace.js	assertions	complete	parse:SyntaxError
+language/module-code/eval-export-cls-semi.js	assertions	complete	parse:SyntaxError
+language/module-code/eval-export-dflt-cls-anon-semi.js	assertions	complete	parse:SyntaxError
+language/module-code/eval-export-dflt-cls-anon.js	assertions	complete	parse:SyntaxError
+language/module-code/eval-export-dflt-cls-name-meth.js	assertions	complete	parse:SyntaxError
+language/module-code/eval-export-dflt-cls-named-semi.js	assertions	complete	parse:SyntaxError
+language/module-code/eval-export-dflt-cls-named.js	assertions	complete	parse:SyntaxError
+language/module-code/eval-export-dflt-expr-cls-anon.js	assertions	complete	parse:SyntaxError
+language/module-code/eval-export-dflt-expr-cls-name-meth.js	assertions	complete	parse:SyntaxError
+language/module-code/eval-export-dflt-expr-cls-named.js	assertions	complete	parse:SyntaxError
+language/module-code/eval-export-dflt-expr-fn-anon.js	assertions	complete	runtime:throw
+language/module-code/eval-export-dflt-expr-fn-named.js	assertions	complete	parse:SyntaxError
+language/module-code/eval-export-dflt-expr-gen-anon.js	assertions	complete	parse:SyntaxError
+language/module-code/eval-export-dflt-expr-gen-named.js	assertions	complete	parse:SyntaxError
+language/module-code/eval-export-dflt-expr-in.js	assertions	complete	parse:SyntaxError
+language/module-code/eval-export-dflt-fun-anon-semi.js	assertions	complete	parse:SyntaxError
+language/module-code/eval-export-dflt-fun-named-semi.js	assertions	complete	parse:SyntaxError
+language/module-code/eval-export-dflt-gen-anon-semi.js	assertions	complete	parse:SyntaxError
+language/module-code/eval-export-dflt-gen-named-semi.js	assertions	complete	parse:SyntaxError
+language/module-code/eval-export-fun-semi.js	assertions	complete	parse:SyntaxError
+language/module-code/eval-export-gen-semi.js	assertions	complete	parse:SyntaxError
+language/module-code/eval-gtbndng-indirect-trlng-comma.js	assertions	complete	dependency-parse:SyntaxError
+language/module-code/eval-gtbndng-indirect-update-dflt.js	assertions	complete	dependency-parse:SyntaxError
+language/module-code/eval-gtbndng-local-bndng-cls.js	assertions	complete	parse:SyntaxError
+language/module-code/eval-gtbndng-local-bndng-var.js	assertions	complete	parse:SyntaxError
+language/module-code/eval-this.js	assertions	complete	parse:SyntaxError
+language/module-code/export-default-asyncfunction-declaration-binding.js	assertions	complete	parse:SyntaxError
+language/module-code/export-default-asyncgenerator-declaration-binding.js	assertions	complete	parse:SyntaxError
+language/module-code/export-default-function-declaration-binding.js	assertions	complete	parse:SyntaxError
+language/module-code/export-default-generator-declaration-binding.js	assertions	complete	parse:SyntaxError
+language/module-code/export-expname-binding-string.js	assertions	complete	dependency-parse:SyntaxError
+language/module-code/export-expname-from-binding-string.js	assertions	complete	parse:SyntaxError
+language/module-code/export-expname-from-star-string.js	assertions	complete	parse:SyntaxError
+language/module-code/export-expname-from-star.js	assertions	complete	parse:SyntaxError
+language/module-code/export-expname-from-string-binding.js	assertions	complete	parse:SyntaxError
+language/module-code/export-expname-from-string-string.js	assertions	complete	parse:SyntaxError
+language/module-code/export-expname-from-string.js	assertions	complete	parse:SyntaxError
+language/module-code/export-expname-import-string-binding.js	assertions	complete	parse:SyntaxError
+language/module-code/export-star-as-dflt.js	assertions	complete	parse:SyntaxError
+language/module-code/import-attributes/import-attribute-empty.js	assertions	complete	parse:SyntaxError
+language/module-code/import-attributes/import-attribute-key-identifiername.js	early-error	resolution:SyntaxError	parse:SyntaxError
+language/module-code/import-attributes/import-attribute-key-string-double.js	early-error	resolution:SyntaxError	parse:SyntaxError
+language/module-code/import-attributes/import-attribute-key-string-single.js	early-error	resolution:SyntaxError	parse:SyntaxError
+language/module-code/import-attributes/import-attribute-many.js	early-error	resolution:SyntaxError	parse:SyntaxError
+language/module-code/import-attributes/import-attribute-newlines.js	early-error	resolution:SyntaxError	parse:SyntaxError
+language/module-code/import-attributes/import-attribute-trlng-comma.js	early-error	resolution:SyntaxError	parse:SyntaxError
+language/module-code/import-attributes/import-attribute-value-string-double.js	early-error	resolution:SyntaxError	parse:SyntaxError
+language/module-code/import-attributes/import-attribute-value-string-single.js	early-error	resolution:SyntaxError	parse:SyntaxError
+language/module-code/instn-iee-err-ambiguous-as.js	early-error	resolution:SyntaxError	parse:SyntaxError
+language/module-code/instn-iee-err-ambiguous.js	early-error	resolution:SyntaxError	parse:SyntaxError
+language/module-code/instn-iee-err-circular-as.js	early-error	resolution:SyntaxError	parse:SyntaxError
+language/module-code/instn-iee-err-circular.js	early-error	resolution:SyntaxError	parse:SyntaxError
+language/module-code/instn-iee-err-dflt-thru-star-as.js	early-error	resolution:SyntaxError	parse:SyntaxError
+language/module-code/instn-iee-err-dflt-thru-star.js	early-error	resolution:SyntaxError	parse:SyntaxError
+language/module-code/instn-iee-err-not-found-as.js	early-error	resolution:SyntaxError	parse:SyntaxError
+language/module-code/instn-iee-err-not-found.js	early-error	resolution:SyntaxError	parse:SyntaxError
+language/module-code/instn-iee-iee-cycle.js	assertions	complete	parse:SyntaxError
+language/module-code/instn-iee-star-cycle.js	assertions	complete	parse:SyntaxError
+language/module-code/instn-iee-trlng-comma.js	assertions	complete	parse:SyntaxError
+language/module-code/instn-local-bndng-for-dup.js	assertions	complete	parse:SyntaxError
+language/module-code/instn-local-bndng-var-dup.js	assertions	complete	parse:SyntaxError
+language/module-code/instn-named-bndng-dflt-fun-anon.js	assertions	complete	runtime:throw
+language/module-code/instn-named-bndng-dflt-fun-named.js	assertions	complete	parse:SyntaxError
+language/module-code/instn-named-bndng-dflt-gen-anon.js	assertions	complete	parse:SyntaxError
+language/module-code/instn-named-bndng-dflt-gen-named.js	assertions	complete	parse:SyntaxError
+language/module-code/instn-named-err-ambiguous-as.js	early-error	resolution:SyntaxError	dependency-parse:SyntaxError
+language/module-code/instn-named-err-ambiguous.js	early-error	resolution:SyntaxError	dependency-parse:SyntaxError
+language/module-code/instn-named-err-dflt-thru-star-as.js	early-error	resolution:SyntaxError	dependency-parse:SyntaxError
+language/module-code/instn-named-err-dflt-thru-star-dflt.js	early-error	resolution:SyntaxError	dependency-parse:SyntaxError
+language/module-code/instn-named-id-name.js	assertions	complete	parse:SyntaxError
+language/module-code/instn-named-iee-cycle.js	assertions	complete	parse:SyntaxError
+language/module-code/instn-named-star-cycle.js	assertions	complete	dependency-parse:SyntaxError
+language/module-code/instn-once.js	assertions	complete	parse:SyntaxError
+language/module-code/instn-resolve-empty-export.js	early-error	resolution:SyntaxError	parse:SyntaxError
+language/module-code/instn-resolve-empty-import.js	early-error	resolution:SyntaxError	dependency-parse:SyntaxError
+language/module-code/instn-resolve-err-syntax-1.js	early-error	resolution:SyntaxError	dependency-parse:SyntaxError
+language/module-code/instn-resolve-err-syntax-2.js	early-error	resolution:SyntaxError	dependency-parse:SyntaxError
+language/module-code/instn-resolve-order-depth.js	early-error	resolution:SyntaxError	dependency-parse:SyntaxError
+language/module-code/instn-resolve-order-src.js	early-error	resolution:SyntaxError	dependency-parse:SyntaxError
+language/module-code/instn-star-ambiguous.js	assertions	complete	parse:SyntaxError
+language/module-code/instn-star-as-props-dflt-skip.js	assertions	complete	parse:SyntaxError
+language/module-code/instn-star-equality.js	assertions	complete	dependency-parse:SyntaxError
+language/module-code/instn-star-err-not-found.js	early-error	resolution:SyntaxError	dependency-parse:SyntaxError
+language/module-code/instn-star-id-name.js	assertions	complete	parse:SyntaxError
+language/module-code/instn-star-iee-cycle.js	assertions	complete	parse:SyntaxError
+language/module-code/instn-star-props-circular.js	assertions	complete	parse:SyntaxError
+language/module-code/instn-star-props-dflt-keep-indirect.js	assertions	complete	parse:SyntaxError
+language/module-code/instn-star-props-dflt-keep-local.js	assertions	complete	parse:SyntaxError
+language/module-code/instn-star-props-dflt-skip.js	assertions	complete	parse:SyntaxError
+language/module-code/instn-star-props-nrml.js	assertions	complete	parse:SyntaxError
+language/module-code/instn-star-star-cycle.js	assertions	complete	dependency-parse:SyntaxError
+language/module-code/namespace/Symbol.iterator.js	assertions	complete	runtime:ReferenceError
+language/module-code/namespace/Symbol.toStringTag.js	assertions	complete	parse:SyntaxError
+language/module-code/namespace/internals/get-nested-namespace-dflt-skip.js	assertions	complete	parse:SyntaxError
+language/module-code/namespace/internals/get-nested-namespace-props-nrml.js	assertions	complete	parse:SyntaxError
+language/module-code/namespace/internals/get-own-property-str-found-init.js	assertions	complete	parse:SyntaxError
+language/module-code/namespace/internals/get-own-property-str-not-found.js	assertions	complete	parse:SyntaxError
+language/module-code/namespace/internals/get-own-property-sym.js	assertions	complete	parse:SyntaxError
+language/module-code/namespace/internals/get-prototype-of.js	assertions	complete	parse:SyntaxError
+language/module-code/namespace/internals/get-str-found-init.js	assertions	complete	parse:SyntaxError
+language/module-code/namespace/internals/get-str-initialize.js	assertions	complete	parse:SyntaxError
+language/module-code/namespace/internals/get-str-not-found.js	assertions	complete	parse:SyntaxError
+language/module-code/namespace/internals/get-str-update.js	assertions	complete	parse:SyntaxError
+language/module-code/namespace/internals/get-sym-found.js	assertions	complete	runtime:ReferenceError
+language/module-code/namespace/internals/get-sym-not-found.js	assertions	complete	runtime:ReferenceError
+language/module-code/namespace/internals/has-property-str-found-init.js	assertions	complete	parse:SyntaxError
+language/module-code/namespace/internals/has-property-str-found-uninit.js	assertions	complete	parse:SyntaxError
+language/module-code/namespace/internals/has-property-str-not-found.js	assertions	complete	parse:SyntaxError
+language/module-code/namespace/internals/has-property-sym-found.js	assertions	complete	parse:SyntaxError
+language/module-code/namespace/internals/has-property-sym-not-found.js	assertions	complete	parse:SyntaxError
+language/module-code/namespace/internals/is-extensible.js	assertions	complete	runtime:ReferenceError
+language/module-code/namespace/internals/own-property-keys-binding-types.js	assertions	complete	parse:SyntaxError
+language/module-code/namespace/internals/own-property-keys-sort.js	assertions	complete	parse:SyntaxError
+language/module-code/namespace/internals/prevent-extensions.js	assertions	complete	runtime:ReferenceError
+language/module-code/namespace/internals/set-prototype-of-null.js	assertions	complete	runtime:ReferenceError
+language/module-code/privatename-valid-no-earlyerr.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/dfs-invariant.js	assertions	complete	dependency-parse:SyntaxError
+language/module-code/top-level-await/syntax/block-await-expr-identifier.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/block-await-expr-obj-literal.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/block-await-expr-regexp.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/block-await-expr-template-literal.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/block-await-expr-this.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/catch-parameter.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/export-class-decl-await-expr-array-literal.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/export-class-decl-await-expr-func-expression.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/export-class-decl-await-expr-identifier.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/export-class-decl-await-expr-literal-number.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/export-class-decl-await-expr-literal-string.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/export-class-decl-await-expr-nested.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/export-class-decl-await-expr-new-expr.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/export-class-decl-await-expr-null.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/export-class-decl-await-expr-obj-literal.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/export-class-decl-await-expr-regexp.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/export-class-decl-await-expr-template-literal.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/export-class-decl-await-expr-this.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/export-dflt-assign-expr-await-expr-identifier.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/export-dflt-assign-expr-await-expr-obj-literal.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/export-dflt-assign-expr-await-expr-regexp.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/export-dflt-assign-expr-await-expr-template-literal.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/export-dflt-assign-expr-await-expr-this.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/export-dft-class-decl-await-expr-array-literal.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/export-dft-class-decl-await-expr-func-expression.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/export-dft-class-decl-await-expr-identifier.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/export-dft-class-decl-await-expr-literal-number.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/export-dft-class-decl-await-expr-literal-string.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/export-dft-class-decl-await-expr-nested.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/export-dft-class-decl-await-expr-new-expr.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/export-dft-class-decl-await-expr-null.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/export-dft-class-decl-await-expr-obj-literal.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/export-dft-class-decl-await-expr-regexp.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/export-dft-class-decl-await-expr-template-literal.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/export-dft-class-decl-await-expr-this.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/export-lex-decl-await-expr-identifier.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/export-lex-decl-await-expr-obj-literal.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/export-lex-decl-await-expr-regexp.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/export-lex-decl-await-expr-template-literal.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/export-lex-decl-await-expr-this.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/export-var-await-expr-array-literal.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/export-var-await-expr-func-expression.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/export-var-await-expr-identifier.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/export-var-await-expr-literal-number.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/export-var-await-expr-literal-string.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/export-var-await-expr-nested.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/export-var-await-expr-new-expr.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/export-var-await-expr-null.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/export-var-await-expr-obj-literal.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/export-var-await-expr-regexp.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/export-var-await-expr-template-literal.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/export-var-await-expr-this.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-await-await-expr-array-literal.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-await-await-expr-func-expression.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-await-await-expr-identifier.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-await-await-expr-literal-number.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-await-await-expr-literal-string.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-await-await-expr-nested.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-await-await-expr-new-expr.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-await-await-expr-null.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-await-await-expr-obj-literal.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-await-await-expr-regexp.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-await-await-expr-template-literal.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-await-await-expr-this.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-await-expr-array-literal.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-await-expr-func-expression.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-await-expr-identifier.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-await-expr-literal-number.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-await-expr-literal-string.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-await-expr-nested.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-await-expr-new-expr.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-await-expr-null.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-await-expr-obj-literal.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-await-expr-regexp.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-await-expr-template-literal.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-await-expr-this.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-in-await-expr-array-literal.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-in-await-expr-func-expression.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-in-await-expr-identifier.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-in-await-expr-literal-number.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-in-await-expr-literal-string.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-in-await-expr-nested.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-in-await-expr-new-expr.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-in-await-expr-null.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-in-await-expr-obj-literal.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-in-await-expr-regexp.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-in-await-expr-template-literal.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-in-await-expr-this.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-of-await-expr-array-literal.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-of-await-expr-func-expression.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-of-await-expr-identifier.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-of-await-expr-literal-number.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-of-await-expr-literal-string.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-of-await-expr-nested.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-of-await-expr-new-expr.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-of-await-expr-null.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-of-await-expr-obj-literal.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-of-await-expr-regexp.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-of-await-expr-template-literal.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/for-of-await-expr-this.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/if-block-await-expr-identifier.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/if-block-await-expr-obj-literal.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/if-block-await-expr-regexp.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/if-block-await-expr-template-literal.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/if-block-await-expr-this.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/if-expr-await-expr-identifier.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/if-expr-await-expr-obj-literal.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/if-expr-await-expr-regexp.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/if-expr-await-expr-template-literal.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/if-expr-await-expr-this.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/top-level-await-expr-identifier.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/top-level-await-expr-obj-literal.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/top-level-await-expr-regexp.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/top-level-await-expr-template-literal.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/top-level-await-expr-this.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/try-await-expr-identifier.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/try-await-expr-obj-literal.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/try-await-expr-regexp.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/try-await-expr-template-literal.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/try-await-expr-this.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/typeof-await-expr-identifier.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/typeof-await-expr-obj-literal.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/typeof-await-expr-regexp.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/typeof-await-expr-template-literal.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/typeof-await-expr-this.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/void-await-expr-identifier.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/void-await-expr-obj-literal.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/void-await-expr-regexp.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/void-await-expr-template-literal.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/void-await-expr-this.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/while-await-expr-array-literal.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/while-await-expr-func-expression.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/while-await-expr-identifier.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/while-await-expr-literal-number.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/while-await-expr-literal-string.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/while-await-expr-nested.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/while-await-expr-new-expr.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/while-await-expr-null.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/while-await-expr-obj-literal.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/while-await-expr-regexp.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/while-await-expr-template-literal.js	assertions	complete	parse:SyntaxError
+language/module-code/top-level-await/syntax/while-await-expr-this.js	assertions	complete	parse:SyntaxError

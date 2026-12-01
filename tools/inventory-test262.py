@@ -31,6 +31,9 @@ LATER_FEATURES = frozenset({
 })
 ANNEX_B_FEATURES = frozenset({"IsHTMLDDA", "__getter__", "__setter__", "__proto__"})
 DO_NOT_EVALUATE = re.compile(r"(?m)^\s*\$DONOTEVALUATE\s*\(\s*\)")
+ASSERTION_PROPERTIES = re.compile(r"\bassert\s*\.\s*([A-Za-z_$][\w$]*)")
+ADDITIONAL_HARNESS = re.compile(r"\$262\b|\$DONE\b|\$DONOTEVALUATE\b|\bTest262Error\b|\bprint\b")
+BASIC_ASSERTIONS = {"_isSameValue", "sameValue", "notSameValue"}
 
 
 def disposition(path, metadata):
@@ -64,15 +67,22 @@ def check_module(engine, file, content, metadata):
     phase = negative.get("phase")
     if phase in {"parse", "resolution"} and DO_NOT_EVALUATE.search(content):
         expected = f"{phase}:{negative['type']}"
+        harness = "early-error"
     elif "raw" in flags and "async" not in flags and not negative and not metadata.get("includes"):
         expected = "complete"
+        harness = "bare"
     elif phase in {"parse", "resolution"}:
         return {"result": "unrun", "reason": "missing-early-error-sentinel"}
+    elif ("async" not in flags and not negative and not metadata.get("includes")
+          and not ADDITIONAL_HARNESS.search(content)
+          and set(ASSERTION_PROPERTIES.findall(content)) <= BASIC_ASSERTIONS):
+        expected = "complete"
+        harness = "assertions"
     else:
         return {"result": "unrun", "reason": "requires-runtime-harness"}
 
     try:
-        completed = subprocess.run([engine, file], check=False, capture_output=True, text=True, timeout=10)
+        completed = subprocess.run([engine, harness, file], check=False, capture_output=True, text=True, timeout=10)
     except subprocess.TimeoutExpired:
         actual = "runner-timeout"
     else:
@@ -80,7 +90,7 @@ def check_module(engine, file, content, metadata):
             actual = completed.stdout.strip()
         else:
             actual = "runner-error"
-    check = {"result": "pass" if actual == expected else "fail", "expected": expected, "actual": actual}
+    check = {"result": "pass" if actual == expected else "fail", "expected": expected, "actual": actual, "harness": harness}
     if actual == "runner-error":
         check["diagnostic"] = completed.stderr.strip()
     return check

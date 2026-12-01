@@ -8,6 +8,19 @@ use emplace_js::{
 };
 
 const ENTRY: ModuleId = ModuleId(1);
+const HARNESS: ModuleId = ModuleId(0);
+const ASSERTIONS: &str = r#"
+	function fail() { throw 0; }
+	function same(left, right) {
+		if (left !== right) return left !== left && right !== right;
+		if (left !== 0) return true;
+		return 1 / left === 1 / right;
+	}
+	export function assert(condition) { if (condition !== true) fail(); }
+	assert._isSameValue = same;
+	assert.sameValue = (actual, expected) => { if (!same(actual, expected)) fail(); };
+	assert.notSameValue = (actual, unexpected) => { if (same(actual, unexpected)) fail(); };
+"#;
 const DO_NOT_EVALUATE: BindingId = BindingId(1);
 const BINDINGS: [NativeBinding<bool>; 1] = [NativeBinding {
 	id: DO_NOT_EVALUATE,
@@ -31,13 +44,46 @@ fn fixture(directory: &Path, specifier: &str) -> Option<PathBuf> {
 	(path.parent()? == directory).then_some(path)
 }
 
-fn drive(entry: &Path) -> Result<&'static str, Box<dyn std::error::Error>> {
+#[derive(Clone, Copy)]
+enum Harness {
+	Bare,
+	EarlyError,
+	Assertions,
+}
+
+fn install_assertions(interpreter: &mut Interpreter<'_>) -> Result<(), String> {
+	interpreter
+		.start_named_module(HARNESS, ASSERTIONS)
+		.map_err(|error| format!("start assertions: {error:?}"))?;
+	let status = interpreter.step(10_000);
+	if status != StepStatus::Complete {
+		return Err(format!("initialize assertions: {status:?}"));
+	}
+	let assert = interpreter
+		.module_export(HARNESS, "assert")
+		.map_err(|error| format!("export assertions: {error:?}"))?
+		.ok_or("missing assertion function")?;
+	interpreter
+		.define_global("assert", assert)
+		.map_err(|error| format!("install assertions: {error:?}"))?;
+	Ok(())
+}
+
+fn drive(
+	entry: &Path,
+	harness: Harness,
+) -> Result<&'static str, Box<dyn std::error::Error>> {
 	let mut bytes = vec![0; 2 * 1024 * 1024];
 	let mut interpreter = Interpreter::new(&mut bytes)
 		.map_err(|error| format!("setup failed: {error:?}"))?;
-	interpreter
-		.define_native("$DONOTEVALUATE", DO_NOT_EVALUATE)
-		.map_err(|error| format!("define harness function: {error:?}"))?;
+	if matches!(harness, Harness::EarlyError) {
+		interpreter
+			.define_native("$DONOTEVALUATE", DO_NOT_EVALUATE)
+			.map_err(|error| format!("define harness function: {error:?}"))?;
+	}
+	if matches!(harness, Harness::Assertions) {
+		install_assertions(&mut interpreter)?;
+	}
 	let source = std::fs::read_to_string(entry)?;
 	interpreter
 		.start_named_module(ENTRY, &source)
@@ -98,10 +144,17 @@ fn drive(entry: &Path) -> Result<&'static str, Box<dyn std::error::Error>> {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-	let [entry] = &std::env::args_os().skip(1).collect::<Vec<_>>()[..] else {
-		return Err("expected one Test262 module path".into());
+	let [harness, entry] = &std::env::args_os().skip(1).collect::<Vec<_>>()[..]
+	else {
+		return Err("expected a harness mode and a Test262 module path".into());
 	};
-	println!("{}", drive(&Path::new(entry).canonicalize()?)?);
+	let harness = match harness.to_str() {
+		Some("bare") => Harness::Bare,
+		Some("early-error") => Harness::EarlyError,
+		Some("assertions") => Harness::Assertions,
+		_ => return Err("unknown harness mode".into()),
+	};
+	println!("{}", drive(&Path::new(entry).canonicalize()?, harness)?);
 	Ok(())
 }
 
@@ -121,21 +174,41 @@ mod tests {
 		std::fs::write(directory.join("dep.js"), "export const n = 1;")
 			.unwrap();
 
-		for (source, expected) in [
-			("$DONOTEVALUATE(); const = 1;", "parse:SyntaxError"),
+		for (source, harness, expected) in [
+			(
+				"$DONOTEVALUATE(); const = 1;",
+				Harness::EarlyError,
+				"parse:SyntaxError",
+			),
 			(
 				"import { m } from './dep.js'; $DONOTEVALUATE();",
+				Harness::EarlyError,
 				"resolution:SyntaxError",
 			),
 			(
 				"import { n } from './dep.js'; $DONOTEVALUATE();",
+				Harness::EarlyError,
 				"evaluated-sentinel",
 			),
-			("import { n } from './dep.js';", "complete"),
-			("import './missing.js';", "fixture-load-failed"),
+			("import { n } from './dep.js';", Harness::Bare, "complete"),
+			(
+				"import './missing.js';",
+				Harness::Bare,
+				"fixture-load-failed",
+			),
+			(
+				"import { n } from './dep.js'; assert.sameValue(n, 1); assert.notSameValue(-0, 0); assert.sameValue(NaN, NaN);",
+				Harness::Assertions,
+				"complete",
+			),
+			(
+				"assert.sameValue(1, 2);",
+				Harness::Assertions,
+				"runtime:throw",
+			),
 		] {
 			std::fs::write(&entry, source).unwrap();
-			assert_eq!(drive(&entry).unwrap(), expected);
+			assert_eq!(drive(&entry, harness).unwrap(), expected);
 		}
 		std::fs::remove_dir_all(directory).unwrap();
 	}

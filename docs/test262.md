@@ -34,7 +34,7 @@ classifier. It writes the path, flags, and features for each file to the
 optional manifest. Published feature years inform the edition filter.
 [TC39 finished proposals](https://github.com/tc39/proposals/blob/main/finished-proposals.md)
 
-## Initial module checks
+## Module checks
 
 Run the checks with the Rust example and write individual results to
 the inventory manifest.
@@ -47,20 +47,29 @@ python3 tools/inventory-test262.py test262-checkout \
 ```
 
 The driver supplies unmodified module sources and same-directory
-fixtures. It checks parse and resolution negatives with
-`$DONOTEVALUATE()` and synchronous positive raw modules. The example
-uses 2 MiB of interpreter memory and up to two million logical work
-units per case. The Python runner imposes a ten-second timeout.
+fixtures. Early-error cases use `$DONOTEVALUATE()`. Synchronous positive
+cases without extra harness requirements can use basic assertions
+installed through the Rust embedding API. The assertion implementation
+supports `assert`, `assert.sameValue`, and `assert.notSameValue`.
+The example uses 2 MiB of interpreter memory and up to two million
+logical work units per case. The Python runner imposes a ten-second
+timeout.
 
-The baseline at interpreter commit `8f715a8` ran 232 checks. Of the 199
-passes, 197 were parse negatives and two were resolution negatives.
-The manifest records the 33 failures individually, including the
-expected and observed error phases. Another 452 module candidates
-are awaiting runtime harness support or lack the early-error sentinel.
-[Baseline failures](test262-module-failures.tsv)
+The report at interpreter commit `b101909` covers 542 module checks.
+
+| Check | Passed | Failed |
+| --- | ---: | ---: |
+| Parse and resolution negatives with the sentinel | 202 | 29 |
+| Synchronous positives with basic assertions | 67 | 243 |
+| Synchronous raw positives | 1 | 0 |
+| Total run | 270 | 272 |
+
+The other 142 module candidates are awaiting more harness support or
+lack the early-error sentinel. The manifest records each result and the
+expected and observed outcome. [Individual module failures](test262-module-failures.tsv)
 
 The release report is pending. Unsupported syntax can satisfy a parse
-negative, and the baseline does not verify ordinary Script adaptation
-or the runtime harness. The eventual pass-rate denominator includes
-every applicable case, including failures from unsupported language
-features.
+negative. Ordinary Script adaptation, asynchronous harness completion,
+and the remaining harness APIs still need validation. The release
+pass-rate denominator includes every applicable case, including
+failures from unsupported language features.
