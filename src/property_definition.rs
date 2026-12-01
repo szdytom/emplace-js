@@ -171,7 +171,15 @@ fn read_options(
 	}
 	state.edges[CURSOR] = if namespace {
 		let Some(name) = key.name() else {
-			return Ok(Step::Done(false));
+			let matches_tag = key
+				.is_well_known(heap, crate::symbol::TO_STRING_TAG)
+				&& fields & ACCESSOR_FIELDS == 0
+				&& state.data[ATTRIBUTES] == 0
+				&& heap.get(state.edges[NEW_VALUE]).is_none_or(|value| {
+					PropertyKey::from_operand(heap, value)
+						.is_some_and(|key| key.matches(heap, b"Module"))
+				});
+			return Ok(Step::Done(matches_tag));
 		};
 		export_resolution::start(heap, target, name, Id::NONE)?
 	} else {

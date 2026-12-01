@@ -1594,11 +1594,8 @@ fn index_property(
 				key,
 			);
 		}
-		if base.data[0] == intrinsic::MODULE_NAMESPACE
-			&& !write
-			&& let Some(name) = key.name()
-		{
-			return namespace_property(heap, job, base, instruction, name);
+		if base.data[0] == intrinsic::MODULE_NAMESPACE && !write {
+			return namespace_property(heap, job, base, instruction, key);
 		}
 		if !write
 			&& matches!(
@@ -2267,6 +2264,11 @@ fn delete_own_property(
 		) {
 		return Ok(Some(false));
 	}
+	if owner.data[0] == intrinsic::MODULE_NAMESPACE
+		&& key.is_well_known(heap, crate::symbol::TO_STRING_TAG)
+	{
+		return Ok(Some(false));
+	}
 	let unboxed = object::boxed_value(heap, owner).unwrap_or(owner);
 	if unboxed.data[0] == intrinsic::TEXT
 		&& let Some(name) = name
@@ -2624,6 +2626,17 @@ pub(crate) fn has_property(
 				| export_resolution::Step::Ambiguous => Absent,
 			}
 		}
+		intrinsic::MODULE_NAMESPACE
+			if property_key
+				.is_well_known(heap, crate::symbol::TO_STRING_TAG) =>
+		{
+			let value = if describe {
+				text::operand(text::ascii(heap, "Module")?)
+			} else {
+				empty
+			};
+			Present(value, 0)
+		}
 		intrinsic::BUILTIN_FUNCTION | intrinsic::NAMESPACE
 			if let Some(name) = name =>
 		{
@@ -2773,8 +2786,21 @@ fn namespace_property(
 	job: &mut Record,
 	object: Record,
 	instruction: Record,
-	name: linking::Name,
+	key: impl Into<PropertyKey>,
 ) -> Result<(), MemoryError> {
+	let key = key.into();
+	let Some(name) = key.name() else {
+		let mut result =
+			if key.is_well_known(heap, crate::symbol::TO_STRING_TAG) {
+				text::operand(text::ascii(heap, "Module")?)
+			} else {
+				Record::new(Kind::Operand)
+			};
+		result.edges[0] = object.edges[0];
+		heap.write(job.edges[STACK], result);
+		job.edges[ACTIVE] = instruction.edges[0];
+		return Ok(());
+	};
 	let frame = job.edges[NATIVE];
 	if frame == Id::NONE {
 		job.edges[NATIVE] =

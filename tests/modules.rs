@@ -128,6 +128,10 @@ fn namespace_own_property_queries_check_uninitialized_exports() {
 		if (!Reflect.has(ns, 'x') || !('x' in ns) || Object.hasOwn(ns, 'missing')) throw 0;
 		const names = Object.getOwnPropertyNames(ns);
 		if (names.length !== 1 || names[0] !== 'x') throw 0;
+		const key = Symbol.toStringTag;
+		const all = Reflect.ownKeys(ns);
+		if (all.length !== 2 || all[0] !== 'x' || all[1] !== key
+			|| Object.getOwnPropertySymbols(ns)[0] !== key) throw 0;
 		try { Object.keys(ns); throw 0; }
 		catch (err) { if (!(err instanceof ReferenceError)) throw err; }
 		try { Object.prototype.hasOwnProperty.call(ns, 'x'); throw 0; }
@@ -142,6 +146,68 @@ fn namespace_own_property_queries_check_uninitialized_exports() {
 		run(&mut interpreter, &mut Vec::new(), 1),
 		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
 	);
+}
+
+#[test]
+fn module_namespace_has_an_immutable_symbol_to_string_tag_after_restore() {
+	let source = r#"
+		import * as ns from './dep.js';
+		const tag = Symbol.toStringTag;
+		const other = Symbol('Symbol.toStringTag');
+		if (ns[tag] !== 'Module' || ns[other] !== undefined || !(tag in ns) || !Object.hasOwn(ns, tag)) throw 1;
+		const desc = Reflect.getOwnPropertyDescriptor(ns, tag);
+		if (desc.value !== 'Module' || desc.writable || desc.enumerable || desc.configurable) throw 2;
+		const keys = Reflect.ownKeys(ns);
+		if (keys.length !== 3 || keys[0] !== 'a' || keys[1] !== 'z' || keys[2] !== tag) throw 3;
+		const symbols = Object.getOwnPropertySymbols(ns);
+		if (symbols.length !== 1 || symbols[0] !== tag || Object.keys(ns).length !== 2) throw 4;
+		if (Reflect.deleteProperty(ns, tag) || !Reflect.deleteProperty(ns, other)) throw 5;
+		if (Object.defineProperty(ns, tag, {value: 'Mod' + 'ule'}) !== ns
+			|| !Reflect.defineProperty(ns, tag, {writable: false})
+			|| Reflect.defineProperty(ns, tag, {writable: true})
+			|| Reflect.defineProperty(ns, tag, {value: 'Other'})
+			|| Reflect.defineProperty(ns, tag, {get: undefined})
+			|| Reflect.defineProperty(ns, other, {})) throw 6;
+		try { ns[tag] = 'Other'; throw 7; } catch (e) { if (!(e instanceof TypeError)) throw e; }
+		try { delete ns[tag]; throw 8; } catch (e) { if (!(e instanceof TypeError)) throw e; }
+		throw ns.z;
+	"#;
+	let mut memory = vec![0; 160 * 1024];
+	let mut destination = vec![0; 160 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..400 {
+		match interpreter.step(41) {
+			StepStatus::BudgetExhausted => {
+				let mut snapshot = vec![0; interpreter.snapshot_size()];
+				interpreter.capture(&mut snapshot).unwrap();
+				core::mem::swap(&mut memory, &mut destination);
+				interpreter = Interpreter::restore(&mut memory, &snapshot)
+					.unwrap_or_else(|error| {
+						panic!("restore at boundary {boundary}: {error:?}")
+					});
+			}
+			StepStatus::WaitingForModule(request) => {
+				interpreter
+					.provide_module(
+						request,
+						ModuleId(2),
+						"export const z = 42; export const a = 0;",
+					)
+					.unwrap();
+			}
+			outcome => {
+				assert_eq!(
+					outcome,
+					StepStatus::Failed(ScriptError::Thrown(Value::Number(
+						42.0
+					)))
+				);
+				return;
+			}
+		}
+	}
+	panic!("namespace reflection did not finish");
 }
 
 #[test]

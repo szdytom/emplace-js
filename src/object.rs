@@ -77,6 +77,10 @@ impl PropertyKey {
 		}
 	}
 
+	pub(crate) fn is_well_known(self, heap: &Heap<'_>, index: usize) -> bool {
+		matches!(self, Self::Symbol(id) if crate::symbol::has_well_known_index(heap.read(id), index))
+	}
+
 	pub(crate) fn matches(self, heap: &Heap<'_>, value: &[u8]) -> bool {
 		self.name().is_some_and(|name| {
 			syntax::span_matches(

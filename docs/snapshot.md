@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 68 |
+| 8 | 4 | Format version, currently 69 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -110,7 +110,7 @@ All payload integers are unsigned unless otherwise specified.
 | 76 | JSON serialization | Output text builder, top traversal frame | |
 | 77 | JSON traversal frame | Parent, value operand, ancestor or array cursor, enumeration or property lookup or queued child, string source chunk | Phase at 0, quote offset at 1, index or comma state at 4, remaining UTF-16 units at 8 |
 | 78 | Property definition | Target, key text or symbol, descriptor object or existing property, supplied value operand or accessor, lookup cursor | Phase at 0, supplied fields at 1, enabled attributes at 2, next descriptor field at 3 |
-| 79 | Module namespace keys | Root module, active visit or name, visited modules or result array, sorted names, pending insertion, export resolution, or text builder | Phase at 0, check binding initialization at 1 |
+| 79 | Module namespace keys | Root module, active visit or name, visited modules or result array, sorted names, pending insertion, export resolution, or text builder | Phase at 0, check binding initialization flag at 1, include `Symbol.toStringTag` flag at 2 |
 | 80 | Module namespace visit | Parent visit, module, cursor through previous visits, bindings, aliases, or imports, previous completed visit | Phase at 0 |
 | 81 | Module namespace name | Next name, source, insertion predecessor, insertion successor, active comparison | Source offset at 0, byte length at 4 |
 | 82 | Iteration | Previous stack slot, input or current owner operand, current item or enumeration state, value lookup or visited-key object, optional key lookup | String chunk offset at 0, key enumeration flag at 1, key enumeration phase at 2, next value index at 4, observed array revision at 8 |

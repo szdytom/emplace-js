@@ -55,14 +55,8 @@ pub(crate) fn start_any(
 	input: Record,
 	mode: Mode,
 ) -> Result<Id, MemoryError> {
-	if input.data[0] == intrinsic::MODULE_NAMESPACE
-		&& !matches!(mode, Mode::Symbols)
-	{
-		namespace_keys::start(
-			heap,
-			input.edges[1],
-			!matches!(mode, Mode::Enumerable),
-		)
+	if input.data[0] == intrinsic::MODULE_NAMESPACE {
+		namespace_keys::start(heap, input.edges[1], mode)
 	} else {
 		start(heap, input, mode)
 	}

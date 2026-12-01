@@ -2,7 +2,7 @@ use crate::heap::{Heap, Id, Kind, Record};
 use crate::linking::{self, Name};
 use crate::{
 	MemoryError, array, evaluation, export_resolution, lexical, module, object,
-	syntax, text,
+	property_keys::Mode, symbol, syntax, text,
 };
 
 const ROOT: usize = 0;
@@ -11,6 +11,7 @@ const SEEN_OR_RESULT: usize = 2;
 const KEYS: usize = 3;
 const WORK: usize = 4;
 const CHECK_BINDINGS: usize = 1;
+const INCLUDE_TAG: usize = 2;
 
 const COLLECT: u8 = 0;
 const RESOLVE: u8 = 1;
@@ -54,13 +55,20 @@ fn frame(
 pub(crate) fn start(
 	heap: &mut Heap<'_>,
 	module: Id,
-	include_hidden: bool,
+	mode: Mode,
 ) -> Result<Id, MemoryError> {
 	heap.require(2)?;
 	let mut state = Record::new(Kind::NamespaceKeys);
-	state.data[CHECK_BINDINGS] = u8::from(!include_hidden);
+	state.data[CHECK_BINDINGS] = u8::from(matches!(mode, Mode::Enumerable));
+	state.data[INCLUDE_TAG] =
+		u8::from(matches!(mode, Mode::Symbols | Mode::All));
 	state.edges[ROOT] = module;
-	state.edges[ACTIVE] = frame(heap, module, Id::NONE, Id::NONE)?;
+	if matches!(mode, Mode::Symbols) {
+		state.data[0] = RESOLVE;
+		state.edges[SEEN_OR_RESULT] = array::allocate(heap, 0)?;
+	} else {
+		state.edges[ACTIVE] = frame(heap, module, Id::NONE, Id::NONE)?;
+	}
 	heap.allocate(state)
 }
 
@@ -220,6 +228,10 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 	} else {
 		let result = state.edges[SEEN_OR_RESULT];
 		let Some(key) = heap.get(state.edges[ACTIVE]) else {
+			if state.data[INCLUDE_TAG] != 0 {
+				let tag = symbol::well_known(heap, symbol::TO_STRING_TAG)?;
+				array::append(heap, result, Some(symbol::operand(tag)))?;
+			}
 			return Ok(Step::Done(object::from_id(heap, result).unwrap()));
 		};
 		let work = state.edges[WORK];
@@ -279,7 +291,9 @@ pub(crate) fn valid(heap: &Heap<'_>, entry: Record) -> bool {
 	match entry.kind {
 		Kind::NamespaceKeys => {
 			is(entry.edges[ROOT], Kind::Evaluation)
-				&& entry.data[CHECK_BINDINGS] <= 1
+				&& u16::from(entry.data[CHECK_BINDINGS])
+					+ u16::from(entry.data[INCLUDE_TAG])
+					<= 1
 				&& match entry.data[0] {
 					COLLECT => {
 						optional(entry.edges[ACTIVE], Kind::NamespaceKeyFrame)
