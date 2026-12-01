@@ -539,6 +539,19 @@ pub(crate) fn activate(
 	Ok(())
 }
 
+pub(crate) fn activate_cleanup(
+	heap: &mut Heap<'_>,
+	graph: &mut Record,
+	job: Id,
+) -> Result<(), MemoryError> {
+	activate(heap, graph, job, Id::NONE)?;
+	let id = graph.edges[ACTIVE_TASK];
+	let mut task = heap.read(id);
+	task.data[0] = 1;
+	heap.write(id, task);
+	Ok(())
+}
+
 pub(crate) fn push(
 	heap: &mut Heap<'_>,
 	task: &mut Record,
@@ -784,7 +797,8 @@ pub(crate) fn valid_graph(heap: &Heap<'_>, graph: Record, entry: Id) -> bool {
 			return false;
 		}
 		found_entry = task_root(heap, task) == Some(entry)
-			&& task.edges[TASK_IMPORT] == Id::NONE;
+			&& task.edges[TASK_IMPORT] == Id::NONE
+			&& task.data[0] == 0;
 	}
 	let mut parked = graph.edges[PARKED_HEAD];
 	let mut last = Id::NONE;
@@ -799,7 +813,7 @@ pub(crate) fn valid_graph(heap: &Heap<'_>, graph: Record, entry: Id) -> bool {
 		if task.kind != Kind::ModuleTask || parked == active {
 			return false;
 		}
-		if task.edges[TASK_IMPORT] == Id::NONE {
+		if task.edges[TASK_IMPORT] == Id::NONE && task.data[0] == 0 {
 			if found_entry || task_root(heap, task) != Some(entry) {
 				return false;
 			}
@@ -843,7 +857,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& record.data[RECOVERY] <= 3
 		}
 		Kind::ModuleTask => {
-			is(record.edges[CURRENT], Kind::Evaluation)
+			record.data[0] <= 1
+				&& is(record.edges[CURRENT], Kind::Evaluation)
 				&& optional(record.edges[PARENTS], Kind::ModuleParent)
 				&& optional(record.edges[TASK_IMPORT], Kind::Import)
 				&& optional(record.edges[NEXT_TASK], Kind::ModuleTask)

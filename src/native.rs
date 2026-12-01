@@ -1,6 +1,5 @@
 use core::num::NonZeroU64;
 
-use crate::generated;
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::intrinsic::{self, Builtin};
 use crate::lexical;
@@ -9,6 +8,7 @@ use crate::{
 	object, promise, syntax,
 };
 use crate::{compiler::Op, date};
+use crate::{finalizer, generated};
 
 pub(crate) const GLOBALS: usize = 2;
 const ARGUMENTS: usize = 0;
@@ -294,6 +294,13 @@ pub(crate) enum Outcome {
 		keep: bool,
 		construct: bool,
 	},
+	FinalizationRegistry(Record),
+	Register {
+		registry: Id,
+		target: Id,
+		held: Record,
+		token: Id,
+	},
 	Binding(Id),
 	Call {
 		code: Id,
@@ -371,14 +378,25 @@ pub(crate) fn step<C>(
 					if frame.data[CONSTRUCT] != 0
 						&& !matches!(
 							Builtin::decode(method),
-							Some(Builtin::Function | Builtin::WeakRef)
+							Some(
+								Builtin::Function
+									| Builtin::WeakRef
+									| Builtin::FinalizationRegistry
+							)
 						) {
 						return (Outcome::NotCallable, 1);
 					}
 					if method == Builtin::DateMethod as u8 {
 						frame.edges[GLOBAL] = function.edges[2];
 						frame.data[BUILTIN_DIRECT] = function.data[3];
-					} else if method == Builtin::WeakDeref as u8 {
+					} else if matches!(
+						Builtin::decode(method),
+						Some(
+							Builtin::WeakDeref
+								| Builtin::Register
+								| Builtin::Unregister
+						)
+					) {
 						frame.edges[GLOBAL] = function.edges[2];
 					} else {
 						frame.data[BUILTIN_DIRECT] = function.data[2];
@@ -513,6 +531,90 @@ pub(crate) fn step<C>(
 					Outcome::Return(Value::Number((host.clock)() as f64)),
 					1,
 				);
+			}
+			Builtin::FinalizationRegistry => {
+				let Some(callback) = heap
+					.get(frame.edges[ARGUMENTS])
+					.filter(|&callback| finalizer::callable(callback))
+				else {
+					return (Outcome::NotCallable, 1);
+				};
+				return if frame.data[CONSTRUCT] == 0 {
+					(Outcome::NotCallable, 1)
+				} else {
+					(Outcome::FinalizationRegistry(callback), 1)
+				};
+			}
+			Builtin::Register => {
+				let registry = frame.edges[GLOBAL];
+				let Some(argument) = heap.get(frame.edges[ARGUMENTS]) else {
+					return (Outcome::NotCallable, 1);
+				};
+				let Some(target) = object::operand_id(argument) else {
+					return (Outcome::NotCallable, 1);
+				};
+				let held = heap
+					.get(argument.edges[0])
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				if registry == Id::NONE
+					|| object::operand_id(held) == Some(target)
+				{
+					return (Outcome::NotCallable, 1);
+				}
+				let token = if let Some(argument) = heap.get(held.edges[0]) {
+					if let Some(token) = object::operand_id(argument) {
+						token
+					} else if argument.data[0] == intrinsic::PRIMITIVE
+						&& Value::decode(&argument) == Some(Value::Undefined)
+					{
+						Id::NONE
+					} else {
+						return (Outcome::NotCallable, 1);
+					}
+				} else {
+					Id::NONE
+				};
+				return (
+					Outcome::Register {
+						registry,
+						target,
+						held,
+						token,
+					},
+					1,
+				);
+			}
+			Builtin::Unregister => {
+				let registry_id = frame.edges[GLOBAL];
+				let Some(registry) = heap.get(registry_id) else {
+					return (Outcome::NotCallable, 1);
+				};
+				let Some(token) = heap
+					.get(frame.edges[ARGUMENTS])
+					.and_then(object::operand_id)
+				else {
+					return (Outcome::NotCallable, 1);
+				};
+				if frame.data[LOOKUP_GLOBALS] == 0 {
+					frame.edges[NAME_CURSOR] =
+						registry.edges[finalizer::REGISTRY_HEAD];
+					frame.data[LOOKUP_GLOBALS] = 1;
+				} else if let Some(link) = heap.get(frame.edges[NAME_CURSOR]) {
+					let id = link.edges[finalizer::REGISTRATION];
+					let registration = heap.read(id);
+					frame.edges[NAME_CURSOR] = link.edges[finalizer::LINK_NEXT];
+					if registration.edges[finalizer::TOKEN] == token {
+						finalizer::unregister(heap, registry_id, id);
+						frame.data[BUILTIN_DIRECT] = 1;
+					}
+				} else {
+					return (
+						Outcome::Return(Value::Boolean(
+							frame.data[BUILTIN_DIRECT] != 0,
+						)),
+						1,
+					);
+				}
 			}
 			Builtin::WeakRef | Builtin::WeakDeref => {
 				let construct = frame.data[BUILTIN] == Builtin::WeakRef as u8;
@@ -883,6 +985,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						} else if phase == INVOKE_BUILTIN {
 							optional(record.edges[GLOBAL], Kind::DateObject)
 								|| is(record.edges[GLOBAL], Kind::Weak)
+								|| is(record.edges[GLOBAL], Kind::Registry)
 						} else {
 							record.edges[GLOBAL] == Id::NONE
 						}
@@ -899,6 +1002,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 									record.edges[GLOBAL_CURSOR],
 								)
 								.is_some())
+					}
+					INVOKE_BUILTIN
+						if matches!(builtin, Some(Builtin::Unregister)) =>
+					{
+						optional(record.edges[NAME_CURSOR], Kind::RegistryLink)
 					}
 					INVOKE_BUILTIN => {
 						builtin.is_some()

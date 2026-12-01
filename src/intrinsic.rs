@@ -12,6 +12,7 @@ pub(crate) const ORDINARY_OBJECT: u8 = 7;
 pub(crate) const TEXT: u8 = 8;
 pub(crate) const DATE_OBJECT: u8 = 9;
 pub(crate) const WEAK_REFERENCE: u8 = 10;
+pub(crate) const REGISTRY: u8 = 11;
 
 const MATH: u8 = 1;
 pub(crate) const DATE: u8 = 2;
@@ -29,6 +30,9 @@ pub(crate) enum Builtin {
 	DateMethod,
 	WeakRef,
 	WeakDeref,
+	FinalizationRegistry,
+	Register,
+	Unregister,
 }
 
 impl Builtin {
@@ -44,6 +48,9 @@ impl Builtin {
 			8 => Self::DateMethod,
 			9 => Self::WeakRef,
 			10 => Self::WeakDeref,
+			11 => Self::FinalizationRegistry,
+			12 => Self::Register,
+			13 => Self::Unregister,
 			_ => return None,
 		})
 	}
@@ -90,6 +97,10 @@ pub(crate) fn global(heap: &Heap<'_>, instruction: Record) -> Option<Record> {
 		b"WeakRef" => {
 			operand.data[0] = BUILTIN_FUNCTION;
 			operand.data[1] = Builtin::WeakRef as u8;
+		}
+		b"FinalizationRegistry" => {
+			operand.data[0] = BUILTIN_FUNCTION;
+			operand.data[1] = Builtin::FinalizationRegistry as u8;
 		}
 		b"undefined" => Value::Undefined.encode(&mut operand),
 		b"Infinity" => Value::Number(f64::INFINITY).encode(&mut operand),
@@ -192,6 +203,7 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 		TEXT => Some(crate::heap::Kind::Text),
 		DATE_OBJECT => Some(crate::heap::Kind::DateObject),
 		WEAK_REFERENCE => Some(crate::heap::Kind::Weak),
+		REGISTRY => Some(crate::heap::Kind::Registry),
 		_ => None,
 	};
 	if let Some(kind) = target_kind {
@@ -215,6 +227,12 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 					operand.edges[2] == Id::NONE
 						|| heap.get(operand.edges[2]).is_some_and(|object| {
 							object.kind == crate::heap::Kind::Weak
+						})
+				}
+				Some(Builtin::Register | Builtin::Unregister) => {
+					operand.edges[2] == Id::NONE
+						|| heap.get(operand.edges[2]).is_some_and(|object| {
+							object.kind == crate::heap::Kind::Registry
 						})
 				}
 				Some(_) => operand.edges[2] == Id::NONE,

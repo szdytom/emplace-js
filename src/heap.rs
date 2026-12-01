@@ -68,6 +68,10 @@ pub(crate) enum Kind {
 	Generated = 40,
 	DateObject = 41,
 	KeepAlive = 42,
+	Registry = 43,
+	Registration = 44,
+	RegistryLink = 45,
+	CleanupQueue = 46,
 }
 
 impl Kind {
@@ -115,12 +119,12 @@ impl Kind {
 			40 => Self::Generated,
 			41 => Self::DateObject,
 			42 => Self::KeepAlive,
+			43 => Self::Registry,
+			44 => Self::Registration,
+			45 => Self::RegistryLink,
+			46 => Self::CleanupQueue,
 			_ => return None,
 		})
-	}
-
-	fn is_strong(self, edge: usize) -> bool {
-		self != Self::Weak || edge != 0
 	}
 }
 
@@ -137,6 +141,18 @@ impl Record {
 			kind,
 			edges: [Id::NONE; EDGE_COUNT],
 			data: [0; DATA_BYTES],
+		}
+	}
+
+	fn is_strong(&self, edge: usize) -> bool {
+		match self.kind {
+			Kind::Weak => edge != 0,
+			Kind::Registration => {
+				edge != 1
+					&& (edge != 0
+						|| self.data[0] != crate::finalizer::REGISTERED)
+			}
+			_ => true,
 		}
 	}
 
@@ -197,6 +213,7 @@ pub(crate) struct Heap<'mem> {
 	used: u32,
 	free: Id,
 	gray: Id,
+	cleanup: Id,
 	color: u8,
 	cursor: u32,
 	phase: Phase,
@@ -220,6 +237,7 @@ impl<'mem> Heap<'mem> {
 			used: 0,
 			free: Id::NONE,
 			gray: Id::NONE,
+			cleanup: Id::NONE,
 			color: 0,
 			cursor: 0,
 			phase: Phase::Idle,
@@ -240,6 +258,7 @@ impl<'mem> Heap<'mem> {
 			used: self.used,
 			free: self.free,
 			gray: self.gray,
+			cleanup: self.cleanup,
 			color: self.color,
 			cursor: self.cursor,
 			phase: self.phase,
@@ -309,7 +328,7 @@ impl<'mem> Heap<'mem> {
 		record.encode(self.slot_mut(id));
 		if self.phase != Phase::Idle && self.slot(id)[1] == self.color {
 			for (index, edge) in record.edges.into_iter().enumerate() {
-				if record.kind.is_strong(index) {
+				if record.is_strong(index) {
 					self.shade(edge);
 				}
 			}
@@ -345,7 +364,7 @@ impl<'mem> Heap<'mem> {
 		self.gray = Id(read_word(self.slot(id), 4));
 		let record = self.read(id);
 		for (index, edge) in record.edges.into_iter().enumerate() {
-			if record.kind.is_strong(index) {
+			if record.is_strong(index) {
 				self.shade(edge);
 			}
 		}
@@ -358,6 +377,68 @@ impl<'mem> Heap<'mem> {
 		slot.fill(0);
 		write_word(slot, 4, previous.0);
 		self.free = id;
+	}
+
+	pub(crate) fn cleanup(&self) -> Id {
+		self.cleanup
+	}
+
+	pub(crate) fn attach_cleanup(&mut self, queue: Id) -> bool {
+		if self.cleanup != Id::NONE {
+			return false;
+		}
+		self.cleanup = queue;
+		self.pin(queue, true);
+		true
+	}
+
+	fn queue_cleanup(&mut self, target: Id, mut record: Record) {
+		let queue_id = self.cleanup;
+		let mut queue = self.read(queue_id);
+		record.data[0] = crate::finalizer::QUEUED;
+		record.edges[0] = Id::NONE;
+		self.write(target, record);
+		let last = queue.edges[1];
+		if last == Id::NONE {
+			queue.edges[0] = target;
+		} else {
+			let mut previous = self.read(last);
+			previous.edges[0] = target;
+			self.write(last, previous);
+		}
+		queue.edges[1] = target;
+		self.write(queue_id, queue);
+	}
+
+	fn process_weak(&mut self, id: Id) {
+		let Some(mut record) = self.get(id) else {
+			return;
+		};
+		if record.kind == Kind::Weak
+			&& record.edges[0] != Id::NONE
+			&& self.white(record.edges[0])
+		{
+			record.edges[0] = Id::NONE;
+			self.write(id, record);
+		} else if record.kind == Kind::Registration {
+			let token = record.edges[1];
+			if token != Id::NONE && self.white(token) {
+				record.edges[1] = Id::NONE;
+				self.write(id, record);
+			}
+			let target = record.edges[0];
+			if record.data[0] == crate::finalizer::REGISTERED
+				&& target != Id::NONE
+				&& self.white(target)
+			{
+				if self.white(id) {
+					record.edges[0] = Id::NONE;
+					self.write(id, record);
+				} else {
+					self.queue_cleanup(id, record);
+				}
+			}
+		}
 	}
 
 	pub(crate) fn is_collecting(&self) -> bool {
@@ -395,15 +476,7 @@ impl<'mem> Heap<'mem> {
 				self.cursor = 1;
 			}
 			Phase::Weak => {
-				let id = Id(self.cursor);
-				if let Some(mut record) = self.get(id)
-					&& record.kind == Kind::Weak
-					&& record.edges[0] != Id::NONE
-					&& self.white(record.edges[0])
-				{
-					record.edges[0] = Id::NONE;
-					self.write(id, record);
-				}
+				self.process_weak(Id(self.cursor));
 				self.cursor += 1;
 			}
 			Phase::Sweep if self.cursor > self.end => {

@@ -57,7 +57,7 @@ All payload integers are unsigned unless otherwise specified.
 | 22 | Load queues | First pending node, last pending node, first ready node, last ready node | |
 | 23 | Load node | Next node, import | |
 | 24 | Promise | Fulfilled module evaluation | State at 0, rejection phase at 1, scalar value or error payload |
-| 25 | Module task | Current evaluation, static dependency stack, dynamic import awaiting completion, next parked task, kept-object list | |
+| 25 | Module task | Current evaluation, static dependency stack, dynamic import awaiting completion, next parked task, kept-object list | Cleanup-task flag at 0 |
 | 26 | Host completion | Next completion, pending promise | 64-bit completion ID at 0 |
 | 27 | Compiler context | Code instance, current lexical scope instruction | Compilation mode at 0 |
 | 28 | Declaration | Next declaration, name source cursor, import, remote name source cursor, linked binding | Declaration state |
@@ -75,6 +75,10 @@ All payload integers are unsigned unless otherwise specified.
 | 40 | Generated code | Active lexer, token or compiler, code owner, captured scope, first directive token | Phase at 0 and generation mode at 1 |
 | 41 | Date object | | IEEE 754 binary64 milliseconds at 0 |
 | 42 | Kept object | Next kept object, strong reference to kept object | |
+| 43 | Finalization registry | Cleanup callback operand, first registration link, owning code instance | |
+| 44 | Finalization registration | Weak target or next queued registration, weak unregister token, registration link, owning registry, held operand | Registration state at 0 |
+| 45 | Registration link | Previous link, next link, registration | |
+| 46 | Cleanup queue | First queued registration, last queued registration | |
 
 ## Evaluation state
 
@@ -137,7 +141,7 @@ The name resolution, assignment, and property lookup opcodes store a chunk offse
 byte 1, a 32-bit name length at byte 16 and a 32-bit source position at
 byte 24. Operand byte 0 identifies a scalar, native function, built-in
 namespace, built-in function, JavaScript function, promise, or module
-namespace, ordinary object, string, Date object, or weak reference with tags 0 through 10. A native function stores its 64-bit binding ID at byte 16. A built-in
+namespace, ordinary object, string, Date object, weak reference, or finalization registry with tags 0 through 11. A native function stores its 64-bit binding ID at byte 16. A built-in
 namespace or function uses byte 1 for its discriminant, defined in
 `src/intrinsic.rs`. The call opcode stores a 32-bit argument count at
 byte 20.
@@ -229,6 +233,13 @@ and objects supplied to the constructor alive for the duration of that
 job. A budget pause preserves this list. An await or job completion
 clears it. A suspended weak operation also preserves the target it has
 already obtained and its cursor through the kept-object list.
+
+A finalization registration is registered (0), queued (1), or removed
+(2). When collection clears a registered target, the first reference
+becomes the queue link. The pinned cleanup queue owns eligible work
+until a normal evaluation tick schedules the callback. An unregister
+operation can remove an entry before the scheduler invokes it. A
+removed entry can remain in the queue with only its next link.
 
 ## Restoration
 

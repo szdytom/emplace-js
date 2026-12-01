@@ -11,7 +11,7 @@ use crate::syntax::{self, LexStep};
 use crate::{
 	Interpreter, MemoryError, ScriptError, StartError, StepStatus, Value,
 };
-use crate::{date, generated};
+use crate::{date, finalizer, generated};
 use crate::{text, weak};
 
 pub(crate) const JOB: usize = 1;
@@ -98,8 +98,9 @@ impl Interpreter<'_> {
 			let task_id = graph.edges[module::ACTIVE_TASK];
 			if task_id == Id::NONE {
 				let ready = module::ready(&self.heap, graph);
+				let cleanup = finalizer::ready(&self.heap);
 				let scan = module::scan_needed(&graph);
-				if !ready && !scan {
+				if !ready && !cleanup && !scan {
 					return module::oldest_pending(&self.heap, graph)
 						.unwrap_or_else(|| {
 							if module::has_parked(&graph)
@@ -117,7 +118,9 @@ impl Interpreter<'_> {
 				}
 				let phase = graph.data[module::RECOVERY];
 				let result = with_recovery(&mut self.heap, phase, |heap| {
-					if ready {
+					if cleanup {
+						finalizer::run_ready(heap, &mut graph)?;
+					} else if ready {
 						module::run_ready(heap, &mut graph)?;
 						module::reset_scan(&mut graph);
 					} else {
@@ -146,7 +149,9 @@ impl Interpreter<'_> {
 					module::park(heap, &mut graph);
 					return Ok(1);
 				}
-				if module::ready(heap, graph) && job.data[0] == AWAIT {
+				if (module::ready(heap, graph) || finalizer::ready(heap))
+					&& job.data[0] == AWAIT
+				{
 					module::park(heap, &mut graph);
 					return Ok(1);
 				}
@@ -269,6 +274,26 @@ pub(crate) fn allocate_job(
 	let mut job = Record::new(Kind::Evaluation);
 	job.edges[CODE] = heap.allocate(code)?;
 	job.edges[ACTIVE] = heap.allocate(syntax::start(source))?;
+	heap.allocate(job)
+}
+
+pub(crate) fn allocate_cleanup_job(
+	heap: &mut Heap<'_>,
+	code: Id,
+	mut callback: Record,
+	mut held: Record,
+) -> Result<Id, MemoryError> {
+	let mut instruction = Record::new(Kind::Instruction);
+	instruction.data[0] = Op::Call as u8;
+	instruction.set_word(20, 1);
+
+	let mut job = Record::new(Kind::Evaluation);
+	job.data[0] = RUN;
+	job.edges[CODE] = code;
+	job.edges[ACTIVE] = heap.allocate(instruction)?;
+	callback.edges[0] = Id::NONE;
+	held.edges[0] = heap.allocate(callback)?;
+	job.edges[STACK] = heap.allocate(held)?;
 	heap.allocate(job)
 }
 
@@ -875,6 +900,28 @@ fn invoke<C>(
 			job.edges[NATIVE] = Id::NONE;
 			return Ok(work);
 		}
+		Outcome::FinalizationRegistry(callback) => {
+			let id = finalizer::registry(heap, callback, job.edges[CODE])?;
+			let operand = object::from_id(heap, id).unwrap();
+			job.edges[STACK] =
+				native::push_operand(heap, frame, job.edges[STACK], operand);
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
+		Outcome::Register {
+			registry,
+			target,
+			held,
+			token,
+		} => {
+			finalizer::register(heap, registry, target, held, token)?;
+			job.edges[STACK] = native::push_result(
+				heap,
+				frame,
+				job.edges[STACK],
+				Value::Undefined,
+			);
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
 		Outcome::Weak {
 			target,
 			keep,
@@ -1129,7 +1176,19 @@ fn execute(
 			}
 			let mut property = Record::new(Kind::Operand);
 			property.edges[0] = operand.edges[0];
-			if operand.data[0] == intrinsic::WEAK_REFERENCE
+			if operand.data[0] == intrinsic::REGISTRY {
+				let (name, length) = intrinsic::read_name(heap, instruction);
+				let method = match &name[..length] {
+					b"register" => Some(intrinsic::Builtin::Register),
+					b"unregister" => Some(intrinsic::Builtin::Unregister),
+					_ => None,
+				};
+				if let Some(method) = method {
+					property.data[0] = intrinsic::BUILTIN_FUNCTION;
+					property.data[1] = method as u8;
+					property.edges[2] = operand.edges[1];
+				}
+			} else if operand.data[0] == intrinsic::WEAK_REFERENCE
 				&& syntax::span_matches(
 					heap,
 					instruction.edges[1],
@@ -1262,7 +1321,8 @@ fn equal(left: &Record, right: &Record) -> bool {
 		| intrinsic::MODULE_NAMESPACE
 		| intrinsic::ORDINARY_OBJECT
 		| intrinsic::DATE_OBJECT
-		| intrinsic::WEAK_REFERENCE => left.edges[1] == right.edges[1],
+		| intrinsic::WEAK_REFERENCE
+		| intrinsic::REGISTRY => left.edges[1] == right.edges[1],
 		_ => unreachable!(),
 	}
 }

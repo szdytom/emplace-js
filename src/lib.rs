@@ -7,6 +7,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 mod compiler;
 mod date;
 mod evaluation;
+mod finalizer;
 mod generated;
 mod heap;
 mod intrinsic;
@@ -522,6 +523,7 @@ impl<'mem> Interpreter<'mem> {
 			remaining -= 1;
 			next = entry.edges[0];
 		}
+		let mut has_registry = false;
 		for index in 2..=count {
 			let id = Id::new(index);
 			if let Some(record) = heap.get(id) {
@@ -564,6 +566,10 @@ impl<'mem> Interpreter<'mem> {
 					| Kind::Code
 					| Kind::Activation
 					| Kind::Function => evaluation::valid(&heap, record),
+					Kind::Registry
+					| Kind::Registration
+					| Kind::RegistryLink
+					| Kind::CleanupQueue => finalizer::valid(&heap, record),
 					Kind::Weak | Kind::KeepAlive => weak::valid(&heap, record),
 					Kind::Handle | Kind::SnapshotKey => true,
 				};
@@ -575,8 +581,18 @@ impl<'mem> Interpreter<'mem> {
 				} else if record.kind == Kind::Import {
 					module::reissue(&mut heap, id, record);
 				}
-				heap.pin(id, false);
+				has_registry |= record.kind == Kind::Registry;
+				if record.kind == Kind::CleanupQueue {
+					if !heap.attach_cleanup(id) {
+						return Err(SnapshotError::Malformed);
+					}
+				} else {
+					heap.pin(id, false);
+				}
 			}
+		}
+		if has_registry && heap.cleanup() == Id::NONE {
+			return Err(SnapshotError::Malformed);
 		}
 		heap.pin(root, true);
 		Ok(Self::from_heap(heap, root))

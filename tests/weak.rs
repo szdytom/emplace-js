@@ -88,3 +88,132 @@ fn weak_ref_checks_the_target_and_method_receiver() {
 		);
 	}
 }
+
+#[derive(Default)]
+struct CleanupContext {
+	checkpoints: u32,
+	values: Vec<Value>,
+}
+
+fn cleanup_checkpoint(
+	context: &mut CleanupContext,
+	_: NativeFrame<'_, '_>,
+) -> NativeStep {
+	context.checkpoints += 1;
+	NativeStep {
+		action: NativeAction::Return(Value::Undefined),
+		work: COST,
+	}
+}
+
+fn report_cleanup(
+	context: &mut CleanupContext,
+	frame: NativeFrame<'_, '_>,
+) -> NativeStep {
+	context.values.push(frame.arguments().next().unwrap());
+	NativeStep {
+		action: NativeAction::Return(Value::Undefined),
+		work: NonZeroU64::MIN,
+	}
+}
+
+const CLEANUP_BINDINGS: [NativeBinding<CleanupContext>; 2] = [
+	NativeBinding {
+		id: BindingId(1),
+		max_step_work: COST,
+		step: cleanup_checkpoint,
+	},
+	NativeBinding {
+		id: BindingId(2),
+		max_step_work: NonZeroU64::MIN,
+		step: report_cleanup,
+	},
+];
+
+fn finalize(
+	interpreter: &mut Interpreter<'_>,
+	context: &mut CleanupContext,
+) -> StepStatus {
+	for _ in 0..10_000 {
+		match interpreter.step_with(3, context, &CLEANUP_BINDINGS) {
+			StepStatus::BudgetExhausted => {}
+			result => return result,
+		}
+	}
+	panic!("cleanup did not finish");
+}
+
+#[test]
+fn collector_queues_cleanup_and_restores_it_between_collector_steps() {
+	let mut bytes = [0; 64 * 1024];
+	let mut second = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter
+		.define_native("checkpoint", BindingId(1))
+		.unwrap();
+	interpreter.define_native("report", BindingId(2)).unwrap();
+	interpreter.start_module(
+		"let target = {}; const registry = new FinalizationRegistry(function (held) { report(held); }); registry.register(target, 42); target = null; checkpoint(); await 0;",
+	).unwrap();
+	let mut context = CleanupContext::default();
+	assert_eq!(
+		interpreter.step_with(1000, &mut context, &CLEANUP_BINDINGS),
+		StepStatus::BudgetExhausted
+	);
+	assert_eq!(context.checkpoints, 1);
+
+	let mut snapshot = vec![0; interpreter.snapshot_size()];
+	for _ in 0..5000 {
+		assert_eq!(interpreter.collect_step(), Collection::InProgress);
+		interpreter.capture(&mut snapshot).unwrap();
+		let queued = snapshot[16..]
+			.as_chunks::<64>()
+			.0
+			.iter()
+			.any(|record| record[0] == 46 && record[8..12] != [0; 4]);
+		if queued {
+			assert!(context.values.is_empty());
+			let mut restored =
+				Interpreter::restore(&mut second, &snapshot).unwrap();
+			assert_eq!(
+				finalize(&mut restored, &mut context),
+				StepStatus::Complete
+			);
+			assert_eq!(context.values, [Value::Number(42.0)]);
+			assert_eq!(context.checkpoints, 1);
+			collect(&mut restored);
+			assert_eq!(
+				finalize(&mut restored, &mut context),
+				StepStatus::Complete
+			);
+			assert_eq!(context.values, [Value::Number(42.0)]);
+			return;
+		}
+	}
+	panic!("collector did not queue cleanup");
+}
+
+#[test]
+fn unregister_cancels_queued_cleanup() {
+	let mut bytes = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter
+		.define_native("checkpoint", BindingId(1))
+		.unwrap();
+	interpreter.define_native("report", BindingId(2)).unwrap();
+	interpreter.start_module(
+		"const token = {}; let target = {}; const registry = new FinalizationRegistry(report); registry.register(target, 42, token); target = null; checkpoint(); if (!registry.unregister(token)) throw 1; if (registry.unregister(token)) throw 2; await 0;",
+	).unwrap();
+	let mut context = CleanupContext::default();
+	assert_eq!(
+		interpreter.step_with(1000, &mut context, &CLEANUP_BINDINGS),
+		StepStatus::BudgetExhausted
+	);
+	collect(&mut interpreter);
+	assert!(context.values.is_empty());
+	assert_eq!(
+		finalize(&mut interpreter, &mut context),
+		StepStatus::Complete
+	);
+	assert!(context.values.is_empty());
+}
