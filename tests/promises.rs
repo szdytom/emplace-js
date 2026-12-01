@@ -175,6 +175,10 @@ fn async_call_promises_adopt_returns_and_preserve_rejections() {
 		"async function value() { await 0; throw 42; } try { await value(); } catch (reason) { throw reason; }",
 		"async function value() { try { return 800; } finally { await 0; return 42; } } throw await value();",
 		"const async = 42; throw async;",
+		"const double = async (n,) => (await n) * 2; throw await double(21);",
+		"const result = async n => { return (await n) + 2; }; throw await result(40);",
+		"const async = x => x + 2; const value = 40; throw async(value);",
+		"const run = async () => 42; throw await run();",
 	] {
 		let mut bytes = [0; 64 * 1024];
 		let mut interpreter = Interpreter::new(&mut bytes).unwrap();

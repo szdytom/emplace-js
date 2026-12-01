@@ -243,10 +243,11 @@ enum Task {
 	ExportList,
 	ExportFinish,
 	ExportFrom,
+	AsyncArrowLookahead,
 }
 
 impl Task {
-	const ALL: [Self; 70] = [
+	const ALL: [Self; 71] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -317,6 +318,7 @@ impl Task {
 		Self::ExportList,
 		Self::ExportFinish,
 		Self::ExportFrom,
+		Self::AsyncArrowLookahead,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -846,11 +848,17 @@ impl Compiler<'_, '_> {
 		id: Id,
 		mut task: Record,
 	) -> Result<(), MemoryError> {
+		let asynchronous = task.data[0] == Task::AsyncArrowLookahead as u8;
 		let token = self.heap.read(task.edges[3]);
 		match (task.data[3], Token::decode(token.data[0]).unwrap()) {
 			(_, Token::RightParen)
 				if Self::arrow_follows(self.heap.read(token.edges[0])) =>
 			{
+				if asynchronous {
+					self.consume(self.token());
+					task.edges[4] = Id::NONE;
+					task.data[FUNCTION_ASYNC] = 1;
+				}
 				self.begin_function(&mut task)?;
 				task.data[ARROW_FUNCTION] = 1;
 				self.replace(id, task, Task::FunctionParameters, 0);
@@ -859,6 +867,11 @@ impl Compiler<'_, '_> {
 				task.data[3] ^= 1;
 				task.edges[3] = token.edges[0];
 				self.heap.write(id, task);
+			}
+			_ if asynchronous => {
+				task.edges[3] = task.edges[4];
+				task.edges[4] = Id::NONE;
+				self.replace(id, task, Task::Name, 0);
 			}
 			_ => {
 				self.push(Task::Expression, 0)?;
@@ -1839,8 +1852,35 @@ impl Compiler<'_, '_> {
 						return Ok(());
 					}
 					Token::Name => {
-						task.edges[3] = self.state.edges[TOKEN];
-						self.replace(id, task, Task::Name, arg);
+						let name = self.state.edges[TOKEN];
+						let next = self.heap.read(token.edges[0]);
+						let async_arrow = arg == 0
+							&& next.data[1] == 0
+							&& syntax::matches_text(self.heap, token, b"async");
+						if async_arrow && next.data[0] == Token::LeftParen as u8
+						{
+							task.edges[3] = next.edges[0];
+							task.edges[4] = name;
+							self.replace(
+								id,
+								task,
+								Task::AsyncArrowLookahead,
+								0,
+							);
+						} else if async_arrow
+							&& next.data[0] == Token::Name as u8
+							&& Self::arrow_follows(
+								self.heap.read(next.edges[0]),
+							) {
+							task.edges[3] = token.edges[0];
+							task.data[FUNCTION_ASYNC] = 1;
+							self.consume(next);
+							self.replace(id, task, Task::Name, arg);
+							return Ok(());
+						} else {
+							task.edges[3] = name;
+							self.replace(id, task, Task::Name, arg);
+						}
 					}
 					Token::TypeOf => {
 						task.edges[1] = self.state.edges[LAST];
@@ -1900,7 +1940,9 @@ impl Compiler<'_, '_> {
 					}
 				}
 			}
-			Task::ArrowLookahead => self.arrow_lookahead(id, task)?,
+			Task::ArrowLookahead | Task::AsyncArrowLookahead => {
+				self.arrow_lookahead(id, task)?
+			}
 			Task::PrefixName => {
 				self.update_name(token, task.data[2])?;
 				self.consume(token);
@@ -2411,6 +2453,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				| Task::ObjectValue
 				| Task::PropertyAssignment => is(record.edges[3], Kind::Token),
 				Task::StringLiteral => is(record.edges[4], Kind::TextBuilder),
+				Task::AsyncArrowLookahead => {
+					is(record.edges[3], Kind::Token)
+						&& is(record.edges[4], Kind::Token)
+				}
 				Task::ImportSpecifier => {
 					is(record.edges[2], Kind::Import)
 						&& is(record.edges[4], Kind::TextBuilder)
