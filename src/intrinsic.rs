@@ -107,6 +107,8 @@ pub(crate) enum Builtin {
 	Hypot,
 	ThrowTypeError,
 	ArrayJoin,
+	ObjectValues,
+	ObjectEntries,
 }
 
 impl Builtin {
@@ -190,6 +192,8 @@ impl Builtin {
 			76 => Self::Hypot,
 			77 => Self::ThrowTypeError,
 			78 => Self::ArrayJoin,
+			79 => Self::ObjectValues,
+			80 => Self::ObjectEntries,
 			_ => return None,
 		})
 	}
@@ -233,6 +237,8 @@ impl Builtin {
 			Self::Hypot => ("hypot", 2.0),
 			Self::Random => ("random", 0.0),
 			Self::ArrayJoin => ("join", 1.0),
+			Self::ObjectValues => ("values", 1.0),
+			Self::ObjectEntries => ("entries", 1.0),
 			_ => return None,
 		})
 	}
@@ -438,6 +444,8 @@ fn property_method(
 			b"setPrototypeOf" => Some(Builtin::ObjectSetPrototypeOf),
 			b"hasOwn" => Some(Builtin::ObjectHasOwn),
 			b"keys" => Some(Builtin::ObjectKeys),
+			b"values" => Some(Builtin::ObjectValues),
+			b"entries" => Some(Builtin::ObjectEntries),
 			b"getOwnPropertyNames" => Some(Builtin::ObjectGetOwnPropertyNames),
 			b"defineProperty" => Some(Builtin::ObjectDefineProperty),
 			b"preventExtensions" => Some(Builtin::ObjectPreventExtensions),

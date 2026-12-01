@@ -367,6 +367,11 @@ pub(crate) enum Outcome {
 		cursor: Id,
 	},
 	StepPropertyKeys(Id),
+	StartPropertyValues {
+		input: Record,
+		entries: bool,
+	},
+	StepPropertyValues(Id),
 	StartStringify(Record),
 	StartArrayJoin {
 		receiver: Record,
@@ -1141,10 +1146,21 @@ pub(crate) fn step<C>(
 				return (outcome, 1);
 			}
 			keys @ (Builtin::ObjectKeys
-			| Builtin::ObjectGetOwnPropertyNames) => {
+			| Builtin::ObjectGetOwnPropertyNames
+			| Builtin::ObjectValues
+			| Builtin::ObjectEntries) => {
+				let values = matches!(
+					keys,
+					Builtin::ObjectValues | Builtin::ObjectEntries
+				);
 				let cursor = frame.edges[NAME_CURSOR];
 				if cursor != Id::NONE {
-					return (Outcome::StepPropertyKeys(cursor), 1);
+					let outcome = if values {
+						Outcome::StepPropertyValues(cursor)
+					} else {
+						Outcome::StepPropertyKeys(cursor)
+					};
+					return (outcome, 1);
 				}
 				let Some(input) = heap.get(frame.edges[ARGUMENTS]) else {
 					return (Outcome::NotCallable, 1);
@@ -1157,12 +1173,19 @@ pub(crate) fn step<C>(
 					return (Outcome::NotCallable, 1);
 				}
 				return (
-					Outcome::StartPropertyKeys {
-						input,
-						include_hidden: matches!(
-							keys,
-							Builtin::ObjectGetOwnPropertyNames
-						),
+					if values {
+						Outcome::StartPropertyValues {
+							input,
+							entries: matches!(keys, Builtin::ObjectEntries),
+						}
+					} else {
+						Outcome::StartPropertyKeys {
+							input,
+							include_hidden: matches!(
+								keys,
+								Builtin::ObjectGetOwnPropertyNames
+							),
+						}
 					},
 					1,
 				);
@@ -2449,6 +2472,16 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						if matches!(builtin, Some(Builtin::Number)) =>
 					{
 						number_cursor(record.edges[NAME_CURSOR])
+					}
+					INVOKE_BUILTIN
+						if matches!(
+							builtin,
+							Some(
+								Builtin::ObjectValues | Builtin::ObjectEntries
+							)
+						) =>
+					{
+						optional(record.edges[NAME_CURSOR], Kind::OwnValues)
 					}
 					INVOKE_BUILTIN
 						if matches!(builtin, Some(Builtin::ObjectIs)) =>

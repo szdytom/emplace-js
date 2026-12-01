@@ -114,6 +114,7 @@ pub(crate) enum Kind {
 	Accessor = 86,
 	ArrayJoin = 87,
 	Coercion = 88,
+	OwnValues = 89,
 }
 
 impl Kind {
@@ -207,6 +208,7 @@ impl Kind {
 			86 => Self::Accessor,
 			87 => Self::ArrayJoin,
 			88 => Self::Coercion,
+			89 => Self::OwnValues,
 			_ => return None,
 		})
 	}

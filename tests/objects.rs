@@ -335,6 +335,84 @@ fn reflective_property_keys_resume_without_repeating_conversion() {
 }
 
 #[test]
+fn object_values_and_entries_read_descriptors_live_in_key_order() {
+	let source = r#"
+		let calls = 0;
+		function make() {
+			const object = Object.create({ inherited: 99 });
+			Object.defineProperty(object, 'first', {
+				get() {
+					calls++;
+					delete this.removed;
+					Object.defineProperty(this, 'hidden', {enumerable: true});
+					this.added = 50;
+					return 20;
+				},
+				enumerable: true,
+			});
+			object.removed = 100;
+			Object.defineProperty(object, 'hidden', {value: 22, configurable: true});
+			object[2] = 'two';
+			return object;
+		}
+		const object = make();
+		const keys = Object.keys(object);
+		if (calls !== 0 || keys.length !== 3 || keys[1] !== 'first') throw 1;
+		const values = Object.values(object);
+		if (values.length !== 3 || values[0] !== 'two' || values[1] !== 20 || values[2] !== 22) throw 2;
+		const entries = Object.entries(make());
+		if (entries.length !== 3 || entries[0][0] !== '2' || entries[0][1] !== 'two' || entries[1][0] !== 'first' || entries[2][0] !== 'hidden' || calls !== 2) throw 3;
+		const textEntries = Object.entries('xy');
+		if (textEntries[1][0] !== '1' || textEntries[1][1] !== 'y' || Object.values(false).length !== 0) throw 4;
+		if (Object.entries(new Uint8Array(2))[1][1] !== 0) throw 5;
+		if (Object.values({ set writeOnly(x) {} })[0] !== undefined) throw 6;
+		try { Object.values({ get value() { throw 7; } }); throw 8; } catch (error) { if (error !== 7) throw error; }
+		throw entries[1][1] + entries[2][1];
+	"#;
+	let mut memory = [0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	assert_eq!(
+		drive(&mut interpreter),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
+fn entry_enumeration_keeps_getter_progress_across_snapshots() {
+	let source = r#"
+		let calls = 0;
+		const entries = Object.entries({get value() { calls++; return (() => 41)(); }});
+		if (entries[0][0] !== 'value') throw 1;
+		throw entries[0][1] + calls;
+	"#;
+	let mut memory = [0; 96 * 1024];
+	let mut destination = [0; 96 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in (0..2500).step_by(5) {
+		let status = interpreter.step(5);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		let mut restored = Interpreter::restore(&mut destination, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+		assert_eq!(
+			drive(&mut restored),
+			expected,
+			"restore at boundary {boundary}"
+		);
+	}
+	panic!("entry enumeration did not finish");
+}
+
+#[test]
 fn for_in_enumerates_ordered_keys_and_applies_prototype_shadowing() {
 	let source = r#"
 		const base = { hidden: 1, removed: 2, parent: 3 };

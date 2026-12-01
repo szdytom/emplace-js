@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 62 |
+| 8 | 4 | Format version, currently 63 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -120,6 +120,7 @@ All payload integers are unsigned unless otherwise specified.
 | 86 | Accessor | Optional getter operand, optional setter operand | |
 | 87 | Array join | Array-like reader, output text builder, separator text, current string chunk, pending element | Phase at 0, chunk offset at 1, separator-needed flag at 2, remaining UTF-16 units at 4 |
 | 88 | Primitive coercion | Receiver operand, method lookup, returned method or primitive operand | Phase at 0, string-first hint at 1, method index at 2 |
+| 89 | Own property value enumeration | Receiver operand, own-name collector or next key, output array, own-property lookup | Entry-pair flag at 0, names-collected flag at 1 |
 
 ## Evaluation state
 
@@ -236,6 +237,8 @@ state in the third. Byte 1 distinguishes a
 conversion method's result (0) from a method getter's result (1).
 The computed property-name instruction can suspend with a string-first
 coercion state before the property's initializer runs.
+The own-value result instruction stores a suspended native frame and
+enumeration state in its second and third references.
 Object and class property definition instructions use byte 3 for the
 definition type (0 for a data property, 1 for a getter, and 2 for a setter).
 The start-iteration instruction uses byte 1 for key enumeration. A key

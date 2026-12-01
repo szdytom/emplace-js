@@ -83,9 +83,12 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		       get() { return this.value; },
 		       get configurable() {
 		         for (const key in { enabled: true }) {
-		           return String({ toString() {
-		             return '' + { valueOf() { checkpoint(); return [key].join(); } };
-		           } }) === 'enabled';
+		           const entries = Object.entries({ get text() {
+		             return String({ toString() {
+		               return '' + { valueOf() { checkpoint(); return [key].join(); } };
+		             } });
+		           } });
+		           return entries[0][1] === 'enabled';
 		         }
 		       }
 		     };

@@ -2063,22 +2063,36 @@ fn continue_coercion(
 		Step::Invalid => raise_runtime(heap, job, TYPE),
 		Step::Call {
 			callable,
-			mut receiver,
+			receiver,
 			getter,
 		} => {
-			heap.require(4)?;
 			let mut resume = Record::new(Kind::Instruction);
 			resume.data[0] = Op::CoercionResult as u8;
 			resume.data[1] = u8::from(getter);
-			resume.edges[0] = job.edges[ACTIVE];
-			resume.edges[1] = frame;
-			resume.edges[2] = state;
-			let resume = heap.allocate(resume)?;
-			receiver.edges[0] = job.edges[STACK];
-			call_getter(heap, job, callable, receiver, resume, false)?;
+			call_and_resume(
+				heap, job, frame, state, resume, callable, receiver,
+			)?;
 		}
 	}
 	Ok(None)
+}
+
+fn call_and_resume(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	frame: Id,
+	state: Id,
+	mut resume: Record,
+	callable: Record,
+	mut receiver: Record,
+) -> Result<(), MemoryError> {
+	heap.require(4)?;
+	resume.edges[0] = job.edges[ACTIVE];
+	resume.edges[1] = frame;
+	resume.edges[2] = state;
+	let resume = heap.allocate(resume)?;
+	receiver.edges[0] = job.edges[STACK];
+	call_getter(heap, job, callable, receiver, resume, false)
 }
 
 fn define_class_method(
@@ -3240,15 +3254,8 @@ fn invoke<C>(
 			input,
 			include_hidden,
 		} => {
-			let cursor = if input.data[0] == intrinsic::MODULE_NAMESPACE {
-				crate::namespace_keys::start(
-					heap,
-					input.edges[1],
-					include_hidden,
-				)?
-			} else {
-				crate::property_keys::start(heap, input, include_hidden)?
-			};
+			let cursor =
+				crate::property_keys::start_any(heap, input, include_hidden)?;
 			native::set_builtin_cursor(heap, frame, cursor);
 			return Ok(work);
 		}
@@ -3323,19 +3330,12 @@ fn invoke<C>(
 			use crate::property_definition::{self, Step};
 			match property_definition::step(heap, state)? {
 				Step::Pending => return Ok(work),
-				Step::ReadAccessor {
-					getter,
-					mut receiver,
-				} => {
-					heap.require(4)?;
+				Step::ReadAccessor { getter, receiver } => {
 					let mut resume = Record::new(Kind::Instruction);
 					resume.data[0] = Op::DescriptorField as u8;
-					resume.edges[0] = job.edges[ACTIVE];
-					resume.edges[1] = frame;
-					resume.edges[2] = state;
-					let resume = heap.allocate(resume)?;
-					receiver.edges[0] = job.edges[STACK];
-					call_getter(heap, job, getter, receiver, resume, false)?;
+					call_and_resume(
+						heap, job, frame, state, resume, getter, receiver,
+					)?;
 					return Ok(work);
 				}
 				Step::Done(false) if !reflect => raise_runtime(heap, job, TYPE),
@@ -3360,22 +3360,41 @@ fn invoke<C>(
 			}
 		}
 		Outcome::StepPropertyKeys(cursor) => {
-			let result = if heap.read(cursor).kind == Kind::NamespaceKeys {
-				use crate::namespace_keys::{self, Step};
-				match namespace_keys::step(heap, cursor)? {
-					Step::Pending => return Ok(work),
-					Step::Done(result) => result,
-					Step::Uninitialized => {
-						raise_runtime(heap, job, REFERENCE);
-						return Ok(work);
-					}
-				}
-			} else {
-				let Some(result) = crate::property_keys::step(heap, cursor)?
-				else {
+			use crate::namespace_keys::Step;
+			let result = match crate::property_keys::advance(heap, cursor)? {
+				Step::Pending => return Ok(work),
+				Step::Done(result) => result,
+				Step::Uninitialized => {
+					raise_runtime(heap, job, REFERENCE);
 					return Ok(work);
-				};
-				result
+				}
+			};
+			job.edges[STACK] =
+				native::push_operand(heap, frame, job.edges[STACK], result);
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
+		Outcome::StartPropertyValues { input, entries } => {
+			let cursor = crate::own_values::start(heap, input, entries)?;
+			native::set_builtin_cursor(heap, frame, cursor);
+			return Ok(work);
+		}
+		Outcome::StepPropertyValues(cursor) => {
+			use crate::own_values::Step;
+			let result = match crate::own_values::step(heap, cursor)? {
+				Step::Pending => return Ok(work),
+				Step::ReadGetter { getter, receiver } => {
+					let mut resume = Record::new(Kind::Instruction);
+					resume.data[0] = Op::OwnValueResult as u8;
+					call_and_resume(
+						heap, job, frame, cursor, resume, getter, receiver,
+					)?;
+					return Ok(work);
+				}
+				Step::Uninitialized => {
+					raise_runtime(heap, job, REFERENCE);
+					return Ok(work);
+				}
+				Step::Done(result) => result,
 			};
 			job.edges[STACK] =
 				native::push_operand(heap, frame, job.edges[STACK], result);
@@ -4217,6 +4236,15 @@ fn execute(
 				job.edges[STACK],
 				instruction.data[1] != 0,
 			);
+			job.edges[NATIVE] = instruction.edges[1];
+		}
+		Op::OwnValueResult => {
+			let value = heap.read(job.edges[STACK]);
+			if !crate::own_values::receive(heap, instruction.edges[2], value)? {
+				raise_runtime(heap, job, TYPE);
+				return Ok(());
+			}
+			job.edges[STACK] = value.edges[0];
 			job.edges[NATIVE] = instruction.edges[1];
 		}
 		Op::ToPropertyKey => {

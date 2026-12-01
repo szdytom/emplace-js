@@ -31,6 +31,7 @@ mod module;
 mod namespace_keys;
 mod native;
 mod object;
+mod own_values;
 mod promise;
 mod property_definition;
 mod property_keys;
@@ -259,7 +260,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 62;
+const VERSION: u32 = 63;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -568,6 +569,7 @@ impl<'mem> Interpreter<'mem> {
 					Kind::Iteration => iteration::valid(&heap, record),
 					Kind::ArrayJoin => array_join::valid(&heap, record),
 					Kind::Coercion => coercion::valid(&heap, record),
+					Kind::OwnValues => own_values::valid(&heap, record),
 					Kind::ApplyArguments => {
 						apply_arguments::valid(&heap, record)
 					}

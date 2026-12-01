@@ -1,6 +1,7 @@
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::{
-	MemoryError, Value, array, buffer, intrinsic, lexical, object, text,
+	MemoryError, Value, array, buffer, intrinsic, lexical, namespace_keys,
+	object, text,
 };
 
 const OWNER: usize = 0;
@@ -21,6 +22,30 @@ const DENSE_INDICES: u8 = 1;
 const OBJECT_INDICES: u8 = 2;
 const OTHER_KEYS: u8 = 3;
 const VIRTUAL: u8 = 4;
+
+pub(crate) fn start_any(
+	heap: &mut Heap<'_>,
+	input: Record,
+	include_hidden: bool,
+) -> Result<Id, MemoryError> {
+	if input.data[0] == intrinsic::MODULE_NAMESPACE {
+		namespace_keys::start(heap, input.edges[1], include_hidden)
+	} else {
+		start(heap, input, include_hidden)
+	}
+}
+
+pub(crate) fn advance(
+	heap: &mut Heap<'_>,
+	id: Id,
+) -> Result<namespace_keys::Step, MemoryError> {
+	if heap.read(id).kind == Kind::NamespaceKeys {
+		namespace_keys::step(heap, id)
+	} else {
+		Ok(step(heap, id)?
+			.map_or(namespace_keys::Step::Pending, namespace_keys::Step::Done))
+	}
+}
 
 pub(crate) fn start(
 	heap: &mut Heap<'_>,

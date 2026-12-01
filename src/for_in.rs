@@ -49,26 +49,15 @@ pub(crate) fn step(
 	};
 	let keys = state.edges[KEYS];
 	if state.data[PHASE] == COLLECT {
-		let namespace = owner.data[0] == intrinsic::MODULE_NAMESPACE;
 		if keys == Id::NONE {
-			state.edges[KEYS] = if namespace {
-				namespace_keys::start(heap, owner.edges[1], true)?
-			} else {
-				property_keys::start(heap, owner, true)?
-			};
+			state.edges[KEYS] = property_keys::start_any(heap, owner, true)?;
 		} else {
-			let keys = if namespace {
-				match namespace_keys::step(heap, keys)? {
-					namespace_keys::Step::Pending => return Ok(Step::Pending),
-					namespace_keys::Step::Uninitialized => {
-						return Ok(Step::Uninitialized);
-					}
-					namespace_keys::Step::Done(keys) => keys,
+			let keys = match property_keys::advance(heap, keys)? {
+				namespace_keys::Step::Pending => return Ok(Step::Pending),
+				namespace_keys::Step::Uninitialized => {
+					return Ok(Step::Uninitialized);
 				}
-			} else if let Some(keys) = property_keys::step(heap, keys)? {
-				keys
-			} else {
-				return Ok(Step::Pending);
+				namespace_keys::Step::Done(keys) => keys,
 			};
 			state.edges[KEYS] = array::first_item(heap.read(keys.edges[1]));
 			state.data[PHASE] = SKIP_VISITED;
