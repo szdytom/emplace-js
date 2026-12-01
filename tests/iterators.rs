@@ -328,6 +328,74 @@ fn for_await_adapts_synchronous_iterators_and_unwraps_their_values() {
 }
 
 #[test]
+fn for_await_preserves_rejection_job_order_when_adapting_sync_iterators() {
+	let source = r#"
+		let log = '';
+		function queue() {
+			Promise.resolve().then(() => { log += 'tick;'; }).then(() => { log += 'later;'; });
+		}
+		for (const next of [
+			function () { throw 7; },
+			function () { return { get done() { throw 7; } }; },
+			function () { return { done: true, get value() { throw 7; } }; },
+			function () { return 0; }
+		]) {
+			log = '';
+			queue();
+			try {
+				for await (const value of {
+					[Symbol.iterator]() { return this; }, next,
+					return() { log += 'unexpected close;'; return {}; }
+				}) throw 1;
+				throw 2;
+			} catch (error) {
+				if (error !== 7 && !(error instanceof TypeError)) throw error;
+				log += 'catch;';
+			}
+			await 0;
+			if (log !== 'tick;catch;later;') throw 3;
+		}
+
+		for (const done of [false, true]) {
+			log = '';
+			queue();
+			try {
+				for await (const value of {
+					[Symbol.iterator]() { return this; },
+					next() { return { done, value: Promise.reject(8) }; },
+					return() { log += 'close;'; throw 4; }
+				}) throw 5;
+				throw 6;
+			} catch (error) {
+				if (error !== 8) throw error;
+				log += 'catch;';
+			}
+			if (log !== (done ? 'tick;later;catch;' : 'tick;close;later;catch;')) throw 9;
+		}
+
+		log = '';
+		try {
+			for await (const value of {
+				[Symbol.iterator]() { return this; },
+				next() { return { value: 1 }; },
+				return() { log += 'return;'; throw 10; }
+			}) {
+				queue();
+				break;
+			}
+			throw 11;
+		} catch (error) {
+			if (error !== 10) throw error;
+			log += 'catch;';
+		}
+		await 0;
+		if (log !== 'return;tick;catch;later;') throw 12;
+		throw 42;
+	"#;
+	assert_snapshot_result(source);
+}
+
+#[test]
 fn for_await_rejects_synchronous_contexts_and_non_of_headers() {
 	for source in [
 		"function f() { for await (const x of []) {} }",

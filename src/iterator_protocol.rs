@@ -31,6 +31,7 @@ const AWAIT_RETURN: u8 = 13;
 const AWAIT_SYNC_VALUE: u8 = 14;
 const AWAIT_SYNC_CONTINUATION: u8 = 15;
 const AWAIT_MISSING_RETURN: u8 = 16;
+const REJECT_SYNC_RESULT: u8 = 17;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Mode {
@@ -48,6 +49,7 @@ pub(crate) enum Step {
 	Get { receiver: Record, key: Key },
 	Call { receiver: Record, method: Record },
 	Await(Record),
+	RejectType,
 	Ready,
 	Value,
 	Skipped,
@@ -101,6 +103,10 @@ pub(crate) fn step(heap: &Heap<'_>, id: Id, mode: Mode) -> Step {
 					receiver: heap.read(state.edges[receiver]),
 					method,
 				}
+			} else if state.data[ITERATOR_KIND] == ASYNC_FROM_SYNC
+				&& state.data[0] != CALL_ITERATOR
+			{
+				Step::RejectType
 			} else {
 				Step::Invalid
 			}
@@ -130,6 +136,7 @@ pub(crate) fn step(heap: &Heap<'_>, id: Id, mode: Mode) -> Step {
 		VALUE => Step::Value,
 		SKIPPED => Step::Skipped,
 		DONE => Step::Done,
+		REJECT_SYNC_RESULT => Step::RejectType,
 		INVALID => Step::Invalid,
 		_ => unreachable!(),
 	}
@@ -169,6 +176,12 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id, skip: bool) -> Id {
 		NEXT_READY | AWAIT_NEXT if !coercion::is_primitive(value) => {
 			state.edges[SOURCE] = slot;
 			GET_DONE
+		}
+		NEXT_READY | CALL_RETURN
+			if kind == ASYNC_FROM_SYNC && coercion::is_primitive(value) =>
+		{
+			state.edges = [Id::NONE; crate::heap::EDGE_COUNT];
+			REJECT_SYNC_RESULT
 		}
 		CALL_ITERATOR | NEXT_READY | AWAIT_NEXT => {
 			state.edges = [Id::NONE; crate::heap::EDGE_COUNT];
@@ -269,10 +282,20 @@ pub(crate) fn closeable(heap: &Heap<'_>, id: Id) -> bool {
 	state.data[BODY_ACTIVE] != 0 || closes_on_rejection(state)
 }
 
-fn closes_on_rejection(state: Record) -> bool {
+pub(crate) fn closes_on_rejection(state: Record) -> bool {
 	state.data[0] == AWAIT_SYNC_VALUE
 		&& state.data[RESULT_DONE] == 0
 		&& state.data[CLOSING] == 0
+}
+
+pub(crate) fn defers_errors(heap: &Heap<'_>, id: Id) -> bool {
+	let state = heap.read(id);
+	state.data[ITERATOR_KIND] == ASYNC_FROM_SYNC
+		&& (matches!(
+			state.data[0],
+			NEXT_READY | GET_DONE | GET_VALUE | GET_RETURN | CALL_RETURN
+		) || state.data[0] == AWAIT_SYNC_VALUE
+			&& !closes_on_rejection(state))
 }
 
 pub(crate) fn enter_body(heap: &mut Heap<'_>, id: Id) {
@@ -349,6 +372,9 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 				from_sync && operand(SOURCE)
 			}
 			AWAIT_MISSING_RETURN => from_sync && absent(SOURCE),
+			REJECT_SYNC_RESULT => {
+				from_sync && state.edges.iter().all(|&edge| edge == Id::NONE)
+			}
 			INVALID => state.edges.iter().all(|&edge| edge == Id::NONE),
 			_ => false,
 		})

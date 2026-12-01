@@ -5498,6 +5498,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					}
 					Some(Op::IteratorProtocolResult | Op::CloseIteration) => {
 						record.data[1] <= 1
+							&& record.data[2] <= 1
 							&& is(record.edges[2], Kind::IteratorProtocol)
 					}
 					Some(Op::BulkDescriptorValue) => {
