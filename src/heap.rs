@@ -125,6 +125,7 @@ pub(crate) enum Kind {
 	BulkDefinitions = 97,
 	ObjectAssign = 98,
 	BindingObject = 99,
+	ParameterAccess = 100,
 }
 
 impl Kind {
@@ -229,6 +230,7 @@ impl Kind {
 			97 => Self::BulkDefinitions,
 			98 => Self::ObjectAssign,
 			99 => Self::BindingObject,
+			100 => Self::ParameterAccess,
 			_ => return None,
 		})
 	}

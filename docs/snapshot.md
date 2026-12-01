@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 84 |
+| 8 | 4 | Format version, currently 85 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -59,7 +59,7 @@ All payload integers are unsigned unless otherwise specified.
 | 25 | Module task | Current evaluation, static dependency stack or suspended caller, dynamic import, promise reaction or async result promise, next parked task, kept-object list | Task type at 0, with evaluation (0), cleanup (1), promise reaction (2), async function (3), and detached module evaluation (4) |
 | 26 | Host completion | Next completion, pending promise | 64-bit completion ID at 0 |
 | 27 | Compiler context | Code instance, current lexical scope instruction, pending constructor body tokens, scope being checked for a declaration | Compilation mode at 0 |
-| 28 | Declaration | Next declaration, name source cursor, import or hoisted function entry, remote name source cursor, linked import binding or parameter declaration copied into a body variable | Declaration state, variable declaration flag at 24, rest parameter flag at 25, implicit arguments binding flag at 26 |
+| 28 | Declaration | Next declaration, name source cursor, import or hoisted function entry, remote name source cursor, linked import binding or parameter declaration copied into a body variable | Declaration state, variable declaration flag at 24, rest parameter flag at 25, implicit arguments binding flag at 26, destructured parameter binding flag at 27 |
 | 29 | Lexical environment | Parent environment, first binding | |
 | 30 | Binding | Next binding, declaration, referenced value or remaining arguments, optional arguments object under construction | Value payload and initialized flag at 32. A pending arguments binding stores the number of copied arguments at 8. |
 | 31 | Scope setup | Next declaration or binding, environment or initializing declaration, argument list or next enclosing environment, argument or parameter binding cursor, partial rest array | Operation at 0, with scope opening (0), binding initialization (1), and per-iteration cloning (2), followed by parameter lookup state |
@@ -131,6 +131,7 @@ All payload integers are unsigned unless otherwise specified.
 | 97 | Bulk property definitions | Target object, descriptor source operand, current enumeration state or key item or ordered descriptor list, collected descriptor list, active lookup or definition | Phase at 0 |
 | 98 | Object property copying | Target operand, current source operand, key enumerator or current key, own-property lookup, pending write value | Phase at 0, object spread flag at 1 |
 | 99 | Object binding pattern | Previous stack slot, source operand, excluded-property object | |
+| 100 | Parameter access | Current argument operand | Remaining positional offset at 0 |
 
 ## Evaluation state
 

@@ -759,3 +759,71 @@ fn binding_rest_rejects_initializers_and_trailing_commas() {
 		);
 	}
 }
+
+#[test]
+fn destructured_parameters_share_the_parameter_scope_across_restores() {
+	let source = r#"
+		function f(head, {pair: [x = head, ...tail]} = {pair: []}, read = () => x) {
+			var x;
+			x++;
+			if (arguments[1] !== undefined || tail.length !== 0) throw 1;
+			return x + read();
+		}
+		const g = async ([{n, ...properties}], offset = n) => await (offset + properties.m);
+		const h = ({value}) => value;
+		throw f(10) + await g([{n: 9, m: 11}]) + h({value: 1});
+	"#;
+	let mut memory = vec![0; 256 * 1024];
+	let mut destination = vec![0; 256 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in (0..40_000).step_by(31) {
+		let status = interpreter.step(31);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("destructured parameters did not finish");
+}
+
+#[test]
+fn destructured_parameters_observe_strict_names_and_initialization_order() {
+	for source in [
+		"function f({x}, x) {}",
+		"function f([x], {x}) {}",
+		"function f({x}) { 'use strict'; }",
+		"const f = ([x]) => { let x; };",
+		"const f = async ({x = await 1}) => x;",
+		"Function('{x}', '\"use strict\"; return x;');",
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		let status = drive(&mut interpreter);
+		assert!(
+			matches!(status, StepStatus::Failed(ScriptError::Syntax { .. })),
+			"{source}: {status:?}"
+		);
+	}
+
+	let mut memory = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter
+		.start_module("function f([x = y], {y}) {} f([], {y: 42});")
+		.unwrap();
+	assert!(matches!(
+		drive(&mut interpreter),
+		StepStatus::Failed(ScriptError::Reference { .. })
+	));
+}

@@ -196,10 +196,11 @@ pub(crate) enum Op {
 	EndBindingIteration,
 	SkipBindingValue,
 	TakeBindingRest,
+	ReadParameter,
 }
 
 impl Op {
-	const ALL: [Self; 115] = [
+	const ALL: [Self; 116] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -315,6 +316,7 @@ impl Op {
 		Self::EndBindingIteration,
 		Self::SkipBindingValue,
 		Self::TakeBindingRest,
+		Self::ReadParameter,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -440,10 +442,12 @@ enum Task {
 	ArrayBindingValue,
 	ArrayBindingAfter,
 	ArrayBindingRestEnd,
+	ParameterBinding,
+	ParameterBindingEnd,
 }
 
 impl Task {
-	const ALL: [Self; 115] = [
+	const ALL: [Self; 117] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -559,6 +563,8 @@ impl Task {
 		Self::ArrayBindingValue,
 		Self::ArrayBindingAfter,
 		Self::ArrayBindingRestEnd,
+		Self::ParameterBinding,
+		Self::ParameterBindingEnd,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -1846,6 +1852,12 @@ impl Compiler<'_, '_> {
 				task.edges[3] = token.edges[0];
 				self.heap.write(id, task);
 			}
+			(PARAMETER_NAME, Token::LeftBrace | Token::LeftBracket) => {
+				task.data[3] = ARROW_DEFAULT_SCAN;
+				task.set_word(8, 1);
+				task.edges[3] = token.edges[0];
+				self.heap.write(id, task);
+			}
 			(ARROW_DEFAULT_SCAN, symbol)
 				if symbol != Token::End
 					&& !(symbol == Token::RightParen && task.word(8) == 0) =>
@@ -1927,9 +1939,13 @@ impl Compiler<'_, '_> {
 			task.edges[4] = Id::NONE;
 		}
 		if flags & lexical::PARAMETER != 0 {
-			declaration.set_word(20, task.word(8));
-			declaration.data[lexical::REST_PARAMETER] =
-				task.data[lexical::REST_PARAMETER];
+			if task.data[BINDING_ELEMENT] != 0 {
+				declaration.data[lexical::PATTERN_PARAMETER] = 1;
+			} else {
+				declaration.set_word(20, task.word(8));
+				declaration.data[lexical::REST_PARAMETER] =
+					task.data[lexical::REST_PARAMETER];
+			}
 		}
 		task.edges[1] = self.heap.allocate(declaration)?;
 		let scope = self.current_scope();
@@ -3890,8 +3906,28 @@ impl Compiler<'_, '_> {
 					self.add_parameter(&mut task, token)?;
 					self.heap.write(id, task);
 				}
+				(PARAMETER_NAME, Token::LeftBrace | Token::LeftBracket)
+					if task.edges[1] != Id::NONE =>
+				{
+					self.heap.require(2)?;
+					let index = task.word(8);
+					let read = self.append(Op::ReadParameter)?;
+					let mut instruction = self.heap.read(read);
+					instruction.set_word(20, index);
+					self.heap.write(read, instruction);
+					task.set_word(8, index + 1);
+					task.data[PARAMETER_DEFAULTS] = 1;
+					task.data[3] = PARAMETER_SEPARATOR;
+					self.push(Task::ParameterBinding, lexical::PARAMETER)?;
+					self.heap.write(id, task);
+				}
 				_ => return Err(CompileError::Syntax(token.word(4))),
 			},
+			Task::ParameterBinding => {
+				self.heap.require(3)?;
+				self.binding_value(id, task, arg, Task::ParameterBindingEnd)?;
+			}
+			Task::ParameterBindingEnd => self.pop(task),
 			Task::CheckFunctionDirectives => {
 				let literal = self.heap.read(task.edges[3]);
 				if literal.data[0] != Token::String as u8 {
@@ -4735,9 +4771,14 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							Task::ObjectBindingAfter
 								| Task::ArrayBindingAfter
 								| Task::ArrayBindingRestEnd
+								| Task::ParameterBindingEnd
 						)
 					) && optional(record.edges[1], Kind::Instruction)
-						&& record.edges[2..]
+						&& (is(record.edges[2], Kind::Instruction)
+							|| record.edges[2] == Id::NONE
+								&& record.data[BINDING_CONTINUATION]
+									== Task::ParameterBindingEnd as u8)
+						&& record.edges[3..]
 							.iter()
 							.all(|&edge| is(edge, Kind::Instruction))
 				}

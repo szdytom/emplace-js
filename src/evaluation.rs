@@ -4384,6 +4384,17 @@ fn current_receiver(heap: &Heap<'_>, job: &Record) -> Id {
 	}
 }
 
+fn current_arguments(heap: &Heap<'_>, job: &Record) -> Id {
+	heap.get(job.edges[ACTIVATION])
+		.map_or(Id::NONE, |activation| {
+			if activation.data[0] == ASYNC_ACTIVATION {
+				activation.edges[3]
+			} else {
+				native::js_arguments(heap, activation.edges[3])
+			}
+		})
+}
+
 pub(crate) fn module_scope(heap: &Heap<'_>, job: &Record) -> Id {
 	let code = heap.read(job.edges[CODE]);
 	heap.get(code.edges[1])
@@ -4490,16 +4501,7 @@ fn scope_step(
 		Op::OpenScope
 			if argument == Id::NONE && instruction.edges[2] == Id::NONE => {}
 		Op::OpenScope if setup == Id::NONE => {
-			let args = heap.get(job.edges[ACTIVATION]).map_or(
-				Id::NONE,
-				|activation| {
-					if activation.data[0] == ASYNC_ACTIVATION {
-						activation.edges[3]
-					} else {
-						native::js_arguments(heap, activation.edges[3])
-					}
-				},
-			);
+			let args = current_arguments(heap, job);
 			job.edges[NATIVE] = lexical::prepare_scope(
 				heap,
 				argument,
@@ -5157,6 +5159,25 @@ fn execute(
 				next = instruction.edges[1];
 			}
 		}
+		Op::ReadParameter => {
+			let cursor = job.edges[NATIVE];
+			if cursor == Id::NONE {
+				let args = current_arguments(heap, job);
+				job.edges[NATIVE] = lexical::start_parameter_access(
+					heap,
+					args,
+					instruction.word(20),
+				)?;
+				return Ok(());
+			}
+			let Some(mut value) = lexical::parameter_step(heap, cursor) else {
+				return Ok(());
+			};
+			intrinsic::detach_receiver(&mut value);
+			value.edges[0] = job.edges[STACK];
+			job.edges[STACK] = heap.allocate(value)?;
+			job.edges[NATIVE] = Id::NONE;
+		}
 		Op::TypeOf => {
 			let top = job.edges[STACK];
 			let operand = heap.read(top);
@@ -5688,6 +5709,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								) => is(
 									record.edges[NATIVE],
 									Kind::IteratorProtocol,
+								),
+								Some(Op::ReadParameter) => is(
+									record.edges[NATIVE],
+									Kind::ParameterAccess,
 								),
 								Some(
 									Op::HasProperty

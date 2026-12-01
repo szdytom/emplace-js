@@ -14,6 +14,7 @@ pub(crate) const HIDDEN_EXPORT: usize = 3;
 pub(crate) const VAR_DECLARATION: usize = 24;
 pub(crate) const REST_PARAMETER: usize = 25;
 const ARGUMENTS_BINDING: usize = 26;
+pub(crate) const PATTERN_PARAMETER: usize = 27;
 const ARGUMENTS_CURSOR: usize = 2;
 const ARGUMENTS_OBJECT: usize = 3;
 const ARGUMENTS_COUNT: usize = 8;
@@ -125,7 +126,9 @@ pub(crate) fn scope_step(
 			false,
 		)?;
 		assign_value(&mut binding, value);
-	} else if definition.data[0] & PARAMETER != 0 {
+	} else if definition.data[0] & PARAMETER != 0
+		&& definition.data[PATTERN_PARAMETER] == 0
+	{
 		if setup.data[LOOKUP_PARAMETER] == 0 {
 			setup.data[LOOKUP_PARAMETER] = 1;
 			setup.edges[ARGUMENT_CURSOR] = setup.edges[ARGUMENTS];
@@ -209,6 +212,32 @@ pub(crate) fn prepare_initialization(
 	}
 	setup.edges[SCOPE] = declaration;
 	heap.allocate(setup)
+}
+
+pub(crate) fn start_parameter_access(
+	heap: &mut Heap<'_>,
+	arguments: Id,
+	index: u32,
+) -> Result<Id, MemoryError> {
+	let mut access = Record::new(Kind::ParameterAccess);
+	access.edges[0] = arguments;
+	access.set_word(0, index);
+	heap.allocate(access)
+}
+
+pub(crate) fn parameter_step(heap: &mut Heap<'_>, id: Id) -> Option<Record> {
+	let mut access = heap.read(id);
+	let Some(argument) = heap.get(access.edges[0]) else {
+		return Some(Record::new(Kind::Operand));
+	};
+	let remaining = access.word(0);
+	if remaining == 0 {
+		return Some(argument);
+	}
+	access.edges[0] = argument.edges[0];
+	access.set_word(0, remaining - 1);
+	heap.write(id, access);
+	None
 }
 
 pub(crate) fn prepare_clone(
@@ -394,6 +423,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& record.data[VAR_DECLARATION] <= 1
 				&& record.data[REST_PARAMETER]
 					<= u8::from(record.data[0] & PARAMETER != 0)
+				&& record.data[PATTERN_PARAMETER]
+					<= u8::from(
+						record.data[0] & PARAMETER != 0
+							&& record.data[REST_PARAMETER] == 0,
+					)
 				&& (record.data[VAR_DECLARATION] == 0
 					|| record.data[0] & !EXPORTED == 0)
 				&& (record.data[HIDDEN_EXPORT] == 0
@@ -459,6 +493,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					heap,
 					record.edges[EXPORT_ALIASES],
 				)
+		}
+		Kind::ParameterAccess => {
+			optional(record.edges[0], Kind::Operand)
+				&& record.edges[1..].iter().all(|&edge| edge == Id::NONE)
 		}
 		Kind::Binding => {
 			let value = operand(record);
