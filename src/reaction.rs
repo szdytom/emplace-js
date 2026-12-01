@@ -172,21 +172,21 @@ pub(crate) fn complete(
 	reaction: Id,
 	value: Record,
 	lookup: &mut Id,
-) -> Result<bool, MemoryError> {
+) -> Result<thenable::Step, MemoryError> {
 	let reaction = heap.read(reaction);
 	if reaction.data[0] != FINALLY {
 		return thenable::resolve(heap, reaction.edges[TARGET], value, lookup);
 	}
 	let origin = if *lookup != Id::NONE {
-		let Some(origin) = thenable::step(heap, *lookup)? else {
-			return Ok(false);
-		};
-		origin
+		match thenable::step(heap, *lookup)? {
+			thenable::Step::Done(origin) => origin,
+			pending => return Ok(pending),
+		}
 	} else if value.data[0] == intrinsic::PROMISE {
 		value.edges[1]
 	} else if let Some((receiver, property)) = thenable::probe(heap, value) {
 		*lookup = thenable::wrap(heap, receiver, property)?;
-		return Ok(false);
+		return Ok(thenable::Step::Pending);
 	} else {
 		Id::NONE
 	};
@@ -207,7 +207,7 @@ pub(crate) fn complete(
 	let id = heap.allocate(next)?;
 	attach(heap, id, origin);
 	resolve(heap, reaction.edges[TARGET], promise::operand(intermediate))?;
-	Ok(true)
+	Ok(thenable::Step::Done(reaction.edges[TARGET]))
 }
 
 pub(crate) fn resolve(

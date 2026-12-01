@@ -71,6 +71,7 @@ const BINDING_ITERATOR_HANDLER: u8 = 5;
 const ARRAY_ITERATOR_HANDLER: u8 = 6;
 const ARRAY_JOIN_HANDLER: u8 = 7;
 const ASYNC_FROM_SYNC_HANDLER: u8 = 8;
+const THENABLE_GETTER_HANDLER: u8 = 9;
 const BINDING_COMPLETE: u8 = 0;
 const HANDLER_RESULT: usize = 1;
 const DELAY_CLOSE_REJECTION: usize = 2;
@@ -489,11 +490,35 @@ fn return_to_parent(
 			let value = heap
 				.get(job.edges[NATIVE])
 				.unwrap_or_else(|| Record::new(Kind::Operand));
-			if !thenable::resolve(heap, promise, value, &mut job.edges[STACK])?
-			{
-				return Ok(());
+			match thenable::resolve(
+				heap,
+				promise,
+				value,
+				&mut job.edges[STACK],
+			)? {
+				thenable::Step::Pending => return Ok(()),
+				thenable::Step::Done(_) => job.edges[STACK] = Id::NONE,
+				thenable::Step::ReadGetter { getter, receiver } => {
+					heap.require(6)?;
+					let lookup = job.edges[STACK];
+					let mut finish = Record::new(Kind::Instruction);
+					finish.data[0] = Op::FinishAsyncThenable as u8;
+					finish.edges[2] = lookup;
+					job.edges[ACTIVE] = heap.allocate(finish)?;
+					job.edges[STACK] = Id::NONE;
+					job.edges[NATIVE] = Id::NONE;
+					job.data[0] = RUN;
+					call_thenable_getter(
+						heap,
+						job,
+						Id::NONE,
+						lookup,
+						getter,
+						receiver,
+					)?;
+					return Ok(());
+				}
 			}
-			job.edges[STACK] = Id::NONE;
 		} else {
 			reject_job_result(heap, promise, *job);
 		}
@@ -906,6 +931,24 @@ fn unwind(heap: &mut Heap<'_>, job: &mut Record) -> Result<(), MemoryError> {
 			}
 			return Ok(());
 		}
+		if entry.data[0] == THENABLE_GETTER_HANDLER {
+			job.edges[STACK] = entry.edges[0];
+			if catchable(completion) {
+				let reason = heap.get(job.edges[NATIVE]);
+				thenable::reject(
+					heap,
+					entry.edges[3],
+					reason,
+					completion,
+					*job,
+				);
+				job.edges[ACTIVE] = entry.edges[1];
+				job.edges[NATIVE] = entry.edges[2];
+				job.data[0] = RUN;
+				job.data[EXCEPTION] = 0;
+			}
+			return Ok(());
+		}
 		if entry.data[0] == ARRAY_ITERATOR_HANDLER {
 			crate::iterator_object::abort_getter(heap, entry.edges[1]);
 			job.edges[STACK] = entry.edges[0];
@@ -1223,12 +1266,16 @@ fn advance<C>(
 			if op == Op::ReactionResult {
 				let id = job.edges[STACK];
 				let value = heap.read(id);
-				if !reaction::complete(
+				let progress = reaction::complete(
 					heap,
 					task.edges[module::TASK_IMPORT],
 					value,
 					&mut job.edges[NATIVE],
-				)? {
+				)?;
+				let lookup = job.edges[NATIVE];
+				if drive_thenable(heap, job, lookup, lookup, progress)?
+					.is_none()
+				{
 					return Ok(1);
 				}
 				job.edges[STACK] = value.edges[0];
@@ -1506,7 +1553,10 @@ fn prepare_awaitable(
 ) -> Result<bool, MemoryError> {
 	let lookup = job.edges[NATIVE];
 	if lookup != Id::NONE {
-		if let Some(target) = thenable::step(heap, lookup)? {
+		let progress = thenable::step(heap, lookup)?;
+		if let Some(target) =
+			drive_thenable(heap, job, lookup, lookup, progress)?
+		{
 			let mut awaited = promise::operand(target);
 			awaited.edges[0] = value.edges[0];
 			heap.write(slot, awaited);
@@ -1519,6 +1569,44 @@ fn prepare_awaitable(
 		return Ok(true);
 	}
 	Ok(false)
+}
+
+fn drive_thenable(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	frame: Id,
+	lookup: Id,
+	step: thenable::Step,
+) -> Result<Option<Id>, MemoryError> {
+	match step {
+		thenable::Step::Pending => Ok(None),
+		thenable::Step::Done(target) => Ok(Some(target)),
+		thenable::Step::ReadGetter { getter, receiver } => {
+			call_thenable_getter(heap, job, frame, lookup, getter, receiver)?;
+			Ok(None)
+		}
+	}
+}
+
+fn call_thenable_getter(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	frame: Id,
+	lookup: Id,
+	getter: Record,
+	receiver: Record,
+) -> Result<(), MemoryError> {
+	heap.require(5)?;
+	let mut handler = Record::new(Kind::Handler);
+	handler.data[0] = THENABLE_GETTER_HANDLER;
+	handler.edges[0] = job.edges[STACK];
+	handler.edges[1] = job.edges[ACTIVE];
+	handler.edges[2] = frame;
+	handler.edges[3] = lookup;
+	job.edges[STACK] = heap.allocate(handler)?;
+	let mut resume = Record::new(Kind::Instruction);
+	resume.data[0] = Op::ThenableGetterResult as u8;
+	call_and_resume(heap, job, resume, getter, receiver, None)
 }
 
 fn coerce_numeric_text(
@@ -4414,13 +4502,15 @@ fn invoke<C>(
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
 		Outcome::ContinueThenable { lookup, resolver } => {
-			let Some(target) = thenable::step(heap, lookup)? else {
+			let progress = thenable::step(heap, lookup)?;
+			let Some(target) =
+				drive_thenable(heap, job, frame, lookup, progress)?
+			else {
 				return Ok(work);
 			};
 			let operand = if resolver == Id::NONE {
 				promise::operand(target)
 			} else {
-				promise::claim_resolver(heap, resolver);
 				Record::new(Kind::Operand)
 			};
 			job.edges[STACK] =
@@ -4485,8 +4575,20 @@ fn invoke<C>(
 			}
 		}
 		Outcome::AdvanceCombinator(combinator) => {
-			let Some(value) = crate::combinator::step(heap, combinator)? else {
-				return Ok(work);
+			use crate::combinator::Step;
+			let value = match crate::combinator::step(heap, combinator)? {
+				Step::Pending => return Ok(work),
+				Step::ReadGetter {
+					lookup,
+					getter,
+					receiver,
+				} => {
+					call_thenable_getter(
+						heap, job, frame, lookup, getter, receiver,
+					)?;
+					return Ok(work);
+				}
+				Step::Done(value) => value,
 			};
 			job.edges[STACK] =
 				native::push_operand(heap, frame, job.edges[STACK], value);
@@ -4505,6 +4607,7 @@ fn invoke<C>(
 				{
 					let lookup =
 						thenable::start(heap, target, receiver, property)?;
+					promise::claim_resolver(heap, resolver);
 					native::set_builtin_cursor(heap, frame, lookup);
 					return Ok(work);
 				} else {
@@ -5360,6 +5463,18 @@ fn execute(
 			};
 			job.edges[NATIVE] = instruction.edges[1];
 		}
+		Op::ThenableGetterResult => {
+			let slot = job.edges[STACK];
+			let handler = heap.read(heap.read(slot).edges[0]);
+			thenable::receive(heap, handler.edges[3], slot);
+			job.edges[STACK] = handler.edges[0];
+			job.edges[NATIVE] = handler.edges[2];
+		}
+		Op::FinishAsyncThenable => {
+			stop(job, COMPLETE);
+			job.edges[STACK] = instruction.edges[2];
+			return Ok(());
+		}
 		Op::ToPropertyKey => {
 			let slot = job.edges[STACK];
 			let key = heap.read(slot);
@@ -6058,12 +6173,16 @@ fn execute(
 			if op == Op::PromiseTryResult {
 				let target = heap.read(job.edges[ACTIVATION]).edges[4];
 				let value = heap.read(job.edges[STACK]);
-				if !thenable::resolve(
+				let progress = thenable::resolve(
 					heap,
 					target,
 					value,
 					&mut job.edges[NATIVE],
-				)? {
+				)?;
+				let lookup = job.edges[NATIVE];
+				if drive_thenable(heap, job, lookup, lookup, progress)?
+					.is_none()
+				{
 					return Ok(());
 				}
 			}
@@ -6611,13 +6730,21 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					ARRAY_JOIN_HANDLER => is(record.edges[1], Kind::Array),
 					_ => is(record.edges[1], Kind::Instruction),
 				}
-				&& optional(record.edges[2], Kind::Environment)
+				&& if record.data[0] == THENABLE_GETTER_HANDLER {
+					optional(record.edges[2], Kind::Native)
+						|| is(record.edges[2], Kind::ThenableLookup)
+				} else {
+					optional(record.edges[2], Kind::Environment)
+				}
 				&& match record.data[0] {
 					CATCH_HANDLER
 					| FINALLY_HANDLER
 					| ARRAY_ITERATOR_HANDLER
 					| ARRAY_JOIN_HANDLER
 					| ASYNC_FROM_SYNC_HANDLER => record.edges[3] == Id::NONE,
+					THENABLE_GETTER_HANDLER => {
+						is(record.edges[3], Kind::ThenableLookup)
+					}
 					LOOP_HANDLER => is(record.edges[3], Kind::Instruction),
 					BINDING_ITERATOR_HANDLER => {
 						record.edges[3] == Id::NONE

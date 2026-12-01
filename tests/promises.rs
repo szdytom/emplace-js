@@ -83,6 +83,66 @@ fn promise_resolution_captures_then_and_calls_it_in_a_later_job() {
 }
 
 #[test]
+fn thenable_getters_run_inline_and_reject_all_resolution_paths() {
+	for source in [
+		"let reads = 0; let calls = 0; const obj = { get then() { reads++; return function (resolve) { if (this !== obj) throw 1; calls++; resolve(42); }; } }; const p = Promise.resolve(obj); if (reads !== 1 || calls !== 0) throw 2; const value = await p; if (reads === 1 && calls === 1) throw value;",
+		"const c = Promise.withResolvers(); c.resolve({get then() { c.reject(1); c.resolve(2); throw 42; }}); try { await c.promise; } catch (error) { throw error; }",
+		"try { await { get then() { throw 42; } }; } catch (error) { throw error; }",
+		"try { await Promise.resolve().then(() => ({ get then() { throw 42; } })); } catch (error) { throw error; }",
+		"try { await Promise.resolve().finally(() => ({ get then() { throw 42; } })); } catch (error) { throw error; }",
+		"try { await Promise.try(() => ({ get then() { throw 42; } })); } catch (error) { throw error; }",
+		"try { await Promise.all([{ get then() { throw 42; } }]); } catch (error) { throw error; }",
+		"let reads = 0; async function f() { return { get then() { reads++; throw 42; } }; } const result = f(); if (reads !== 1) throw 1; try { await result; } catch (error) { throw error; }",
+		"const obj = { get then() { return 1; } }; if (await Promise.resolve(obj) === obj) throw 42;",
+		"try { await Promise.resolve({ get then() { null.f(); } }); } catch (error) { if (error instanceof TypeError) throw 42; }",
+	] {
+		let mut memory = [0; 96 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert_eq!(drive(&mut interpreter), thrown(42.0), "{source}");
+	}
+}
+
+#[test]
+fn suspended_thenable_getters_restore_their_resolution_and_exception_state() {
+	let source = r#"
+		let calls = 0;
+		const prototype = [];
+		const value = Object.create(prototype);
+		Object.defineProperty(prototype, 'then', { get() {
+			if (this !== value) throw 1;
+			calls++;
+			if (calls === 2) throw 41;
+			return function (resolve) { resolve(1); };
+		}});
+		async function result() { return value; }
+		const first = await result();
+		try { await result(); }
+		catch (error) { if (calls === 2) throw first + error; }
+		throw 2;
+	"#;
+	let mut memory = [0; 128 * 1024];
+	let mut destination = [0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..900 {
+		let status = interpreter.step(11);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, thrown(42.0));
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter =
+			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}");
+			});
+	}
+	panic!("thenable getter did not finish");
+}
+
+#[test]
 fn thenable_lookup_and_a_suspended_then_callback_restore_from_snapshots() {
 	let mut memory = [0; 128 * 1024];
 	let mut destination = [0; 128 * 1024];

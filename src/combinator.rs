@@ -85,27 +85,42 @@ pub(crate) fn start(
 	Ok(Start::Iterating(heap.allocate(combinator)?))
 }
 
-pub(crate) fn step(
-	heap: &mut Heap<'_>,
-	id: Id,
-) -> Result<Option<Record>, MemoryError> {
+pub(crate) enum Step {
+	Pending,
+	ReadGetter {
+		lookup: Id,
+		getter: Record,
+		receiver: Record,
+	},
+	Done(Record),
+}
+
+pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 	let mut combinator = heap.read(id);
 	let index = combinator.word(INDEX);
 	if index == combinator.word(LENGTH) {
-		return Ok(Some(promise::operand(combinator.edges[RESULT])));
+		return Ok(Step::Done(promise::operand(combinator.edges[RESULT])));
 	}
 	let (next, mut value) =
 		array::take_at(heap, combinator.edges[INPUT], index);
 	if combinator.edges[LOOKUP] != Id::NONE {
-		let Some(target) = thenable::step(heap, combinator.edges[LOOKUP])?
-		else {
-			return Ok(None);
+		let lookup = combinator.edges[LOOKUP];
+		let target = match thenable::step(heap, lookup)? {
+			thenable::Step::Done(target) => target,
+			thenable::Step::Pending => return Ok(Step::Pending),
+			thenable::Step::ReadGetter { getter, receiver } => {
+				return Ok(Step::ReadGetter {
+					lookup,
+					getter,
+					receiver,
+				});
+			}
 		};
 		value = promise::operand(target);
 	} else if let Some((receiver, property)) = thenable::probe(heap, value) {
 		combinator.edges[LOOKUP] = thenable::wrap(heap, receiver, property)?;
 		heap.write(id, combinator);
-		return Ok(None);
+		return Ok(Step::Pending);
 	}
 	let values = combinator.edges[VALUES];
 	reaction::reserve_queue(
@@ -124,7 +139,7 @@ pub(crate) fn step(
 	combinator.edges[LOOKUP] = Id::NONE;
 	combinator.set_word(INDEX, index + 1);
 	heap.write(id, combinator);
-	Ok(None)
+	Ok(Step::Pending)
 }
 
 pub(crate) fn settle(

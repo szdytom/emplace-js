@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 108 |
+| 8 | 4 | Format version, currently 109 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -103,7 +103,7 @@ All payload integers are unsigned unless otherwise specified.
 | 69 | Export resolution frame | Parent frame, module evaluation, explicit export lookup, visit or star import cursor, name comparison or candidate binding | Frame phase at 0 |
 | 70 | Visited export pair | Next visit, frame with module and requested name | |
 | 71 | Promise resolving-function cell | Target promise | Shared claimed flag at 0 |
-| 72 | Thenable lookup | Target promise, receiver object, current property or namespace export resolution, current property owner | Completion flag at 0 |
+| 72 | Thenable lookup | Target promise, receiver object, current property or namespace export resolution, current property owner, optional getter result operand | Search, completion, or getter result phase at 0 |
 | 73 | Realm | Shared `Object.prototype`, optional global object, optional `String.prototype`, optional `Function.prototype`, optional `Array.prototype` | |
 | 74 | Iterable collection | Iterator protocol state, destination array | Iterator acquired flag at 0 |
 | 75 | Own-key enumeration | Optional owner, result array, current array item or property, lowest remaining index property, optional key builder | Phase at 0, key mode at 1 (enumerable names, all names, symbols, or all keys), virtual name kind at 2, next index at 4, UTF-16 length of a string input or element count of a typed array at 8 |
@@ -147,6 +147,10 @@ installed a handler that turns a synchronous exception into an awaited
 rejection. The iterator-close handler stores its delayed-rejection flag
 at byte 2 so a pending throw can resume with the original reason after
 cleanup and the asynchronous continuation.
+
+A thenable getter keeps a handler with the original instruction, its
+optional native frame or lookup, and the thenable lookup being resolved.
+The handler routes a getter exception to the target promise.
 
 `ArrayPopContinue` keeps the native call frame and the source span for
 `length`. Payload byte 1 selects the next phase and the retained index

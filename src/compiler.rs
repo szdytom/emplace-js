@@ -216,10 +216,12 @@ pub(crate) enum Op {
 	ArrayToStringMethod,
 	ArrayIteratorLength,
 	ArrayTraversalResult,
+	ThenableGetterResult,
+	FinishAsyncThenable,
 }
 
 impl Op {
-	const ALL: [Self; 126] = [
+	const ALL: [Self; 128] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -346,6 +348,8 @@ impl Op {
 		Self::ArrayToStringMethod,
 		Self::ArrayIteratorLength,
 		Self::ArrayTraversalResult,
+		Self::ThenableGetterResult,
+		Self::FinishAsyncThenable,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -5466,6 +5470,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					}
 					Some(Op::ArrayTraversalResult) => {
 						is(record.edges[2], Kind::ArrayTraversal)
+					}
+					Some(Op::FinishAsyncThenable) => {
+						record.edges[0] == Id::NONE
+							&& is(record.edges[2], Kind::ThenableLookup)
 					}
 					Some(Op::RotateBindingInputs) => {
 						(1..=2).contains(&record.data[BINDING_SOURCE_SLOTS])

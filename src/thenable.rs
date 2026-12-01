@@ -8,6 +8,16 @@ const TARGET: usize = 0;
 const RECEIVER: usize = 1;
 const PROPERTY: usize = 2;
 const OWNER: usize = 3;
+const METHOD: usize = 4;
+const SEARCH: u8 = 0;
+const DONE: u8 = 1;
+const RECEIVED: u8 = 2;
+
+pub(crate) enum Step {
+	Pending,
+	ReadGetter { getter: Record, receiver: Record },
+	Done(Id),
+}
 
 pub(crate) fn probe(heap: &Heap<'_>, value: Record) -> Option<(Id, Id)> {
 	let receiver = object::operand_id(value)?;
@@ -49,64 +59,111 @@ pub(crate) fn resolve(
 	target: Id,
 	value: Record,
 	lookup: &mut Id,
-) -> Result<bool, MemoryError> {
+) -> Result<Step, MemoryError> {
 	if *lookup != Id::NONE {
-		return Ok(step(heap, *lookup)?.is_some());
+		return step(heap, *lookup);
 	}
 	if let Some((receiver, property)) = probe(heap, value) {
 		*lookup = start(heap, target, receiver, property)?;
-		return Ok(false);
+		return Ok(Step::Pending);
 	}
 	reaction::resolve(heap, target, value)?;
-	Ok(true)
+	Ok(Step::Done(target))
 }
 
-pub(crate) fn step(
-	heap: &mut Heap<'_>,
-	id: Id,
-) -> Result<Option<Id>, MemoryError> {
+pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 	let mut lookup = heap.read(id);
 	let target = lookup.edges[TARGET];
-	if lookup.data[0] != 0 {
-		return Ok(Some(target));
+	if lookup.data[0] == DONE {
+		return Ok(Step::Done(target));
+	}
+	if lookup.data[0] == RECEIVED {
+		let callable = heap.read(lookup.edges[METHOD]);
+		return finish(heap, id, lookup, callable);
 	}
 	let receiver = lookup.edges[RECEIVER];
 	if heap.read(receiver).kind == Kind::Evaluation {
 		if !resolve_namespace(heap, &mut lookup)? {
 			heap.write(id, lookup);
-			return Ok(None);
+			return Ok(Step::Pending);
 		}
-		lookup.data[0] = 1;
+		lookup.data[0] = DONE;
 		heap.write(id, lookup);
-		return Ok(Some(target));
+		return Ok(Step::Done(target));
 	}
 	if let Some(property) = heap.get(lookup.edges[PROPERTY]) {
 		if !object::property_key(property).matches(heap, b"then") {
 			lookup.edges[PROPERTY] = object::next_property(property);
 			heap.write(id, lookup);
-			return Ok(None);
+			return Ok(Step::Pending);
 		}
-		let callable = object::operand(property);
-		if intrinsic::callable(callable) {
-			reaction::enqueue_thenable(heap, target, receiver, callable)?;
-			lookup.data[0] = 1;
-			heap.write(id, lookup);
-			return Ok(Some(target));
+		if let Some(getter) = object::accessor(property)
+			.and_then(|accessor| object::accessor_method(heap, accessor, false))
+		{
+			return Ok(Step::ReadGetter {
+				getter,
+				receiver: object::from_id(heap, receiver).unwrap(),
+			});
 		}
+		return finish(heap, id, lookup, object::operand(property));
 	} else if let Some(owner) = heap.get(lookup.edges[OWNER]) {
 		let prototype = object::known_prototype(heap, owner);
 		if let Some(parent) = heap.get(prototype) {
 			lookup.edges[OWNER] = prototype;
 			lookup.edges[PROPERTY] = object::first_property(parent);
 			heap.write(id, lookup);
-			return Ok(None);
+			return Ok(Step::Pending);
 		}
 	}
-	let value = object::from_id(heap, receiver).unwrap();
-	promise::settle_value(heap, target, value, false);
-	lookup.data[0] = 1;
+	finish(heap, id, lookup, Record::new(Kind::Operand))
+}
+
+fn finish(
+	heap: &mut Heap<'_>,
+	id: Id,
+	mut lookup: Record,
+	callable: Record,
+) -> Result<Step, MemoryError> {
+	let target = lookup.edges[TARGET];
+	let receiver = lookup.edges[RECEIVER];
+	if intrinsic::callable(callable) {
+		reaction::enqueue_thenable(heap, target, receiver, callable)?;
+	} else {
+		let value = object::from_id(heap, receiver).unwrap();
+		promise::settle_value(heap, target, value, false);
+	}
+	lookup.edges[METHOD] = Id::NONE;
+	lookup.data[0] = DONE;
 	heap.write(id, lookup);
-	Ok(Some(target))
+	Ok(Step::Done(target))
+}
+
+pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) {
+	let mut value = heap.read(slot);
+	value.edges[0] = Id::NONE;
+	intrinsic::detach_receiver(&mut value);
+	heap.write(slot, value);
+	let mut lookup = heap.read(id);
+	lookup.edges[METHOD] = slot;
+	lookup.data[0] = RECEIVED;
+	heap.write(id, lookup);
+}
+
+pub(crate) fn reject(
+	heap: &mut Heap<'_>,
+	id: Id,
+	reason: Option<Record>,
+	phase: u8,
+	job: Record,
+) {
+	let mut lookup = heap.read(id);
+	if let Some(reason) = reason {
+		promise::settle_value(heap, lookup.edges[TARGET], reason, true);
+	} else {
+		promise::reject_phase(heap, lookup.edges[TARGET], phase, job);
+	}
+	lookup.data[0] = DONE;
+	heap.write(id, lookup);
 }
 
 fn resolve_namespace(
@@ -174,10 +231,16 @@ fn resolve_namespace(
 pub(crate) fn valid(heap: &Heap<'_>, lookup: Record) -> bool {
 	let is = |id, kind| heap.get(id).is_some_and(|record| record.kind == kind);
 	is(lookup.edges[TARGET], Kind::Promise)
-		&& lookup.data[0] <= 1
+		&& matches!(lookup.data[0], SEARCH | DONE | RECEIVED)
+		&& if lookup.data[0] == RECEIVED {
+			is(lookup.edges[METHOD], Kind::Operand)
+		} else {
+			lookup.edges[METHOD] == Id::NONE
+		}
 		&& object::from_id(heap, lookup.edges[RECEIVER]).is_some()
 		&& (lookup.edges[OWNER] == lookup.edges[RECEIVER]
-			|| is(lookup.edges[OWNER], Kind::Object))
+			|| object::from_id(heap, lookup.edges[OWNER])
+				.is_some_and(object::stores_properties))
 		&& (lookup.edges[PROPERTY] == Id::NONE
 			|| is(
 				lookup.edges[PROPERTY],

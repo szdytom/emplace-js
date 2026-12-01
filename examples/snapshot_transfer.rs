@@ -119,7 +119,9 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		                       view.length = 2;
 	                       let part;
 	                       [view].forEach(source => {
-	                         part = Array.prototype.values.call(source).next().value;
+	                         Promise.resolve({get then() {
+	                           part = Array.prototype.values.call(source).next().value;
+	                         }});
 	                       });
 		                       delete Array.prototype[0];
 		                       return part;

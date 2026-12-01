@@ -1061,12 +1061,17 @@ pub(crate) fn settle_import(
 		reject_import(heap, import, job.data[0], Some(job));
 		return Ok(true);
 	}
-	let finished = thenable::resolve(
+	let progress = thenable::resolve(
 		heap,
 		import.edges[PROMISE],
 		namespace(import.edges[TARGET]),
 		&mut import.edges[THENABLE_LOOKUP],
 	)?;
+	let finished = match progress {
+		thenable::Step::Pending => false,
+		thenable::Step::Done(_) => true,
+		thenable::Step::ReadGetter { .. } => unreachable!(),
+	};
 	if finished {
 		import.edges[THENABLE_LOOKUP] = Id::NONE;
 	}
