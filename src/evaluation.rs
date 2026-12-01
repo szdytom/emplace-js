@@ -2510,7 +2510,7 @@ fn object_property(
 				intrinsic::global(heap, name_instruction(instruction, name))
 					.unwrap_or_else(|| Record::new(Kind::Operand));
 			result.data[2] = 0;
-			crate::typed_array::materialize(heap, result)?
+			intrinsic::materialize(heap, result)?
 		} else {
 			Record::new(Kind::Operand)
 		};
@@ -3673,10 +3673,7 @@ pub(crate) fn has_property(
 						name_instruction(Record::new(Kind::Instruction), name),
 					) {
 						value.data[2] = 0;
-						Present(
-							crate::typed_array::materialize(heap, value)?,
-							flags,
-						)
+						Present(intrinsic::materialize(heap, value)?, flags)
 					} else {
 						Absent
 					}
@@ -5705,7 +5702,7 @@ fn invoke<C>(
 			raise_runtime(heap, job, TYPE)
 		}
 		Outcome::Resolved(operand) => {
-			let operand = crate::typed_array::materialize(heap, operand)?;
+			let operand = intrinsic::materialize(heap, operand)?;
 			job.edges[STACK] =
 				native::push_operand(heap, frame, job.edges[STACK], operand);
 			job.edges[ACTIVE] = instruction.edges[0];
@@ -5831,7 +5828,7 @@ fn global_property(
 	}
 	if op == Op::ResolveName {
 		let operand = value.unwrap_or_else(|| Record::new(Kind::Operand));
-		let operand = crate::typed_array::materialize(heap, operand)?;
+		let operand = intrinsic::materialize(heap, operand)?;
 		job.edges[STACK] =
 			native::push_operand(heap, frame, job.edges[STACK], operand);
 	} else if let Some(property) = existing {

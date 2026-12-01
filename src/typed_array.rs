@@ -2,7 +2,7 @@ use crate::buffer::{self, Element};
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::intrinsic::{self, Builtin};
 use crate::object::{self, CONFIGURABLE, PropertyKey, WRITABLE};
-use crate::{MemoryError, Value, symbol, text};
+use crate::{MemoryError, Value, symbol};
 
 const INSTANCE_FLAGS: u8 = WRITABLE | CONFIGURABLE;
 pub(crate) const ACCESSORS: &[(&str, &str)] = &[
@@ -12,24 +12,6 @@ pub(crate) const ACCESSORS: &[(&str, &str)] = &[
 	("length", "get length"),
 ];
 pub(crate) const TAG: u8 = ACCESSORS.len() as u8;
-
-pub(crate) fn materialize(
-	heap: &mut Heap<'_>,
-	value: Record,
-) -> Result<Record, MemoryError> {
-	if value.data[0] == intrinsic::BUILTIN_FUNCTION
-		&& value.data[1] == Builtin::TypedArray as u8
-		&& value.edges[1] == Id::NONE
-	{
-		let element = Element::decode(value.data[3]).unwrap();
-		let id = constructor(heap, Some(element))?;
-		let mut result = object::from_id(heap, id).unwrap();
-		result.edges[0] = value.edges[0];
-		Ok(result)
-	} else {
-		Ok(value)
-	}
-}
 
 pub(crate) fn constructor(
 	heap: &mut Heap<'_>,
@@ -65,29 +47,7 @@ pub(crate) fn constructor(
 	heap.require(11 + object::builtin_slots(heap) + extra_slots)?;
 	let prototype = object::with_prototype(heap, instance_parent)?;
 	let id = object::allocate_builtin(heap, code, variant, parent, prototype)?;
-	let name = text::operand(text::ascii(heap, name)?);
-	object::add_intrinsic_property(
-		heap,
-		id,
-		"length",
-		number(length),
-		CONFIGURABLE,
-	)?;
-	object::add_intrinsic_property(heap, id, "name", name, CONFIGURABLE)?;
-	object::add_intrinsic_property(
-		heap,
-		id,
-		"prototype",
-		object::ordinary(prototype),
-		0,
-	)?;
-	object::add_intrinsic_property(
-		heap,
-		prototype,
-		"constructor",
-		object::from_id(heap, id).unwrap(),
-		INSTANCE_FLAGS,
-	)?;
+	object::define_constructor_properties(heap, id, prototype, name, length)?;
 	if let Some(element) = element {
 		let width = number(f64::from(element.bytes()));
 		for owner in [id, prototype] {
@@ -111,13 +71,7 @@ fn initialize_prototype(
 	constructor: Id,
 	prototype: Id,
 ) -> Result<(), MemoryError> {
-	let species = symbol::well_known(heap, symbol::SPECIES)?;
-	object::add_intrinsic_accessor(
-		heap,
-		constructor,
-		PropertyKey::Symbol(species),
-		intrinsic::callable_value(Builtin::Species),
-	)?;
+	object::add_species_getter(heap, constructor)?;
 	for (index, &(name, _)) in ACCESSORS.iter().enumerate() {
 		object::add_intrinsic_getter(
 			heap,

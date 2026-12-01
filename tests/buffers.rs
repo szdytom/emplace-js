@@ -794,6 +794,48 @@ fn array_buffer_slice_checks_species_after_converting_the_range() {
 }
 
 #[test]
+fn array_buffer_slice_inherits_the_species_accessor_on_subclasses() {
+	let mut bytes = [0; 96 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter.start_module("
+		const descriptor = Object.getOwnPropertyDescriptor(ArrayBuffer, Symbol.species);
+		const other = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array), Symbol.species);
+		if (typeof descriptor.get !== 'function' ||
+		    descriptor.get === other.get ||
+		    descriptor.get.name !== 'get [Symbol.species]' ||
+		    descriptor.get.length !== 0 || descriptor.set !== undefined ||
+		    descriptor.enumerable || !descriptor.configurable ||
+		    descriptor.get.call('receiver') !== 'receiver' ||
+		    ArrayBuffer[Symbol.species] !== ArrayBuffer) throw 1;
+		class Buffer extends ArrayBuffer {
+			constructor(size) {
+				super(size, {maxByteLength: size + 2});
+				this.requested = size;
+			}
+		}
+		if (Buffer[Symbol.species] !== Buffer ||
+		    Object.getPrototypeOf(Buffer) !== ArrayBuffer ||
+		    Object.hasOwn(Buffer, Symbol.species)) throw 2;
+		const source = new Buffer(40);
+		new DataView(source).setUint8(31, 42);
+		const derived = source.slice(31, 33);
+		if (!(derived instanceof Buffer) || derived.requested !== 2 ||
+		    !derived.resizable || derived.maxByteLength !== 4) throw 3;
+		Object.defineProperty(Buffer, Symbol.species, {value: undefined, configurable: true});
+		const base = source.slice(31, 33);
+		if (Object.getPrototypeOf(base) !== ArrayBuffer.prototype ||
+		    base.resizable || base.requested !== undefined) throw 4;
+		delete Buffer[Symbol.species];
+		if (Buffer[Symbol.species] !== Buffer) throw 5;
+		throw new DataView(base).getUint8(0);
+	").unwrap();
+	assert_eq!(
+		drive(&mut interpreter, 3),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
 fn float16_uses_round_to_nearest_even_and_preserves_subnormals() {
 	let mut bytes = [0; 64 * 1024];
 	let mut interpreter = Interpreter::new(&mut bytes).unwrap();

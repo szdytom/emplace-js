@@ -592,24 +592,53 @@ pub(crate) fn array_buffer_prototype(
 	if existing != Id::NONE {
 		return Ok(existing);
 	}
+	let constructor = array_buffer_constructor(heap)?;
+	Ok(builtin_instance_prototype(heap, constructor))
+}
+
+pub(crate) fn array_buffer_constructor(
+	heap: &mut Heap<'_>,
+) -> Result<Id, MemoryError> {
+	use intrinsic::Builtin;
+	let existing = find_builtin(heap, Builtin::ArrayBuffer, 0);
+	if existing != Id::NONE {
+		return Ok(existing);
+	}
+	let function_parent = function_prototype_intrinsic(heap)?;
 	heap.require(
 		ARRAY_BUFFER_PROTOTYPE_SLOTS
+			+ 13
+			+ builtin_slots(heap)
 			+ crate::symbol::well_known_slots(
 				heap,
 				crate::symbol::TO_STRING_TAG,
 			)
-			+ OBJECT_PROTOTYPE_SLOTS * u32::from(heap.realm() == Id::NONE)
-			+ u32::from(realm_extras(heap) == Id::NONE),
+			+ crate::symbol::well_known_slots(heap, crate::symbol::SPECIES),
 	)?;
 	let parent = object_prototype(heap)?;
 	let prototype = with_prototype(heap, parent)?;
+	let constructor = allocate_builtin(
+		heap,
+		Builtin::ArrayBuffer,
+		0,
+		function_parent,
+		prototype,
+	)?;
+	define_constructor_properties(
+		heap,
+		constructor,
+		prototype,
+		"ArrayBuffer",
+		1.0,
+	)?;
 	add_intrinsic_property(
 		heap,
-		prototype,
-		"constructor",
-		intrinsic::callable_value(intrinsic::Builtin::ArrayBuffer),
+		constructor,
+		"isView",
+		intrinsic::callable_value(Builtin::ArrayBufferIsView),
 		WRITABLE | CONFIGURABLE,
 	)?;
+	add_species_getter(heap, constructor)?;
 	for (accessor, &(name, _)) in crate::buffer::ACCESSORS.iter().enumerate() {
 		let mut getter =
 			intrinsic::callable_value(intrinsic::Builtin::ArrayBufferGetter);
@@ -643,8 +672,9 @@ pub(crate) fn array_buffer_prototype(
 		value,
 		CONFIGURABLE,
 	)?;
+	publish_builtin(heap, constructor)?;
 	set_extra_intrinsic(heap, ARRAY_BUFFER_PROTOTYPE, prototype)?;
-	Ok(prototype)
+	Ok(constructor)
 }
 
 pub(crate) fn add_intrinsic_getter(
@@ -719,6 +749,44 @@ pub(crate) fn add_intrinsic_property(
 	set_data_property(heap, owner, Id::NONE, key, value, attributes)
 }
 
+pub(crate) fn define_constructor_properties(
+	heap: &mut Heap<'_>,
+	constructor: Id,
+	prototype: Id,
+	name: &str,
+	length: f64,
+) -> Result<(), MemoryError> {
+	let mut arity = Record::new(Kind::Operand);
+	Value::Number(length).encode(&mut arity);
+	add_intrinsic_property(heap, constructor, "length", arity, CONFIGURABLE)?;
+	let name = crate::text::operand(crate::text::ascii(heap, name)?);
+	add_intrinsic_property(heap, constructor, "name", name, CONFIGURABLE)?;
+	let value = from_id(heap, prototype).unwrap();
+	add_intrinsic_property(heap, constructor, "prototype", value, 0)?;
+	add_intrinsic_property(
+		heap,
+		prototype,
+		"constructor",
+		from_id(heap, constructor).unwrap(),
+		WRITABLE | CONFIGURABLE,
+	)
+}
+
+pub(crate) fn add_species_getter(
+	heap: &mut Heap<'_>,
+	constructor: Id,
+) -> Result<(), MemoryError> {
+	let species = crate::symbol::well_known(heap, crate::symbol::SPECIES)?;
+	let mut getter = intrinsic::callable_value(intrinsic::Builtin::Species);
+	getter.data[3] = heap.read(constructor).data[BUILTIN_CODE];
+	add_intrinsic_accessor(
+		heap,
+		constructor,
+		PropertyKey::Symbol(species),
+		getter,
+	)
+}
+
 pub(crate) fn backed_builtin(value: Record) -> bool {
 	value.data[0] == intrinsic::BUILTIN_FUNCTION
 		&& value.edges[1] != Id::NONE
@@ -727,6 +795,7 @@ pub(crate) fn backed_builtin(value: Record) -> bool {
 			Some(
 				intrinsic::Builtin::TypedArray
 					| intrinsic::Builtin::TypedArrayIntrinsic
+					| intrinsic::Builtin::ArrayBuffer
 			)
 		)
 }
@@ -1111,6 +1180,7 @@ fn builtin_index(record: Record) -> Option<u8> {
 			crate::buffer::Element::decode(variant).map(|_| variant)
 		}
 		intrinsic::Builtin::TypedArrayIntrinsic if variant == 0 => Some(0),
+		intrinsic::Builtin::ArrayBuffer if variant == 0 => Some(11),
 		_ => None,
 	}
 }

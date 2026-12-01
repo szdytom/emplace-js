@@ -611,6 +611,27 @@ pub(crate) fn callable_value(builtin: Builtin) -> Record {
 	operand
 }
 
+pub(crate) fn materialize(
+	heap: &mut Heap<'_>,
+	value: Record,
+) -> Result<Record, MemoryError> {
+	if value.data[0] != BUILTIN_FUNCTION || value.edges[1] != Id::NONE {
+		return Ok(value);
+	}
+	let id = match Builtin::decode(value.data[1]) {
+		Some(Builtin::TypedArray) => {
+			let element =
+				crate::buffer::Element::decode(value.data[3]).unwrap();
+			crate::typed_array::constructor(heap, Some(element))?
+		}
+		Some(Builtin::ArrayBuffer) => object::array_buffer_constructor(heap)?,
+		_ => return Ok(value),
+	};
+	let mut result = object::from_id(heap, id).unwrap();
+	result.edges[0] = value.edges[0];
+	Ok(result)
+}
+
 pub(crate) fn property(
 	heap: &mut Heap<'_>,
 	owner: Record,
