@@ -670,6 +670,94 @@ fn class_heritage_links_prototypes_and_default_constructors_across_snapshots() {
 }
 
 #[test]
+fn super_initializes_this_and_preserves_the_derived_construction_target() {
+	let source = r#"
+		let calls = 0;
+		class Base {
+			constructor(first, second) {
+				calls++;
+				this.sum = first + second;
+			}
+		}
+		class Child extends Base {
+			constructor(...parts) {
+				try { this.sum; throw 1; }
+				catch (error) { if (!(error instanceof ReferenceError)) throw error; }
+				const instance = super(...parts);
+				if (instance !== this) throw 2;
+				this.sum += 1;
+			}
+		}
+		class Leaf extends Child {
+			constructor() { super(20, 21); }
+		}
+		const result = new Leaf();
+		if (result.sum !== 42) throw 31;
+		if (result.constructor !== Leaf) throw 32;
+		if (!(result instanceof Base)) throw 33;
+		if (Object.getPrototypeOf(result) !== Leaf.prototype) throw 34;
+		if (calls !== 1) throw 35;
+
+		class Double extends Base {
+			constructor() {
+				super(1, 2);
+				try { super(4, 5); throw 4; }
+				catch (error) { if (!(error instanceof ReferenceError)) throw error; }
+			}
+		}
+		if ((new Double()).sum !== 3 || calls !== 3) throw 5;
+		try {
+			class Primitive extends Base { constructor() { super(1, 1); return 3; } }
+			new Primitive();
+			throw 6;
+		} catch (error) { if (!(error instanceof TypeError)) throw error; }
+		const returned = {};
+		class Foreign { constructor() { return returned; } }
+		class Wrapper extends Foreign { constructor() { super(); this.sum = 42; } }
+		if (new Wrapper() !== returned || returned.sum !== 42) throw 7;
+
+		const Bound = Base.bind(null, 20);
+		Object.defineProperty(Bound, 'prototype', {value: Base.prototype});
+		class FromBound extends Bound {
+			constructor(n) { super(n); }
+		}
+		class DefaultBound extends Bound {}
+		if ((new FromBound(22)).sum !== 42 || (new DefaultBound(22)).sum !== 42) throw 8;
+		class ObjectChild extends Object { constructor() { super(); this.sum = 42; } }
+		if ((new ObjectChild()).sum !== 42 || !(new ObjectChild() instanceof ObjectChild)) throw 9;
+		let evaluated = false;
+		try {
+			class NoParent extends null { constructor() { super(evaluated = true); } }
+			new NoParent();
+			throw 10;
+		} catch (error) { if (!(error instanceof TypeError) || !evaluated) throw error; }
+		throw result.sum;
+	"#;
+	let mut memory = vec![0; 256 * 1024];
+	let mut destination = vec![0; 256 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1500 {
+		let status = interpreter.step(23);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter =
+			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}");
+			});
+	}
+	panic!("super call did not finish");
+}
+
+#[test]
 fn base_classes_construct_instances_with_hidden_methods_and_private_name_bindings()
  {
 	for source in [
@@ -702,6 +790,9 @@ fn base_classes_construct_instances_with_hidden_methods_and_private_name_binding
 		"class C { async 'constructor'() {} }",
 		"class C { static prototype() {} }",
 		"class C { static 'proto\\u0074ype'() {} }",
+		"class C { constructor() { super(); } }",
+		"class C extends Object { constructor() { function f() { super(); } } }",
+		"class C extends Object { static f() { super(); } }",
 		"class C {",
 		"if (true) class C {}",
 	] {

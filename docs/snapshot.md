@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 114 |
+| 8 | 4 | Format version, currently 115 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -163,6 +163,9 @@ For a derived class, the function's prototype slot refers to the class
 heritage record. A script construction frame keeps its original
 constructor while it follows inherited default constructors. The
 original constructor supplies the new instance's prototype.
+Payload byte 1 marks a `Construct` instruction that passes its caller's
+construction target to `super()`. `BindSuperReceiver` initializes the
+derived constructor's receiver after the superclass returns.
 
 `ArrayPopContinue` keeps the native call frame and the source span for
 `length`. Payload byte 1 selects the next phase and the retained index

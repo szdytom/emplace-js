@@ -3554,7 +3554,13 @@ fn invoke<C>(
 	if frame == Id::NONE {
 		let scope = (!matches!(op, Op::Call | Op::Construct))
 			.then(|| current_scope(heap, job));
-		job.edges[NATIVE] = native::start(heap, instruction, scope)?;
+		let frame = native::start(heap, instruction, scope)?;
+		if op == Op::Construct && instruction.data[compiler::SUPER_CALL] != 0 {
+			let caller = heap.read(job.edges[ACTIVATION]).edges[3];
+			let target = native::construction_target(heap, caller);
+			native::set_construction_target(heap, frame, target);
+		}
+		job.edges[NATIVE] = frame;
 		return Ok(1);
 	}
 	let (outcome, work) = native::step(
@@ -3728,6 +3734,12 @@ fn invoke<C>(
 		Outcome::CreateScriptReceiver => {
 			native::create_script_receiver(heap, frame)?;
 			return Ok(work);
+		}
+		Outcome::ConstructFromPrototype(target) => {
+			let instance = native::construct_receiver(heap, target)?;
+			job.edges[STACK] =
+				native::push_operand(heap, frame, job.edges[STACK], instance);
+			job.edges[ACTIVE] = instruction.edges[0];
 		}
 		Outcome::Call {
 			code,
@@ -5889,6 +5901,20 @@ fn execute(
 				resume.edges[0] = next;
 				let resume = heap.allocate(resume)?;
 				schedule_named_read(heap, job, resume, parent, "prototype")?;
+				return Ok(());
+			}
+		}
+		Op::ReadSuperConstructor => {
+			let frame = heap.read(job.edges[ACTIVATION]).edges[3];
+			let mut parent = native::superclass(heap, frame);
+			parent.edges[0] = job.edges[STACK];
+			job.edges[STACK] = heap.allocate(parent)?;
+		}
+		Op::BindSuperReceiver => {
+			let frame = heap.read(job.edges[ACTIVATION]).edges[3];
+			let instance = heap.read(job.edges[STACK]);
+			if !native::initialize_receiver(heap, frame, instance)? {
+				raise_runtime(heap, job, REFERENCE);
 				return Ok(());
 			}
 		}

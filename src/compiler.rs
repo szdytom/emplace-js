@@ -20,6 +20,7 @@ const FINALLY_DEPTH: usize = 4;
 const LOOP_DEPTH: usize = 8;
 const ASYNC_CONTEXT: usize = 12;
 const PARAMETER_CONTEXT: usize = 13;
+const SUPER_CALL_CONTEXT: usize = 14;
 const EXPONENT_PRECEDENCE: u8 = 20;
 const UNARY_PRECEDENCE: u8 = 21;
 const CONSTRUCTOR_HEAD: u8 = 23;
@@ -33,6 +34,7 @@ pub(crate) const UPDATE_DECREMENT: u8 = 2;
 pub(crate) const IMPORT_OPTIONS: usize = 1;
 pub(crate) const LEXICAL_THIS: usize = 3;
 pub(crate) const METHOD: usize = 4;
+pub(crate) const SUPER_CALL: usize = 1;
 pub(crate) const STATIC_METHOD: usize = 2;
 pub(crate) const ACCESSOR_MODE: usize = 3;
 pub(crate) const SETTER: u8 = 2;
@@ -70,6 +72,10 @@ const CLASS_STATIC: usize = 3;
 const CLASS_CONSTRUCTOR_METHOD: usize = 4;
 const CLASS_STACK_KEY: usize = 5;
 const CLASS_METHOD_ASYNC: usize = 6;
+const CLASS_DERIVED: usize = 7;
+const ENCLOSING_SUPER_CALL: usize = 6;
+const FUNCTION_SUPER_CALL: usize = 7;
+const CALL_SUPER: usize = 15;
 const QUOTED_IMPORT_NAME: u8 = 0;
 const QUOTED_EXPORT_SOURCE: u8 = 1;
 const QUOTED_EXPORT_NAME: u8 = 2;
@@ -221,10 +227,12 @@ pub(crate) enum Op {
 	PromiseCatchMethod,
 	ReadClassHeritage,
 	SetClassHeritage,
+	ReadSuperConstructor,
+	BindSuperReceiver,
 }
 
 impl Op {
-	const ALL: [Self; 131] = [
+	const ALL: [Self; 133] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -356,6 +364,8 @@ impl Op {
 		Self::PromiseCatchMethod,
 		Self::ReadClassHeritage,
 		Self::SetClassHeritage,
+		Self::ReadSuperConstructor,
+		Self::BindSuperReceiver,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -1191,6 +1201,12 @@ impl Compiler<'_, '_> {
 		self.state.set_word(LOOP_DEPTH, 0);
 		task.data[ENCLOSING_ASYNC] = self.state.data[ASYNC_CONTEXT];
 		self.state.data[ASYNC_CONTEXT] = task.data[FUNCTION_ASYNC];
+		task.data[ENCLOSING_SUPER_CALL] = self.state.data[SUPER_CALL_CONTEXT];
+		self.state.data[SUPER_CALL_CONTEXT] = u8::from(
+			!arrow
+				&& task.data[FUNCTION_METHOD] != 0
+				&& task.data[FUNCTION_SUPER_CALL] != 0,
+		);
 		task.data[ENCLOSING_PARAMETER_CONTEXT] =
 			self.state.data[PARAMETER_CONTEXT];
 		self.state.data[PARAMETER_CONTEXT] = 1;
@@ -1236,6 +1252,7 @@ impl Compiler<'_, '_> {
 			task.edges[4] = declaration;
 		}
 		task.data[CLASS_HAS_CONSTRUCTOR] = 0;
+		task.data[CLASS_DERIVED] = u8::from(derived);
 		if derived {
 			self.consume(token);
 			let base = self.token();
@@ -1377,6 +1394,14 @@ impl Compiler<'_, '_> {
 			task.data[CLASS_METHOD_ASYNC],
 			task.data[ACCESSOR_METHOD],
 		)?;
+		if task.data[CLASS_DERIVED] != 0
+			&& task.data[CLASS_CONSTRUCTOR_METHOD] != 0
+		{
+			let child = self.state.edges[TOP];
+			let mut function = self.heap.read(child);
+			function.data[FUNCTION_SUPER_CALL] = 1;
+			self.heap.write(child, function);
+		}
 		self.replace(id, task, Task::ClassMethod, arg);
 		Ok(())
 	}
@@ -2620,6 +2645,8 @@ impl Compiler<'_, '_> {
 		count: u32,
 	) -> Result<(), CompileError> {
 		self.expect(Token::RightParen)?;
+		self.heap
+			.require(1 + u32::from(task.data[CALL_SUPER] != 0))?;
 		let call = self.append(if task.data[3] != 0 {
 			Op::Construct
 		} else {
@@ -2628,7 +2655,12 @@ impl Compiler<'_, '_> {
 		let mut instruction = self.heap.read(call);
 		instruction.edges[2] = self.scope_context().edges[OWNER];
 		instruction.set_word(20, count);
+		instruction.data[SUPER_CALL] = task.data[CALL_SUPER];
 		self.heap.write(call, instruction);
+		if task.data[CALL_SUPER] != 0 {
+			self.append(Op::BindSuperReceiver)?;
+			task.data[CALL_SUPER] = 0;
+		}
 		task.data[3] = 0;
 		self.replace(id, task, Task::Infix, arg);
 		Ok(())
@@ -4020,6 +4052,30 @@ impl Compiler<'_, '_> {
 						self.push(Task::Expression, CONSTRUCTOR_HEAD)?;
 						self.replace(id, task, Task::Constructor, arg);
 					}
+					Token::Reserved
+						if arg < CONSTRUCTOR_HEAD
+							&& self.state.data[SUPER_CALL_CONTEXT] != 0
+							&& syntax::matches_text(
+								self.heap, token, b"super",
+							) =>
+					{
+						self.consume(token);
+						self.expect(Token::LeftParen)?;
+						let empty =
+							self.token().data[0] == Token::RightParen as u8;
+						self.heap.require(if empty { 3 } else { 2 })?;
+						self.append(Op::ReadSuperConstructor)?;
+						task.data[CALL_SUPER] = 1;
+						task.data[3] = 1;
+						if empty {
+							self.finish_call(id, task, arg, 0)?;
+						} else {
+							self.start_element(&mut task)?;
+							task.set_word(8, 1);
+							self.replace(id, task, Task::CallArgument, arg);
+						}
+						return Ok(());
+					}
 					Token::String => {
 						task.edges[4] = crate::text::literal(self.heap, token)?;
 						task.set_word(4, token.word(4));
@@ -4413,6 +4469,8 @@ impl Compiler<'_, '_> {
 				self.next_function_depth(false);
 				self.state.set_word(LOOP_DEPTH, task.word(ENCLOSING_LOOPS));
 				self.state.data[ASYNC_CONTEXT] = task.data[ENCLOSING_ASYNC];
+				self.state.data[SUPER_CALL_CONTEXT] =
+					task.data[ENCLOSING_SUPER_CALL];
 				self.state.data[PARAMETER_CONTEXT] =
 					task.data[ENCLOSING_PARAMETER_CONTEXT];
 				if task.edges[3] != Id::NONE {
@@ -5127,6 +5185,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			is(record.edges[TOKEN], Kind::Token)
 				&& record.data[ASYNC_CONTEXT] <= 1
 				&& record.data[PARAMETER_CONTEXT] <= 1
+				&& record.data[SUPER_CALL_CONTEXT] <= 1
 				&& is(record.edges[CONTEXT], Kind::CompilerContext)
 				&& optional(record.edges[FIRST], Kind::Instruction)
 				&& optional(record.edges[LAST], Kind::Instruction)
@@ -5478,6 +5537,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::ImportMeta) => is(record.edges[2], Kind::Code),
 					Some(Op::Call | Op::Construct) => {
 						optional(record.edges[2], Kind::Code)
+							&& record.data[SUPER_CALL]
+								<= u8::from(
+									record.data[0] == Op::Construct as u8,
+								)
 					}
 					Some(Op::ResolveName) => record.data[OPTIONAL_NAME] <= 1,
 					Some(Op::UpdateName) => {
