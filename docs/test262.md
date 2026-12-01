@@ -63,8 +63,7 @@ assignments, enumeration, and deletion exercise the interpreter.
 The runner loads `Test262Error` from the pinned `sta.js`, so tests can
 construct, catch, and compare instances of the same error type that the
 assertion helpers use. [Pinned startup harness](https://github.com/tc39/test262/blob/6a73fa8f114611269ce4442e8f19a31239cb3827/harness/sta.js)
-Supported asynchronous
-cases must also complete successfully through `$DONE()`.
+Supported asynchronous cases must also complete successfully through `$DONE()`.
 The runner also checks synchronous runtime negatives for `RangeError`,
 `ReferenceError`, and `TypeError`. It compares the uncaught error class
 against the test metadata.
@@ -72,19 +71,21 @@ The example uses 2 MiB of interpreter memory and up to two million
 logical work units per case. The Python runner imposes a ten-second
 timeout.
 
-The report at commit `e33762f` covers 651 module checks.
+The diagnostic covers 658 module checks using interpreter commit
+`d39f8b0` and runner commit `0c2dd7f`.
 
 | Check | Passed | Failed |
 | --- | ---: | ---: |
 | Parse and resolution negatives with the sentinel | 224 | 7 |
 | Synchronous positives with basic assertions | 281 | 67 |
 | Synchronous positives with the property helper | 3 | 0 |
-| Asynchronous positives with basic assertions | 48 | 18 |
+| Asynchronous positives with basic assertions | 53 | 14 |
 | Asynchronous positives with array comparison | 2 | 0 |
 | Synchronous raw positives | 1 | 0 |
-| Total run | 559 | 92 |
+| Synchronous runtime negatives | 6 | 0 |
+| Total run | 570 | 88 |
 
-The other 33 module candidates are awaiting more harness support or
+The other 26 module candidates are awaiting more harness support or
 lack the early-error sentinel. The manifest records each result and the
 expected and observed outcome. [Individual module failures](test262-module-failures.tsv)
 
@@ -99,14 +100,15 @@ The runner uses the strict Module entry point with their original source.
 The manifest records any case whose source refers to Script context, such
 as top-level `this` or `eval`, for manual review.
 
-The expression probes ran at interpreter commit `e33762f`.
+The expression probes use the same interpreter and runner commits as
+the module checks.
 
 | Expression probes | Cases |
 | --- | ---: |
-| Passed | 413 |
+| Passed | 541 |
 | Failed | 302 |
 | Awaiting Script context review | 37 |
-| Awaiting harness support | 130 |
+| Awaiting harness support | 2 |
 | Total selected | 882 |
 
 The probe manifest includes individual outcomes and reasons for unrun
@@ -121,15 +123,15 @@ source filter flags references to Script context for review. Reviewing
 whether conversion to a Module preserves each test's original behavior
 remains part of validating the release denominator.
 
-The diagnostic at interpreter commit `648b2d5` covered all 38,090
-Script candidates.
+The inventory covers all 38,090 Script candidates using the same
+interpreter and runner commits as the module checks.
 
 | Script probe outcome | Cases |
 | --- | ---: |
-| Passed | 11,337 |
-| Failed | 11,816 |
+| Passed | 12,555 |
+| Failed | 13,235 |
 | Unrun pending Script context review | 9,089 |
-| Unrun pending runtime harness support | 5,828 |
+| Unrun pending runtime harness support | 3,191 |
 | Unrun without the early-error sentinel | 20 |
 
 The pass count includes 3,073 early-error probes. The manifest retains

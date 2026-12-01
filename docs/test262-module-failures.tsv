@@ -1,8 +1,6 @@
 file	harness	expected	actual
 built-ins/Proxy/preventExtensions/trap-is-undefined-target-is-proxy.js	assertions	complete	runtime:ReferenceError
-language/expressions/class/cpn-class-expr-fields-computed-property-name-from-await-expression.js	assertions-async	complete	parse:SyntaxError
-language/expressions/class/cpn-class-expr-fields-methods-computed-property-name-from-await-expression.js	assertions-async	complete	parse:SyntaxError
-language/expressions/class/elements/class-name-static-initializer-default-export.js	assertions	complete	parse:SyntaxError
+language/expressions/class/elements/class-name-static-initializer-default-export.js	assertions	complete	runtime:throw
 language/expressions/dynamic-import/catch/nested-async-gen-await-eval-script-code-target.js	assertions-async	complete	parse:SyntaxError
 language/expressions/dynamic-import/catch/nested-async-gen-return-await-eval-script-code-target.js	assertions-async	complete	parse:SyntaxError
 language/expressions/dynamic-import/catch/nested-block-labeled-eval-script-code-target.js	assertions-async	complete	parse:SyntaxError
@@ -89,5 +87,3 @@ language/module-code/top-level-await/syntax/void-await-expr-regexp.js	assertions
 language/module-code/top-level-await/syntax/void-await-expr-template-literal.js	assertions	complete	parse:SyntaxError
 language/module-code/top-level-await/syntax/while-await-expr-regexp.js	assertions	complete	parse:SyntaxError
 language/module-code/top-level-await/syntax/while-await-expr-template-literal.js	assertions	complete	parse:SyntaxError
-language/statements/class/cpn-class-decl-fields-computed-property-name-from-await-expression.js	assertions-async	complete	parse:SyntaxError
-language/statements/class/cpn-class-decl-fields-methods-computed-property-name-from-await-expression.js	assertions-async	complete	parse:SyntaxError
