@@ -18,6 +18,7 @@ const LOGICAL_KIND: usize = 35;
 const FUNCTION_BODY: u8 = 3;
 pub(crate) const OPTIONAL_NAME: usize = 2;
 const ARROW_FUNCTION: usize = 24;
+const DEFAULT_EXPORT: usize = 12;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
@@ -198,10 +199,11 @@ enum Task {
 	ArrowLookahead,
 	ArrowBody,
 	ArrowExpression,
+	ImportAfterDefault,
 }
 
 impl Task {
-	const ALL: [Self; 50] = [
+	const ALL: [Self; 51] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -252,6 +254,7 @@ impl Task {
 		Self::ArrowLookahead,
 		Self::ArrowBody,
 		Self::ArrowExpression,
+		Self::ImportAfterDefault,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -550,6 +553,38 @@ impl Compiler<'_, '_> {
 		Ok(())
 	}
 
+	fn declare_import_local(
+		&mut self,
+		import: Id,
+		remote: Id,
+		local: Record,
+	) -> Result<(), CompileError> {
+		self.heap.require(2)?;
+		let flags = lexical::CONSTANT | lexical::IMPORTED;
+		self.push(Task::DeclarationName, flags)?;
+		let id = self.state.edges[TOP];
+		let mut declaration = self.heap.read(id);
+		declaration.edges[3] = remote;
+		declaration.edges[4] = import;
+		self.declare_name(id, declaration, local, flags)
+	}
+
+	fn import_clause(
+		&mut self,
+		id: Id,
+		task: Record,
+	) -> Result<(), CompileError> {
+		let token = self.token();
+		let instruction = match Token::decode(token.data[0]).unwrap() {
+			Token::LeftBrace => Task::ImportList,
+			Token::Multiply => Task::ImportNamespace,
+			_ => return Err(CompileError::Syntax(token.word(4))),
+		};
+		self.consume(token);
+		self.replace(id, task, instruction, 0);
+		Ok(())
+	}
+
 	fn next_function_depth(&mut self, increase: bool) {
 		let depth = self.state.word(FUNCTION_DEPTH);
 		self.state.set_word(
@@ -612,7 +647,10 @@ impl Compiler<'_, '_> {
 		token: Record,
 		flags: u8,
 	) -> Result<(), CompileError> {
-		if Token::decode(token.data[0]) != Some(Token::Name)
+		let symbol = Token::decode(token.data[0]).unwrap();
+		let default =
+			symbol == Token::Default && task.data[DEFAULT_EXPORT] != 0;
+		if (symbol != Token::Name && !default)
 			|| syntax::matches_text(self.heap, token, b"eval")
 			|| syntax::matches_text(self.heap, token, b"arguments")
 		{
@@ -737,7 +775,8 @@ impl Compiler<'_, '_> {
 		flags: u8,
 	) -> Result<(), CompileError> {
 		let token = self.token();
-		let more = token.data[0] == Token::Comma as u8;
+		let more = token.data[0] == Token::Comma as u8
+			&& task.data[DEFAULT_EXPORT] == 0;
 		if more {
 			self.consume(token);
 		} else {
@@ -1047,35 +1086,48 @@ impl Compiler<'_, '_> {
 				self.patch(task.edges[1], end);
 				self.pop(task);
 			}
-			Task::ModuleImport if symbol == Token::LeftBrace => {
+			Task::ModuleImport if symbol == Token::Name => {
+				self.heap.require(5)?;
 				task.edges[2] = crate::module::prepare_import(
 					self.heap,
 					self.scope_context().edges[OWNER],
 				)?;
-				self.consume(token);
-				self.replace(id, task, Task::ImportList, 0);
+				let mut remote = Record::new(Kind::Token);
+				remote.data[0] = Token::Default as u8;
+				remote.edges[1] =
+					syntax::store_source(self.heap, "default", 0)?;
+				remote.set_word(8, 7);
+				remote.set_word(4, token.word(4));
+				let remote = self.heap.allocate(remote)?;
+				self.declare_import_local(task.edges[2], remote, token)?;
+				self.replace(id, task, Task::ImportAfterDefault, 0);
 			}
-			Task::ModuleImport if symbol == Token::Multiply => {
+			Task::ModuleImport
+				if matches!(symbol, Token::LeftBrace | Token::Multiply) =>
+			{
 				task.edges[2] = crate::module::prepare_import(
 					self.heap,
 					self.scope_context().edges[OWNER],
 				)?;
+				self.import_clause(id, task)?;
+			}
+			Task::ImportAfterDefault if symbol == Token::Comma => {
 				self.consume(token);
-				self.replace(id, task, Task::ImportNamespace, 0);
+				self.import_clause(id, task)?;
+			}
+			Task::ImportAfterDefault => {
+				self.replace(id, task, Task::ImportFrom, 0);
 			}
 			Task::ImportNamespace => {
 				if !syntax::matches_text(self.heap, token, b"as") {
 					return Err(CompileError::Syntax(token.word(4)));
 				}
 				self.consume(token);
-				let local = self.token();
-				self.heap.require(2)?;
-				let flags = lexical::CONSTANT | lexical::IMPORTED;
-				self.push(Task::DeclarationName, flags)?;
-				let child = self.state.edges[TOP];
-				let mut declaration = self.heap.read(child);
-				declaration.edges[4] = task.edges[2];
-				self.declare_name(child, declaration, local, flags)?;
+				self.declare_import_local(
+					task.edges[2],
+					Id::NONE,
+					self.token(),
+				)?;
 				self.replace(id, task, Task::ImportFrom, 0);
 			}
 			Task::ModuleImport => {
@@ -1093,7 +1145,7 @@ impl Compiler<'_, '_> {
 					self.consume(token);
 					self.replace(id, task, Task::ImportFrom, 0);
 				}
-				0 if symbol == Token::Name => {
+				0 if symbol.identifier_name() => {
 					task.edges[3] = self.state.edges[TOKEN];
 					self.consume(token);
 					self.replace(id, task, Task::ImportList, 1);
@@ -1110,20 +1162,10 @@ impl Compiler<'_, '_> {
 					} else {
 						token
 					};
-					self.heap.require(2)?;
-					self.push(
-						Task::DeclarationName,
-						lexical::CONSTANT | lexical::IMPORTED,
-					)?;
-					let child = self.state.edges[TOP];
-					let mut declaration = self.heap.read(child);
-					declaration.edges[3] = task.edges[3];
-					declaration.edges[4] = task.edges[2];
-					self.declare_name(
-						child,
-						declaration,
+					self.declare_import_local(
+						task.edges[2],
+						task.edges[3],
 						local,
-						lexical::CONSTANT | lexical::IMPORTED,
 					)?;
 					task.edges[3] = Id::NONE;
 					self.replace(id, task, Task::ImportList, 3);
@@ -1171,6 +1213,21 @@ impl Compiler<'_, '_> {
 					};
 				self.replace(id, task, Task::DeclarationName, flags);
 			}
+			Task::ModuleExport if symbol == Token::Default => {
+				task.data[DEFAULT_EXPORT] = 1;
+				let following = self.heap.read(token.edges[0]);
+				let function = following.data[0] == Token::Function as u8;
+				let flags = lexical::EXPORTED
+					| if function {
+						lexical::HOISTED_FUNCTION
+					} else {
+						lexical::CONSTANT
+					};
+				self.declare_name(id, task, token, flags)?;
+				if function {
+					self.consume(following);
+				}
+			}
 			Task::ModuleExport => {
 				self.expect(Token::LeftBrace)?;
 				self.expect(Token::RightBrace)?;
@@ -1190,6 +1247,10 @@ impl Compiler<'_, '_> {
 				task.edges[4] = task.edges[1];
 				task.edges[1] = Id::NONE;
 				self.replace(id, task, Task::FunctionStart, 0);
+			}
+			Task::DeclarationValue if task.data[DEFAULT_EXPORT] != 0 => {
+				self.push(Task::Expression, 0)?;
+				self.replace(id, task, Task::DeclarationEnd, arg);
 			}
 			Task::DeclarationValue
 				if arg & (lexical::IMPORTED | lexical::PARAMETER) != 0 =>
@@ -1768,7 +1829,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						&& optional(record.edges[2], Kind::Instruction)
 						&& optional(record.edges[4], Kind::Declaration)
 				}
-				Task::ImportList | Task::ImportFrom | Task::ImportNamespace => {
+				Task::ImportList
+				| Task::ImportFrom
+				| Task::ImportNamespace
+				| Task::ImportAfterDefault => {
 					is(record.edges[2], Kind::Import)
 						&& optional(record.edges[3], Kind::Token)
 				}

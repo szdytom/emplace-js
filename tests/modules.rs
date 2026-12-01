@@ -233,6 +233,63 @@ fn static_and_dynamic_import_share_a_live_read_only_namespace() {
 }
 
 #[test]
+fn default_imports_share_the_modules_export_cell() {
+	for source in [
+		"import answer, { extra } from './dep.js'; throw answer + extra;",
+		"import answer, * as ns from './dep.js'; if (answer === ns.default) throw ns.default + ns.extra;",
+		"import { default as answer, extra } from './dep.js'; throw answer + extra;",
+	] {
+		let mut bytes = [0; 64 * 1024];
+		let mut other = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+		interpreter.start_named_module(ModuleId(1), source).unwrap();
+		let waiting_id = waiting(run(&mut interpreter, &mut Vec::new(), 1));
+		interpreter
+			.provide_module(
+				waiting_id,
+				ModuleId(2),
+				"export default (20 + 20); export const extra = 2;",
+			)
+			.unwrap();
+		assert_eq!(interpreter.step(20), StepStatus::BudgetExhausted);
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		let mut restored = Interpreter::restore(&mut other, &image).unwrap();
+		assert_eq!(
+			run(&mut restored, &mut Vec::new(), 1),
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
+			"{source}",
+		);
+	}
+}
+
+#[test]
+fn anonymous_default_function_exports_are_hoisted_in_cycles() {
+	let mut bytes = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter
+		.start_named_module(
+			ModuleId(1),
+			"import './importer.js'; export default function (a, b) { return a + b; }",
+		)
+		.unwrap();
+	let first = waiting(run(&mut interpreter, &mut Vec::new(), 1));
+	interpreter
+		.provide_module(
+			first,
+			ModuleId(2),
+			"import sum from './entry.js'; throw sum(40, 2);",
+		)
+		.unwrap();
+	let second = waiting(run(&mut interpreter, &mut Vec::new(), 1));
+	interpreter.provide_module(second, ModuleId(1), "").unwrap();
+	assert_eq!(
+		run(&mut interpreter, &mut Vec::new(), 1),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
+	);
+}
+
+#[test]
 fn linking_loads_the_graph_before_running_any_module_body() {
 	let mut memory = [0; 32 * 1024];
 	let mut other = [0; 32 * 1024];
