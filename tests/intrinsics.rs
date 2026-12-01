@@ -444,3 +444,41 @@ fn number_wrappers_inherit_the_number_prototype_and_coerce_observably() {
 	"#;
 	check_intrinsic_snapshots(source);
 }
+
+#[test]
+fn number_decimal_formatting_rounds_exact_midpoints_and_resumes_argument_conversion()
+ {
+	let source = r#"
+		let calls = 0;
+		const digits = { valueOf() { calls += 1; return '1'; } };
+		if ((1.25).toFixed(digits) !== '1.3' || (-1.25).toFixed(1) !== '-1.3' ||
+		    (1.75).toFixed(1) !== '1.8' || (1.005).toFixed(2) !== '1.00' ||
+		    (-0.0001).toFixed(2) !== '-0.00' || (-0).toFixed(2) !== '0.00' ||
+		    (1000000000000000128).toFixed() !== '1000000000000000128' ||
+		    (1e21).toFixed(100) !== '1e+21') throw 1;
+		if ((1.25).toExponential(digits) !== '1.3e+0' ||
+		    (250).toExponential(0) !== '3e+2' || (249).toExponential(0) !== '2e+2' ||
+		    (0).toExponential(3) !== '0.000e+0' || (1234).toExponential() !== '1.234e+3' ||
+		    Number.MIN_VALUE.toExponential() !== '5e-324') throw 2;
+		if ((2.5).toPrecision(digits) !== '3' || (9.5).toPrecision(1) !== '1e+1' ||
+		    (0.00000125).toPrecision(2) !== '0.0000013' ||
+		    (0).toPrecision(3) !== '0.00' || (123.4).toPrecision(6) !== '123.400' ||
+		    (0.00000001).toPrecision(3) !== '1.00e-8' || calls !== 3) throw 3;
+		if (Infinity.toExponential(-10) !== 'Infinity' ||
+		    NaN.toPrecision(0) !== 'NaN' || (0).toPrecision(undefined) !== '0') throw 4;
+		try { Infinity.toFixed(101); throw 5; }
+		catch (error) { if (!(error instanceof RangeError)) throw error; }
+		try { (1).toPrecision(0); throw 6; }
+		catch (error) { if (!(error instanceof RangeError)) throw error; }
+		const sentinel = {};
+		try {
+			NaN.toExponential({ valueOf() { throw sentinel; } });
+			throw 7;
+		} catch (error) { if (error !== sentinel) throw error; }
+		try { Number.prototype.toFixed.call({}, digits); throw 8; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		if (calls !== 3) throw 9;
+		throw 42;
+	"#;
+	check_intrinsic_snapshots(source);
+}

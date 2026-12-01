@@ -595,7 +595,7 @@ pub(crate) enum Outcome {
 	NumberObject(f64),
 	NumberText {
 		value: f64,
-		radix: u8,
+		format: crate::number::Format,
 	},
 	StartNumberConversion(Id),
 	StartNumberCoercion(Record),
@@ -1902,7 +1902,10 @@ pub(crate) fn step<C>(
 			}
 			builtin @ (Builtin::NumberValueOf
 			| Builtin::NumberToString
-			| Builtin::NumberToLocaleString) => {
+			| Builtin::NumberToLocaleString
+			| Builtin::NumberToFixed
+			| Builtin::NumberToExponential
+			| Builtin::NumberToPrecision) => {
 				let receiver = heap.get(frame.edges[GLOBAL]);
 				let Some(value) = receiver
 					.and_then(|receiver| crate::number::value(heap, receiver))
@@ -1912,28 +1915,11 @@ pub(crate) fn step<C>(
 				if matches!(builtin, Builtin::NumberValueOf) {
 					return (Outcome::Return(Value::Number(value)), 1);
 				}
-				let mut radix = 10;
-				if matches!(builtin, Builtin::NumberToString)
-					&& let Some(argument) =
-						heap.get(frame.edges[ARGUMENTS]).filter(|argument| {
-							argument.data[0] != intrinsic::PRIMITIVE
-								|| Value::decode(argument)
-									!= Some(Value::Undefined)
-						}) {
-					let converted = match to_number(
-						heap,
-						frame.edges[NAME_CURSOR],
-						argument,
-					) {
-						Ok(number) => libm::trunc(number),
-						Err(outcome) => return (outcome, 1),
-					};
-					if !(2.0..=36.0).contains(&converted) {
-						return (Outcome::ArrayRange, 1);
-					}
-					radix = converted as u8;
-				}
-				return (Outcome::NumberText { value, radix }, 1);
+				let format = match number_format(heap, frame, builtin, value) {
+					Ok(format) => format,
+					Err(outcome) => return (outcome, 1),
+				};
+				return (Outcome::NumberText { value, format }, 1);
 			}
 			method @ (Builtin::NumberIsFinite
 			| Builtin::NumberIsNaN
@@ -3050,6 +3036,65 @@ fn date_calendar(frame: Record, utc: bool) -> Outcome {
 	} else {
 		Outcome::StepDateCalendar { state, utc }
 	}
+}
+
+fn number_format(
+	heap: &mut Heap<'_>,
+	frame: Record,
+	builtin: Builtin,
+	value: f64,
+) -> Result<crate::number::Format, Outcome> {
+	use crate::number::Format;
+	if matches!(builtin, Builtin::NumberToLocaleString) {
+		return Ok(Format::Radix(10));
+	}
+	let argument = heap.get(frame.edges[ARGUMENTS]).filter(|argument| {
+		argument.data[0] != intrinsic::PRIMITIVE
+			|| Value::decode(argument) != Some(Value::Undefined)
+	});
+	let number = match argument {
+		Some(argument) => crate::coercion::integer_or_infinity(to_number(
+			heap,
+			frame.edges[NAME_CURSOR],
+			argument,
+		)?),
+		None => 0.0,
+	};
+	let format = match builtin {
+		Builtin::NumberToString => {
+			let radix = if argument.is_none() { 10.0 } else { number };
+			if !(2.0..=36.0).contains(&radix) {
+				return Err(Outcome::ArrayRange);
+			}
+			Format::Radix(radix as u8)
+		}
+		Builtin::NumberToFixed => {
+			if !(0.0..=100.0).contains(&number) {
+				return Err(Outcome::ArrayRange);
+			}
+			if value.is_finite() && value.abs() < 1e21 {
+				Format::Fixed(number as u8)
+			} else {
+				Format::Radix(10)
+			}
+		}
+		Builtin::NumberToExponential if value.is_finite() => {
+			if !(0.0..=100.0).contains(&number) {
+				return Err(Outcome::ArrayRange);
+			}
+			Format::Exponential(argument.map(|_| number as u8))
+		}
+		Builtin::NumberToPrecision
+			if argument.is_some() && value.is_finite() =>
+		{
+			if !(1.0..=100.0).contains(&number) {
+				return Err(Outcome::ArrayRange);
+			}
+			Format::Precision(number as u8)
+		}
+		_ => Format::Radix(10),
+	};
+	Ok(format)
 }
 
 fn to_number(
@@ -4288,7 +4333,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						}
 					}
 					INVOKE_BUILTIN
-						if matches!(builtin, Some(Builtin::Number | Builtin::NumberToString)) =>
+						if matches!(builtin, Some(Builtin::Number | Builtin::NumberToString | Builtin::NumberToFixed | Builtin::NumberToExponential | Builtin::NumberToPrecision)) =>
 					{
 						number_cursor(record.edges[NAME_CURSOR])
 					}

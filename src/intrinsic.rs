@@ -209,6 +209,9 @@ pub(crate) enum Builtin {
 	NumberValueOf,
 	NumberToString,
 	NumberToLocaleString,
+	NumberToFixed,
+	NumberToExponential,
+	NumberToPrecision,
 }
 
 impl Builtin {
@@ -395,6 +398,9 @@ impl Builtin {
 			179 => Self::NumberValueOf,
 			180 => Self::NumberToString,
 			181 => Self::NumberToLocaleString,
+			182 => Self::NumberToFixed,
+			183 => Self::NumberToExponential,
+			184 => Self::NumberToPrecision,
 			_ => return None,
 		})
 	}
@@ -448,6 +454,9 @@ impl Builtin {
 				| Self::NumberValueOf
 				| Self::NumberToString
 				| Self::NumberToLocaleString
+				| Self::NumberToFixed
+				| Self::NumberToExponential
+				| Self::NumberToPrecision
 				| Self::ArrayValues
 				| Self::ArrayKeys
 				| Self::ArrayEntries
@@ -591,6 +600,9 @@ impl Builtin {
 			Self::NumberValueOf => ("valueOf", 0.0),
 			Self::NumberToString => ("toString", 1.0),
 			Self::NumberToLocaleString => ("toLocaleString", 0.0),
+			Self::NumberToFixed => ("toFixed", 1.0),
+			Self::NumberToExponential => ("toExponential", 1.0),
+			Self::NumberToPrecision => ("toPrecision", 1.0),
 			Self::NumberIsFinite => ("isFinite", 1.0),
 			Self::NumberIsInteger => ("isInteger", 1.0),
 			Self::NumberIsNaN => ("isNaN", 1.0),

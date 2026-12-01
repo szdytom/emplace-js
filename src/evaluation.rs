@@ -5820,8 +5820,8 @@ fn invoke<C>(
 				native::push_operand(heap, frame, job.edges[STACK], value);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
-		Outcome::NumberText { value, radix } => {
-			let text = crate::number::text(heap, value, radix)?;
+		Outcome::NumberText { value, format } => {
+			let text = crate::number::format(heap, value, format)?;
 			work += u64::from(heap.read(text).word(0));
 			let value = text::operand(text);
 			job.edges[STACK] =

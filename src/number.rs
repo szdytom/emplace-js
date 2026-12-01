@@ -1,3 +1,5 @@
+mod decimal;
+
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::intrinsic::{self, Builtin};
 use crate::{MemoryError, Value, object};
@@ -24,6 +26,9 @@ const METHODS: &[(&str, Builtin)] = &[
 	("valueOf", Builtin::NumberValueOf),
 	("toString", Builtin::NumberToString),
 	("toLocaleString", Builtin::NumberToLocaleString),
+	("toFixed", Builtin::NumberToFixed),
+	("toExponential", Builtin::NumberToExponential),
+	("toPrecision", Builtin::NumberToPrecision),
 ];
 
 const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
@@ -102,7 +107,25 @@ pub(crate) fn value(heap: &Heap<'_>, receiver: Record) -> Option<f64> {
 	primitive(object::boxed_value(heap, receiver).unwrap_or(receiver))
 }
 
-pub(crate) fn text(
+pub(crate) enum Format {
+	Radix(u8),
+	Fixed(u8),
+	Exponential(Option<u8>),
+	Precision(u8),
+}
+
+pub(crate) fn format(
+	heap: &mut Heap<'_>,
+	number: f64,
+	format: Format,
+) -> Result<Id, MemoryError> {
+	match format {
+		Format::Radix(radix) => text(heap, number, radix),
+		_ => decimal::format(heap, number, format),
+	}
+}
+
+fn text(
 	heap: &mut Heap<'_>,
 	number: f64,
 	radix: u8,
