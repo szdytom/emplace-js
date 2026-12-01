@@ -327,6 +327,10 @@ pub(crate) enum Outcome {
 		method: Builtin,
 	},
 	PromiseExecutor(Record),
+	PromiseTry {
+		callback: Record,
+		arguments: Id,
+	},
 	PromiseWithResolvers,
 	StartCombinator {
 		input: Record,
@@ -373,6 +377,17 @@ pub(crate) fn start(
 		frame.data[CONSTRUCT] =
 			u8::from(instruction.data[0] == Op::Construct as u8);
 	}
+	heap.allocate(frame)
+}
+
+pub(crate) fn start_with_arguments(
+	heap: &mut Heap<'_>,
+	arguments: Id,
+) -> Result<Id, MemoryError> {
+	heap.require(2)?;
+	let mut frame = Record::new(Kind::Native);
+	frame.edges[ARGUMENTS] = arguments;
+	frame.edges[RESULT] = heap.allocate(Record::new(Kind::Operand))?;
 	heap.allocate(frame)
 }
 
@@ -619,6 +634,18 @@ pub(crate) fn step<C>(
 			}
 			Builtin::PromiseWithResolvers => {
 				return (Outcome::PromiseWithResolvers, 1);
+			}
+			Builtin::PromiseTry => {
+				let callback = heap
+					.get(frame.edges[ARGUMENTS])
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				return (
+					Outcome::PromiseTry {
+						callback,
+						arguments: callback.edges[0],
+					},
+					1,
+				);
 			}
 			method @ (Builtin::PromiseAll | Builtin::PromiseRace) => {
 				let cursor = frame.edges[NAME_CURSOR];

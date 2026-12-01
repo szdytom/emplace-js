@@ -113,10 +113,11 @@ pub(crate) enum Op {
 	RightShift,
 	UnsignedRightShift,
 	Exponent,
+	PromiseTryResult,
 }
 
 impl Op {
-	const ALL: [Self; 72] = [
+	const ALL: [Self; 73] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -189,6 +190,7 @@ impl Op {
 		Self::RightShift,
 		Self::UnsignedRightShift,
 		Self::Exponent,
+		Self::PromiseTryResult,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {

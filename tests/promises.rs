@@ -15,6 +15,44 @@ fn drive(interpreter: &mut Interpreter<'_>) -> StepStatus {
 }
 
 #[test]
+fn promise_try_calls_synchronously_and_adopts_the_returned_value() {
+	for source in [
+		"let seen = 0; const p = Promise.try((a, b) => { seen = 1; return Promise.resolve(a + b); }, 40, 2); if (seen === 1) throw await p;",
+		"try { await Promise.try(() => { throw 42; }); } catch (reason) { throw reason; }",
+		"try { await Promise.try(undefined, 42); } catch (reason) { if (reason.name === 'TypeError') throw 42; }",
+		"throw await Promise.try(async (a, b, c) => (await a) + b + c, Promise.resolve(39), 2, 1);",
+	] {
+		let mut bytes = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert_eq!(drive(&mut interpreter), thrown(42.0), "{source}");
+	}
+}
+
+#[test]
+fn promise_try_restores_an_active_callback_with_its_remaining_arguments() {
+	let mut bytes = [0; 64 * 1024];
+	let mut destination = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter.start_module(
+		"throw await Promise.try((a, b, c) => Promise.try(() => a + b + c), 20, 12, 10);"
+	).unwrap();
+	for _ in 0..350 {
+		let status = interpreter.step(5);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, thrown(42.0));
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		let mut restored =
+			Interpreter::restore(&mut destination, &image).unwrap();
+		assert_eq!(drive(&mut restored), thrown(42.0));
+	}
+	panic!("Promise.try did not finish");
+}
+
+#[test]
 fn reactions_and_await_share_fifo_order_across_snapshots() {
 	let source = "
 		let n = 0;

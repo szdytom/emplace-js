@@ -1858,6 +1858,22 @@ fn invoke<C>(
 			start_promise_executor(heap, job, callback, instruction.edges[2])?;
 			return Ok(work);
 		}
+		Outcome::PromiseTry {
+			callback,
+			arguments,
+		} => {
+			heap.require(7)?;
+			install_promise_call(
+				heap,
+				job,
+				instruction.edges[2],
+				0,
+				Op::PromiseTryResult,
+			)?;
+			job.edges[STACK] = heap.allocate(promise_callback(callback))?;
+			job.edges[NATIVE] = native::start_with_arguments(heap, arguments)?;
+			return Ok(work);
+		}
 		Outcome::PromiseWithResolvers => {
 			let value = promise::with_resolvers(heap)?;
 			job.edges[STACK] =
@@ -2167,10 +2183,40 @@ fn start_async_call(
 fn start_promise_executor(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
-	mut callback: Record,
+	callback: Record,
 	owner: Id,
 ) -> Result<(), MemoryError> {
 	heap.require(7)?;
+	let target =
+		install_promise_call(heap, job, owner, 2, Op::PromiseExecutorResult)?;
+	let mut resolve = promise::resolving_function(
+		target,
+		intrinsic::Builtin::PromiseResolveFunction,
+	);
+	resolve.edges[0] = heap.allocate(promise_callback(callback))?;
+	let mut reject = promise::resolving_function(
+		target,
+		intrinsic::Builtin::PromiseRejectFunction,
+	);
+	reject.edges[0] = heap.allocate(resolve)?;
+	job.edges[STACK] = heap.allocate(reject)?;
+	Ok(())
+}
+
+fn promise_callback(mut callback: Record) -> Record {
+	callback.edges[0] = Id::NONE;
+	callback.edges[2] = Id::NONE;
+	callback.data[2] = 0;
+	callback
+}
+
+fn install_promise_call(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	owner: Id,
+	stack_arguments: u32,
+	completion: Op,
+) -> Result<Id, MemoryError> {
 	let target = heap.allocate(Record::new(Kind::Promise))?;
 	let mut activation = Record::new(Kind::Activation);
 	activation.data[0] = PROMISE_ACTIVATION;
@@ -2183,30 +2229,15 @@ fn start_promise_executor(
 	];
 	job.edges[ACTIVATION] = heap.allocate(activation)?;
 	let mut end = Record::new(Kind::Instruction);
-	end.data[0] = Op::PromiseExecutorResult as u8;
+	end.data[0] = completion as u8;
 	let mut call = Record::new(Kind::Instruction);
 	call.data[0] = Op::Call as u8;
-	call.set_word(20, 2);
+	call.set_word(20, stack_arguments);
 	call.edges[0] = heap.allocate(end)?;
 	call.edges[2] = owner;
 	job.edges[ACTIVE] = heap.allocate(call)?;
 	job.edges[NATIVE] = Id::NONE;
-
-	callback.edges[0] = Id::NONE;
-	callback.edges[2] = Id::NONE;
-	callback.data[2] = 0;
-	let mut resolve = promise::resolving_function(
-		target,
-		intrinsic::Builtin::PromiseResolveFunction,
-	);
-	resolve.edges[0] = heap.allocate(callback)?;
-	let mut reject = promise::resolving_function(
-		target,
-		intrinsic::Builtin::PromiseRejectFunction,
-	);
-	reject.edges[0] = heap.allocate(resolve)?;
-	job.edges[STACK] = heap.allocate(reject)?;
-	Ok(())
+	Ok(target)
 }
 
 fn scope_step(
@@ -2591,7 +2622,11 @@ fn execute(
 			begin_return(heap, job, Id::NONE, job.edges[STACK]);
 			return Ok(());
 		}
-		Op::PromiseExecutorResult => {
+		Op::PromiseExecutorResult | Op::PromiseTryResult => {
+			if op == Op::PromiseTryResult {
+				let target = heap.read(job.edges[ACTIVATION]).edges[4];
+				reaction::resolve(heap, target, heap.read(job.edges[STACK]))?;
+			}
 			return_from_call(heap, job, Ok(Record::new(Kind::Operand)));
 			return Ok(());
 		}

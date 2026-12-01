@@ -63,6 +63,7 @@ pub(crate) enum Builtin {
 	NumberIsNaN,
 	NumberIsInteger,
 	NumberIsSafeInteger,
+	PromiseTry,
 }
 
 impl Builtin {
@@ -106,6 +107,7 @@ impl Builtin {
 			36 => Self::NumberIsNaN,
 			37 => Self::NumberIsInteger,
 			38 => Self::NumberIsSafeInteger,
+			39 => Self::PromiseTry,
 			_ => return None,
 		})
 	}
@@ -263,6 +265,7 @@ fn property_method(
 		}
 		(PROMISE_CONSTRUCTOR, b"all") => Some(Builtin::PromiseAll),
 		(PROMISE_CONSTRUCTOR, b"race") => Some(Builtin::PromiseRace),
+		(PROMISE_CONSTRUCTOR, b"try") => Some(Builtin::PromiseTry),
 		_ => None,
 	}
 }
