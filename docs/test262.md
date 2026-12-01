@@ -59,19 +59,23 @@ The example uses 2 MiB of interpreter memory and up to two million
 logical work units per case. The Python runner imposes a ten-second
 timeout.
 
-The report at interpreter commit `24d9df9` covers 646 module checks.
+The report at interpreter commit `51dbf83` covers 646 module checks.
 
 | Check | Passed | Failed |
 | --- | ---: | ---: |
-| Parse and resolution negatives with the sentinel | 207 | 24 |
-| Synchronous positives with basic assertions | 133 | 215 |
+| Parse and resolution negatives with the sentinel | 223 | 8 |
+| Synchronous positives with basic assertions | 134 | 214 |
 | Asynchronous positives with basic assertions | 26 | 40 |
 | Synchronous raw positives | 1 | 0 |
-| Total run | 367 | 279 |
+| Total run | 384 | 262 |
 
 The other 38 module candidates are awaiting more harness support or
 lack the early-error sentinel. The manifest records each result and the
 expected and observed outcome. [Individual module failures](test262-module-failures.tsv)
+
+Four earlier passes came from a missing `Object` binding raising the
+`ReferenceError` expected by namespace reflection assertions. Those
+cases now report failures after resolving `Object`.
 
 ## Strict expression probes
 
@@ -83,8 +87,8 @@ as top-level `this` or `eval`, for manual review.
 
 | Expression probes | Cases |
 | --- | ---: |
-| Passed | 119 |
-| Failed | 596 |
+| Passed | 312 |
+| Failed | 403 |
 | Awaiting Script context review | 37 |
 | Awaiting harness support | 130 |
 | Total selected | 882 |
