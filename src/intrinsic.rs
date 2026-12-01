@@ -1,0 +1,223 @@
+use crate::heap::{Heap, Id, Record};
+use crate::{Value, syntax};
+
+pub(crate) const PRIMITIVE: u8 = 0;
+pub(crate) const NATIVE_FUNCTION: u8 = 1;
+pub(crate) const NAMESPACE: u8 = 2;
+pub(crate) const BUILTIN_FUNCTION: u8 = 3;
+pub(crate) const SCRIPT_FUNCTION: u8 = 4;
+
+const MATH: u8 = 1;
+const DATE: u8 = 2;
+
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub(crate) enum Builtin {
+	Random = 1,
+	Now,
+	Max,
+	Min,
+}
+
+impl Builtin {
+	pub(crate) fn decode(byte: u8) -> Option<Self> {
+		Some(match byte {
+			1 => Self::Random,
+			2 => Self::Now,
+			3 => Self::Max,
+			4 => Self::Min,
+			_ => return None,
+		})
+	}
+}
+
+fn read_name(heap: &Heap<'_>, instruction: Record) -> [u8; 9] {
+	let mut word = [0; 9];
+	let length = instruction.word(16) as usize;
+	if length <= word.len() {
+		let mut chunk = instruction.edges[1];
+		let mut offset = instruction.data[1];
+		for letter in &mut word[..length] {
+			(*letter, chunk, offset) = syntax::read_source(heap, chunk, offset);
+		}
+	}
+	word
+}
+
+pub(crate) fn global(heap: &Heap<'_>, instruction: Record) -> Option<Record> {
+	let mut operand = Record::new(crate::heap::Kind::Operand);
+	match &read_name(heap, instruction) {
+		b"Math\0\0\0\0\0" => {
+			operand.data[0] = NAMESPACE;
+			operand.data[1] = MATH;
+		}
+		b"Date\0\0\0\0\0" => {
+			operand.data[0] = NAMESPACE;
+			operand.data[1] = DATE;
+		}
+		b"undefined" => Value::Undefined.encode(&mut operand),
+		b"Infinity\0" => Value::Number(f64::INFINITY).encode(&mut operand),
+		b"NaN\0\0\0\0\0\0" => Value::Number(f64::NAN).encode(&mut operand),
+		_ => return None,
+	}
+	Some(operand)
+}
+
+pub(crate) fn property(
+	heap: &Heap<'_>,
+	object: Record,
+	instruction: Record,
+) -> Option<Builtin> {
+	if object.data[0] != NAMESPACE {
+		return None;
+	}
+	let name = read_name(heap, instruction);
+	match (object.data[1], &name) {
+		(MATH, b"random\0\0\0") => Some(Builtin::Random),
+		(MATH, b"max\0\0\0\0\0\0") => Some(Builtin::Max),
+		(MATH, b"min\0\0\0\0\0\0") => Some(Builtin::Min),
+		(DATE, b"now\0\0\0\0\0\0") => Some(Builtin::Now),
+		_ => None,
+	}
+}
+
+pub(crate) fn initial_seed(seed: u64) -> [u64; 2] {
+	fn mix(mut word: u64) -> u64 {
+		word = (word ^ (word >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+		word = (word ^ (word >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+		word ^ (word >> 31)
+	}
+	const GOLDEN: u64 = 0x9e37_79b9_7f4a_7c15;
+	let state = seed.wrapping_add(GOLDEN);
+	[mix(state), mix(state.wrapping_add(GOLDEN))]
+}
+
+pub(crate) fn random(heap: &mut Heap<'_>, root: Id) -> f64 {
+	let mut state = heap.read(root);
+	let first = state.number(0);
+	let second = state.number(8);
+	let result = first
+		.wrapping_add(second)
+		.rotate_left(17)
+		.wrapping_add(first);
+	let xor = first ^ second;
+	state.set_number(0, first.rotate_left(49) ^ xor ^ (xor << 21));
+	state.set_number(8, xor.rotate_left(28));
+	heap.write(root, state);
+	(result >> 11) as f64 * (1.0 / ((1u64 << 53) as f64))
+}
+
+pub(crate) const EXTREMUM_CHUNK: u64 = 1024;
+
+pub(crate) fn initial_extremum(is_max: bool) -> f64 {
+	if is_max {
+		f64::NEG_INFINITY
+	} else {
+		f64::INFINITY
+	}
+}
+
+pub(crate) fn extremum_chunk(
+	heap: &Heap<'_>,
+	mut next: Id,
+	mut result: f64,
+	is_max: bool,
+) -> (Id, f64, u64) {
+	let mut work = 0;
+	while work < EXTREMUM_CHUNK && next != Id::NONE {
+		let argument = heap.read(next);
+		next = argument.edges[0];
+		work += 1;
+		let value = Value::decode(&argument).unwrap().numeric();
+		if value.is_nan()
+			|| (is_max
+				&& (value > result
+					|| (value == 0.0
+						&& value.is_sign_positive()
+						&& result == 0.0)))
+			|| (!is_max
+				&& (value < result
+					|| (value == 0.0
+						&& value.is_sign_negative()
+						&& result == 0.0)))
+		{
+			result = value;
+		}
+	}
+	(next, result, work.max(1))
+}
+
+pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
+	if operand.data[0] == SCRIPT_FUNCTION {
+		return heap
+			.get(operand.edges[1])
+			.is_some_and(|code| code.kind == crate::heap::Kind::Instruction);
+	}
+	operand.edges[1] == Id::NONE
+		&& match operand.data[0] {
+			PRIMITIVE | NATIVE_FUNCTION => true,
+			NAMESPACE => matches!(operand.data[1], MATH | DATE),
+			BUILTIN_FUNCTION => Builtin::decode(operand.data[1]).is_some(),
+			_ => false,
+		}
+}
+
+#[cfg(all(test, feature = "std"))]
+mod tests {
+	use super::*;
+	use crate::heap::{Kind, SLOT_BYTES};
+
+	fn arguments<'mem>(memory: &'mem mut [u8], count: u32) -> (Heap<'mem>, Id) {
+		let mut heap = Heap::new(memory).unwrap();
+		let mut head = Id::NONE;
+		for number in (0..count).rev() {
+			let mut record = Record::new(Kind::Operand);
+			record.edges[0] = head;
+			Value::Number(f64::from(number)).encode(&mut record);
+			head = heap.allocate(record).unwrap();
+		}
+		(heap, head)
+	}
+
+	#[test]
+	fn variadic_scan_reports_bounded_work_and_a_resumable_cursor() {
+		let count = EXTREMUM_CHUNK as u32 * 2 + 3;
+		let mut bytes = vec![0; count as usize * SLOT_BYTES];
+		let (heap, head) = arguments(&mut bytes, count);
+		let (next, highest, work) =
+			extremum_chunk(&heap, head, f64::NEG_INFINITY, true);
+		assert_eq!(work, EXTREMUM_CHUNK);
+		assert_eq!(highest, (EXTREMUM_CHUNK - 1) as f64);
+		let (next, highest, work) = extremum_chunk(&heap, next, highest, true);
+		assert_eq!(work, EXTREMUM_CHUNK);
+		let (next, highest, work) = extremum_chunk(&heap, next, highest, true);
+		assert_eq!(next, Id::NONE);
+		assert_eq!(work, 3);
+		assert_eq!(highest, f64::from(count - 1));
+	}
+
+	#[test]
+	#[ignore = "native chunk calibration"]
+	fn calibrate_variadic_chunk() {
+		use std::hint::black_box;
+		use std::time::Instant;
+
+		let mut bytes = vec![0; EXTREMUM_CHUNK as usize * SLOT_BYTES];
+		let (heap, head) = arguments(&mut bytes, EXTREMUM_CHUNK as u32);
+		let repeats = 100_000;
+		let start = Instant::now();
+		for _ in 0..repeats {
+			black_box(extremum_chunk(
+				black_box(&heap),
+				black_box(head),
+				f64::NEG_INFINITY,
+				true,
+			));
+		}
+		eprintln!(
+			"{} arguments per chunk, {:?} per chunk",
+			EXTREMUM_CHUNK,
+			start.elapsed() / repeats
+		);
+	}
+}

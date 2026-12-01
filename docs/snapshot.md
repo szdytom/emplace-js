@@ -33,7 +33,7 @@ All payload integers are unsigned unless otherwise specified.
 
 | Kind | Name | References in order | Payload |
 | ---: | --- | --- | --- |
-| 1 | Root | Snapshot registration list, entry evaluation, native names | |
+| 1 | Root | Snapshot registration list, entry evaluation, native names | Two 64-bit xoroshiro128++ state words at 0 and 8 |
 | 2 | Host handle | Object | 64-bit handle serial |
 | 3 | Snapshot registration | Object, next registration | 64-bit snapshot key |
 | 4 | Object | | |
@@ -69,10 +69,10 @@ A compiler task has its discriminant at byte 0 and arguments at bytes 1
 and 2. Task discriminants and instruction opcodes are listed in the
 `Task` and `Op` enumerations in `src/compiler.rs`.
 
-Evaluation phases 0 through 8 represent lexing, compilation, execution,
+Evaluation phases 0 through 9 represent lexing, compilation, execution,
 normal completion, a syntax error, an uncaught throw, an unresolved global
-reference, an incompatible native continuation and a native work limit
-violation, respectively. A reference error records the 32-bit source
+reference, an incompatible native continuation, a native work limit
+violation, and a type error, respectively. A reference error records the 32-bit source
 position at byte 4. Native errors store the 64-bit binding ID at byte 8.
 Recovery phases 0 through 3 represent normal allocation, finishing a
 previous collection cycle, starting and finishing a new collection
@@ -85,19 +85,28 @@ stores a syntax error offset or a thrown value.
 
 ## Native calls
 
-The native name resolution opcode stores a chunk offset at byte 1,
-a 32-bit name length at byte 16 and a 32-bit source position at byte 24.
-Its result is a callable operand containing the 64-bit binding ID at byte
-16. The call opcode stores a 32-bit argument count at byte 20.
+The name resolution and property lookup opcodes store a chunk offset at
+byte 1, a 32-bit name length at byte 16 and a 32-bit source position at
+byte 24. Operand byte 0 identifies a scalar, native function, built-in
+namespace, built-in function, or JavaScript function with tags 0 through
+4. A native function stores its 64-bit binding ID at byte 16. A built-in
+namespace or function uses byte 1 for its discriminant, defined in
+`src/intrinsic.rs`. The call opcode stores a 32-bit argument count at
+byte 20.
 
-Native frame phases 0 through 4 represent gathering arguments, finding a
-candidate name, comparing the names, running the bound implementation, and
-finding the JavaScript function selected for a callback. The phase occupies
+Native frame phases 0 through 7 represent gathering arguments, finding a
+candidate name, comparing the names, running the bound implementation,
+finding the JavaScript function selected for a callback, stepping a
+built-in, entering a JavaScript function, and returning from that
+function. The phase occupies
 byte 0. Bytes 1 and 2 hold source chunk offsets. Byte 3 records callback
 completion, where tags 0 through 3 represent no result, return, throw and
 an invalid callback argument. Byte 4 holds a 32-bit argument index or
 remaining count, and byte 8 holds the 64-bit binding ID. Bytes 16 through 31 hold portable continuation
-bytes supplied by the native implementation. All active arguments are
+bytes supplied by the native implementation. Built-in calls store the
+operation discriminant at byte 32. A variadic extremum operation stores
+its current binary64 result at byte 16 and its current argument cursor
+in the third reference. All active arguments are
 represented as operand slots. The result slot is reserved before invoking
 the native implementation, so committing a returned value requires no
 additional allocation.

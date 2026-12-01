@@ -31,15 +31,16 @@ pub(crate) enum Op {
 	GreaterEqual,
 	StrictEqual,
 	StrictNotEqual,
-	CallNative,
-	ResolveNative,
+	Call,
+	ResolveName,
 	PushFunction,
 	Return,
 	ReturnUndefined,
+	GetProperty,
 }
 
 impl Op {
-	const ALL: [Self; 25] = [
+	const ALL: [Self; 26] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -60,11 +61,12 @@ impl Op {
 		Self::GreaterEqual,
 		Self::StrictEqual,
 		Self::StrictNotEqual,
-		Self::CallNative,
-		Self::ResolveNative,
+		Self::Call,
+		Self::ResolveName,
 		Self::PushFunction,
 		Self::Return,
 		Self::ReturnUndefined,
+		Self::GetProperty,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -86,7 +88,7 @@ enum Task {
 	Group,
 	Emit,
 	Terminator,
-	CallStart,
+	Property,
 	CallArgument,
 	FunctionStart,
 	FunctionBody,
@@ -105,7 +107,7 @@ impl Task {
 		Self::Group,
 		Self::Emit,
 		Self::Terminator,
-		Self::CallStart,
+		Self::Property,
 		Self::CallArgument,
 		Self::FunctionStart,
 		Self::FunctionBody,
@@ -237,6 +239,16 @@ impl Compiler<'_, '_> {
 		self.heap.write(branch, instruction);
 	}
 
+	fn emit_name(&mut self, op: Op, token: Record) -> Result<(), MemoryError> {
+		let id = self.emit(op, token.edges[1], Value::Undefined)?;
+		let mut instruction = self.heap.read(id);
+		instruction.data[1] = token.data[2];
+		instruction.set_word(16, token.word(8));
+		instruction.set_word(24, token.word(4));
+		self.heap.write(id, instruction);
+		Ok(())
+	}
+
 	fn finish_call(
 		&mut self,
 		id: Id,
@@ -245,7 +257,7 @@ impl Compiler<'_, '_> {
 		count: u32,
 	) -> Result<(), CompileError> {
 		self.expect(Token::RightParen)?;
-		let call = self.append(Op::CallNative)?;
+		let call = self.append(Op::Call)?;
 		let mut instruction = self.heap.read(call);
 		instruction.set_word(20, count);
 		self.heap.write(call, instruction);
@@ -386,11 +398,8 @@ impl Compiler<'_, '_> {
 						self.replace(id, task, Task::FunctionStart, arg);
 					}
 					Token::Name => {
-						task.edges[3] = token.edges[1];
-						task.data[3] = token.data[2];
-						task.set_word(4, token.word(8));
-						task.set_word(12, token.word(4));
-						self.replace(id, task, Task::CallStart, arg);
+						self.emit_name(Op::ResolveName, token)?;
+						self.replace(id, task, Task::Infix, arg);
 					}
 					Token::Plus | Token::Minus | Token::Not => {
 						let op = match symbol {
@@ -453,27 +462,25 @@ impl Compiler<'_, '_> {
 				task.edges[2] = Id::NONE;
 				self.replace(id, task, Task::Infix, arg);
 			}
-			Task::CallStart => {
-				self.expect(Token::LeftParen)?;
-				self.heap.require(2)?;
-				let resolve = self.emit(
-					Op::ResolveNative,
-					task.edges[3],
-					Value::Undefined,
-				)?;
-				let mut instruction = self.heap.read(resolve);
-				instruction.data[1] = task.data[3];
-				instruction.set_word(16, task.word(4));
-				instruction.set_word(24, task.word(12));
-				self.heap.write(resolve, instruction);
-				task.edges[3] = Id::NONE;
-				if self.token().data[0] == Token::RightParen as u8 {
-					self.finish_call(id, task, arg, 0)?;
-				} else {
-					self.push(Task::Expression, 0)?;
-					task.set_word(8, 1);
-					self.replace(id, task, Task::CallArgument, arg);
+			Task::Property => {
+				if !matches!(
+					symbol,
+					Token::Name
+						| Token::While
+						| Token::If
+						| Token::Else
+						| Token::Throw
+						| Token::True
+						| Token::False
+						| Token::Null
+						| Token::Function
+						| Token::Return
+				) {
+					return Err(CompileError::Syntax(token.word(4)));
 				}
+				self.emit_name(Op::GetProperty, token)?;
+				self.consume(token);
+				self.replace(id, task, Task::Infix, arg);
 			}
 			Task::CallArgument if symbol == Token::Comma => {
 				self.consume(token);
@@ -492,6 +499,20 @@ impl Compiler<'_, '_> {
 			Task::Group => {
 				self.expect(Token::RightParen)?;
 				self.replace(id, task, Task::Infix, arg);
+			}
+			Task::Infix if symbol == Token::Dot => {
+				self.consume(token);
+				self.replace(id, task, Task::Property, arg);
+			}
+			Task::Infix if symbol == Token::LeftParen => {
+				self.consume(token);
+				if self.token().data[0] == Token::RightParen as u8 {
+					self.finish_call(id, task, arg, 0)?;
+				} else {
+					self.push(Task::Expression, 0)?;
+					task.set_word(8, 1);
+					self.replace(id, task, Task::CallArgument, arg);
+				}
 			}
 			Task::Infix => {
 				if let Some((op, precedence)) = infix(symbol)
@@ -564,8 +585,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				}
 				_ => {}
 			}
-			optional(record.edges[3], Kind::Source)
-				&& optional(record.edges[0], Kind::Task)
+			optional(record.edges[0], Kind::Task)
 				&& optional(record.edges[1], Kind::Instruction)
 				&& optional(record.edges[2], Kind::Instruction)
 		}
@@ -573,7 +593,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			Op::decode(record.data[0]).is_some()
 				&& Value::decode(&record).is_some()
 				&& optional(record.edges[0], Kind::Instruction)
-				&& if record.data[0] == Op::ResolveNative as u8 {
+				&& if matches!(
+					Op::decode(record.data[0]),
+					Some(Op::ResolveName | Op::GetProperty)
+				) {
 					record.word(16) != 0
 						&& record.edges[1] != Id::NONE
 						&& crate::syntax::valid_cursor(

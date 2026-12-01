@@ -1,6 +1,7 @@
 use crate::compiler::{self, CompileStep, Op};
 use crate::heap::{Heap, Id, Kind, Record};
-use crate::native::{self, NativeBinding, Outcome};
+use crate::intrinsic;
+use crate::native::{self, HostTick, NativeBinding, Outcome};
 use crate::syntax::{self, LexStep};
 use crate::{
 	Interpreter, MemoryError, ScriptError, StartError, StepStatus, Value,
@@ -22,6 +23,7 @@ const THROW: u8 = 5;
 const REFERENCE: u8 = 6;
 const INCOMPATIBLE: u8 = 7;
 const WORK_LIMIT: u8 = 8;
+const TYPE: u8 = 9;
 
 const NORMAL: u8 = 0;
 const FINISH_COLLECTION: u8 = 1;
@@ -62,10 +64,27 @@ impl Interpreter<'_> {
 	/// only the ID and saved continuation between evaluation ticks.
 	pub fn step_with<C>(
 		&mut self,
-		mut budget: u64,
+		budget: u64,
 		context: &mut C,
 		bindings: &[NativeBinding<C>],
 	) -> StepStatus {
+		self.step_with_clock(budget, context, bindings, &mut || 0)
+	}
+
+	/// Drives evaluation and lends a clock returning Unix epoch milliseconds.
+	pub fn step_with_clock<C>(
+		&mut self,
+		mut budget: u64,
+		context: &mut C,
+		bindings: &[NativeBinding<C>],
+		clock: &mut dyn FnMut() -> i64,
+	) -> StepStatus {
+		let mut host = HostTick {
+			root: self.root,
+			context,
+			bindings,
+			clock,
+		};
 		let root = self.heap.read(self.root);
 		let id = root.edges[JOB];
 		let globals = root.edges[native::GLOBALS];
@@ -87,29 +106,26 @@ impl Interpreter<'_> {
 					}
 					1
 				}
-				recovery => match advance(
-					&mut self.heap,
-					&mut job,
-					globals,
-					context,
-					bindings,
-				) {
-					Ok(work) => {
-						job.data[1] = NORMAL;
-						work
+				recovery => {
+					match advance(&mut self.heap, &mut job, globals, &mut host)
+					{
+						Ok(work) => {
+							job.data[1] = NORMAL;
+							work
+						}
+						Err(_) if recovery == RETRY => {
+							return StepStatus::MemoryExhausted;
+						}
+						Err(_) => {
+							job.data[1] = if self.heap.is_collecting() {
+								FINISH_COLLECTION
+							} else {
+								COLLECT
+							};
+							1
+						}
 					}
-					Err(_) if recovery == RETRY => {
-						return StepStatus::MemoryExhausted;
-					}
-					Err(_) => {
-						job.data[1] = if self.heap.is_collecting() {
-							FINISH_COLLECTION
-						} else {
-							COLLECT
-						};
-						1
-					}
-				},
+				}
 			};
 			self.heap.write(id, job);
 			budget = budget.saturating_sub(work);
@@ -135,6 +151,7 @@ fn status(job: &Record) -> Option<StepStatus> {
 		WORK_LIMIT => StepStatus::Failed(ScriptError::NativeWorkLimit(
 			native::BindingId(job.number(8)),
 		)),
+		TYPE => StepStatus::Failed(ScriptError::Type),
 		_ => return None,
 	})
 }
@@ -143,8 +160,7 @@ fn advance<C>(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
 	globals: Id,
-	context: &mut C,
-	bindings: &[NativeBinding<C>],
+	host: &mut HostTick<'_, C>,
 ) -> Result<u64, MemoryError> {
 	match job.data[0] {
 		LEX => match syntax::step(heap, job.edges[ACTIVE])? {
@@ -174,13 +190,12 @@ fn advance<C>(
 			}
 			let instruction = heap.read(job.edges[ACTIVE]);
 			let op = Op::decode(instruction.data[0]).unwrap();
-			if matches!(op, Op::CallNative | Op::ResolveNative) {
+			if matches!(op, Op::Call | Op::ResolveName) {
 				return invoke(
 					heap,
 					job,
-					(op == Op::ResolveNative).then_some(globals),
-					context,
-					bindings,
+					(op == Op::ResolveName).then_some(globals),
+					host,
 					instruction,
 				);
 			}
@@ -201,8 +216,7 @@ fn invoke<C>(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
 	globals: Option<Id>,
-	context: &mut C,
-	bindings: &[NativeBinding<C>],
+	host: &mut HostTick<'_, C>,
 	instruction: Record,
 ) -> Result<u64, MemoryError> {
 	let frame = job.edges[NATIVE];
@@ -210,14 +224,8 @@ fn invoke<C>(
 		job.edges[NATIVE] = native::start(heap, instruction, globals)?;
 		return Ok(1);
 	}
-	let (outcome, work) = native::step(
-		heap,
-		frame,
-		&mut job.edges[STACK],
-		instruction,
-		context,
-		bindings,
-	);
+	let (outcome, work) =
+		native::step(heap, frame, &mut job.edges[STACK], instruction, host);
 	match outcome {
 		Outcome::Pending => return Ok(work),
 		Outcome::Call(code) => {
@@ -232,9 +240,9 @@ fn invoke<C>(
 			job.edges[NATIVE] = Id::NONE;
 			return Ok(work);
 		}
-		Outcome::Resolved(binding) => {
+		Outcome::Resolved(operand) => {
 			job.edges[STACK] =
-				native::push_callable(heap, frame, job.edges[STACK], binding);
+				native::push_operand(heap, frame, job.edges[STACK], operand);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
 		Outcome::Return(value) => {
@@ -250,6 +258,7 @@ fn invoke<C>(
 			stop(job, REFERENCE);
 			job.set_word(4, instruction.word(24));
 		}
+		Outcome::NotCallable => stop(job, TYPE),
 		Outcome::Incompatible(id) => {
 			stop(job, INCOMPATIBLE);
 			job.set_number(8, id.0);
@@ -303,18 +312,42 @@ fn execute(
 		Op::Push | Op::PushFunction => {
 			let mut operand = Record::new(Kind::Operand);
 			operand.edges[0] = job.edges[STACK];
-			operand.edges[1] = instruction.edges[1];
+			if op == Op::PushFunction {
+				operand.edges[1] = instruction.edges[1];
+				operand.data[0] = intrinsic::SCRIPT_FUNCTION;
+			}
 			Value::decode(&instruction).unwrap().encode(&mut operand);
 			job.edges[STACK] = heap.allocate(operand)?;
 		}
 		Op::Jump => next = instruction.edges[1],
+		Op::GetProperty => {
+			let id = job.edges[STACK];
+			let operand = heap.read(id);
+			if operand.data[0] == intrinsic::PRIMITIVE
+				&& matches!(
+					Value::decode(&operand),
+					Some(Value::Null | Value::Undefined)
+				) {
+				stop(job, TYPE);
+				return Ok(());
+			}
+			let mut property = Record::new(Kind::Operand);
+			property.edges[0] = operand.edges[0];
+			if let Some(method) =
+				intrinsic::property(heap, operand, instruction)
+			{
+				property.data[0] = intrinsic::BUILTIN_FUNCTION;
+				property.data[1] = method as u8;
+			}
+			heap.write(id, property);
+		}
 		Op::ReturnUndefined => {
 			return_from_call(heap, job, Ok(Value::Undefined));
 			return Ok(());
 		}
 		_ => {
 			let top = job.edges[STACK];
-			let mut operand = heap.read(top);
+			let operand = heap.read(top);
 			let value = Value::decode(&operand).unwrap();
 			match op {
 				Op::Drop => job.edges[STACK] = operand.edges[0],
@@ -329,7 +362,7 @@ fn execute(
 				}
 				Op::JumpFalse => {
 					job.edges[STACK] = operand.edges[0];
-					if !value.truthy() {
+					if !truthy(&operand) {
 						next = instruction.edges[1];
 					}
 				}
@@ -337,17 +370,21 @@ fn execute(
 					let result = match op {
 						Op::Positive => Value::Number(value.numeric()),
 						Op::Negative => Value::Number(-value.numeric()),
-						_ => Value::Boolean(!value.truthy()),
+						_ => Value::Boolean(!truthy(&operand)),
 					};
-					result.encode(&mut operand);
-					heap.write(top, operand);
+					write_scalar(heap, top, operand.edges[0], result);
 				}
 				_ => {
 					let left_id = operand.edges[0];
-					let mut left = heap.read(left_id);
-					let a = Value::decode(&left).unwrap();
-					binary(op, a, value).encode(&mut left);
-					heap.write(left_id, left);
+					let left = heap.read(left_id);
+					let result =
+						if matches!(op, Op::StrictEqual | Op::StrictNotEqual) {
+							let equal = equal(&left, &operand);
+							Value::Boolean(equal == (op == Op::StrictEqual))
+						} else {
+							binary(op, Value::decode(&left).unwrap(), value)
+						};
+					write_scalar(heap, left_id, left.edges[0], result);
 					job.edges[STACK] = left_id;
 				}
 			}
@@ -355,6 +392,33 @@ fn execute(
 	}
 	job.edges[ACTIVE] = next;
 	Ok(())
+}
+
+fn write_scalar(heap: &mut Heap<'_>, id: Id, rest: Id, value: Value) {
+	let mut operand = Record::new(Kind::Operand);
+	value.encode(&mut operand);
+	operand.edges[0] = rest;
+	heap.write(id, operand);
+}
+
+fn truthy(operand: &Record) -> bool {
+	operand.data[0] != intrinsic::PRIMITIVE
+		|| Value::decode(operand).unwrap().truthy()
+}
+
+fn equal(left: &Record, right: &Record) -> bool {
+	if left.data[0] != right.data[0] {
+		return false;
+	}
+	match left.data[0] {
+		intrinsic::PRIMITIVE => Value::decode(left) == Value::decode(right),
+		intrinsic::NATIVE_FUNCTION => left.number(16) == right.number(16),
+		intrinsic::NAMESPACE | intrinsic::BUILTIN_FUNCTION => {
+			left.data[1] == right.data[1]
+		}
+		intrinsic::SCRIPT_FUNCTION => false,
+		_ => unreachable!(),
+	}
 }
 
 fn binary(op: Op, left: Value, right: Value) -> Value {
@@ -370,8 +434,7 @@ fn binary(op: Op, left: Value, right: Value) -> Value {
 		Op::LessEqual => Value::Boolean(a <= b),
 		Op::Greater => Value::Boolean(a > b),
 		Op::GreaterEqual => Value::Boolean(a >= b),
-		Op::StrictEqual => Value::Boolean(left == right),
-		Op::StrictNotEqual => Value::Boolean(left != right),
+
 		_ => unreachable!(),
 	}
 }
@@ -402,14 +465,14 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						&& heap.get(active).is_some_and(|entry| {
 							matches!(
 								Op::decode(entry.data[0]),
-								Some(Op::CallNative | Op::ResolveNative)
+								Some(Op::Call | Op::ResolveName)
 							)
 						})))
 		}
 		Kind::Operand => {
 			Value::decode(&record).is_some()
 				&& optional(record.edges[0], Kind::Operand)
-				&& optional(record.edges[1], Kind::Instruction)
+				&& intrinsic::valid_operand(heap, record)
 		}
 		Kind::Code => {
 			optional(record.edges[0], Kind::Source)
@@ -420,7 +483,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& optional(record.edges[1], Kind::Operand)
 				&& heap.get(record.edges[2]).is_some_and(|entry| {
 					entry.kind == Kind::Instruction
-						&& entry.data[0] == Op::CallNative as u8
+						&& entry.data[0] == Op::Call as u8
 				})
 				&& is(record.edges[3], Kind::Native)
 		}

@@ -7,6 +7,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 mod compiler;
 mod evaluation;
 mod heap;
+mod intrinsic;
 mod native;
 mod syntax;
 
@@ -99,6 +100,7 @@ impl Value {
 pub enum ScriptError {
 	Syntax { offset: u32 },
 	Reference { offset: u32 },
+	Type,
 	Thrown(Value),
 	NativeContinuation(BindingId),
 	NativeWorkLimit(BindingId),
@@ -199,8 +201,20 @@ pub struct Interpreter<'mem> {
 impl<'mem> Interpreter<'mem> {
 	/// Starts a new interpreter in a preallocated region.
 	pub fn new(memory: &'mem mut [u8]) -> Result<Self, MemoryError> {
+		Self::new_seeded(memory, 0)
+	}
+
+	/// Starts an interpreter with a host-supplied seed for `Math.random`.
+	pub fn new_seeded(
+		memory: &'mem mut [u8],
+		seed: u64,
+	) -> Result<Self, MemoryError> {
 		let mut heap = Heap::new(memory)?;
-		let root = heap.allocate(Record::new(Kind::Root))?;
+		let mut state = Record::new(Kind::Root);
+		let [first, second] = intrinsic::initial_seed(seed);
+		state.set_number(0, first);
+		state.set_number(8, second);
+		let root = heap.allocate(state)?;
 		heap.pin(root, true);
 		Ok(Self::from_heap(heap, root))
 	}
@@ -423,6 +437,7 @@ impl<'mem> Interpreter<'mem> {
 		let root = Id::new(1);
 		let record = heap.get(root).ok_or(SnapshotError::Malformed)?;
 		if record.kind != Kind::Root
+			|| (record.number(0) | record.number(8)) == 0
 			|| (record.edges[evaluation::JOB] != Id::NONE
 				&& heap
 					.get(record.edges[evaluation::JOB])

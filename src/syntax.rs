@@ -65,10 +65,11 @@ pub(crate) enum Token {
 	Comma,
 	Function,
 	Return,
+	Dot,
 }
 
 impl Token {
-	const ALL: [Self; 32] = [
+	const ALL: [Self; 33] = [
 		Self::End,
 		Self::Name,
 		Self::Number,
@@ -101,6 +102,7 @@ impl Token {
 		Self::Comma,
 		Self::Function,
 		Self::Return,
+		Self::Dot,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -277,6 +279,7 @@ pub(crate) fn step(
 					b'}' => Token::RightBrace,
 					b';' => Token::Semicolon,
 					b',' => Token::Comma,
+					b'.' => Token::Dot,
 					b'*' => Token::Multiply,
 					b'%' => Token::Remainder,
 					b'+' => Token::Plus,

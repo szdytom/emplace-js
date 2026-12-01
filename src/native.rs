@@ -1,6 +1,7 @@
 use core::num::NonZeroU64;
 
 use crate::heap::{Heap, Id, Kind, Record};
+use crate::intrinsic::{self, Builtin};
 use crate::{Interpreter, MemoryError, Value, syntax};
 
 pub(crate) const GLOBALS: usize = 2;
@@ -17,12 +18,16 @@ const RESUME: usize = 3;
 const LEFT: usize = 4;
 const BINDING: usize = 8;
 const STATE: usize = 16;
+const BUILTIN: usize = 32;
 
 const GATHER: u8 = 0;
 const FIND: u8 = 1;
 const COMPARE: u8 = 2;
 const INVOKE: u8 = 3;
 const SEEK_CALLBACK: u8 = 4;
+const INVOKE_BUILTIN: u8 = 5;
+const INVOKE_SCRIPT: u8 = 6;
+const SCRIPT_RETURNED: u8 = 7;
 
 /// Stable identifier of a native implementation.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -186,13 +191,14 @@ fn same_name(heap: &Heap<'_>, global: &Record, name: &str) -> bool {
 
 pub(crate) enum Outcome {
 	Pending,
-	Resolved(BindingId),
+	Resolved(Record),
 	Call(Id),
 	Return(Value),
 	Throw(Value),
 	Incompatible(BindingId),
 	WorkLimit(BindingId),
 	UnknownName,
+	NotCallable,
 }
 
 pub(crate) fn start(
@@ -212,13 +218,19 @@ pub(crate) fn start(
 	heap.allocate(frame)
 }
 
+pub(crate) struct HostTick<'tick, C> {
+	pub(crate) root: Id,
+	pub(crate) context: &'tick mut C,
+	pub(crate) bindings: &'tick [NativeBinding<C>],
+	pub(crate) clock: &'tick mut dyn FnMut() -> i64,
+}
+
 pub(crate) fn step<C>(
 	heap: &mut Heap<'_>,
 	frame_id: Id,
 	stack: &mut Id,
 	instruction: Record,
-	context: &mut C,
-	bindings: &[NativeBinding<C>],
+	host: &mut HostTick<'_, C>,
 ) -> (Outcome, u64) {
 	let mut frame = heap.read(frame_id);
 	match frame.data[PHASE] {
@@ -234,12 +246,41 @@ pub(crate) fn step<C>(
 		GATHER => {
 			let function = heap.read(*stack);
 			*stack = function.edges[0];
-			frame.set_number(BINDING, function.number(16));
-			frame.data[PHASE] = INVOKE;
+			match function.data[0] {
+				intrinsic::NATIVE_FUNCTION => {
+					frame.set_number(BINDING, function.number(16));
+					frame.data[PHASE] = INVOKE;
+				}
+				intrinsic::BUILTIN_FUNCTION => {
+					let method = function.data[1];
+					frame.data[BUILTIN] = method;
+					frame.data[PHASE] = INVOKE_BUILTIN;
+					if matches!(
+						Builtin::decode(method),
+						Some(Builtin::Max | Builtin::Min)
+					) {
+						frame.edges[NAME_CURSOR] = frame.edges[ARGUMENTS];
+						let is_max = method == Builtin::Max as u8;
+						frame.set_number(
+							STATE,
+							intrinsic::initial_extremum(is_max).to_bits(),
+						);
+					}
+				}
+				intrinsic::SCRIPT_FUNCTION => {
+					frame.edges[NAME_CURSOR] = function.edges[1];
+					frame.data[PHASE] = INVOKE_SCRIPT;
+				}
+				_ => return (Outcome::NotCallable, 1),
+			}
 		}
 		FIND => {
 			let Some(global) = heap.get(frame.edges[GLOBAL]) else {
-				return (Outcome::UnknownName, 1);
+				let value = intrinsic::global(heap, instruction);
+				return (
+					value.map_or(Outcome::UnknownName, Outcome::Resolved),
+					1,
+				);
 			};
 			if global.word(LEFT) == instruction.word(16) {
 				frame.edges[NAME_CURSOR] = instruction.edges[1];
@@ -268,10 +309,10 @@ pub(crate) fn step<C>(
 				frame.edges[GLOBAL] = heap.read(frame.edges[GLOBAL]).edges[0];
 				frame.data[PHASE] = FIND;
 			} else if frame.word(LEFT) == 1 {
-				return (
-					Outcome::Resolved(BindingId(frame.number(BINDING))),
-					1,
-				);
+				let mut operand = Record::new(Kind::Operand);
+				operand.data[0] = intrinsic::NATIVE_FUNCTION;
+				operand.set_number(16, frame.number(BINDING));
+				return (Outcome::Resolved(operand), 1);
 			} else {
 				frame.edges[NAME_CURSOR] = name_next;
 				frame.edges[GLOBAL_CURSOR] = global_next;
@@ -298,12 +339,55 @@ pub(crate) fn step<C>(
 				}
 			}
 		}
+		INVOKE_BUILTIN => match Builtin::decode(frame.data[BUILTIN]).unwrap() {
+			Builtin::Random => {
+				return (
+					Outcome::Return(Value::Number(intrinsic::random(
+						heap, host.root,
+					))),
+					1,
+				);
+			}
+			Builtin::Now => {
+				return (
+					Outcome::Return(Value::Number((host.clock)() as f64)),
+					1,
+				);
+			}
+			builtin @ (Builtin::Max | Builtin::Min) => {
+				let previous = f64::from_bits(frame.number(STATE));
+				let (next, value, work) = intrinsic::extremum_chunk(
+					heap,
+					frame.edges[NAME_CURSOR],
+					previous,
+					matches!(builtin, Builtin::Max),
+				);
+				if next == Id::NONE {
+					return (Outcome::Return(Value::Number(value)), work);
+				}
+				frame.edges[NAME_CURSOR] = next;
+				frame.set_number(STATE, value.to_bits());
+				heap.write(frame_id, frame);
+				return (Outcome::Pending, work);
+			}
+		},
+		INVOKE_SCRIPT => return (Outcome::Call(frame.edges[NAME_CURSOR]), 1),
+		SCRIPT_RETURNED => {
+			let value = Value::decode(&heap.read(frame.edges[RESULT])).unwrap();
+			let result = if frame.data[RESUME] == 1 {
+				Outcome::Return(value)
+			} else {
+				Outcome::Throw(value)
+			};
+			return (result, 1);
+		}
 		INVOKE => {
 			let id = BindingId(frame.number(BINDING));
-			let Some(binding) = bindings
+			let Some(binding) = host
+				.bindings
 				.binary_search_by_key(&id, |binding| binding.id)
 				.ok()
-				.map(|index| &bindings[index])
+				.map(|index| &host.bindings[index])
 			else {
 				return (Outcome::Return(Value::Undefined), 1);
 			};
@@ -311,7 +395,7 @@ pub(crate) fn step<C>(
 				heap,
 				record: frame,
 			};
-			let result = (binding.step)(context, input);
+			let result = (binding.step)(host.context, input);
 			let work = result.work.get();
 			if result.work > binding.max_step_work {
 				return (Outcome::WorkLimit(id), work);
@@ -360,22 +444,24 @@ pub(crate) fn deliver(
 	value.encode(&mut operand);
 	heap.write(frame.edges[RESULT], operand);
 	frame.data[RESUME] = resume;
-	frame.data[PHASE] = INVOKE;
+	frame.data[PHASE] = if frame.data[PHASE] == INVOKE_SCRIPT {
+		SCRIPT_RETURNED
+	} else {
+		INVOKE
+	};
 	frame.edges[NAME_CURSOR] = Id::NONE;
 	heap.write(id, frame);
 }
 
-pub(crate) fn push_callable(
+pub(crate) fn push_operand(
 	heap: &mut Heap<'_>,
 	frame: Id,
 	stack: Id,
-	binding: BindingId,
+	mut operand: Record,
 ) -> Id {
 	let id = heap.read(frame).edges[RESULT];
-	let mut record = Record::new(Kind::Operand);
-	record.edges[0] = stack;
-	record.set_number(16, binding.0);
-	heap.write(id, record);
+	operand.edges[0] = stack;
+	heap.write(id, operand);
 	id
 }
 
@@ -385,12 +471,9 @@ pub(crate) fn push_result(
 	stack: Id,
 	value: Value,
 ) -> Id {
-	let id = heap.read(frame).edges[RESULT];
-	let mut record = Record::new(Kind::Operand);
-	value.encode(&mut record);
-	record.edges[0] = stack;
-	heap.write(id, record);
-	id
+	let mut operand = Record::new(Kind::Operand);
+	value.encode(&mut operand);
+	push_operand(heap, frame, stack, operand)
 }
 
 pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
@@ -403,18 +486,33 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& is(record.edges[1], Kind::Source)
 		}
 		Kind::Native => {
-			record.data[PHASE] <= SEEK_CALLBACK
+			record.data[PHASE] <= SCRIPT_RETURNED
 				&& record.data[RESUME] <= 3
 				&& optional(record.edges[ARGUMENTS], Kind::Operand)
 				&& optional(record.edges[GLOBAL], Kind::Global)
-				&& if record.data[PHASE] == SEEK_CALLBACK {
-					optional(record.edges[NAME_CURSOR], Kind::Operand)
-				} else {
-					syntax::valid_cursor(
+				&& match record.data[PHASE] {
+					SEEK_CALLBACK => {
+						optional(record.edges[NAME_CURSOR], Kind::Operand)
+					}
+					INVOKE_BUILTIN => {
+						Builtin::decode(record.data[BUILTIN]).is_some()
+							&& optional(
+								record.edges[NAME_CURSOR],
+								Kind::Operand,
+							)
+					}
+					INVOKE_SCRIPT => {
+						is(record.edges[NAME_CURSOR], Kind::Instruction)
+					}
+					SCRIPT_RETURNED => {
+						matches!(record.data[RESUME], 1 | 2)
+							&& record.edges[NAME_CURSOR] == Id::NONE
+					}
+					_ => syntax::valid_cursor(
 						heap,
 						record.edges[NAME_CURSOR],
 						record.data[NAME_OFFSET],
-					)
+					),
 				}
 				&& syntax::valid_cursor(
 					heap,
@@ -429,5 +527,68 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& is(record.edges[RESULT], Kind::Operand)
 		}
 		_ => unreachable!(),
+	}
+}
+
+#[cfg(all(test, feature = "std"))]
+mod tests {
+	use super::*;
+	use crate::{ScriptError, StepStatus, evaluation};
+
+	#[test]
+	fn variadic_builtin_yields_inside_its_frame_and_resumes_from_a_snapshot() {
+		use core::fmt::Write;
+
+		let mut source = String::from("throw Math.max(");
+		let count = 2 * intrinsic::EXTREMUM_CHUNK;
+		for base in 0..count {
+			write!(&mut source, "{base},").unwrap();
+		}
+		source.push_str(");");
+
+		let mut memory = vec![0; 2 * 1024 * 1024];
+		let mut restored_memory = vec![0; memory.len()];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(&source).unwrap();
+
+		let current_frame = |interpreter: &Interpreter<'_>| {
+			let root = interpreter.heap.read(interpreter.root);
+			let job = interpreter.heap.read(root.edges[evaluation::JOB]);
+			job.edges.into_iter().find_map(|edge| {
+				interpreter
+					.heap
+					.get(edge)
+					.filter(|record| record.kind == Kind::Native)
+			})
+		};
+
+		for _ in 0..100_000 {
+			assert_eq!(interpreter.step(1), StepStatus::BudgetExhausted);
+			if current_frame(&interpreter)
+				.is_some_and(|frame| frame.data[PHASE] == INVOKE_BUILTIN)
+			{
+				assert_eq!(interpreter.step(1), StepStatus::BudgetExhausted);
+				let frame = current_frame(&interpreter).unwrap();
+				assert_eq!(frame.data[PHASE], INVOKE_BUILTIN);
+				assert_eq!(
+					f64::from_bits(frame.number(STATE)),
+					(intrinsic::EXTREMUM_CHUNK - 1) as f64
+				);
+
+				let mut image = vec![0; interpreter.snapshot_size()];
+				interpreter.capture(&mut image).unwrap();
+				let mut restored =
+					Interpreter::restore(&mut restored_memory, &image).unwrap();
+				assert_eq!(restored.step(1), StepStatus::BudgetExhausted);
+				assert_eq!(
+					restored.step(1),
+					StepStatus::Failed(ScriptError::Thrown(Value::Number(
+						(count - 1) as f64
+					)))
+				);
+				return;
+			}
+		}
+		panic!("built-in was never invoked");
 	}
 }

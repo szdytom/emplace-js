@@ -59,13 +59,14 @@ fn checkpoint(context: &mut u32, _: NativeFrame<'_, '_>) -> NativeStep {
 
 fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 	let mut memory = [0; MEMORY_BYTES];
-	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	let mut interpreter =
+		Interpreter::new_seeded(&mut memory, 0x0123_4567_89ab_cdef).unwrap();
 	interpreter.define_native("bridge", BRIDGE).unwrap();
 	interpreter.define_native("checkpoint", CHECKPOINT).unwrap();
 	let source = if throws {
 		"throw 100 + bridge(function () { checkpoint(); throw 83; });"
 	} else {
-		"throw 100 + bridge(function () { checkpoint(); return 1; });"
+		"Math.random(); throw 100 + bridge(function () { checkpoint(); return 1; }) + Math.random();"
 	};
 	interpreter.start_module(source).unwrap();
 	let mut calls = 0;
@@ -81,7 +82,11 @@ fn verify(throws: bool, snapshot: &[u8]) {
 	let mut memory = [0; MEMORY_BYTES];
 	let mut interpreter = Interpreter::restore(&mut memory, snapshot).unwrap();
 	let mut calls = 0;
-	let expected = if throws { 42.0 } else { 142.0 };
+	let expected = if throws {
+		42.0
+	} else {
+		142.0 + f64::from_bits(0x3fc0_9930_b59a_ab28)
+	};
 	assert_eq!(
 		interpreter.step_with(1000, &mut calls, &BINDINGS),
 		StepStatus::Failed(ScriptError::Thrown(Value::Number(expected)))
