@@ -1,6 +1,6 @@
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::syntax::Token;
-use crate::{MemoryError, Value, lexical, syntax};
+use crate::{MemoryError, Value, lexical, module, syntax, text};
 
 const TOKEN: usize = 0;
 const FIRST: usize = 1;
@@ -266,10 +266,14 @@ enum Task {
 	ExportFinish,
 	ExportFrom,
 	AsyncArrowLookahead,
+	ImportAttribute,
+	ImportAttributeKey,
+	ImportAttributeValue,
+	ImportAttributeCheck,
 }
 
 impl Task {
-	const ALL: [Self; 71] = [
+	const ALL: [Self; 75] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -341,6 +345,10 @@ impl Task {
 		Self::ExportFinish,
 		Self::ExportFrom,
 		Self::AsyncArrowLookahead,
+		Self::ImportAttribute,
+		Self::ImportAttributeKey,
+		Self::ImportAttributeValue,
+		Self::ImportAttributeCheck,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -758,10 +766,77 @@ impl Compiler<'_, '_> {
 	) -> Result<(), CompileError> {
 		let token = self.token();
 		self.expect(Token::String)?;
-		self.module_terminator()?;
 		task.edges[4] = crate::text::literal(self.heap, token)?;
 		task.set_word(4, token.word(4));
 		self.replace(id, task, Task::ImportSpecifier, 0);
+		Ok(())
+	}
+
+	fn finish_import(
+		&mut self,
+		task: Record,
+		payload: Id,
+	) -> Result<(), CompileError> {
+		self.module_terminator()?;
+		module::finish_import(self.heap, task.edges[2], payload, task.word(4));
+		self.pop(task);
+		Ok(())
+	}
+
+	fn import_text(
+		&mut self,
+		builder: Id,
+		offset: u32,
+	) -> Result<Option<Id>, CompileError> {
+		match text::step(self.heap, builder)? {
+			text::Build::Running => Ok(None),
+			text::Build::Invalid => Err(CompileError::Syntax(offset)),
+			text::Build::Done(value) => Ok(Some(value)),
+		}
+	}
+
+	fn check_import_attribute(
+		&mut self,
+		id: Id,
+		mut task: Record,
+	) -> Result<(), CompileError> {
+		let entry = task.edges[3];
+		let mut attribute = self.heap.read(entry);
+		if let Some(previous) =
+			self.heap.get(attribute.edges[module::NEXT_ATTRIBUTE])
+		{
+			let comparison = task.edges[4];
+			if comparison == Id::NONE {
+				let key =
+					self.heap.read(attribute.edges[module::ATTRIBUTE_KEY]);
+				let other =
+					self.heap.read(previous.edges[module::ATTRIBUTE_KEY]);
+				if key.word(4) == other.word(4) {
+					task.edges[4] = text::compare_start(self.heap, key, other)?;
+					self.heap.write(id, task);
+					return Ok(());
+				}
+			} else {
+				match text::compare_step(self.heap, comparison) {
+					None => return Ok(()),
+					Some(true) => {
+						return Err(CompileError::Syntax(task.word(8)));
+					}
+					Some(false) => task.edges[4] = Id::NONE,
+				}
+			}
+			attribute.edges[module::NEXT_ATTRIBUTE] =
+				previous.edges[module::NEXT_ATTRIBUTE];
+			self.heap.write(entry, attribute);
+			self.heap.write(id, task);
+		} else {
+			if self.token().data[0] != Token::RightBrace as u8 {
+				self.expect(Token::Comma)?;
+			}
+			module::append_attribute(self.heap, task.edges[1], entry);
+			task.edges[3] = Id::NONE;
+			self.replace(id, task, Task::ImportAttribute, 0);
+		}
 		Ok(())
 	}
 
@@ -1684,21 +1759,66 @@ impl Compiler<'_, '_> {
 				self.start_import_specifier(id, task)?;
 			}
 			Task::ImportSpecifier => {
-				match crate::text::step(self.heap, task.edges[4])? {
-					crate::text::Build::Running => {}
-					crate::text::Build::Invalid => {
-						return Err(CompileError::Syntax(task.word(4)));
-					}
-					crate::text::Build::Done(text) => {
-						crate::module::finish_import(
-							self.heap,
-							task.edges[2],
-							text,
-							task.word(4),
-						);
-						self.pop(task);
+				if let Some(specifier) =
+					self.import_text(task.edges[4], task.word(4))?
+				{
+					if symbol == Token::With {
+						self.consume(token);
+						self.expect(Token::LeftBrace)?;
+						task.edges[1] =
+							module::prepare_attributes(self.heap, specifier)?;
+						task.edges[4] = Id::NONE;
+						self.replace(id, task, Task::ImportAttribute, 0);
+					} else {
+						self.finish_import(task, specifier)?;
 					}
 				}
+			}
+			Task::ImportAttribute if symbol == Token::RightBrace => {
+				self.consume(token);
+				self.finish_import(task, task.edges[1])?;
+			}
+			Task::ImportAttribute => {
+				task.edges[4] = if symbol == Token::String {
+					text::literal(self.heap, token)?
+				} else if symbol.identifier_name() {
+					text::identifier(self.heap, token)?
+				} else {
+					return Err(CompileError::Syntax(token.word(4)));
+				};
+				self.consume(token);
+				self.expect(Token::Colon)?;
+				task.set_word(8, token.word(4));
+				self.replace(id, task, Task::ImportAttributeKey, 0);
+			}
+			Task::ImportAttributeKey => {
+				if let Some(key) =
+					self.import_text(task.edges[4], task.word(8))?
+				{
+					self.expect(Token::String)?;
+					task.edges[3] = key;
+					task.edges[4] = text::literal(self.heap, token)?;
+					task.set_word(12, token.word(4));
+					self.replace(id, task, Task::ImportAttributeValue, 0);
+				}
+			}
+			Task::ImportAttributeValue => {
+				if let Some(value) =
+					self.import_text(task.edges[4], task.word(12))?
+				{
+					let mut attribute = Record::new(Kind::ImportAttribute);
+					attribute.edges[module::NEXT_ATTRIBUTE] =
+						self.heap.read(task.edges[1]).edges
+							[module::FIRST_ATTRIBUTE];
+					attribute.edges[module::ATTRIBUTE_KEY] = task.edges[3];
+					attribute.edges[module::ATTRIBUTE_VALUE] = value;
+					task.edges[3] = self.heap.allocate(attribute)?;
+					task.edges[4] = Id::NONE;
+					self.replace(id, task, Task::ImportAttributeCheck, 0);
+				}
+			}
+			Task::ImportAttributeCheck => {
+				self.check_import_attribute(id, task)?
 			}
 			Task::ModuleExport
 				if matches!(
@@ -2605,6 +2725,35 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				Task::ImportSpecifier => {
 					is(record.edges[2], Kind::Import)
 						&& is(record.edges[4], Kind::TextBuilder)
+				}
+				Task::ImportAttribute
+				| Task::ImportAttributeKey
+				| Task::ImportAttributeValue
+				| Task::ImportAttributeCheck => {
+					is(record.edges[1], Kind::ImportAttributes)
+						&& is(record.edges[2], Kind::Import)
+						&& match task {
+							Task::ImportAttribute => {
+								record.edges[3] == Id::NONE
+									&& record.edges[4] == Id::NONE
+							}
+							Task::ImportAttributeKey => {
+								record.edges[3] == Id::NONE
+									&& is(record.edges[4], Kind::TextBuilder)
+							}
+							Task::ImportAttributeValue => {
+								is(record.edges[3], Kind::Text)
+									&& is(record.edges[4], Kind::TextBuilder)
+							}
+							Task::ImportAttributeCheck => {
+								is(record.edges[3], Kind::ImportAttribute)
+									&& optional(
+										record.edges[4],
+										Kind::TextCompare,
+									)
+							}
+							_ => unreachable!(),
+						}
 				}
 				Task::ExportList | Task::ExportFinish | Task::ExportFrom => {
 					optional(record.edges[2], Kind::ExportAlias)

@@ -29,8 +29,8 @@ mod weak;
 use heap::{Heap, Id, Kind, Record, SLOT_BYTES};
 
 pub use module::{
-	ExportError, ModuleId, ModuleLoad, ModuleLoadError, ModuleLoadMode,
-	ModuleLoader, ModuleRequest, ModuleRequestId,
+	ExportError, ModuleAttribute, ModuleId, ModuleLoad, ModuleLoadError,
+	ModuleLoadMode, ModuleLoader, ModuleRequest, ModuleRequestId,
 };
 pub use native::{
 	BindingId, DefineNativeError, NativeAction, NativeBinding, NativeFrame,
@@ -557,6 +557,8 @@ impl<'mem> Interpreter<'mem> {
 					| Kind::ModuleTask
 					| Kind::Import
 					| Kind::ImportName
+					| Kind::ImportAttributes
+					| Kind::ImportAttribute
 					| Kind::LoadQueue
 					| Kind::LoadNode => module::valid(&heap, record),
 					Kind::Promise | Kind::HostCompletion => {

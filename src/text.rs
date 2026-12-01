@@ -30,14 +30,32 @@ pub(crate) fn literal(
 	heap: &mut Heap<'_>,
 	token: Record,
 ) -> Result<Id, MemoryError> {
-	heap.require(2)?;
 	let (_, cursor, offset) =
 		syntax::read_source(heap, token.edges[1], token.data[2]);
+	build_span(heap, cursor, offset, token.word(8) - 2, false)
+}
+
+pub(crate) fn identifier(
+	heap: &mut Heap<'_>,
+	token: Record,
+) -> Result<Id, MemoryError> {
+	build_span(heap, token.edges[1], token.data[2], token.word(8), true)
+}
+
+fn build_span(
+	heap: &mut Heap<'_>,
+	cursor: Id,
+	offset: u8,
+	length: u32,
+	raw: bool,
+) -> Result<Id, MemoryError> {
+	heap.require(2)?;
 	let mut builder = Record::new(Kind::TextBuilder);
 	builder.edges[INPUT] = cursor;
 	builder.edges[OUTPUT] = heap.allocate(Record::new(Kind::Text))?;
 	builder.data[OFFSET] = offset;
-	builder.set_word(REMAINING, token.word(8) - 2);
+	builder.data[RAW] = u8::from(raw);
+	builder.set_word(REMAINING, length);
 	heap.allocate(builder)
 }
 

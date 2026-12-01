@@ -132,10 +132,11 @@ pub(crate) enum Token {
 	LeftShift,
 	RightShift,
 	UnsignedRightShift,
+	With,
 }
 
 impl Token {
-	const ALL: [Self; 70] = [
+	const ALL: [Self; 71] = [
 		Self::End,
 		Self::Name,
 		Self::Number,
@@ -206,6 +207,7 @@ impl Token {
 		Self::LeftShift,
 		Self::RightShift,
 		Self::UnsignedRightShift,
+		Self::With,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -243,6 +245,7 @@ impl Token {
 				| Self::Do
 				| Self::For
 				| Self::Var
+				| Self::With
 		)
 	}
 
@@ -274,11 +277,12 @@ impl Token {
 			b"do" => Self::Do,
 			b"for" => Self::For,
 			b"var" => Self::Var,
+			b"with" => Self::With,
 			b"case" | b"class" | b"debugger" | b"delete" | b"enum"
 			| b"extends" | b"implements" | b"in" | b"instanceof"
 			| b"interface" | b"package" | b"private" | b"protected"
 			| b"public" | b"static" | b"super" | b"switch" | b"this"
-			| b"with" | b"yield" => Self::Reserved,
+			| b"yield" => Self::Reserved,
 			_ => Self::Name,
 		}
 	}

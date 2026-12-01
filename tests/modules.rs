@@ -87,6 +87,151 @@ fn waiting(status: StepStatus) -> ModuleRequestId {
 }
 
 #[test]
+fn static_attributes_reach_the_host_with_decoded_keys_and_values() {
+	let first = r#"import { n } from './leaf.js'
+		with { type: 'script', "mod\u0065": "\uD800", default: '', };"#;
+	let second =
+		"export { n as copy } from './leaf.js' with { type: 'script' };";
+	let source = format!("{first} {second} throw n;");
+	let mut memory = [0; 96 * 1024];
+	let mut destination = [0; 96 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter
+		.start_named_module(ModuleId(1), &source)
+		.unwrap();
+
+	let request = waiting(run(&mut interpreter, &mut Vec::new(), 1));
+	let mut snapshot = vec![0; interpreter.snapshot_size()];
+	interpreter.capture(&mut snapshot).unwrap();
+	let mut restored =
+		Interpreter::restore(&mut destination, &snapshot).unwrap();
+	let pending = restored.pending_module_load().unwrap();
+	assert_eq!(pending.id, request);
+	assert_eq!(pending.mode, ModuleLoadMode::Restore);
+	assert!(pending.specifier_utf16().eq("./leaf.js".encode_utf16()));
+	let attributes: Vec<_> = pending
+		.attributes()
+		.map(|attribute| {
+			let key: Vec<_> = attribute.key_utf16().collect();
+			(
+				String::from_utf16(&key).unwrap(),
+				attribute.value_utf16().collect::<Vec<_>>(),
+			)
+		})
+		.collect();
+	assert_eq!(
+		attributes,
+		[
+			("type".to_owned(), "script".encode_utf16().collect()),
+			("mode".to_owned(), vec![0xd800]),
+			("default".to_owned(), vec![]),
+		]
+	);
+	restored
+		.provide_module(request, ModuleId(2), "export const n = 42;")
+		.unwrap();
+	let request = waiting(run(&mut restored, &mut Vec::new(), 1));
+	let pending = restored.pending_module_load().unwrap();
+	assert_eq!(pending.attributes().count(), 1);
+	restored.provide_module(request, ModuleId(2), "").unwrap();
+	assert_eq!(
+		run(&mut restored, &mut Vec::new(), 1),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
+fn duplicate_decoded_attribute_keys_and_non_string_values_fail_before_loading()
+{
+	for source in [
+		r#"import './leaf.js' with { type: 'a', 'ty\u0070e': 'b' };"#,
+		r#"export { n } from './leaf.js' with { "": 'a', '': 'b' };"#,
+		"import './leaf.js' with { type: 42 };",
+		"import './leaf.js' with { type: 'a' other: 'b' };",
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert!(
+			matches!(
+				run(&mut interpreter, &mut Vec::new(), 1),
+				StepStatus::Failed(ScriptError::Syntax { .. })
+			),
+			"{source}"
+		);
+		assert!(interpreter.pending_module_load().is_none());
+	}
+}
+
+#[test]
+fn the_loader_declares_supported_attribute_keys_before_source_resolution() {
+	struct AttributeLoader(usize);
+	impl ModuleLoader for AttributeLoader {
+		fn supports_import_attribute(
+			&self,
+			key: &mut dyn Iterator<Item = u16>,
+		) -> bool {
+			key.eq("type".encode_utf16())
+		}
+
+		fn load(&mut self, request: ModuleRequest<'_, '_>) -> ModuleLoad<'_> {
+			self.0 += 1;
+			let attribute = request.attributes().next().unwrap();
+			assert!(attribute.value_utf16().eq("script".encode_utf16()));
+			ModuleLoad::Ready {
+				id: ModuleId(2),
+				source: "export {};",
+			}
+		}
+	}
+	for (key, expected_calls) in [("type", 1), ("unknown", 0)] {
+		let mut memory = [0; 48 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter
+			.start_module(&format!(
+				"import './leaf.js' with {{ {key}: 'script' }};"
+			))
+			.unwrap();
+		waiting(run(&mut interpreter, &mut Vec::new(), 1));
+		let mut loader = AttributeLoader(0);
+		assert!(interpreter.dispatch_module_load(&mut loader).unwrap());
+		assert_eq!(loader.0, expected_calls);
+		let status = run(&mut interpreter, &mut Vec::new(), 1);
+		if expected_calls == 0 {
+			assert!(matches!(
+				status,
+				StepStatus::Failed(ScriptError::ModuleLink { .. })
+			));
+		} else {
+			assert_eq!(status, StepStatus::Complete);
+		}
+	}
+}
+
+#[test]
+fn compiler_can_restore_while_decoding_and_comparing_import_attributes() {
+	let mut memory = [0; 64 * 1024];
+	let mut destination = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(
+		"import './leaf.js' with { 'attributeFirst': 'one', 'attributeOther': 'two' };"
+	).unwrap();
+	for _ in 0..300 {
+		let outcome = interpreter.step(5);
+		if outcome != StepStatus::BudgetExhausted {
+			waiting(outcome);
+			return;
+		}
+		let mut bytes = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut bytes).unwrap();
+		let mut restored =
+			Interpreter::restore(&mut destination, &bytes).unwrap();
+		waiting(run(&mut restored, &mut Vec::new(), 1));
+	}
+	panic!("attributes did not finish compiling");
+}
+
+#[test]
 fn import_meta_is_shared_by_module_functions_and_survives_restoration() {
 	let mut initial = [0; 96 * 1024];
 	let mut destination = [0; 96 * 1024];

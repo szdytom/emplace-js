@@ -31,6 +31,12 @@ pub(crate) const SUBSCRIBERS: usize = 2;
 pub(crate) const FIRST_IMPORT: usize = 3;
 const LAST_IMPORT: usize = 4;
 pub(crate) const IMPORT_META: usize = 4;
+const ATTRIBUTE_SPECIFIER: usize = 0;
+pub(crate) const FIRST_ATTRIBUTE: usize = 1;
+const LAST_ATTRIBUTE: usize = 2;
+pub(crate) const NEXT_ATTRIBUTE: usize = 0;
+pub(crate) const ATTRIBUTE_KEY: usize = 1;
+pub(crate) const ATTRIBUTE_VALUE: usize = 2;
 
 pub(crate) const NEXT_IMPORT: usize = 0;
 const SPECIFIER: usize = 1;
@@ -41,6 +47,7 @@ pub(crate) const IMPORT_NAMES: usize = 4;
 const DYNAMIC: usize = 24;
 
 const IMPORT_STATE: usize = 0;
+const UNSUPPORTED_ATTRIBUTES: usize = 1;
 const LOAD_MODE: usize = 2;
 const DISPATCHED: usize = 3;
 const SOURCE_POSITION: usize = 8;
@@ -76,6 +83,27 @@ pub struct ModuleRequest<'view, 'mem> {
 	pub mode: ModuleLoadMode,
 }
 
+/// A borrowed string key and value from an import request.
+pub struct ModuleAttribute<'view, 'mem> {
+	heap: &'view Heap<'mem>,
+	record: Record,
+}
+
+impl ModuleAttribute<'_, '_> {
+	/// Iterates the exact UTF-16 code units of this attribute's key.
+	pub fn key_utf16(&self) -> impl Iterator<Item = u16> + '_ {
+		text::units(self.heap, self.heap.read(self.record.edges[ATTRIBUTE_KEY]))
+	}
+
+	/// Iterates the exact UTF-16 code units of this attribute's value.
+	pub fn value_utf16(&self) -> impl Iterator<Item = u16> + '_ {
+		text::units(
+			self.heap,
+			self.heap.read(self.record.edges[ATTRIBUTE_VALUE]),
+		)
+	}
+}
+
 impl ModuleRequest<'_, '_> {
 	/// Iterates the decoded specifier as UTF-8, replacing lone surrogates.
 	pub fn specifier_bytes(&self) -> impl Iterator<Item = u8> + '_ {
@@ -91,7 +119,31 @@ impl ModuleRequest<'_, '_> {
 
 	/// Iterates the exact ECMAScript UTF-16 code units of the specifier.
 	pub fn specifier_utf16(&self) -> impl Iterator<Item = u16> + '_ {
-		text::units(self.heap, self.heap.read(self.record.edges[SPECIFIER]))
+		let payload = self.heap.read(self.record.edges[SPECIFIER]);
+		let specifier = if payload.kind == Kind::ImportAttributes {
+			self.heap.read(payload.edges[ATTRIBUTE_SPECIFIER])
+		} else {
+			payload
+		};
+		text::units(self.heap, specifier)
+	}
+
+	/// Iterates the decoded static import attributes in source order.
+	pub fn attributes(&self) -> impl Iterator<Item = ModuleAttribute<'_, '_>> {
+		let payload = self.heap.read(self.record.edges[SPECIFIER]);
+		let mut next = if payload.kind == Kind::ImportAttributes {
+			payload.edges[FIRST_ATTRIBUTE]
+		} else {
+			Id::NONE
+		};
+		core::iter::from_fn(move || {
+			let record = self.heap.get(next)?;
+			next = record.edges[NEXT_ATTRIBUTE];
+			Some(ModuleAttribute {
+				heap: self.heap,
+				record,
+			})
+		})
 	}
 }
 
@@ -104,6 +156,16 @@ pub enum ModuleLoad<'source> {
 
 /// Host adapter for resolving modules and retrieving source.
 pub trait ModuleLoader {
+	/// Reports whether the host supports this UTF-16 import attribute key.
+	///
+	/// Keep the supported keys consistent across requests and after restoration.
+	fn supports_import_attribute(
+		&self,
+		_key: &mut dyn Iterator<Item = u16>,
+	) -> bool {
+		false
+	}
+
 	fn load(&mut self, request: ModuleRequest<'_, '_>) -> ModuleLoad<'_>;
 }
 
@@ -264,7 +326,15 @@ impl<'mem> Interpreter<'mem> {
 			return Ok(false);
 		};
 		let id = request_id(&record);
-		let result = adapter.load(module_request(&self.heap, record));
+		let request = module_request(&self.heap, record);
+		let unsupported = request.attributes().any(|attribute| {
+			!adapter.supports_import_attribute(&mut attribute.key_utf16())
+		});
+		if unsupported {
+			self.reject_module_attributes(id)?;
+			return Ok(true);
+		}
+		let result = adapter.load(request);
 		record.data[DISPATCHED] = 1;
 		self.heap.write(slot, record);
 		match result {
@@ -314,6 +384,22 @@ impl<'mem> Interpreter<'mem> {
 		&mut self,
 		request: ModuleRequestId,
 	) -> Result<(), ModuleLoadError> {
+		self.reject_module_with_reason(request, false)
+	}
+
+	/// Rejects a request because one of its import attribute keys is unsupported.
+	pub fn reject_module_attributes(
+		&mut self,
+		request: ModuleRequestId,
+	) -> Result<(), ModuleLoadError> {
+		self.reject_module_with_reason(request, true)
+	}
+
+	fn reject_module_with_reason(
+		&mut self,
+		request: ModuleRequestId,
+		unsupported_attributes: bool,
+	) -> Result<(), ModuleLoadError> {
 		let (node, _, mut import) = self
 			.pending_nodes()
 			.find(|(_, _, import)| request_id(import) == request)
@@ -323,6 +409,7 @@ impl<'mem> Interpreter<'mem> {
 		reset_scan(&mut graph);
 		self.heap.write(graph_id, graph);
 		import.data[IMPORT_STATE] = FAILED;
+		import.data[UNSUPPORTED_ATTRIBUTES] = u8::from(unsupported_attributes);
 		accept_response(&mut self.heap, graph, node, import);
 		Ok(())
 	}
@@ -508,6 +595,28 @@ pub(crate) fn add_binding(
 	import.edges[IMPORT_NAMES] = heap.allocate(name)?;
 	heap.write(id, import);
 	Ok(())
+}
+
+pub(crate) fn prepare_attributes(
+	heap: &mut Heap<'_>,
+	specifier: Id,
+) -> Result<Id, MemoryError> {
+	let mut attributes = Record::new(Kind::ImportAttributes);
+	attributes.edges[ATTRIBUTE_SPECIFIER] = specifier;
+	heap.allocate(attributes)
+}
+
+pub(crate) fn append_attribute(heap: &mut Heap<'_>, list: Id, attribute: Id) {
+	let mut attributes = heap.read(list);
+	let last = attributes.edges[LAST_ATTRIBUTE];
+	if let Some(mut previous) = heap.get(last) {
+		previous.edges[NEXT_ATTRIBUTE] = attribute;
+		heap.write(last, previous);
+	} else {
+		attributes.edges[FIRST_ATTRIBUTE] = attribute;
+	}
+	attributes.edges[LAST_ATTRIBUTE] = attribute;
+	heap.write(list, attributes);
 }
 
 pub(crate) fn finish_import(
@@ -783,7 +892,12 @@ pub(crate) fn run_ready(
 	let request = node.edges[1];
 	let import = heap.read(request);
 	if state(&import) == FAILED {
-		reject_import(heap, import, evaluation::LOAD_FAILED, None);
+		let phase = if import.data[UNSUPPORTED_ATTRIBUTES] != 0 {
+			evaluation::TYPE
+		} else {
+			evaluation::LOAD_FAILED
+		};
+		reject_import(heap, import, phase, None);
 	} else {
 		let target = import.edges[TARGET];
 		let job = heap.read(target);
@@ -871,6 +985,10 @@ pub(crate) fn waiting(import: &Record) -> Option<StepStatus> {
 
 pub(crate) fn failure_offset(import: &Record) -> u32 {
 	import.word(SOURCE_POSITION)
+}
+
+pub(crate) fn unsupported_attributes(import: &Record) -> bool {
+	import.data[UNSUPPORTED_ATTRIBUTES] != 0
 }
 
 pub(crate) fn reissue(heap: &mut Heap<'_>, id: Id, mut import: Record) {
@@ -982,6 +1100,25 @@ fn task_root(heap: &Heap<'_>, task: Record) -> Option<Id> {
 	None
 }
 
+fn valid_attributes(heap: &Heap<'_>, list: Record) -> bool {
+	let mut next = list.edges[FIRST_ATTRIBUTE];
+	let mut last = Id::NONE;
+	for _ in 0..=heap.end() {
+		if next == Id::NONE {
+			return last == list.edges[LAST_ATTRIBUTE];
+		}
+		let Some(attribute) = heap
+			.get(next)
+			.filter(|entry| entry.kind == Kind::ImportAttribute)
+		else {
+			return false;
+		};
+		last = next;
+		next = attribute.edges[NEXT_ATTRIBUTE];
+	}
+	false
+}
+
 pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	let is = |id, kind| heap.get(id).is_some_and(|slot| slot.kind == kind);
 	let optional = |id, kind| id == Id::NONE || is(id, kind);
@@ -1028,6 +1165,15 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			optional(record.edges[0], Kind::ImportName)
 				&& is(record.edges[1], Kind::Declaration)
 		}
+		Kind::ImportAttributes => {
+			is(record.edges[ATTRIBUTE_SPECIFIER], Kind::Text)
+				&& valid_attributes(heap, record)
+		}
+		Kind::ImportAttribute => {
+			optional(record.edges[NEXT_ATTRIBUTE], Kind::ImportAttribute)
+				&& is(record.edges[ATTRIBUTE_KEY], Kind::Text)
+				&& is(record.edges[ATTRIBUTE_VALUE], Kind::Text)
+		}
 		Kind::Import if state(&record) == PREPARING => {
 			is(record.edges[REFERRER], Kind::Code)
 				&& optional(record.edges[IMPORT_NAMES], Kind::ImportName)
@@ -1035,6 +1181,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		}
 		Kind::Import => {
 			state(&record) <= FAILED
+				&& record.data[UNSUPPORTED_ATTRIBUTES]
+					<= u8::from(state(&record) == FAILED)
 				&& record.data[LOAD_MODE] <= 1
 				&& record.data[DISPATCHED] <= 1
 				&& optional(record.edges[NEXT_IMPORT], Kind::Import)
@@ -1044,7 +1192,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					1 => is(record.edges[PROMISE], Kind::Promise),
 					_ => false,
 				}
-				&& is(record.edges[SPECIFIER], Kind::Text)
+				&& (is(record.edges[SPECIFIER], Kind::Text)
+					|| is(record.edges[SPECIFIER], Kind::ImportAttributes))
 				&& if state(&record) == LOADED {
 					is(record.edges[TARGET], Kind::Evaluation)
 				} else {

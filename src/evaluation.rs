@@ -497,7 +497,12 @@ fn link_step(
 			}
 		}
 		module::FAILED => {
-			stop(job, LOAD_FAILED);
+			let phase = if module::unsupported_attributes(&import) {
+				LINK_FAILED
+			} else {
+				LOAD_FAILED
+			};
+			stop(job, phase);
 			job.set_word(4, module::failure_offset(&import));
 		}
 		_ => unreachable!(),

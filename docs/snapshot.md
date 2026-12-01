@@ -53,7 +53,7 @@ All payload integers are unsigned unless otherwise specified.
 | 18 | Module graph | Active task, first parked task, identity cache, load queues, last parked task | 64-bit request ID counter at 0, 32-bit parked and checked counts at 8 and 12, memory recovery phase at 16 |
 | 19 | Cached module | Next module, evaluation | 64-bit module identity at 0 |
 | 20 | Parent module frame | Previous parent frame, parent evaluation | |
-| 21 | Import | Next static import, decoded specifier string, resolved evaluation, referring code, import names or dynamic promise | Import state |
+| 21 | Import | Next static import, decoded specifier string or attribute list, resolved evaluation, referring code, import names or dynamic promise | Import state at 0 and unsupported attribute rejection flag at 1 |
 | 22 | Load queues | First pending node, last pending node, first ready node, last ready node | |
 | 23 | Load node | Next node, import | |
 | 24 | Promise | Settled value reference, first pending reaction, last pending reaction | State at 0, rejection phase at 1, encoded value or error payload |
@@ -97,6 +97,8 @@ All payload integers are unsigned unless otherwise specified.
 | 62 | Promise combinator | Result promise, next input array item, optional result array | 32-bit input length at 4, next input index at 8, and pending fulfillment count at 12 |
 | 63 | Compiler block metadata | Enclosing scope instruction, first variable declaration occurrence | |
 | 64 | String-to-number conversion | Input cursor, unused, unused, numeric start cursor, first significant digit | Scan mode and cursor offsets, number parsing state, optional sign at 32 |
+| 65 | Module attribute list | Decoded specifier, first attribute, last attribute | |
+| 66 | Module attribute | Next attribute, decoded key, decoded value | |
 
 ## Evaluation state
 
