@@ -354,6 +354,17 @@ pub(crate) enum Outcome {
 		arguments: Id,
 	},
 	StepIteratorConsumer(Id),
+	StartIteratorHelper {
+		method: crate::iterator_helper::Method,
+		receiver: Id,
+		callback: Id,
+	},
+	EnterIteratorHelper {
+		state: Id,
+		close: bool,
+	},
+	DoneIteratorHelper,
+	StepIteratorHelper(Id),
 	StepIteratorFrom(Id),
 	IteratorWrappedNext {
 		receiver: Record,
@@ -834,6 +845,7 @@ pub(crate) fn step<C>(
 							Builtin::DateMethod
 								| Builtin::DateSetter
 								| Builtin::IteratorConsumer
+								| Builtin::IteratorCreateHelper
 								| Builtin::DataViewMethod
 								| Builtin::ArrayBufferGetter
 								| Builtin::TypedArrayGetter
@@ -2008,6 +2020,56 @@ pub(crate) fn step<C>(
 					},
 					1,
 				);
+			}
+			Builtin::IteratorCreateHelper => {
+				let cursor = frame.edges[NAME_CURSOR];
+				if cursor != Id::NONE {
+					return (Outcome::StepIteratorHelper(cursor), 1);
+				}
+				let receiver = frame.edges[GLOBAL];
+				if heap.get(receiver).is_none_or(crate::coercion::is_primitive)
+				{
+					return (Outcome::NotCallable, 1);
+				}
+				let callback = frame.edges[ARGUMENTS];
+				let method = crate::iterator_helper::Method::decode(
+					frame.data[BUILTIN_DIRECT],
+				)
+				.unwrap();
+				let outcome =
+					if heap.get(callback).is_some_and(intrinsic::callable) {
+						Outcome::StartIteratorHelper {
+							method,
+							receiver,
+							callback,
+						}
+					} else {
+						Outcome::InvalidIteratorCallback(receiver)
+					};
+				return (outcome, 1);
+			}
+			builtin @ (Builtin::IteratorHelperNext
+			| Builtin::IteratorHelperReturn) => {
+				use crate::iterator_helper::{self, Status};
+				let cursor = frame.edges[NAME_CURSOR];
+				if cursor != Id::NONE {
+					return (Outcome::StepIteratorHelper(cursor), 1);
+				}
+				let Some(state) = heap
+					.get(frame.edges[GLOBAL])
+					.and_then(|value| iterator_helper::backing(heap, value))
+				else {
+					return (Outcome::NotCallable, 1);
+				};
+				let outcome = match iterator_helper::status(heap, state) {
+					Status::Idle => Outcome::EnterIteratorHelper {
+						state,
+						close: matches!(builtin, Builtin::IteratorHelperReturn),
+					},
+					Status::Done => Outcome::DoneIteratorHelper,
+					Status::Running => Outcome::NotCallable,
+				};
+				return (outcome, 1);
 			}
 			Builtin::IteratorConsumer => {
 				let cursor = frame.edges[NAME_CURSOR];
@@ -4553,6 +4615,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						cursor == Id::NONE || heap.get(cursor).is_some_and(|entry| {
 							entry.kind == Kind::JsonRevive || entry.kind == Kind::Operand && entry.data[0] == intrinsic::TEXT
 						})
+					}
+					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::IteratorCreateHelper | Builtin::IteratorHelperNext | Builtin::IteratorHelperReturn)) => {
+						(!matches!(builtin, Some(Builtin::IteratorCreateHelper))
+							|| crate::iterator_helper::signature(record.data[BUILTIN_DIRECT]).is_some())
+							&& optional(record.edges[NAME_CURSOR], Kind::IteratorHelper)
 					}
 					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::IteratorConsumer)) => {
 						crate::iterator_consumer::signature(record.data[BUILTIN_DIRECT]).is_some()

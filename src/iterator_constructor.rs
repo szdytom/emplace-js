@@ -56,6 +56,18 @@ pub(crate) fn install_base_properties(
 			object::WRITABLE | object::CONFIGURABLE,
 		)?;
 	}
+	for &(name, method) in crate::iterator_helper::METHODS {
+		let mut value =
+			intrinsic::callable_value(Builtin::IteratorCreateHelper);
+		value.data[3] = method as u8;
+		object::add_intrinsic_property(
+			heap,
+			base,
+			name,
+			value,
+			object::WRITABLE | object::CONFIGURABLE,
+		)?;
+	}
 	Ok(())
 }
 
@@ -66,7 +78,7 @@ pub(crate) fn constructor(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 	}
 	let function = object::function_prototype_intrinsic(heap)?;
 	let base = iterator_object::base_prototype(heap)?;
-	heap.require(object::builtin_slots(heap) + 15)?;
+	heap.require(object::builtin_slots(heap) + 24)?;
 	let constructor =
 		object::allocate_builtin(heap, Builtin::Iterator, 0, function, base)?;
 	object::define_constructor_metadata(
@@ -97,7 +109,34 @@ pub(crate) fn constructor(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 		)?;
 	}
 	let mut backing = heap.read(constructor);
-	backing.edges[object::INTERNAL] = wrapper;
+	let helper = object::with_prototype(heap, base)?;
+	for (name, method) in [
+		("next", Builtin::IteratorHelperNext),
+		("return", Builtin::IteratorHelperReturn),
+	] {
+		object::add_intrinsic_property(
+			heap,
+			helper,
+			name,
+			intrinsic::callable_value(method),
+			object::WRITABLE | object::CONFIGURABLE,
+		)?;
+	}
+	let tag = crate::symbol::well_known(heap, crate::symbol::TO_STRING_TAG)?;
+	let value =
+		crate::text::operand(crate::text::ascii(heap, "Iterator Helper")?);
+	object::set_data_property(
+		heap,
+		helper,
+		Id::NONE,
+		object::PropertyKey::Symbol(tag),
+		value,
+		object::CONFIGURABLE,
+	)?;
+	let mut prototypes = Record::new(Kind::IteratorHelperPrototypes);
+	prototypes.edges[0] = wrapper;
+	prototypes.edges[1] = helper;
+	backing.edges[object::INTERNAL] = heap.allocate(prototypes)?;
 	heap.write(constructor, backing);
 	object::publish_builtin(heap, constructor)?;
 	Ok(constructor)
@@ -108,12 +147,36 @@ pub(crate) fn wrap(
 	iterator: Id,
 ) -> Result<Record, MemoryError> {
 	let constructor = constructor(heap)?;
-	let prototype = heap.read(constructor).edges[object::INTERNAL];
+	let prototype = heap
+		.read(heap.read(constructor).edges[object::INTERNAL])
+		.edges[0];
 	let wrapper = object::with_prototype(heap, prototype)?;
 	let mut backing = heap.read(wrapper);
 	backing.edges[object::INTERNAL] = iterator;
 	heap.write(wrapper, backing);
 	Ok(object::ordinary(wrapper))
+}
+
+pub(crate) fn helper(
+	heap: &mut Heap<'_>,
+	state: Id,
+) -> Result<Record, MemoryError> {
+	let constructor = constructor(heap)?;
+	let prototype = heap
+		.read(heap.read(constructor).edges[object::INTERNAL])
+		.edges[1];
+	let object = object::with_prototype(heap, prototype)?;
+	let mut backing = heap.read(object);
+	backing.edges[object::INTERNAL] = state;
+	heap.write(object, backing);
+	Ok(object::ordinary(object))
+}
+
+pub(crate) fn valid_helper_prototypes(heap: &Heap<'_>, record: Record) -> bool {
+	record.edges[..2]
+		.iter()
+		.all(|&id| heap.get(id).is_some_and(|entry| entry.kind == Kind::Object))
+		&& record.edges[2..].iter().all(|&id| id == Id::NONE)
 }
 
 pub(crate) fn backing(heap: &Heap<'_>, receiver: Record) -> Option<Id> {

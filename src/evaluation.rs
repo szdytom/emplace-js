@@ -73,6 +73,7 @@ const ARRAY_JOIN_HANDLER: u8 = 7;
 const ASYNC_FROM_SYNC_HANDLER: u8 = 8;
 const THENABLE_GETTER_HANDLER: u8 = 9;
 const SWITCH_HANDLER: u8 = 10;
+const ITERATOR_HELPER_HANDLER: u8 = 11;
 const BINDING_COMPLETE: u8 = 0;
 const HANDLER_RESULT: usize = 1;
 const SWITCH_MATCHED: usize = 1;
@@ -978,6 +979,11 @@ fn unwind(heap: &mut Heap<'_>, job: &mut Record) -> Result<(), MemoryError> {
 		}
 		if entry.data[0] == ARRAY_ITERATOR_HANDLER {
 			crate::iterator_object::abort_getter(heap, entry.edges[1]);
+			job.edges[STACK] = entry.edges[0];
+			return Ok(());
+		}
+		if entry.data[0] == ITERATOR_HELPER_HANDLER {
+			crate::iterator_helper::finish(heap, entry.edges[1], true);
 			job.edges[STACK] = entry.edges[0];
 			return Ok(());
 		}
@@ -3108,6 +3114,19 @@ fn drive_object_assignment(
 		Step::Uninitialized => raise_runtime(heap, job, REFERENCE),
 	}
 	Ok(None)
+}
+
+fn finish_iterator_helper(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	state: Id,
+	value: Record,
+	done: bool,
+) -> Result<Record, MemoryError> {
+	let result = crate::iterator_object::result(heap, value, done)?;
+	crate::iterator_helper::finish(heap, state, done);
+	job.edges[STACK] = heap.read(job.edges[STACK]).edges[0];
+	Ok(result)
 }
 
 fn set_iterator_property(
@@ -5241,6 +5260,131 @@ fn invoke<C>(
 			)?;
 			install_iterator_handler(heap, job, BINDING_ITERATOR_HANDLER)?;
 			raise_runtime(heap, job, TYPE);
+		}
+		Outcome::StartIteratorHelper {
+			method,
+			receiver,
+			callback,
+		} => {
+			let state = crate::iterator_helper::start(
+				heap, method, receiver, callback,
+			)?;
+			native::set_builtin_cursor(heap, frame, state);
+			return Ok(work);
+		}
+		Outcome::EnterIteratorHelper { state, close } => {
+			let mut guard = Record::new(Kind::Handler);
+			guard.data[0] = ITERATOR_HELPER_HANDLER;
+			guard.edges[0] = job.edges[STACK];
+			guard.edges[1] = state;
+			job.edges[STACK] = heap.allocate(guard)?;
+			crate::iterator_helper::begin(heap, state, close);
+			native::set_builtin_cursor(heap, frame, state);
+			return Ok(work);
+		}
+		Outcome::DoneIteratorHelper => {
+			let value = crate::iterator_object::result(
+				heap,
+				Record::new(Kind::Operand),
+				true,
+			)?;
+			job.edges[STACK] =
+				native::push_operand(heap, frame, job.edges[STACK], value);
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
+		Outcome::StepIteratorHelper(state) => {
+			use crate::iterator_helper::{self, Step};
+			use crate::iterator_protocol::{self, Mode, Step as Protocol};
+			let value = match iterator_helper::step(heap, state) {
+				Step::Acquire(protocol) => {
+					match drive_iterator_protocol(
+						heap,
+						job,
+						protocol,
+						frame,
+						Mode::Acquire,
+					)? {
+						None => return Ok(work),
+						Some(Protocol::Ready) => {
+							let result = crate::iterator_constructor::helper(
+								heap, state,
+							)?;
+							iterator_helper::created(heap, state);
+							result
+						}
+						Some(Protocol::Invalid) => {
+							raise_runtime(heap, job, TYPE);
+							return Ok(work);
+						}
+						_ => unreachable!(),
+					}
+				}
+				Step::Iterate(protocol) => {
+					match drive_iterator_protocol(
+						heap,
+						job,
+						protocol,
+						frame,
+						Mode::Read,
+					)? {
+						None => return Ok(work),
+						Some(Protocol::Value) => {
+							iterator_helper::yielded(heap, state);
+							return Ok(work);
+						}
+						Some(Protocol::Done) => finish_iterator_helper(
+							heap,
+							job,
+							state,
+							Record::new(Kind::Operand),
+							true,
+						)?,
+						Some(Protocol::Invalid) => {
+							raise_runtime(heap, job, TYPE);
+							return Ok(work);
+						}
+						_ => unreachable!(),
+					}
+				}
+				Step::Call {
+					protocol,
+					callback,
+					element,
+					index,
+				} => {
+					heap.require(8)?;
+					job.edges[STACK] = crate::iteration::attach_protocol(
+						heap,
+						protocol,
+						job.edges[STACK],
+					)?;
+					install_iterator_handler(
+						heap,
+						job,
+						BINDING_ITERATOR_HANDLER,
+					)?;
+					iterator_protocol::enter_body(heap, protocol);
+					let mut resume = Record::new(Kind::Instruction);
+					resume.data[0] = Op::IteratorHelperValue as u8;
+					resume.edges[1] = frame;
+					resume.edges[2] = state;
+					call_with_arguments(
+						heap,
+						job,
+						resume,
+						callback,
+						Record::new(Kind::Operand),
+						&[element, index],
+					)?;
+					return Ok(work);
+				}
+				Step::Emit(value) => {
+					finish_iterator_helper(heap, job, state, value, false)?
+				}
+			};
+			job.edges[STACK] =
+				native::push_operand(heap, frame, job.edges[STACK], value);
+			job.edges[ACTIVE] = instruction.edges[0];
 		}
 		Outcome::StartIteratorConsumer {
 			method,
@@ -8232,6 +8376,14 @@ fn execute(
 			native::set_builtin_cursor(heap, frame, slot);
 			job.edges[NATIVE] = frame;
 		}
+		Op::IteratorHelperValue => {
+			job.edges[STACK] = crate::iterator_helper::receive(
+				heap,
+				instruction.edges[2],
+				job.edges[STACK],
+			);
+			job.edges[NATIVE] = instruction.edges[1];
+		}
 		Op::IteratorConsumerValue => {
 			job.edges[STACK] = crate::iterator_consumer::receive(
 				heap,
@@ -10099,6 +10251,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					}
 					ARRAY_ITERATOR_HANDLER => is(record.edges[1], Kind::Object),
 					ARRAY_JOIN_HANDLER => is(record.edges[1], Kind::Array),
+					ITERATOR_HELPER_HANDLER => {
+						is(record.edges[1], Kind::IteratorHelper)
+					}
 					_ => is(record.edges[1], Kind::Instruction),
 				}
 				&& if record.data[0] == THENABLE_GETTER_HANDLER {
@@ -10112,6 +10267,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					| FINALLY_HANDLER
 					| ARRAY_ITERATOR_HANDLER
 					| ARRAY_JOIN_HANDLER
+					| ITERATOR_HELPER_HANDLER
 					| ASYNC_FROM_SYNC_HANDLER => record.edges[3] == Id::NONE,
 					THENABLE_GETTER_HANDLER => {
 						is(record.edges[3], Kind::ThenableLookup)

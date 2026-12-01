@@ -1474,15 +1474,16 @@ pub(crate) fn valid_builtin(heap: &Heap<'_>, record: Record) -> bool {
 		} else {
 			kind(record.edges[BUILTIN_INSTANCE], Kind::Object)
 		}
-		&& (record.edges[INTERNAL] == Id::NONE
-			|| matches!(
-				intrinsic::Builtin::decode(record.data[BUILTIN_CODE]),
-				Some(
-					intrinsic::Builtin::Map
-						| intrinsic::Builtin::Set
-						| intrinsic::Builtin::Iterator
-				)
-			) && kind(record.edges[INTERNAL], Kind::Object))
+		&& match intrinsic::Builtin::decode(record.data[BUILTIN_CODE]) {
+			Some(intrinsic::Builtin::Iterator) => {
+				kind(record.edges[INTERNAL], Kind::IteratorHelperPrototypes)
+			}
+			Some(intrinsic::Builtin::Map | intrinsic::Builtin::Set) => {
+				record.edges[INTERNAL] == Id::NONE
+					|| kind(record.edges[INTERNAL], Kind::Object)
+			}
+			_ => record.edges[INTERNAL] == Id::NONE,
+		}
 		&& record.data[NON_EXTENSIBLE] <= 1
 }
 
@@ -2051,6 +2052,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								data.kind == Kind::IteratorProtocol
 									&& crate::iterator_protocol::ready(data)
 							},
+						) || is(
+							record.edges[INTERNAL],
+							Kind::IteratorHelper,
 						) || is(record.edges[INTERNAL], Kind::DateObject)
 							|| is(record.edges[INTERNAL], Kind::DataView)
 							|| is(record.edges[INTERNAL], Kind::Collection)

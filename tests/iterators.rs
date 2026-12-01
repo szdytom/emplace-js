@@ -965,3 +965,63 @@ fn iterator_consumers_resume_callbacks_and_close_their_sources() {
 	"#,
 	);
 }
+
+#[test]
+fn lazy_iterator_maps_and_filters_preserve_suspension_and_cleanup() {
+	assert_snapshot_result(
+		r#"
+		let trace = '';
+		let number = 0;
+		const source = {
+			get next() {
+				trace += 'get;';
+				return function () {
+					trace += 'next;';
+					return { value: number++, done: number > 4 };
+				};
+			},
+			return() { trace += 'return;'; return {value: 99, done: false}; }
+		};
+		const mapped = Iterator.prototype.map.call(source, (value, index) => {
+			trace += 'map' + index + ';';
+			return value + 10;
+		});
+		const filtered = mapped.filter((value, index) => {
+			trace += 'filter' + index + ';';
+			return value % 2 === 1;
+		});
+		if (trace !== 'get;' || !(filtered instanceof Iterator) ||
+		    filtered[Symbol.iterator]() !== filtered ||
+		    Object.prototype.toString.call(filtered) !== '[object Iterator Helper]') throw 1;
+		const first = filtered.next();
+		if (first.done || first.value !== 11 ||
+		    trace !== 'get;next;map0;filter0;next;map1;filter1;') throw 2;
+		const closed = filtered.return(77);
+		if (!closed.done || closed.value !== undefined || !filtered.next().done ||
+		    !mapped.next().done || !trace.endsWith('filter1;return;')) throw 3;
+		const early = Iterator.prototype.filter.call(source, () => { throw 4; });
+		if (!early.return().done || trace.endsWith('next;') || !trace.endsWith('get;return;'))
+			throw 5;
+		const sentinel = {};
+		const broken = Iterator.prototype.map.call(source, () => { throw sentinel; });
+		try { broken.next(); throw 6; }
+		catch (error) { if (error !== sentinel) throw error; }
+		if (!broken.next().done || !trace.endsWith('get;next;return;')) throw 7;
+		let reentrant;
+		reentrant = [42].values().map((value) => {
+			try { reentrant.next(); throw 8; }
+			catch (error) { if (!(error instanceof TypeError)) throw error; }
+			return value;
+		});
+		if (reentrant.next().value !== 42 || !reentrant.next().done) throw 9;
+		const bad = Iterator.prototype.map.call({
+			next() { throw sentinel; },
+			return() { throw 10; }
+		}, () => 0);
+		try { bad.next(); throw 11; }
+		catch (error) { if (error !== sentinel) throw error; }
+		if (!bad.next().done) throw 12;
+		throw 42;
+	"#,
+	);
+}
