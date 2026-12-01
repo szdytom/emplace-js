@@ -37,6 +37,17 @@ fn is_search(method: u8) -> bool {
 		|| method == Builtin::ArrayLastIndexOf as u8
 }
 
+fn is_find(method: u8) -> bool {
+	method == Builtin::ArrayFind as u8
+		|| method == Builtin::ArrayFindIndex as u8
+		|| method == Builtin::ArrayFindLast as u8
+		|| method == Builtin::ArrayFindLastIndex as u8
+}
+
+fn reads_holes(method: u8) -> bool {
+	method == Builtin::ArrayIncludes as u8 || is_find(method)
+}
+
 fn index(state: Record) -> u64 {
 	let visited = state.number(VISITED);
 	if reverse(state) {
@@ -49,6 +60,8 @@ fn index(state: Record) -> u64 {
 fn reverse(state: Record) -> bool {
 	state.data[0] == Builtin::ArrayReduceRight as u8
 		|| state.data[0] == Builtin::ArrayLastIndexOf as u8
+		|| state.data[0] == Builtin::ArrayFindLast as u8
+		|| state.data[0] == Builtin::ArrayFindLastIndex as u8
 }
 
 fn begin_scan(state: &mut Record, owner: Record) {
@@ -142,6 +155,8 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 				}
 			} else if searching {
 				Step::Done(search_result(state, false))
+			} else if is_find(state.data[0]) {
+				Step::Done(find_result(heap, state, false))
 			} else if is_reduction(state.data[0]) {
 				heap.get(state.edges[ACCUMULATOR])
 					.map_or(Step::TypeError, Step::Done)
@@ -171,6 +186,9 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 		}
 		COMPARE => compare_element(heap, id, &mut state)?,
 		SHORT_CIRCUIT if searching => Step::Done(search_result(state, true)),
+		SHORT_CIRCUIT if is_find(state.data[0]) => {
+			Step::Done(find_result(heap, state, true))
+		}
 		SHORT_CIRCUIT => Step::Done(scalar(Value::Boolean(
 			state.data[0] == Builtin::ArraySome as u8,
 		))),
@@ -193,11 +211,25 @@ fn search_result(state: Record, found: bool) -> Record {
 
 fn request_element(state: Record, receiver: Record) -> Step {
 	let index = index(state);
-	Step::Request(if state.data[0] == Builtin::ArrayIncludes as u8 {
+	Step::Request(if reads_holes(state.data[0]) {
 		Request::Element { receiver, index }
 	} else {
 		Request::Present { receiver, index }
 	})
+}
+
+fn find_result(heap: &Heap<'_>, state: Record, found: bool) -> Record {
+	if state.data[0] == Builtin::ArrayFind as u8
+		|| state.data[0] == Builtin::ArrayFindLast as u8
+	{
+		if found {
+			heap.read(state.edges[VALUE])
+		} else {
+			scalar(Value::Undefined)
+		}
+	} else {
+		search_result(state, found)
+	}
 }
 
 fn present_array(
@@ -363,10 +395,10 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
 	let stack = value.edges[0];
 	let phase = state.data[PHASE];
 	let reducing = is_reduction(state.data[0]);
-	let includes = state.data[0] == Builtin::ArrayIncludes as u8;
+	let reads_holes = reads_holes(state.data[0]);
 	if matches!(phase, READ_LENGTH | ELEMENT)
 		|| phase == CALLBACK && reducing
-		|| phase == PRESENT && includes
+		|| phase == PRESENT && reads_holes
 	{
 		value.edges[0] = Id::NONE;
 		intrinsic::detach_receiver(&mut value);
@@ -388,7 +420,7 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
 			&mut state,
 			Value::decode(&value).unwrap().numeric(),
 		),
-		PRESENT if includes => receive_element(&mut state, slot),
+		PRESENT if reads_holes => receive_element(&mut state, slot),
 		PRESENT => {
 			if evaluation::truthy(heap, &value) {
 				state.data[PHASE] = ELEMENT;
@@ -404,9 +436,13 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
 		}
 		CALLBACK => {
 			let truthy = evaluation::truthy(heap, &value);
-			state.edges[VALUE] = Id::NONE;
+			let found = is_find(state.data[0]) && truthy;
+			if !found {
+				state.edges[VALUE] = Id::NONE;
+			}
 			if state.data[0] == Builtin::ArrayEvery as u8 && !truthy
 				|| state.data[0] == Builtin::ArraySome as u8 && truthy
+				|| found
 			{
 				state.data[PHASE] = SHORT_CIRCUIT;
 			} else {
@@ -453,7 +489,9 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 			.is_some_and(|source| !crate::coercion::is_primitive(source))
 		&& (state.edges[ARGUMENTS] == Id::NONE
 			|| operand(state.edges[ARGUMENTS]).is_some())
-		&& if matches!(phase, CONVERT_LENGTH | CALLBACK | COMPARE) {
+		&& if matches!(phase, CONVERT_LENGTH | CALLBACK | COMPARE)
+			|| phase == SHORT_CIRCUIT && is_find(state.data[0])
+		{
 			operand(state.edges[VALUE]).is_some()
 		} else {
 			state.edges[VALUE] == Id::NONE

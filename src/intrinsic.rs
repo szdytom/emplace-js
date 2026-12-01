@@ -139,6 +139,10 @@ pub(crate) enum Builtin {
 	ArrayIncludes,
 	ArrayIndexOf,
 	ArrayLastIndexOf,
+	ArrayFind,
+	ArrayFindIndex,
+	ArrayFindLast,
+	ArrayFindLastIndex,
 }
 
 impl Builtin {
@@ -253,11 +257,18 @@ impl Builtin {
 			107 => Self::ArrayIncludes,
 			108 => Self::ArrayIndexOf,
 			109 => Self::ArrayLastIndexOf,
+			110 => Self::ArrayFind,
+			111 => Self::ArrayFindIndex,
+			112 => Self::ArrayFindLast,
+			113 => Self::ArrayFindLastIndex,
 			_ => return None,
 		})
 	}
 
 	pub(crate) fn object_receiver(self) -> bool {
+		if self.array_traversal() {
+			return true;
+		}
 		matches!(
 			self,
 			Self::HasOwnProperty
@@ -267,14 +278,6 @@ impl Builtin {
 				| Self::ObjectIsPrototypeOf
 				| Self::ArrayJoin
 				| Self::ArrayToString
-				| Self::ArrayEvery
-				| Self::ArraySome
-				| Self::ArrayForEach
-				| Self::ArrayReduce
-				| Self::ArrayReduceRight
-				| Self::ArrayIncludes
-				| Self::ArrayIndexOf
-				| Self::ArrayLastIndexOf
 				| Self::SymbolToString
 				| Self::SymbolValueOf
 				| Self::SymbolDescription
@@ -304,6 +307,10 @@ impl Builtin {
 				| Self::ArrayIncludes
 				| Self::ArrayIndexOf
 				| Self::ArrayLastIndexOf
+				| Self::ArrayFind
+				| Self::ArrayFindIndex
+				| Self::ArrayFindLast
+				| Self::ArrayFindLastIndex
 		)
 	}
 
@@ -341,6 +348,10 @@ impl Builtin {
 			Self::ArrayIncludes => ("includes", 1.0),
 			Self::ArrayIndexOf => ("indexOf", 1.0),
 			Self::ArrayLastIndexOf => ("lastIndexOf", 1.0),
+			Self::ArrayFind => ("find", 1.0),
+			Self::ArrayFindIndex => ("findIndex", 1.0),
+			Self::ArrayFindLast => ("findLast", 1.0),
+			Self::ArrayFindLastIndex => ("findLastIndex", 1.0),
 			Self::ObjectValues => ("values", 1.0),
 			Self::ObjectEntries => ("entries", 1.0),
 			Self::ObjectDefineProperties => ("defineProperties", 2.0),

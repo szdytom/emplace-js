@@ -1,5 +1,30 @@
 use emplace_js::{Interpreter, ScriptError, StepStatus, Value};
 
+fn check_traversal_snapshots(source: &str, scenario: &str) {
+	let mut memory = vec![0; 256 * 1024];
+	let mut destination = vec![0; 256 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..2000 {
+		let status = interpreter.step(19);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("{scenario} did not finish");
+}
+
 #[test]
 fn array_traversal_preserves_callback_order_across_snapshots() {
 	let source = r#"
@@ -45,28 +70,7 @@ fn array_traversal_preserves_callback_order_across_snapshots() {
 		try { [1].every(() => {throw 42;}); } catch (error) { throw error; }
 		throw 14;
 	"#;
-	let mut memory = vec![0; 256 * 1024];
-	let mut destination = vec![0; 256 * 1024];
-	let mut interpreter = Interpreter::new(&mut memory).unwrap();
-	interpreter.start_module(source).unwrap();
-	for boundary in 0..2000 {
-		let status = interpreter.step(19);
-		if status != StepStatus::BudgetExhausted {
-			assert_eq!(
-				status,
-				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
-			);
-			return;
-		}
-		let mut snapshot = vec![0; interpreter.snapshot_size()];
-		interpreter.capture(&mut snapshot).unwrap();
-		core::mem::swap(&mut memory, &mut destination);
-		interpreter = Interpreter::restore(&mut memory, &snapshot)
-			.unwrap_or_else(|error| {
-				panic!("restore at boundary {boundary}: {error:?}")
-			});
-	}
-	panic!("array traversal did not finish");
+	check_traversal_snapshots(source, "array traversal");
 }
 
 #[test]
@@ -120,28 +124,7 @@ fn array_reduction_preserves_accumulators_and_direction_across_snapshots() {
 		}, 42);
 		throw 11;
 	"#;
-	let mut memory = vec![0; 256 * 1024];
-	let mut destination = vec![0; 256 * 1024];
-	let mut interpreter = Interpreter::new(&mut memory).unwrap();
-	interpreter.start_module(source).unwrap();
-	for boundary in 0..2000 {
-		let status = interpreter.step(19);
-		if status != StepStatus::BudgetExhausted {
-			assert_eq!(
-				status,
-				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
-			);
-			return;
-		}
-		let mut snapshot = vec![0; interpreter.snapshot_size()];
-		interpreter.capture(&mut snapshot).unwrap();
-		core::mem::swap(&mut memory, &mut destination);
-		interpreter = Interpreter::restore(&mut memory, &snapshot)
-			.unwrap_or_else(|error| {
-				panic!("restore at boundary {boundary}: {error:?}")
-			});
-	}
-	panic!("array reduction did not finish");
+	check_traversal_snapshots(source, "array reduction");
 }
 
 #[test]
@@ -209,28 +192,47 @@ fn array_searches_preserve_coercion_and_comparison_progress() {
 		try { [0].includes(0, {valueOf() {throw 42;}}); } catch (error) { throw error; }
 		throw 13;
 	"#;
-	let mut memory = vec![0; 256 * 1024];
-	let mut destination = vec![0; 256 * 1024];
-	let mut interpreter = Interpreter::new(&mut memory).unwrap();
-	interpreter.start_module(source).unwrap();
-	for boundary in 0..2000 {
-		let status = interpreter.step(19);
-		if status != StepStatus::BudgetExhausted {
-			assert_eq!(
-				status,
-				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
-			);
-			return;
-		}
-		let mut snapshot = vec![0; interpreter.snapshot_size()];
-		interpreter.capture(&mut snapshot).unwrap();
-		core::mem::swap(&mut memory, &mut destination);
-		interpreter = Interpreter::restore(&mut memory, &snapshot)
-			.unwrap_or_else(|error| {
-				panic!("restore at boundary {boundary}: {error:?}")
-			});
-	}
-	panic!("array search did not finish");
+	check_traversal_snapshots(source, "array search");
+}
+
+#[test]
+fn array_find_methods_read_holes_and_return_the_original_match() {
+	let source = r#"
+		const a = [1, , 3];
+		const trace = [];
+		const object = {};
+		if (a.find(function(value, index, receiver) {
+			if (this !== 17 || receiver !== a) throw 1;
+			trace.push(index);
+			if (index === 0) delete a[2];
+			if (index === 1) {
+				if (value !== undefined) throw 2;
+				a[1] = object;
+				return true;
+			}
+			return false;
+		}, 17) !== undefined || trace.join() !== "0,1") throw 3;
+		if (a.findIndex(value => value === undefined) !== 2 ||
+				a.findLastIndex(value => value === undefined) !== 2 ||
+				a.findLast(value => value === 0) !== undefined ||
+				a.findIndex(() => false) !== -1) throw 4;
+		if (a.findLast((value, index) => {
+			if (index === 1) {
+				a[1] = {};
+				return true;
+			}
+			return false;
+		}) !== object) throw 5;
+		const parent = {get 4294967297() { return object; }};
+		const input = Object.create(parent);
+		input.length = 4294967298;
+		if (Array.prototype.findLastIndex.call(input, (value) => value === object) !== 4294967297) throw 6;
+		try { [].findLastIndex(1); throw 7; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		[,].find(() => {throw 42;});
+		throw 8;
+	"#;
+	check_traversal_snapshots(source, "array predicate search");
 }
 
 #[test]
