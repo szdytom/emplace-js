@@ -4972,7 +4972,8 @@ fn execute(
 		}
 		Op::Jump => next = instruction.edges[1],
 		Op::RequireBindingObject => {
-			let value = heap.read(job.edges[STACK]);
+			let source = job.edges[STACK];
+			let value = heap.read(source);
 			if value.data[0] == intrinsic::PRIMITIVE
 				&& matches!(
 					Value::decode(&value),
@@ -4981,6 +4982,80 @@ fn execute(
 				raise_runtime(heap, job, TYPE);
 				return Ok(());
 			}
+			if instruction.data[1] != 0 {
+				job.edges[STACK] = crate::binding_object::start(heap, source)?;
+			}
+		}
+		Op::BindingReceiver => {
+			let top = job.edges[STACK];
+			let source = heap.read(top);
+			let mut value = if source.kind == Kind::BindingObject {
+				crate::binding_object::source(heap, source)
+			} else {
+				source
+			};
+			intrinsic::detach_receiver(&mut value);
+			value.edges[0] = top;
+			job.edges[STACK] = heap.allocate(value)?;
+		}
+		Op::TrackBindingName | Op::TrackBindingKey => {
+			let value = heap.read(job.edges[STACK]);
+			let receiver = if op == Op::TrackBindingName {
+				value
+			} else {
+				heap.read(value.edges[0])
+			};
+			let frame = heap.read(receiver.edges[0]);
+			if frame.kind == Kind::BindingObject {
+				let key = if op == Op::TrackBindingName {
+					PropertyKey::from(linking::Name::from_instruction(
+						instruction,
+					))
+				} else {
+					PropertyKey::from_operand(heap, value).unwrap()
+				};
+				let exclusions = crate::binding_object::exclusions(frame);
+				let cursor = job.edges[NATIVE];
+				if cursor == Id::NONE {
+					job.edges[NATIVE] =
+						object::prepare_search(heap, exclusions, false)?;
+					return Ok(());
+				}
+				match object::search(heap, cursor, key)? {
+					object::Search::Pending => return Ok(()),
+					object::Search::Found(_) => {}
+					object::Search::Missing => {
+						object::set_property(
+							heap,
+							exclusions,
+							Id::NONE,
+							key,
+							Record::new(Kind::Operand),
+						)?;
+					}
+				}
+				job.edges[NATIVE] = Id::NONE;
+			}
+		}
+		Op::BindingRestValue => {
+			let source = job.edges[STACK];
+			let state = job.edges[NATIVE];
+			if state == Id::NONE {
+				heap.require(3)?;
+				let target = object::wrap(heap, None)?;
+				let target = heap.allocate(target)?;
+				job.edges[NATIVE] =
+					crate::object_assign::start_copy(heap, target, source)?;
+				return Ok(());
+			}
+			let Some(mut value) =
+				drive_object_assignment(heap, job, state, state)?
+			else {
+				return Ok(());
+			};
+			value.edges[0] = source;
+			job.edges[STACK] = heap.allocate(value)?;
+			job.edges[NATIVE] = Id::NONE;
 		}
 		Op::BindingDefault => {
 			let value = heap.read(job.edges[STACK]);
@@ -5376,15 +5451,23 @@ fn binary(op: Op, left: Value, right: Value) -> Value {
 	}
 }
 
+pub(crate) fn valid_stack_slot(heap: &Heap<'_>, id: Id) -> bool {
+	id == Id::NONE
+		|| heap.get(id).is_some_and(|entry| {
+			matches!(
+				entry.kind,
+				Kind::Operand
+					| Kind::Handler
+					| Kind::Iteration
+					| Kind::BindingObject
+			)
+		})
+}
+
 pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	let is = |id, kind| heap.get(id).is_some_and(|entry| entry.kind == kind);
 	let optional = |id, kind| id == Id::NONE || is(id, kind);
-	let stack = |id| {
-		id == Id::NONE
-			|| is(id, Kind::Operand)
-			|| is(id, Kind::Handler)
-			|| is(id, Kind::Iteration)
-	};
+	let stack = |id| valid_stack_slot(heap, id);
 	match record.kind {
 		Kind::Evaluation => {
 			let active = record.edges[ACTIVE];
@@ -5492,7 +5575,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 									Op::DefineProperty
 									| Op::SetProperty
 									| Op::DefineClassMethod
-									| Op::DefineClassIndex,
+									| Op::DefineClassIndex
+									| Op::TrackBindingName
+									| Op::TrackBindingKey,
 								) => is(
 									record.edges[NATIVE],
 									Kind::PropertySearch,
@@ -5500,7 +5585,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								Some(Op::SpreadArray | Op::SpreadArgument) => {
 									is(record.edges[NATIVE], Kind::ArraySpread)
 								}
-								Some(Op::SpreadObject) => {
+								Some(
+									Op::SpreadObject | Op::BindingRestValue,
+								) => {
 									is(record.edges[NATIVE], Kind::ObjectAssign)
 								}
 								Some(Op::StartIteration) => is(

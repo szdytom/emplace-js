@@ -95,7 +95,7 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		       get() { return this.value; },
 		       get configurable() {
 		         for (const key in { enabled: true }) {
-		           const { text: label } = { get text() {
+		           const { excluded, ...labels } = { excluded: 0, get text() {
 		             const entries = Object.entries({ get text() {
 		             return String({ toString() {
 		               return '' + { [Symbol.toPrimitive](hint) {
@@ -108,7 +108,7 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		             } });
 		             return entries[0][1];
 		           } };
-		           return label === 'enabled';
+		           return labels.text === 'enabled';
 		         }
 		       }
 		     };

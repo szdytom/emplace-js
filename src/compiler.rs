@@ -186,10 +186,14 @@ pub(crate) enum Op {
 	SpreadObject,
 	RequireBindingObject,
 	BindingDefault,
+	BindingReceiver,
+	TrackBindingName,
+	TrackBindingKey,
+	BindingRestValue,
 }
 
 impl Op {
-	const ALL: [Self; 106] = [
+	const ALL: [Self; 110] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -296,6 +300,10 @@ impl Op {
 		Self::SpreadObject,
 		Self::RequireBindingObject,
 		Self::BindingDefault,
+		Self::BindingReceiver,
+		Self::TrackBindingName,
+		Self::TrackBindingKey,
+		Self::BindingRestValue,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -415,10 +423,11 @@ enum Task {
 	ObjectBindingAfter,
 	BindingPatternSource,
 	BindingDefaultEnd,
+	ObjectBindingRestEnd,
 }
 
 impl Task {
-	const ALL: [Self; 109] = [
+	const ALL: [Self; 110] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -528,6 +537,7 @@ impl Task {
 		Self::ObjectBindingAfter,
 		Self::BindingPatternSource,
 		Self::BindingDefaultEnd,
+		Self::ObjectBindingRestEnd,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -2104,10 +2114,13 @@ impl Compiler<'_, '_> {
 	) -> Result<(), CompileError> {
 		let token = self.token();
 		let nested = token.data[0] == Token::LeftBrace as u8;
-		if nested {
-			self.append(Op::RequireBindingObject)?;
+		let require = if nested {
+			let require = self.append(Op::RequireBindingObject)?;
 			self.consume(token);
-		}
+			require
+		} else {
+			Id::NONE
+		};
 		self.push(
 			if nested {
 				Task::ObjectBindingKey
@@ -2118,6 +2131,7 @@ impl Compiler<'_, '_> {
 		)?;
 		let child = self.state.edges[TOP];
 		let mut binding = self.heap.read(child);
+		binding.edges[2] = require;
 		binding.data[VAR_STATEMENT] = task.data[VAR_STATEMENT];
 		binding.data[BINDING_ELEMENT] = u8::from(!nested);
 		self.heap.write(child, binding);
@@ -3192,9 +3206,28 @@ impl Compiler<'_, '_> {
 				Token::RightBrace => {
 					self.finish_object_binding(id, task, arg)?
 				}
+				Token::Ellipsis => {
+					self.heap.require(2)?;
+					self.consume(token);
+					let name = self.token();
+					if name.data[0] != Token::Name as u8 {
+						return Err(CompileError::Syntax(name.word(4)));
+					}
+					let mut require = self.heap.read(task.edges[2]);
+					require.data[1] = 1;
+					self.heap.write(task.edges[2], require);
+					self.append(Op::BindingRestValue)?;
+					self.push(Task::DeclarationName, arg)?;
+					let child = self.state.edges[TOP];
+					let mut binding = self.heap.read(child);
+					binding.data[VAR_STATEMENT] = task.data[VAR_STATEMENT];
+					binding.data[BINDING_ELEMENT] = 2;
+					self.heap.write(child, binding);
+					self.replace(id, task, Task::ObjectBindingRestEnd, arg);
+				}
 				Token::LeftBracket => {
 					self.heap.require(2)?;
-					self.append(Op::Duplicate)?;
+					self.append(Op::BindingReceiver)?;
 					self.consume(token);
 					self.push(Task::Expression, 0)?;
 					self.replace(id, task, Task::ObjectBindingComputed, arg);
@@ -3206,34 +3239,39 @@ impl Compiler<'_, '_> {
 					self.replace(id, task, Task::ObjectBindingString, arg);
 				}
 				Token::Number => {
-					self.heap.require(5)?;
+					self.heap.require(7)?;
 					self.consume(token);
 					self.expect(Token::Colon)?;
-					self.append(Op::Duplicate)?;
+					self.append(Op::BindingReceiver)?;
 					let number =
 						Value::Number(f64::from_bits(token.number(16)));
 					self.emit(Op::Push, Id::NONE, number)?;
+					self.append(Op::ToPropertyKey)?;
+					self.append(Op::TrackBindingKey)?;
 					self.append(Op::GetIndex)?;
 					self.object_binding_value(id, task, arg)?;
 				}
 				_ if symbol.identifier_name() => {
-					self.heap.require(4)?;
+					self.heap.require(5)?;
 					let colon = self.heap.read(token.edges[0]);
 					if colon.data[0] == Token::Colon as u8 {
 						self.consume(colon);
 					} else if symbol != Token::Name {
 						return Err(CompileError::Syntax(token.word(4)));
 					}
-					self.append(Op::Duplicate)?;
+					self.append(Op::BindingReceiver)?;
+					self.emit_name(Op::TrackBindingName, token)?;
 					self.emit_name(Op::GetProperty, token)?;
 					self.object_binding_value(id, task, arg)?;
 				}
 				_ => return Err(CompileError::Syntax(token.word(4))),
 			},
 			Task::ObjectBindingComputed => {
-				self.heap.require(3)?;
+				self.heap.require(5)?;
 				self.expect(Token::RightBracket)?;
 				self.expect(Token::Colon)?;
+				self.append(Op::ToPropertyKey)?;
+				self.append(Op::TrackBindingKey)?;
 				self.append(Op::GetIndex)?;
 				self.object_binding_value(id, task, arg)?;
 			}
@@ -3243,10 +3281,11 @@ impl Compiler<'_, '_> {
 				else {
 					return Ok(());
 				};
-				self.heap.require(5)?;
+				self.heap.require(6)?;
 				self.expect(Token::Colon)?;
-				self.append(Op::Duplicate)?;
+				self.append(Op::BindingReceiver)?;
 				self.emit(Op::PushText, key, Value::Undefined)?;
+				self.append(Op::TrackBindingKey)?;
 				self.append(Op::GetIndex)?;
 				task.edges[4] = Id::NONE;
 				self.object_binding_value(id, task, arg)?;
@@ -3261,6 +3300,9 @@ impl Compiler<'_, '_> {
 				}
 				_ => return Err(CompileError::Syntax(token.word(4))),
 			},
+			Task::ObjectBindingRestEnd => {
+				self.finish_object_binding(id, task, arg)?
+			}
 			Task::BindingPatternSource => {
 				self.heap.require(2)?;
 				self.emit(Op::Jump, task.edges[2], Value::Undefined)?;
@@ -3284,6 +3326,9 @@ impl Compiler<'_, '_> {
 			}
 			Task::DeclarationValue if task.data[BINDING_ELEMENT] != 0 => {
 				if symbol == Token::Assign {
+					if task.data[BINDING_ELEMENT] == 2 {
+						return Err(CompileError::Syntax(token.word(4)));
+					}
 					self.heap.require(2)?;
 					task.edges[2] = self.append(Op::BindingDefault)?;
 					self.consume(token);
@@ -4505,7 +4550,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						&& record.data[VAR_STATEMENT] <= 1
 						&& record.data[CHECKING_BLOCK_VARS] <= 1
 						&& record.data[CHECKING_FORMALS] <= 1
-						&& record.data[BINDING_ELEMENT] <= 1
+						&& record.data[BINDING_ELEMENT] <= 2
 				}
 				Task::DeclarationCompare => {
 					is(record.edges[1], Kind::Declaration)
@@ -4513,7 +4558,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						&& record.data[VAR_STATEMENT] <= 1
 						&& record.data[CHECKING_BLOCK_VARS] <= 1
 						&& record.data[CHECKING_FORMALS] <= 1
-						&& record.data[BINDING_ELEMENT] <= 1
+						&& record.data[BINDING_ELEMENT] <= 2
 						&& syntax::has_span(
 							heap,
 							record.edges[3],
@@ -4541,10 +4586,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				Task::ObjectBindingKey
 				| Task::ObjectBindingString
 				| Task::ObjectBindingComputed
-				| Task::ObjectBindingAfter => {
-					(record.edges[1] == Id::NONE && record.edges[2] == Id::NONE
-						|| is(record.edges[1], Kind::Instruction)
-							&& is(record.edges[2], Kind::Instruction))
+				| Task::ObjectBindingAfter
+				| Task::ObjectBindingRestEnd => {
+					optional(record.edges[1], Kind::Instruction)
+						&& is(record.edges[2], Kind::Instruction)
 						&& if task == Task::ObjectBindingString {
 							is(record.edges[4], Kind::TextBuilder)
 						} else {
@@ -4748,7 +4793,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::NextIteration) => {
 						optional(record.edges[1], Kind::Instruction)
 					}
-					Some(Op::StartIteration) => {
+					Some(Op::StartIteration | Op::RequireBindingObject) => {
 						record.data[ENUMERATE_KEYS] <= 1
 					}
 					Some(Op::OptionalGate) => {
@@ -4806,6 +4851,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(
 						Op::ResolveName
 							| Op::GetProperty
+							| Op::TrackBindingName
 							| Op::SetName
 							| Op::UpdateName
 							| Op::DefineProperty

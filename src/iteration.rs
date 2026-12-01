@@ -198,13 +198,7 @@ pub(crate) fn valid(heap: &Heap<'_>, entry: Record) -> bool {
 	};
 	let cursor = entry.edges[CURSOR];
 	let lookup = entry.edges[LOOKUP];
-	(entry.edges[REST] == Id::NONE
-		|| heap.get(entry.edges[REST]).is_some_and(|value| {
-			matches!(
-				value.kind,
-				Kind::Operand | Kind::Handler | Kind::Iteration
-			)
-		}))
+	crate::evaluation::valid_stack_slot(heap, entry.edges[REST])
 		&& match entry.data[crate::for_in::MODE] {
 			1 => crate::for_in::valid(heap, entry),
 			PROTOCOL => {

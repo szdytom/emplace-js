@@ -124,6 +124,7 @@ pub(crate) enum Kind {
 	IteratorProtocol = 96,
 	BulkDefinitions = 97,
 	ObjectAssign = 98,
+	BindingObject = 99,
 }
 
 impl Kind {
@@ -227,6 +228,7 @@ impl Kind {
 			96 => Self::IteratorProtocol,
 			97 => Self::BulkDefinitions,
 			98 => Self::ObjectAssign,
+			99 => Self::BindingObject,
 			_ => return None,
 		})
 	}

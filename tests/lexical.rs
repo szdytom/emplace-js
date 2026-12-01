@@ -580,6 +580,29 @@ fn object_binding_patterns_initialize_in_order_across_compiler_and_runtime_pause
 		catch (error) { if (!(error instanceof TypeError)) throw error; }
 		try { const { first = second, second } = {}; throw 6; }
 		catch (error) { if (!(error instanceof ReferenceError)) throw error; }
+		const sym = Symbol('removed');
+		const kept = Symbol('kept');
+		let reads = 0;
+		const from = Object.create({ inherited: 88 });
+		from.a = 10;
+		from[sym] = 20;
+		from[kept] = 32;
+		Object.defineProperty(from, 'live', {
+			enumerable: true,
+			get() {
+				reads++;
+				if (removed !== 20 || this !== from) throw 7;
+				return a;
+			}
+		});
+		const { a, a: aliasA, [{ toString() { reads++; return sym; } }]: removed, ...rest } = from;
+		if (a !== aliasA || reads !== 2 || rest.live + rest[kept] !== 42
+			|| Object.hasOwn(rest, 'a') || Object.hasOwn(rest, sym) || Object.hasOwn(rest, 'inherited')
+			|| Object.getPrototypeOf(rest) !== Object.prototype) throw 8;
+		const { inner: { x, ...nested }, ...outer } = { inner: { x: 1, y: 2 }, z: 3 };
+		if (x !== 1 || nested.y !== 2 || outer.z !== 3 || Object.hasOwn(outer, 'inner')) throw 9;
+		const { 0: lead, ...trail } = '🎮';
+		if (Object.hasOwn(trail, '0') || lead + trail[1] !== '🎮') throw 10;
 		throw f();
 	"#;
 	let mut memory = vec![0; 192 * 1024];

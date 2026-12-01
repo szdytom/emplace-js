@@ -1,8 +1,8 @@
 use crate::evaluation::{PropertyPresence, has_property};
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::{
-	MemoryError, Value, array, coercion, intrinsic, namespace_keys, object,
-	property_keys, symbol,
+	MemoryError, Value, array, binding_object, coercion, intrinsic,
+	namespace_keys, object, property_keys, symbol,
 };
 
 const TARGET: usize = 0;
@@ -16,6 +16,7 @@ const START_SOURCE: u8 = 0;
 const ENUMERATE: u8 = 1;
 const READ: u8 = 2;
 const WRITE: u8 = 3;
+const EXCLUDE: u8 = 4;
 
 pub(crate) enum Step {
 	Pending,
@@ -98,6 +99,7 @@ fn read_property(
 	state: &mut Record,
 	source: Record,
 	item: Record,
+	next_phase: u8,
 ) -> Result<Step, MemoryError> {
 	let (next, _, key) = array::indexed_item(item);
 	match has_property(heap, source, key, &mut state.edges[LOOKUP], true, true)?
@@ -128,15 +130,53 @@ fn read_property(
 		_ => {
 			state.edges[LOOKUP] = Id::NONE;
 			state.edges[KEYS] = next;
+			state.data[0] = next_phase;
 		}
 	}
 	Ok(Step::Pending)
 }
 
+fn exclude_key(
+	heap: &mut Heap<'_>,
+	state: &mut Record,
+	item: Record,
+	exclusions: Id,
+) -> Result<(), MemoryError> {
+	let cursor = state.edges[LOOKUP];
+	if cursor == Id::NONE {
+		state.edges[LOOKUP] = object::prepare_search(heap, exclusions, false)?;
+		return Ok(());
+	}
+	let (next, _, key) = array::indexed_item(item);
+	let key = object::PropertyKey::from_operand(heap, key).unwrap();
+	match object::search(heap, cursor, key)? {
+		object::Search::Pending => {}
+		object::Search::Found(_) => {
+			state.edges[KEYS] = next;
+			state.edges[LOOKUP] = Id::NONE;
+		}
+		object::Search::Missing => {
+			state.edges[LOOKUP] = Id::NONE;
+			state.data[0] = READ;
+		}
+	}
+	Ok(())
+}
+
 pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 	let mut state = heap.read(id);
-	let Some(source) = heap.get(state.edges[SOURCE]) else {
+	let Some(input) = heap.get(state.edges[SOURCE]) else {
 		return Ok(Step::Done(heap.read(state.edges[TARGET])));
+	};
+	let (source, exclusions, next_phase) = if input.kind == Kind::BindingObject
+	{
+		(
+			binding_object::source(heap, input),
+			binding_object::exclusions(input),
+			EXCLUDE,
+		)
+	} else {
+		(input, Id::NONE, READ)
 	};
 	let active = state.edges[KEYS];
 	let step = match state.data[0] {
@@ -158,13 +198,18 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			namespace_keys::Step::Uninitialized => Step::Uninitialized,
 			namespace_keys::Step::Done(keys) => {
 				state.edges[KEYS] = array::first_item(heap.read(keys.edges[1]));
-				state.data[0] = READ;
+				state.data[0] = next_phase;
 				Step::Pending
 			}
 		},
-		READ => {
+		READ | EXCLUDE => {
 			if let Some(item) = heap.get(active) {
-				read_property(heap, &mut state, source, item)?
+				if state.data[0] == EXCLUDE {
+					exclude_key(heap, &mut state, item, exclusions)?;
+					Step::Pending
+				} else {
+					read_property(heap, &mut state, source, item, next_phase)?
+				}
 			} else {
 				next_source(&mut state, source);
 				Step::Pending
@@ -197,7 +242,12 @@ pub(crate) fn receive(
 	if written {
 		state.edges[KEYS] = array::indexed_item(heap.read(state.edges[KEYS])).0;
 		state.edges[VALUE] = Id::NONE;
-		state.data[0] = READ;
+		state.data[0] =
+			if heap.read(state.edges[SOURCE]).kind == Kind::BindingObject {
+				EXCLUDE
+			} else {
+				READ
+			};
 	} else {
 		intrinsic::detach_receiver(&mut value);
 		value.edges[0] = Id::NONE;
@@ -221,7 +271,8 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 			target.kind == Kind::Operand && !coercion::is_primitive(target)
 		})
 		&& (source == Id::NONE && state.data[0] == START_SOURCE
-			|| is(source, Kind::Operand))
+			|| is(source, Kind::Operand)
+			|| state.data[COPY] == 1 && is(source, Kind::BindingObject))
 		&& match state.data[0] {
 			START_SOURCE => {
 				key == Id::NONE && lookup == Id::NONE && value == Id::NONE
@@ -245,6 +296,14 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 				is(key, Kind::ArrayItem)
 					&& lookup == Id::NONE
 					&& is(value, Kind::Operand)
+			}
+			EXCLUDE => {
+				is(source, Kind::BindingObject)
+					&& value == Id::NONE
+					&& (key == Id::NONE && lookup == Id::NONE
+						|| is(key, Kind::ArrayItem)
+							&& (lookup == Id::NONE
+								|| is(lookup, Kind::PropertySearch)))
 			}
 			_ => false,
 		}
