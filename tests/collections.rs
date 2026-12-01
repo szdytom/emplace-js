@@ -336,3 +336,80 @@ fn set_predicates_suspend_during_set_like_reads_and_cleanup() {
 	"#,
 	);
 }
+
+#[test]
+fn set_results_keep_order_and_snapshot_the_source_at_the_required_point() {
+	check_snapshots(
+		r#"
+		class Derived extends Set {
+			static get [Symbol.species]() { throw 1; }
+		}
+		const set = new Derived([1, 2]);
+		let n = 0;
+		const addition = { size: Infinity, has() { throw 2; }, keys() {
+			set.add(3);
+			return {
+				get next() {
+					set.add(4);
+					return function () {
+						set.add(5);
+						return { value: [3, 6, 6][n], done: n++ === 3 };
+					};
+				},
+				return() { throw 3; }
+			};
+		} };
+		const union = set.union(addition);
+		if ([...union].join(',') !== '1,2,3,4,6' ||
+		    [...set].join(',') !== '1,2,3,4,5' || Object.getPrototypeOf(union) !== Set.prototype) throw 4;
+		const removed = set.difference({ size: 0, has() { throw 5; }, *keys() {
+			set.clear(); set.add(10);
+			yield 2; yield 4; yield 10;
+		} });
+		if ([...removed].join(',') !== '1,3,5' || [...set].join(',') !== '10') throw 6;
+		const remaining = new Set([1, 2, 3]);
+		let visits = '';
+		const filtered = remaining.difference({ size: 3, has(value) {
+			visits += value;
+			remaining.clear();
+			return value === 2;
+		}, keys() { throw 7; } });
+		if (visits !== '123' || [...filtered].join(',') !== '1,3' || remaining.size !== 0) throw 8;
+		throw 42;
+	"#,
+	);
+}
+
+#[test]
+fn set_intersections_handle_mutations_duplicates_and_key_identity() {
+	check_snapshots(
+		r#"
+		const set = new Set([1, 2, 3]);
+		let visits = '';
+		const live = set.intersection({ size: 9, has(value) {
+			visits += value;
+			if (visits === '1') { set.delete(2); set.delete(1); set.add(4); set.add(1); }
+			return true;
+		}, keys() { throw 1; } });
+		if (visits !== '1341' || [...live].join(',') !== '1,3,4') throw 2;
+		const source = new Set([NaN, 0, 5, 8]);
+		const keys = { size: 1, has() { throw 3; }, *keys() {
+			yield 8; yield -0; yield NaN; yield 8;
+		} };
+		const intersection = [...source.intersection(keys)];
+		if (intersection.length !== 3 || intersection[0] !== 8 ||
+		    !Object.is(intersection[1], +0) || !Number.isNaN(intersection[2])) throw 4;
+		const different = source.symmetricDifference({ size: 0, has() { throw 5; }, *keys() {
+			yield -0; yield 11; yield -0; yield NaN; yield 11;
+		} });
+		if ([...different].join(',') !== '5,8,11') throw 6;
+		const changing = new Set([1, 2]);
+		const result = changing.symmetricDifference({ size: 1, has() { throw 7; }, *keys() {
+			changing.delete(1); changing.add(3);
+			yield 1; yield 2; yield 3; yield 4;
+		} });
+		if ([...result].join(',') !== '1,4') throw 8;
+		throw 42;
+	"#,
+	);
+}

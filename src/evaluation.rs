@@ -3219,7 +3219,7 @@ fn drive_set_operation(
 	job: &mut Record,
 	frame: Id,
 	state: Id,
-) -> Result<Option<bool>, MemoryError> {
+) -> Result<Option<Record>, MemoryError> {
 	use crate::collection::set_operation::{self, Step};
 	use crate::iterator_protocol::{Mode, Step as Protocol};
 	let mut resume = Record::new(Kind::Instruction);
@@ -3247,6 +3247,20 @@ fn drive_set_operation(
 				&[heap.read(key)],
 			)?;
 		}
+		Step::Acquire(protocol) => {
+			match drive_iterator_protocol(
+				heap,
+				job,
+				protocol,
+				frame,
+				Mode::Acquire,
+			)? {
+				Some(Protocol::Ready) => set_operation::keys_ready(heap, state),
+				Some(Protocol::Invalid) => raise_runtime(heap, job, TYPE),
+				None => {}
+				_ => unreachable!(),
+			}
+		}
 		Step::Iterate { protocol, closing } => {
 			match drive_iterator_protocol(
 				heap,
@@ -3255,7 +3269,13 @@ fn drive_set_operation(
 				frame,
 				Mode::Read,
 			)? {
-				Some(Protocol::Done) => return Ok(Some(!closing)),
+				Some(Protocol::Done) => {
+					return Ok(Some(if closing {
+						set_operation::boolean(false)
+					} else {
+						set_operation::completed(heap, state)
+					}));
+				}
 				Some(Protocol::Value) => set_operation::yielded(heap, state)?,
 				Some(Protocol::Invalid) => raise_runtime(heap, job, TYPE),
 				None => {}
@@ -5622,12 +5642,8 @@ fn invoke<C>(
 			else {
 				return Ok(work);
 			};
-			job.edges[STACK] = native::push_result(
-				heap,
-				frame,
-				job.edges[STACK],
-				Value::Boolean(value),
-			);
+			job.edges[STACK] =
+				native::push_operand(heap, frame, job.edges[STACK], value);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
 		Outcome::StepIteratorConsumer(state) => {
