@@ -1191,6 +1191,19 @@ pub(crate) fn step<C>(
 					1,
 				);
 			}
+			Builtin::JsonParse => {
+				let argument = heap
+					.get(frame.edges[ARGUMENTS])
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				let argument =
+					object::boxed_value(heap, argument).unwrap_or(argument);
+				return (
+					Outcome::StartGenerated(generated::Input::JsonParse(
+						argument,
+					)),
+					1,
+				);
+			}
 			builtin @ (Builtin::Max | Builtin::Min) => {
 				let previous = f64::from_bits(frame.number(STATE));
 				let (next, value, work) = intrinsic::extremum_chunk(

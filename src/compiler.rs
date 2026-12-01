@@ -294,10 +294,12 @@ enum Task {
 	JsonObjectKey,
 	JsonObjectString,
 	JsonObjectNext,
+	JsonParse,
+	JsonParseEnd,
 }
 
 impl Task {
-	const ALL: [Self; 87] = [
+	const ALL: [Self; 89] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -385,6 +387,8 @@ impl Task {
 		Self::JsonObjectKey,
 		Self::JsonObjectString,
 		Self::JsonObjectNext,
+		Self::JsonParse,
+		Self::JsonParseEnd,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -416,6 +420,7 @@ pub(crate) enum Mode {
 	Eval,
 	Function,
 	Json,
+	JsonParse,
 }
 
 impl Mode {
@@ -425,6 +430,7 @@ impl Mode {
 			1 => Self::Eval,
 			2 => Self::Function,
 			3 => Self::Json,
+			4 => Self::JsonParse,
 			_ => return None,
 		})
 	}
@@ -480,9 +486,11 @@ fn start_compilation(
 		task.data[0] = Task::FunctionParameters as u8;
 	} else {
 		compiler.edges[TOKEN] = tokens;
-		if mode == Mode::Json {
-			task.data[0] = Task::JsonModule as u8;
-		}
+		task.data[0] = match mode {
+			Mode::Json => Task::JsonModule,
+			Mode::JsonParse => Task::JsonParse,
+			_ => Task::Statements,
+		} as u8;
 	}
 	compiler.edges[FIRST] = scope;
 	compiler.edges[LAST] = scope;
@@ -1416,11 +1424,19 @@ impl Compiler<'_, '_> {
 				self.push(Task::JsonValue, 0)?;
 				self.replace(id, task, Task::JsonModuleEnd, 0);
 			}
-			Task::JsonModuleEnd => {
+			Task::JsonParse => {
+				self.push(Task::JsonValue, 0)?;
+				self.replace(id, task, Task::JsonParseEnd, 0);
+			}
+			Task::JsonModuleEnd | Task::JsonParseEnd => {
 				if symbol != Token::End {
 					return Err(CompileError::Syntax(token.word(4)));
 				}
-				self.emit(Op::Initialize, task.edges[1], Value::Undefined)?;
+				if task.edges[1] == Id::NONE {
+					self.append(Op::Return)?;
+				} else {
+					self.emit(Op::Initialize, task.edges[1], Value::Undefined)?;
+				}
 				self.pop(task);
 			}
 			Task::JsonValue => {
@@ -1525,7 +1541,7 @@ impl Compiler<'_, '_> {
 					Mode::Function => {
 						self.append(Op::ReturnUndefined)?;
 					}
-					Mode::Json => unreachable!(),
+					Mode::Json | Mode::JsonParse => unreachable!(),
 				}
 				self.pop(task);
 			}
@@ -3030,6 +3046,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				| Task::JsonString
 				| Task::JsonObjectString => is(record.edges[4], Kind::TextBuilder),
 				Task::JsonModuleEnd => is(record.edges[1], Kind::Declaration),
+				Task::JsonParseEnd => record.edges[1] == Id::NONE,
 				Task::AsyncArrowLookahead => {
 					is(record.edges[3], Kind::Token)
 						&& is(record.edges[4], Kind::Token)

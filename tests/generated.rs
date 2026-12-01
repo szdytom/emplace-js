@@ -134,3 +134,68 @@ fn dynamically_generated_infinite_loop_yields() {
 	}
 	assert_eq!(interpreter.start_module(""), Err(StartError::Busy));
 }
+
+#[test]
+fn json_parse_uses_json_grammar_and_primitive_string_conversion() {
+	let cases = [
+		r#"const parse = JSON.parse;
+		const value = parse(' {"inner":[false,null,-0,1e3],"dup":1,"dup":2,"__proto__":5} ');
+		if (value.inner[0] === false && value.inner[1] === null && Object.is(value.inner[2], -0)
+			&& value.inner[3] === 1000 && value.dup === 2 && value.__proto__ === 5) throw 42;"#,
+		r#"if (JSON.parse(12.5) === 12.5 && JSON.parse(true) === true
+			&& JSON.parse(null) === null && JSON.parse(new Number(4)) === 4) throw 42;"#,
+		r#"if (JSON.parse('"\\u00e9\\uD800"') === '\u00e9\uD800') throw 42;"#,
+	];
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for source in cases {
+		let mut bytes = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert_eq!(drive(&mut interpreter), expected, "{source}");
+	}
+	for invalid in [
+		"",
+		"[1,]",
+		"true false",
+		"- 1",
+		"01",
+		"1.",
+		"null/*x*/",
+		"'x'",
+		"\u{00a0}false",
+	] {
+		let mut bytes = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+		let source = format!(
+			"try {{ JSON.parse(\"{invalid}\"); }} catch (err) {{ if (err.name === 'SyntaxError') throw 42; }}"
+		);
+		interpreter.start_module(&source).unwrap();
+		assert_eq!(drive(&mut interpreter), expected, "{invalid:?}");
+	}
+}
+
+#[test]
+fn json_parse_can_restore_each_lexer_compiler_and_execution_step() {
+	let mut bytes = [0; 64 * 1024];
+	let mut other = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter.start_module(r#"throw JSON.parse('{"a long property name over one source chunk":[1,{"b":"long string contents beyond a source chunk"},42]}')["a long property name over one source chunk"][2];"#).unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in 0..3000 {
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		let mut restored = Interpreter::restore(&mut other, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+		assert_eq!(drive(&mut restored), expected, "boundary {boundary}");
+		match interpreter.step(1) {
+			StepStatus::BudgetExhausted => {}
+			status => {
+				assert_eq!(status, expected);
+				return;
+			}
+		}
+	}
+	panic!("evaluation did not finish");
+}

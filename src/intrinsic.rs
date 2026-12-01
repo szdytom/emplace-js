@@ -22,6 +22,7 @@ pub(crate) const ERROR_OBJECT: u8 = 15;
 const MATH: u8 = 1;
 pub(crate) const DATE: u8 = 2;
 pub(crate) const PROMISE_CONSTRUCTOR: u8 = 3;
+const JSON: u8 = 4;
 
 #[derive(Clone, Copy)]
 #[repr(u8)]
@@ -68,6 +69,7 @@ pub(crate) enum Builtin {
 	ObjectIs,
 	PromiseAllSettled,
 	PromiseAny,
+	JsonParse,
 }
 
 impl Builtin {
@@ -115,6 +117,7 @@ impl Builtin {
 			40 => Self::ObjectIs,
 			41 => Self::PromiseAllSettled,
 			42 => Self::PromiseAny,
+			43 => Self::JsonParse,
 			_ => return None,
 		})
 	}
@@ -152,6 +155,10 @@ pub(crate) fn global(heap: &Heap<'_>, instruction: Record) -> Option<Record> {
 		b"Promise" => {
 			operand.data[0] = NAMESPACE;
 			operand.data[1] = PROMISE_CONSTRUCTOR;
+		}
+		b"JSON" => {
+			operand.data[0] = NAMESPACE;
+			operand.data[1] = JSON;
 		}
 		b"eval" => {
 			operand.data[0] = BUILTIN_FUNCTION;
@@ -288,6 +295,7 @@ fn property_method(
 			Some(Builtin::PromiseAllSettled)
 		}
 		(PROMISE_CONSTRUCTOR, b"any") => Some(Builtin::PromiseAny),
+		(JSON, b"parse") => Some(Builtin::JsonParse),
 		_ => None,
 	}
 }
@@ -428,7 +436,10 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 		&& match operand.data[0] {
 			PRIMITIVE | NATIVE_FUNCTION => true,
 			NAMESPACE => {
-				matches!(operand.data[1], MATH | DATE | PROMISE_CONSTRUCTOR)
+				matches!(
+					operand.data[1],
+					MATH | DATE | PROMISE_CONSTRUCTOR | JSON
+				)
 			}
 			BUILTIN_FUNCTION => match Builtin::decode(operand.data[1]) {
 				Some(Builtin::DateMethod) => {

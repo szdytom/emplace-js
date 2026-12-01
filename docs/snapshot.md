@@ -1,6 +1,6 @@
 # Snapshot format
 
-Version 9 is an implementation format for this development version of Emplace
+Version 10 is an implementation format for this development version of Emplace
 JS. A snapshot contains an explicit little-endian encoding of state. All
 offsets below are byte offsets. Reserved bytes must be zero.
 
@@ -9,7 +9,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 9 |
+| 8 | 4 | Format version, currently 10 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -311,15 +311,17 @@ The output is a string and a chain of ordinary source chunks.
 
 ## Generated code
 
-Generation modes 0, 1, and 2 mean direct eval, indirect eval, and a
-function constructor. A generation record progresses through lexing
+Generation modes 0–3 mean direct eval, indirect eval, a function
+constructor, and `JSON.parse`. A generation record progresses through lexing
 (0), scanning the directive prologue (1), and compilation (2).
 Function constructors first gather parameter source from the argument
 list (3) and lex the parameter source (4). The body is scanned for the
 strict directive, then the compiler binds the parameters before
 compiling the body.
-The compiler context selects module (0), eval script (1), or function
-body (2) semantics. When a live function was compiled at runtime, its
+`JSON.parse` uses the JSON lexer and skips the directive prologue.
+The compiler context selects module (0), eval script (1), function
+body (2), JSON module (3), or standalone JSON value (4) semantics.
+When a live function was compiled at runtime, its
 code owner retains the source and instruction graph. An eval activation
 stores its current completion value in the parent frame's result operand.
 

@@ -1,7 +1,7 @@
 use crate::compiler::{self, CompileStep};
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::syntax::{self, LexStep, Token};
-use crate::{MemoryError, intrinsic};
+use crate::{MemoryError, intrinsic, text};
 
 const ACTIVE: usize = 0;
 const OWNER: usize = 1;
@@ -22,6 +22,7 @@ enum Mode {
 	DirectEval = 0,
 	IndirectEval = 1,
 	Function = 2,
+	JsonParse = 3,
 }
 
 impl Mode {
@@ -30,6 +31,7 @@ impl Mode {
 			0 => Self::DirectEval,
 			1 => Self::IndirectEval,
 			2 => Self::Function,
+			3 => Self::JsonParse,
 			_ => return None,
 		})
 	}
@@ -38,6 +40,7 @@ impl Mode {
 		match self {
 			Self::DirectEval | Self::IndirectEval => compiler::Mode::Eval,
 			Self::Function => compiler::Mode::Function,
+			Self::JsonParse => compiler::Mode::JsonParse,
 		}
 	}
 }
@@ -51,6 +54,7 @@ pub(crate) enum Step {
 pub(crate) enum Input {
 	Eval { source: Id, direct: bool },
 	Function(Id),
+	JsonParse(Record),
 }
 
 pub(crate) fn start(
@@ -79,6 +83,17 @@ pub(crate) fn start(
 			state.data[0] = GATHER_PARAMETERS;
 			state.data[1] = Mode::Function as u8;
 			state.edges[PARAMETERS] = arguments;
+		}
+		Input::JsonParse(argument) => {
+			if argument.data[0] == intrinsic::PRIMITIVE {
+				// Reserve the generated frame and the bounded primitive text.
+				heap.require(5)?;
+			}
+			let source = text::primitive_text(heap, argument)?
+				.map_or(Id::NONE, |text| heap.read(text).edges[0]);
+			code.edges[0] = source;
+			state.edges[ACTIVE] = heap.allocate(syntax::start_json(source))?;
+			state.data[1] = Mode::JsonParse as u8;
 		}
 	}
 	state.edges[OWNER] = heap.allocate(code)?;
@@ -218,7 +233,9 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 		LEX => match syntax::step(heap, active)? {
 			LexStep::Running => {}
 			LexStep::Syntax(offset) => return Ok(Step::Invalid(offset)),
-			LexStep::Finished(tokens) if mode == Mode::DirectEval => {
+			LexStep::Finished(tokens)
+				if matches!(mode, Mode::DirectEval | Mode::JsonParse) =>
+			{
 				compile(heap, &mut state, tokens, mode)?
 			}
 			LexStep::Finished(tokens) => {
@@ -303,7 +320,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					&& is(record.edges[ACTIVE], Kind::Lexer)
 			}
 			DIRECTIVES => {
-				is(record.edges[ACTIVE], Kind::Token)
+				matches!(
+					Mode::decode(record.data[1]),
+					Some(Mode::IndirectEval | Mode::Function)
+				) && is(record.edges[ACTIVE], Kind::Token)
 					&& is(record.edges[TOKENS], Kind::Token)
 					&& optional(record.edges[PARAMETERS], Kind::Token)
 			}
