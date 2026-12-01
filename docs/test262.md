@@ -47,29 +47,31 @@ python3 tools/inventory-test262.py test262-checkout \
 ```
 
 The driver supplies unmodified module sources and same-directory
-fixtures. Early-error cases use `$DONOTEVALUATE()`. Synchronous positive
-cases without extra harness requirements can use basic assertions
-installed through the Rust embedding API. The assertion implementation
-supports `assert`, `assert.sameValue`, and `assert.notSameValue`.
+fixtures. Early-error cases use `$DONOTEVALUATE()`. Positive cases without
+extra harness requirements use basic assertions installed through the
+Rust embedding API. The assertion implementation supports `assert`,
+`assert.sameValue`, and `assert.notSameValue`. Supported asynchronous
+cases must also complete successfully through `$DONE()`.
 The example uses 2 MiB of interpreter memory and up to two million
 logical work units per case. The Python runner imposes a ten-second
 timeout.
 
-The report at interpreter commit `b101909` covers 542 module checks.
+The report at interpreter commit `6d5f972` covers 606 module checks.
 
 | Check | Passed | Failed |
 | --- | ---: | ---: |
 | Parse and resolution negatives with the sentinel | 202 | 29 |
-| Synchronous positives with basic assertions | 67 | 243 |
+| Synchronous positives with basic assertions | 74 | 236 |
+| Asynchronous positives with basic assertions | 12 | 52 |
 | Synchronous raw positives | 1 | 0 |
-| Total run | 270 | 272 |
+| Total run | 289 | 317 |
 
-The other 142 module candidates are awaiting more harness support or
+The other 78 module candidates are awaiting more harness support or
 lack the early-error sentinel. The manifest records each result and the
 expected and observed outcome. [Individual module failures](test262-module-failures.tsv)
 
 The release report is pending. Unsupported syntax can satisfy a parse
-negative. Ordinary Script adaptation, asynchronous harness completion,
-and the remaining harness APIs still need validation. The release
+negative. Ordinary Script adaptation and the remaining harness APIs
+still need validation. The release
 pass-rate denominator includes every applicable case, including
 failures from unsupported language features.

@@ -32,7 +32,8 @@ LATER_FEATURES = frozenset({
 ANNEX_B_FEATURES = frozenset({"IsHTMLDDA", "__getter__", "__setter__", "__proto__"})
 DO_NOT_EVALUATE = re.compile(r"(?m)^\s*\$DONOTEVALUATE\s*\(\s*\)")
 ASSERTION_PROPERTIES = re.compile(r"\bassert\s*\.\s*([A-Za-z_$][\w$]*)")
-ADDITIONAL_HARNESS = re.compile(r"\$262\b|\$DONE\b|\$DONOTEVALUATE\b|\bTest262Error\b|\bprint\b")
+ADDITIONAL_HARNESS = re.compile(r"\$262\b|\$DONOTEVALUATE\b|\bTest262Error\b|\bprint\b")
+ASYNC_DONE = re.compile(r"\$DONE\b")
 BASIC_ASSERTIONS = {"_isSameValue", "sameValue", "notSameValue"}
 
 
@@ -73,11 +74,12 @@ def check_module(engine, file, content, metadata):
         harness = "bare"
     elif phase in {"parse", "resolution"}:
         return {"result": "unrun", "reason": "missing-early-error-sentinel"}
-    elif ("async" not in flags and not negative and not metadata.get("includes")
+    elif ("raw" not in flags and not negative and not metadata.get("includes")
           and not ADDITIONAL_HARNESS.search(content)
+          and ("async" in flags) == bool(ASYNC_DONE.search(content))
           and set(ASSERTION_PROPERTIES.findall(content)) <= BASIC_ASSERTIONS):
         expected = "complete"
-        harness = "assertions"
+        harness = "assertions-async" if "async" in flags else "assertions"
     else:
         return {"result": "unrun", "reason": "requires-runtime-harness"}
 

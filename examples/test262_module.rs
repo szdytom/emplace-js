@@ -20,19 +20,44 @@ const ASSERTIONS: &str = r#"
 	assert._isSameValue = same;
 	assert.sameValue = (actual, expected) => { if (!same(actual, expected)) fail(); };
 	assert.notSameValue = (actual, unexpected) => { if (same(actual, unexpected)) fail(); };
+	export function $DONE(reason) { $test262Signal(reason === undefined); }
 "#;
 const DO_NOT_EVALUATE: BindingId = BindingId(1);
-const BINDINGS: [NativeBinding<bool>; 1] = [NativeBinding {
-	id: DO_NOT_EVALUATE,
-	max_step_work: NonZeroU64::MIN,
-	step: |executed, _: NativeFrame<'_, '_>| {
-		*executed = true;
-		NativeStep {
-			action: NativeAction::Throw(Value::Undefined),
-			work: NonZeroU64::MIN,
-		}
+const ASYNC_SIGNAL: BindingId = BindingId(2);
+
+#[derive(Default)]
+struct Signals {
+	sentinel: bool,
+	done: Option<bool>,
+}
+
+const BINDINGS: [NativeBinding<Signals>; 2] = [
+	NativeBinding {
+		id: DO_NOT_EVALUATE,
+		max_step_work: NonZeroU64::MIN,
+		step: |signals, _: NativeFrame<'_, '_>| {
+			signals.sentinel = true;
+			NativeStep {
+				action: NativeAction::Throw(Value::Undefined),
+				work: NonZeroU64::MIN,
+			}
+		},
 	},
-}];
+	NativeBinding {
+		id: ASYNC_SIGNAL,
+		max_step_work: NonZeroU64::MIN,
+		step: |signals, frame| {
+			signals.done = Some(
+				signals.done.is_none()
+					&& frame.arguments().next() == Some(Value::Boolean(true)),
+			);
+			NativeStep {
+				action: NativeAction::Return(Value::Undefined),
+				work: NonZeroU64::MIN,
+			}
+		},
+	},
+];
 
 fn fixture(directory: &Path, specifier: &str) -> Option<PathBuf> {
 	let name = specifier.strip_prefix("./")?;
@@ -49,9 +74,13 @@ enum Harness {
 	Bare,
 	EarlyError,
 	Assertions,
+	AssertionsAsync,
 }
 
-fn install_assertions(interpreter: &mut Interpreter<'_>) -> Result<(), String> {
+fn install_assertions(
+	interpreter: &mut Interpreter<'_>,
+	asynchronous: bool,
+) -> Result<(), String> {
 	interpreter
 		.start_named_module(HARNESS, ASSERTIONS)
 		.map_err(|error| format!("start assertions: {error:?}"))?;
@@ -59,13 +88,25 @@ fn install_assertions(interpreter: &mut Interpreter<'_>) -> Result<(), String> {
 	if status != StepStatus::Complete {
 		return Err(format!("initialize assertions: {status:?}"));
 	}
-	let assert = interpreter
-		.module_export(HARNESS, "assert")
-		.map_err(|error| format!("export assertions: {error:?}"))?
-		.ok_or("missing assertion function")?;
-	interpreter
-		.define_global("assert", assert)
-		.map_err(|error| format!("install assertions: {error:?}"))?;
+	let names: &[&str] = if asynchronous {
+		&["assert", "$DONE"]
+	} else {
+		&["assert"]
+	};
+	for &name in names {
+		let export = interpreter
+			.module_export(HARNESS, name)
+			.map_err(|error| format!("export {name}: {error:?}"))?
+			.ok_or_else(|| format!("missing {name} function"))?;
+		interpreter
+			.define_global(name, export)
+			.map_err(|error| format!("install {name}: {error:?}"))?;
+	}
+	if asynchronous {
+		interpreter
+			.define_native("$test262Signal", ASYNC_SIGNAL)
+			.map_err(|error| format!("install async signal: {error:?}"))?;
+	}
 	Ok(())
 }
 
@@ -81,8 +122,9 @@ fn drive(
 			.define_native("$DONOTEVALUATE", DO_NOT_EVALUATE)
 			.map_err(|error| format!("define harness function: {error:?}"))?;
 	}
-	if matches!(harness, Harness::Assertions) {
-		install_assertions(&mut interpreter)?;
+	let asynchronous = matches!(harness, Harness::AssertionsAsync);
+	if matches!(harness, Harness::Assertions | Harness::AssertionsAsync) {
+		install_assertions(&mut interpreter, asynchronous)?;
 	}
 	let source = std::fs::read_to_string(entry)?;
 	interpreter
@@ -91,13 +133,15 @@ fn drive(
 	let directory = entry.parent().expect("canonical path has a parent");
 	let mut identities = HashMap::from([(entry.to_owned(), ENTRY)]);
 	let mut requested = false;
-	let mut evaluated_sentinel = false;
+	let mut signals = Signals::default();
 
 	for _ in 0..2000 {
-		let outcome =
-			interpreter.step_with(1000, &mut evaluated_sentinel, &BINDINGS);
-		if evaluated_sentinel {
+		let outcome = interpreter.step_with(1000, &mut signals, &BINDINGS);
+		if signals.sentinel {
 			return Ok("evaluated-sentinel");
+		}
+		if signals.done == Some(false) {
+			return Ok("async-failure");
 		}
 		match outcome {
 			StepStatus::BudgetExhausted => {}
@@ -118,6 +162,9 @@ fn drive(
 					interpreter.reject_module(id)
 				};
 				result.map_err(|error| format!("supply fixture: {error:?}"))?;
+			}
+			StepStatus::Complete if asynchronous && signals.done.is_none() => {
+				return Ok("async-incomplete");
 			}
 			StepStatus::Complete => return Ok("complete"),
 			StepStatus::MemoryExhausted => return Ok("memory-exhausted"),
@@ -152,6 +199,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 		Some("bare") => Harness::Bare,
 		Some("early-error") => Harness::EarlyError,
 		Some("assertions") => Harness::Assertions,
+		Some("assertions-async") => Harness::AssertionsAsync,
 		_ => return Err("unknown harness mode".into()),
 	};
 	println!("{}", drive(&Path::new(entry).canonicalize()?, harness)?);
@@ -205,6 +253,22 @@ mod tests {
 				"assert.sameValue(1, 2);",
 				Harness::Assertions,
 				"runtime:throw",
+			),
+			(
+				"Promise.resolve(42).then(n => { assert.sameValue(n, 42); $DONE(); });",
+				Harness::AssertionsAsync,
+				"complete",
+			),
+			("await 0;", Harness::AssertionsAsync, "async-incomplete"),
+			(
+				"$DONE({failure: true});",
+				Harness::AssertionsAsync,
+				"async-failure",
+			),
+			(
+				"$DONE(); $DONE();",
+				Harness::AssertionsAsync,
+				"async-failure",
 			),
 		] {
 			std::fs::write(&entry, source).unwrap();
