@@ -351,6 +351,11 @@ pub(crate) enum Outcome {
 	},
 	Buffer(buffer::Request),
 	BufferStep(Id),
+	StartTypedArrayInput {
+		source: Id,
+		element: buffer::Element,
+	},
+	StepTypedArrayInput(Id),
 	StartBufferResize {
 		target: Id,
 		length: u32,
@@ -2561,11 +2566,12 @@ fn typed_array_step(
 		return Outcome::NotCallable;
 	}
 	let cursor = frame.edges[NAME_CURSOR];
-	if heap
-		.get(cursor)
-		.is_some_and(|state| state.kind == Kind::BufferBuilder)
-	{
-		return Outcome::BufferStep(cursor);
+	match heap.get(cursor).map(|state| state.kind) {
+		Some(Kind::BufferBuilder) => return Outcome::BufferStep(cursor),
+		Some(Kind::TypedArrayInput) => {
+			return Outcome::StepTypedArrayInput(cursor);
+		}
+		_ => {}
 	}
 	let element = buffer::Element::decode(frame.data[BUILTIN_DIRECT]).unwrap();
 	let first = heap
@@ -2620,7 +2626,10 @@ fn typed_array_step(
 		));
 	}
 	if !crate::coercion::is_primitive(first) {
-		return Outcome::NotCallable;
+		return Outcome::StartTypedArrayInput {
+			source: frame.edges[ARGUMENTS],
+			element,
+		};
 	}
 	let number = match to_number(heap, cursor, first) {
 		Ok(number) => number,
@@ -3797,6 +3806,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						if matches!(builtin, Some(Builtin::TypedArray)) =>
 					{
 						(is(record.edges[NAME_CURSOR], Kind::BufferBuilder)
+							|| is(
+								record.edges[NAME_CURSOR],
+								Kind::TypedArrayInput,
+							)
 							|| number_cursor(record.edges[NAME_CURSOR]))
 							&& record.data[LOOKUP_GLOBALS] <= 1
 							&& (record.data[LOOKUP_GLOBALS] == 0

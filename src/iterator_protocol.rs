@@ -64,6 +64,18 @@ pub(crate) fn start(heap: &mut Heap<'_>, input: Id) -> Result<Id, MemoryError> {
 	start_with_kind(heap, input, SYNC)
 }
 
+pub(crate) fn start_with_method(
+	heap: &mut Heap<'_>,
+	input: Id,
+	method: Id,
+) -> Result<Id, MemoryError> {
+	let mut state = Record::new(Kind::IteratorProtocol);
+	state.data[0] = CALL_ITERATOR;
+	state.edges[SOURCE] = input;
+	state.edges[METHOD] = method;
+	heap.allocate(state)
+}
+
 pub(crate) fn start_async(
 	heap: &mut Heap<'_>,
 	input: Id,

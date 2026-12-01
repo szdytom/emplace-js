@@ -1,5 +1,5 @@
 use crate::apply_arguments::Request;
-use crate::buffer::{self, PAGE};
+use crate::buffer::{self, PAGE, PagePosition};
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::intrinsic::{self, ARRAY_BUFFER};
 use crate::{MemoryError, Value, coercion, object, symbol};
@@ -199,35 +199,29 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 }
 
 fn copy(heap: &mut Heap<'_>, id: Id, mut state: Record) -> Step {
-	let from = heap.read(state.edges[FROM]);
 	let skip = state.word(SKIP_PAGES);
 	if skip != 0 {
-		state.edges[FROM] = from.edges[0];
+		state.edges[FROM] = heap.read(state.edges[FROM]).edges[0];
 		state.set_word(SKIP_PAGES, skip - 1);
 	} else {
-		let to_id = state.edges[TO];
-		let mut to = heap.read(to_id);
-		let first = u32::from(state.data[FROM_OFFSET]);
-		let second = u32::from(state.data[TO_OFFSET]);
 		let remaining = state.word(REMAINING);
-		let width = remaining.min(PAGE - first).min(PAGE - second);
-		to.data[second as usize..(second + width) as usize].copy_from_slice(
-			&from.data[first as usize..(first + width) as usize],
-		);
-		heap.write(to_id, to);
+		let mut from = PagePosition {
+			page: state.edges[FROM],
+			offset: state.data[FROM_OFFSET],
+		};
+		let mut to = PagePosition {
+			page: state.edges[TO],
+			offset: state.data[TO_OFFSET],
+		};
+		let width = buffer::copy_span(heap, &mut from, &mut to, remaining);
 		if width == remaining {
 			return finish(heap, id, state.edges[VALUE]);
 		}
 		state.set_word(REMAINING, remaining - width);
-		for (edge, offset, end, next) in [
-			(FROM, FROM_OFFSET, first + width, from.edges[0]),
-			(TO, TO_OFFSET, second + width, to.edges[0]),
-		] {
-			if end == PAGE {
-				state.edges[edge] = next;
-			}
-			state.data[offset] = (end % PAGE) as u8;
-		}
+		state.edges[FROM] = from.page;
+		state.data[FROM_OFFSET] = from.offset;
+		state.edges[TO] = to.page;
+		state.data[TO_OFFSET] = to.offset;
 	}
 	heap.write(id, state);
 	Step::Pending

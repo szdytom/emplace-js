@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 138 |
+| 8 | 4 | Format version, currently 139 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -154,6 +154,7 @@ All payload integers are unsigned unless otherwise specified.
 | 120 | Buffer slice | Source buffer, optional argument cursor, constructor or species operand or result buffer, source page or allocation builder, destination page | Phase at byte 0, 32-bit captured byte length at 4, start index at 8, result length at 12, remaining bytes at 16, and source pages to skip at 20. Source and destination byte offsets are at 24 and 25. Completion clears the source and copy cursors. |
 | 121 | Array concatenation | Current source operand, unprocessed arguments, pending constructor, species or length operand, array output, optional array item cursor | Phase at byte 0, flag for an unspread source at byte 1, 64-bit source index at 8, captured source length at 16, and array revision at 24. |
 | 122 | Builtin object | Optional own properties, optional next builtin object, optional prototype, intrinsic instance prototype | Null prototype flag at byte 0, builtin and subtype discriminants at 4 and 5, extensibility flag at 31 as for ordinary objects. |
+| 123 | Typed array input | Source operand, optional instance prototype or destination page, buffer builder or result view, iterator collection or current input item or page, optional operand awaiting conversion | Phase at byte 0, destination element kind at 1, input kind at 2, source and destination page offsets at 3 and 4. The 32-bit element count, copy position, and source pages to skip are at 8, 12, and 16. The converted binary64 value is at 24. Completion retains only the result view. |
 
 ## Evaluation state
 
@@ -353,6 +354,11 @@ A typed-array constructor retains the original construction target
 and its current numeric conversion cursor in the native frame.
 When constructing a view, it saves the validated byte offset at
 payload byte 16 before converting the optional element count.
+For iterable input, construction collects the yielded values before
+converting them. Array-like input captures its length and converts each
+element when read. Typed-array input tracks the source and destination
+pages. Equal element types copy the bytes directly. Different types
+read and convert one element per step.
 
 A DataView constructor or numeric method retains pending arguments and
 the converted position during coercion. A derived DataView construction

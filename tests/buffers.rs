@@ -281,6 +281,118 @@ fn typed_array_join_captures_length_and_checks_the_receiver_before_coercion() {
 }
 
 #[test]
+fn typed_array_constructors_collect_iterators_before_converting_values() {
+	let mut bytes = [0; 128 * 1024];
+	let mut destination = [0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter.start_module("
+		let log = '';
+		const iterable = {
+			get [Symbol.iterator]() {
+				log += 'i';
+				return function() {
+					if (this !== iterable) throw 1;
+					log += 'm';
+					let pos = 0;
+					return {
+						next() {
+							log += 'n';
+							const index = pos++;
+							return {done: index > 1, get value() {
+								log += 'v';
+								return {valueOf() { log += 'c'; return [40, 2][index]; }};
+							}};
+						}
+					};
+				};
+			},
+			get length() { throw 2; }
+		};
+		class Result extends Uint8Array {}
+		const typed = new Result(iterable);
+		if (log !== 'imnvnvncc' || typed.length !== 2 ||
+		    !(typed instanceof Result)) throw 3;
+		log = '';
+		const other = new Uint8Array({
+			[Symbol.iterator]: null,
+			get length() { log += 'l'; return '3.9'; },
+			get 0() { log += 'g'; return {valueOf() { log += 'c'; return '257'; }}; },
+			get 1() { log += 'h'; return 2.5; }
+		});
+		if (log !== 'lgch' || other.length !== 3 || other[0] !== 1 ||
+		    other[1] !== 2 || other[2] !== 0) throw 4;
+		const sparse = new Float64Array([1, , 2]);
+		if (sparse.length !== 3 || !Number.isNaN(sparse[1])) throw 5;
+		try { new Uint8Array({[Symbol.iterator]: 7}); throw 6; }
+		catch (e) { if (e.constructor !== TypeError) throw e; }
+		try { new Uint8Array({[Symbol.iterator]() { return {next() { return 1; }}; }}); throw 7; }
+		catch (e) { if (e.constructor !== TypeError) throw e; }
+		throw typed[0] + typed[1];
+	").unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in 0..1200 {
+		let status = interpreter.step(39);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		let mut restored = Interpreter::restore(&mut destination, &image)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+		assert_eq!(drive(&mut restored, 5), expected);
+	}
+	panic!("typed array iteration did not finish");
+}
+
+#[test]
+fn typed_array_copies_preserve_same_type_bits_and_convert_different_types() {
+	let mut bytes = [0; 128 * 1024];
+	let mut destination = [0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter.start_module("
+		const backing = new ArrayBuffer(200, {maxByteLength: 240});
+		const data = new DataView(backing);
+		data.setUint32(60, 0x7f800123, true);
+		data.setFloat32(64, 260.5, true);
+		data.setFloat32(188, 38, true);
+		const source = new Float32Array(backing, 60, 33);
+		Object.defineProperty(source, Symbol.iterator, {get() { throw 1; }});
+		const clone = new Float32Array(source);
+		const cloned = new DataView(clone.buffer);
+		const bytes = new Uint8Array(source);
+		if (clone.buffer === backing || clone.byteOffset !== 0 || clone.length !== 33 ||
+		    cloned.getUint32(0, true) !== 0x7f800123 || clone[1] !== 260.5 ||
+		    clone[32] !== 38 || bytes[0] !== 0 || bytes[1] !== 4 || bytes[32] !== 38 ||
+		    bytes.buffer.byteLength !== 33) throw 2;
+		clone[32] = 100;
+		if (source[32] !== 38) throw 3;
+		backing.resize(64);
+		try { new Uint8Array(source); throw 4; }
+		catch (e) { if (e.constructor !== TypeError) throw e; }
+		throw bytes[32] + bytes[1];
+	").unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in 0..1200 {
+		let status = interpreter.step(31);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		let mut restored = Interpreter::restore(&mut destination, &image)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+		assert_eq!(drive(&mut restored, 5), expected);
+	}
+	panic!("typed array copy did not finish");
+}
+
+#[test]
 fn a_buffer_builder_can_be_moved_and_restored_mid_allocation() {
 	let mut small = [0; 64 * 128];
 	let mut medium = [0; 64 * 150];

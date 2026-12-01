@@ -136,10 +136,12 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		                                 return [0].concat({[Symbol.isConcatSpreadable]: true,
 		                                   length: 1, get 0() {
 		                                     return new Uint8Array(backing, {valueOf() {
-		                                       return Array.prototype.at.call({length: 1, get 0() {
-		                                         if (++conversions === 1) checkpoint();
-		                                         return 1;
-		                                       }}, 0);
+		                                       return new Uint8Array({[Symbol.iterator]() {
+		                                         return [Array.prototype.at.call({length: 1, get 0() {
+		                                           if (++conversions === 1) checkpoint();
+		                                           return 1;
+		                                         }}, 0)].values();
+		                                       }})[0];
 		                                     }}, 0).byteOffset;
 		                                   }
 		                                 })[1];

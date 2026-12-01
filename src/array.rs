@@ -113,6 +113,16 @@ pub(crate) fn start_rest(
 	create_spread(heap, protocol, Id::NONE, true)
 }
 
+pub(crate) fn start_spread_with_method(
+	heap: &mut Heap<'_>,
+	input: Id,
+	method: Id,
+) -> Result<Id, MemoryError> {
+	heap.require(3)?;
+	let protocol = iterator_protocol::start_with_method(heap, input, method)?;
+	create_spread(heap, protocol, Id::NONE, false)
+}
+
 fn create_spread(
 	heap: &mut Heap<'_>,
 	protocol: Id,

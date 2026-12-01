@@ -42,7 +42,7 @@ pub(crate) const ACCESSORS: &[(&str, &str)] = &[
 	("resizable", "get resizable"),
 ];
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub(crate) enum Element {
 	U8 = 1,
@@ -582,6 +582,72 @@ pub(crate) fn element_type(view: Record) -> Element {
 
 pub(crate) fn view_offset(heap: &Heap<'_>, view: Record) -> u32 {
 	view_count(heap, view).map_or(0, |_| view.word(OFFSET))
+}
+
+pub(crate) fn view_byte_offset(view: Record) -> u32 {
+	view.word(OFFSET)
+}
+
+pub(crate) struct PagePosition {
+	pub(crate) page: Id,
+	pub(crate) offset: u8,
+}
+
+impl PagePosition {
+	fn advance(&mut self, length: u32, next: Id) {
+		let offset = u32::from(self.offset) + length;
+		if offset == PAGE {
+			self.page = next;
+		}
+		self.offset = (offset % PAGE) as u8;
+	}
+
+	fn range(&self, length: u32) -> core::ops::Range<usize> {
+		let start = usize::from(self.offset);
+		start..start + length as usize
+	}
+}
+
+pub(crate) fn copy_span(
+	heap: &mut Heap<'_>,
+	from: &mut PagePosition,
+	to: &mut PagePosition,
+	length: u32,
+) -> u32 {
+	let source = heap.read(from.page);
+	let mut target = heap.read(to.page);
+	let count = length
+		.min(PAGE - u32::from(from.offset))
+		.min(PAGE - u32::from(to.offset));
+	target.data[to.range(count)]
+		.copy_from_slice(&source.data[from.range(count)]);
+	heap.write(to.page, target);
+	from.advance(count, source.edges[0]);
+	to.advance(count, target.edges[0]);
+	count
+}
+
+pub(crate) fn read_page_element(
+	heap: &Heap<'_>,
+	position: &mut PagePosition,
+	element: Element,
+) -> f64 {
+	let page = heap.read(position.page);
+	let value = element.read(&page.data[position.range(element.bytes())]);
+	position.advance(element.bytes(), page.edges[0]);
+	value
+}
+
+pub(crate) fn write_page_element(
+	heap: &mut Heap<'_>,
+	position: &mut PagePosition,
+	element: Element,
+	number: f64,
+) {
+	let mut page = heap.read(position.page);
+	element.write(&mut page.data[position.range(element.bytes())], number);
+	heap.write(position.page, page);
+	position.advance(element.bytes(), page.edges[0]);
 }
 
 pub(crate) fn view_prototype(view: Record) -> Id {

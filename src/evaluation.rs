@@ -1739,7 +1739,8 @@ fn spread_array(
 		job.edges[NATIVE] = array::start_spread(heap, top, target)?;
 		return Ok(());
 	}
-	let Some(destination) = collect_iterator_values(heap, job, frame)? else {
+	let Some(destination) = collect_iterator_values(heap, job, frame, frame)?
+	else {
 		return Ok(());
 	};
 	if op == Op::SpreadArray {
@@ -1759,6 +1760,7 @@ fn collect_iterator_values(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
 	frame: Id,
+	resume: Id,
 ) -> Result<Option<Id>, MemoryError> {
 	use crate::iterator_protocol::{self, Mode, Step};
 	let (state, destination, acquiring) = array::spread_state(heap.read(frame));
@@ -1766,7 +1768,7 @@ fn collect_iterator_values(
 	if !acquiring {
 		iterator_protocol::leave_body(heap, state);
 	}
-	match drive_iterator_protocol(heap, job, state, frame, mode)? {
+	match drive_iterator_protocol(heap, job, state, resume, mode)? {
 		None => {}
 		Some(Step::Ready) => array::spread_begin(heap, frame),
 		Some(Step::Value) => {
@@ -5536,6 +5538,50 @@ fn invoke<C>(
 				native::push_operand(heap, frame, job.edges[STACK], operand);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
+		Outcome::StartTypedArrayInput { source, element } => {
+			let prototype = script_construction_prototype(heap, frame)?;
+			let state = crate::typed_array_input::start(
+				heap, source, element, prototype,
+			)?;
+			native::set_builtin_cursor(heap, frame, state);
+			return Ok(work);
+		}
+		Outcome::StepTypedArrayInput(state) => {
+			use crate::typed_array_input::{self, Step};
+			match typed_array_input::step(heap, state)? {
+				Step::Pending => return Ok(work),
+				Step::Request(request) => {
+					request_array_like(
+						heap,
+						job,
+						frame,
+						state,
+						Op::TypedArrayInputValue,
+						request,
+					)?;
+					return Ok(work);
+				}
+				Step::Collect(spread) => {
+					if let Some(result) =
+						collect_iterator_values(heap, job, spread, frame)?
+					{
+						typed_array_input::collected(heap, state, result);
+					}
+					return Ok(work);
+				}
+				Step::Done(result) => {
+					job.edges[STACK] = native::push_operand(
+						heap,
+						frame,
+						job.edges[STACK],
+						result,
+					);
+					job.edges[ACTIVE] = instruction.edges[0];
+				}
+				Step::TypeError => raise_runtime(heap, job, TYPE),
+				Step::RangeError => raise_runtime(heap, job, RANGE),
+			}
+		}
 		Outcome::FinalizationRegistry(callback) => {
 			let id = finalizer::registry(heap, callback, job.edges[CODE])?;
 			let operand = object::from_id(heap, id).unwrap();
@@ -6288,6 +6334,14 @@ fn execute(
 			);
 			job.edges[NATIVE] = instruction.edges[1];
 		}
+		Op::TypedArrayInputValue => {
+			job.edges[STACK] = crate::typed_array_input::receive(
+				heap,
+				instruction.edges[2],
+				job.edges[STACK],
+			);
+			job.edges[NATIVE] = instruction.edges[1];
+		}
 		Op::StringIndexValue => {
 			let result = heap.read(job.edges[STACK]);
 			crate::string_index::receive(heap, instruction.edges[2], result);
@@ -6673,7 +6727,8 @@ fn execute(
 				job.edges[NATIVE] = array::start_rest(heap, state)?;
 				return Ok(());
 			}
-			let Some(array) = collect_iterator_values(heap, job, frame)? else {
+			let Some(array) = collect_iterator_values(heap, job, frame, frame)?
+			else {
 				return Ok(());
 			};
 			let mut value = object::from_id(heap, array).unwrap();

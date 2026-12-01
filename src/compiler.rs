@@ -274,10 +274,11 @@ pub(crate) enum Op {
 	BufferMaximumValue,
 	BufferSliceValue,
 	ArrayConcatValue,
+	TypedArrayInputValue,
 }
 
 impl Op {
-	const ALL: [Self; 158] = [
+	const ALL: [Self; 159] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -436,6 +437,7 @@ impl Op {
 		Self::BufferMaximumValue,
 		Self::BufferSliceValue,
 		Self::ArrayConcatValue,
+		Self::TypedArrayInputValue,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -6347,6 +6349,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::ArrayConcatValue) => {
 						is(record.edges[2], Kind::ArrayConcat)
 					}
+					Some(Op::TypedArrayInputValue) => {
+						is(record.edges[2], Kind::TypedArrayInput)
+					}
 					Some(Op::Call | Op::Construct) => {
 						optional(record.edges[2], Kind::Code)
 							&& record.data[SUPER_CALL]
@@ -6539,6 +6544,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							| Op::BufferMaximumValue
 							| Op::BufferSliceValue
 							| Op::ArrayConcatValue
+							| Op::TypedArrayInputValue
 							| Op::OwnValueResult
 							| Op::ObjectTagResult
 							| Op::BulkDescriptorValue
@@ -6560,6 +6566,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				} else if record.data[0] == Op::IteratorProtocolResult as u8 {
 					record.edges[1] == Id::NONE
 						|| record.edges[1] == record.edges[2]
+						|| is(record.edges[1], Kind::Native)
 						|| heap.get(record.edges[1]).is_some_and(|frame| {
 							frame.kind == Kind::ArraySpread
 								&& crate::array::spread_state(frame).0
