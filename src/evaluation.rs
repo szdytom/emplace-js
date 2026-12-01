@@ -5799,6 +5799,15 @@ fn invoke<C>(
 					)?;
 					return Ok(work);
 				}
+				crate::json_stringify::Step::Convert { value, numeric } => {
+					let mut resume = Record::new(Kind::Instruction);
+					resume.data[0] = Op::JsonStringifyValue as u8;
+					resume.edges[1] = frame;
+					resume.edges[2] = cursor;
+					let op = if numeric { Op::Positive } else { Op::ToString };
+					request_conversion(heap, job, resume, op, value)?;
+					return Ok(work);
+				}
 				crate::json_stringify::Step::Circular => {
 					raise_runtime(heap, job, TYPE)
 				}

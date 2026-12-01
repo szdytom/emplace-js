@@ -168,6 +168,7 @@ pub(crate) enum Kind {
 	CollectionCursor = 140,
 	DateCalendar = 141,
 	DateSetter = 142,
+	JsonKeys = 143,
 }
 
 impl Kind {
@@ -315,6 +316,7 @@ impl Kind {
 			140 => Self::CollectionCursor,
 			141 => Self::DateCalendar,
 			142 => Self::DateSetter,
+			143 => Self::JsonKeys,
 			_ => return None,
 		})
 	}

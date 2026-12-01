@@ -1,3 +1,5 @@
+pub(crate) mod keys;
+
 use crate::apply_arguments::{self, Mode, Request, Sequence};
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::{
@@ -9,6 +11,7 @@ const OUTPUT: usize = 0;
 const STACK: usize = 1;
 const REPLACER: usize = 2;
 const ROOT_HOLDER: usize = 3;
+const PROPERTY_LIST: usize = 4;
 
 const PARENT: usize = 0;
 const VALUE: usize = 1;
@@ -45,6 +48,10 @@ pub(crate) enum Step {
 		key: Record,
 		value: Option<Record>,
 	},
+	Convert {
+		value: Record,
+		numeric: bool,
+	},
 	Circular,
 	Done(Record),
 }
@@ -79,8 +86,12 @@ pub(crate) fn start(
 	mut value: Record,
 	replacer: Option<Record>,
 ) -> Result<Id, MemoryError> {
+	let key_list = replacer.filter(|value| value.data[0] == intrinsic::ARRAY);
 	let replacer = replacer.filter(|value| intrinsic::callable(*value));
-	heap.require(7 + 3 * u32::from(replacer.is_some()))?;
+	heap.require(
+		7 + 3 * u32::from(replacer.is_some())
+			+ 4 * u32::from(key_list.is_some()),
+	)?;
 	let mut state = Record::new(Kind::JsonStringify);
 	state.edges[OUTPUT] = text::start_output(heap)?;
 	value.edges[0] = Id::NONE;
@@ -95,19 +106,31 @@ pub(crate) fn start(
 		object::set_property(heap, holder, Id::NONE, name, value)?;
 		state.edges[ROOT_HOLDER] = holder;
 	}
+	if let Some(key_list) = key_list {
+		state.edges[PROPERTY_LIST] = keys::start(heap, key_list)?;
+	}
 	let value = heap.allocate(value)?;
 	state.edges[STACK] = frame(heap, Id::NONE, key, value)?;
 	heap.allocate(state)
 }
 
 pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, value: Id) -> Id {
-	let frame = heap.read(id).edges[STACK];
+	let state = heap.read(id);
+	let frame = state.edges[STACK];
 	let mut entry = heap.read(frame);
 	let mut operand = heap.read(value);
 	let rest = operand.edges[0];
 	operand.edges[0] = Id::NONE;
 	intrinsic::detach_receiver(&mut operand);
 	heap.write(value, operand);
+	let key_list = state.edges[PROPERTY_LIST];
+	if heap
+		.get(key_list)
+		.is_some_and(|keys| keys.kind == Kind::JsonKeys)
+	{
+		keys::receive(heap, key_list, value);
+		return rest;
+	}
 	match entry.data[0] {
 		READ_VALUE => {
 			entry.edges[VALUE] = value;
@@ -127,6 +150,7 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, value: Id) -> Id {
 			entry.edges[VALUE] = value;
 			entry.data[0] = PREFIX;
 		}
+		SERIALIZE_VALUE => entry.edges[VALUE] = value,
 		_ => unreachable!(),
 	}
 	heap.write(frame, entry);
@@ -203,6 +227,27 @@ fn quote_step(
 
 pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 	let mut state = heap.read(id);
+	let list = state.edges[PROPERTY_LIST];
+	if heap
+		.get(list)
+		.is_some_and(|keys| keys.kind == Kind::JsonKeys)
+	{
+		return Ok(match keys::step(heap, list)? {
+			keys::Step::Pending => Step::Pending,
+			keys::Step::Fetch { sequence, request } => {
+				Step::Array { sequence, request }
+			}
+			keys::Step::Convert(value) => Step::Convert {
+				value,
+				numeric: false,
+			},
+			keys::Step::Done(array) => {
+				state.edges[PROPERTY_LIST] = array;
+				heap.write(id, state);
+				Step::Pending
+			}
+		});
+	}
 	let writer = state.edges[OUTPUT];
 	let current = state.edges[STACK];
 	let Some(mut entry) = heap.get(current) else {
@@ -288,9 +333,19 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			}
 		}
 		SERIALIZE_VALUE => {
-			let scalar = object::boxed_value(heap, value)
-				.filter(|primitive| primitive.data[0] != intrinsic::SYMBOL)
-				.unwrap_or(value);
+			let scalar = if let Some(boxed) = object::boxed_value(heap, value) {
+				let numeric = crate::number::primitive(boxed).is_some();
+				if numeric || boxed.data[0] == intrinsic::TEXT {
+					return Ok(Step::Convert { value, numeric });
+				}
+				if boxed.data[0] == intrinsic::SYMBOL {
+					value
+				} else {
+					boxed
+				}
+			} else {
+				value
+			};
 			if scalar.data[0] == intrinsic::TEXT {
 				text::write_ascii(heap, writer, b"\"")?;
 				start_quote(heap, &mut entry, scalar, QUOTED_STRING);
@@ -329,6 +384,10 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 				entry.data[0] = ARRAY_ITEMS;
 				entry.edges[SUBTASK] =
 					apply_arguments::start_sequence(heap, value, Mode::Join)?;
+			} else if list != Id::NONE {
+				text::write_ascii(heap, writer, b"{")?;
+				entry.data[0] = OBJECT_VALUE;
+				entry.edges[CURSOR] = array::first_item(heap.read(list));
 			} else {
 				heap.require(3)?;
 				text::write_ascii(heap, writer, b"{")?;
@@ -411,6 +470,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	if record.kind == Kind::JsonStringify {
 		return is(record.edges[OUTPUT], Kind::TextBuilder)
 			&& optional(record.edges[STACK], Kind::JsonFrame)
+			&& (optional(record.edges[PROPERTY_LIST], Kind::Array)
+				|| is(record.edges[PROPERTY_LIST], Kind::JsonKeys))
 			&& if let Some(replacer) = heap.get(record.edges[REPLACER]) {
 				replacer.kind == Kind::Operand
 					&& intrinsic::callable(replacer)

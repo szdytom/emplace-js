@@ -445,3 +445,44 @@ fn check_json_serialization_snapshots(source: &str) {
 	}
 	panic!("JSON serialization did not finish");
 }
+
+#[test]
+fn json_stringify_collects_array_replacer_keys_before_reading_properties() {
+	let source = r#"
+		let events = '';
+		const number = new Number(1);
+		number.toString = function () { events += 'n'; return 'inherited'; };
+		const string = new String('unused');
+		string.toString = function () { events += 's'; return 'hidden'; };
+		const keys = ['x', 'x', number, string, null, false, Symbol(), 0, -0];
+		Object.defineProperty(keys, '0', {
+			get() {
+				events += 'k';
+				keys.push('ignored');
+				return 'x';
+			}
+		});
+		const input = Object.create({ inherited: 2 });
+		Object.defineProperty(input, 'x', { get() { events += 'x'; return {x: 1, ignored: true}; } });
+		Object.defineProperty(input, 'hidden', { value: 3 });
+		input[0] = 4;
+		input.ignored = 5;
+		if (JSON.stringify(input, keys) !== '{"x":{"x":1},"inherited":2,"hidden":3,"0":4}' ||
+		    events !== 'knsx') throw 1;
+		if (JSON.stringify([input], []) !== '[{}]' ||
+		    JSON.stringify([0, 1, 2], ['1']) !== '[0,1,2]') throw 2;
+		const boxed = new Number(2);
+		boxed.valueOf = function () { events += 'v'; return '42'; };
+		const quoted = new String('old');
+		quoted.toString = function () { events += 'q'; return 'new'; };
+		if (JSON.stringify([boxed, quoted]) !== '[42,"new"]' || events !== 'knsxvq')
+			throw 3;
+		const sentinel = {};
+		const broken = new String('broken');
+		broken.toString = function () { throw sentinel; };
+		try { JSON.stringify(null, [{}, broken]); throw 4; }
+		catch (error) { if (error !== sentinel) throw error; }
+		throw 42;
+	"#;
+	check_json_serialization_snapshots(source);
+}
