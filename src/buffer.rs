@@ -55,6 +55,19 @@ pub(crate) enum Element {
 }
 
 impl Element {
+	const NAMES: [&str; 10] = [
+		"Uint8Array",
+		"Uint8ClampedArray",
+		"Int8Array",
+		"Uint16Array",
+		"Int16Array",
+		"Uint32Array",
+		"Int32Array",
+		"Float32Array",
+		"Float64Array",
+		"Float16Array",
+	];
+
 	pub(crate) fn decode(id: u8) -> Option<Self> {
 		Some(match id {
 			1 => Self::U8,
@@ -72,19 +85,14 @@ impl Element {
 	}
 
 	pub(crate) fn lookup(name: &[u8]) -> Option<Self> {
-		Some(match name {
-			b"Uint8Array" => Self::U8,
-			b"Uint8ClampedArray" => Self::U8Clamped,
-			b"Int8Array" => Self::I8,
-			b"Uint16Array" => Self::U16,
-			b"Int16Array" => Self::I16,
-			b"Uint32Array" => Self::U32,
-			b"Int32Array" => Self::I32,
-			b"Float32Array" => Self::F32,
-			b"Float64Array" => Self::F64,
-			b"Float16Array" => Self::F16,
-			_ => return None,
-		})
+		let index = Self::NAMES
+			.iter()
+			.position(|entry| entry.as_bytes() == name)?;
+		Self::decode((index + 1) as u8)
+	}
+
+	pub(crate) fn name(self) -> &'static str {
+		Self::NAMES[self as usize - 1]
 	}
 
 	pub(crate) fn bytes(self) -> u32 {

@@ -479,6 +479,9 @@ impl Builtin {
 			Self::StringRepeat => ("repeat", 1.0),
 			Self::DataView => ("DataView", 1.0),
 			Self::DataViewMethod => return crate::data_view::signature(method),
+			Self::TypedArray => {
+				(crate::buffer::Element::decode(method)?.name(), 3.0)
+			}
 			Self::ArrayBuffer => ("ArrayBuffer", 1.0),
 			Self::ArrayBufferIsView => ("isView", 1.0),
 			Self::ArrayBufferResize => ("resize", 1.0),
@@ -646,6 +649,13 @@ pub(crate) fn property(
 				heap,
 			)?)));
 		}
+		if owner.data[1] == Builtin::TypedArray as u8
+			&& name == b"BYTES_PER_ELEMENT"
+		{
+			let element =
+				crate::buffer::Element::decode(owner.data[3]).unwrap();
+			return Ok(Some(number_operand(f64::from(element.bytes()))));
+		}
 		if owner.data[1] == Builtin::ArrayBuffer as u8 {
 			match name {
 				b"isView" => {
@@ -729,6 +739,12 @@ pub(crate) fn is_fixed_constant(
 		let (name, length) = read_name(heap, instruction);
 		return name[..length] == *b"prototype"
 			|| crate::symbol::well_known_index(&name[..length]).is_some();
+	}
+	if owner.data[0] == BUILTIN_FUNCTION
+		&& owner.data[1] == Builtin::TypedArray as u8
+	{
+		let (name, length) = read_name(heap, instruction);
+		return &name[..length] == b"BYTES_PER_ELEMENT";
 	}
 	false
 }

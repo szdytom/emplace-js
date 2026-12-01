@@ -60,6 +60,33 @@ fn typed_elements_follow_integer_floating_point_and_clamping_rules() {
 }
 
 #[test]
+fn typed_array_constructors_expose_names_and_element_sizes() {
+	let mut bytes = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter.start_module("
+		const constructors = [Uint8Array, Uint8ClampedArray, Int8Array,
+		    Uint16Array, Int16Array, Uint32Array, Int32Array,
+		    Float32Array, Float64Array, Float16Array];
+		const names = ['Uint8Array', 'Uint8ClampedArray', 'Int8Array',
+		    'Uint16Array', 'Int16Array', 'Uint32Array', 'Int32Array',
+		    'Float32Array', 'Float64Array', 'Float16Array'];
+		const sizes = [1, 1, 1, 2, 2, 4, 4, 4, 8, 2];
+		for (let i = 0; i < constructors.length; i++) {
+			const constructor = constructors[i];
+			const width = Object.getOwnPropertyDescriptor(constructor, 'BYTES_PER_ELEMENT');
+			if (constructor.name !== names[i] || constructor.length !== 3 ||
+			    constructor['BYTES_PER_ELEMENT'] !== sizes[i] || width.value !== sizes[i] ||
+			    width.writable || width.enumerable || width.configurable) throw i;
+		}
+		throw 42;
+	").unwrap();
+	assert_eq!(
+		drive(&mut interpreter, 7),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
 fn a_buffer_builder_can_be_moved_and_restored_mid_allocation() {
 	let mut small = [0; 64 * 128];
 	let mut medium = [0; 64 * 150];
