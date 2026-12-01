@@ -81,7 +81,7 @@ logical work units per case. The Python runner imposes a ten-second
 timeout.
 
 The diagnostic covers 658 module checks using interpreter commit
-`9e5862e` and runner commit `be97a16`.
+`c03bbec` and runner commit `be97a16`.
 
 | Check | Passed | Failed |
 | --- | ---: | ---: |
@@ -137,8 +137,8 @@ interpreter and runner commits as the module checks.
 
 | Script probe outcome | Cases |
 | --- | ---: |
-| Passed | 14,550 |
-| Failed | 12,303 |
+| Passed | 14,641 |
+| Failed | 12,212 |
 | Unrun pending Script context review | 9,089 |
 | Unrun pending runtime harness support | 2,128 |
 | Unrun without the early-error sentinel | 20 |
