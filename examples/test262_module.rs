@@ -32,6 +32,19 @@ const ASSERTIONS: &str = r#"
 	export function Test262Error() { throw 0; }
 	export function $DONE(reason) { $test262Signal(reason === undefined); }
 "#;
+const COMPARE_ARRAY: &str = r#"
+	export function compareArray(actual, expected) {
+		if (expected.length !== actual.length) return false;
+		for (let i = 0; i < actual.length; i++) {
+			if (!compareArray.isSameValue(expected[i], actual[i])) return false;
+		}
+		return true;
+	}
+	compareArray.isSameValue = same;
+	assert.compareArray = (actual, expected) => {
+		if (actual == null || expected == null || !compareArray(actual, expected)) fail();
+	};
+"#;
 const DO_NOT_EVALUATE: BindingId = BindingId(1);
 const ASYNC_SIGNAL: BindingId = BindingId(2);
 
@@ -85,25 +98,33 @@ enum Harness {
 	EarlyError,
 	Assertions,
 	AssertionsAsync,
+	AssertionsCompareArray,
+	AssertionsAsyncCompareArray,
 }
 
 fn install_assertions(
 	interpreter: &mut Interpreter<'_>,
 	asynchronous: bool,
+	compare_array: bool,
 ) -> Result<(), String> {
+	let source = if compare_array {
+		format!("{ASSERTIONS}\n{COMPARE_ARRAY}")
+	} else {
+		ASSERTIONS.to_owned()
+	};
 	interpreter
-		.start_named_module(HARNESS, ASSERTIONS)
+		.start_named_module(HARNESS, &source)
 		.map_err(|error| format!("start assertions: {error:?}"))?;
 	let status = interpreter.step(10_000);
 	if status != StepStatus::Complete {
 		return Err(format!("initialize assertions: {status:?}"));
 	}
-	let names: &[&str] = if asynchronous {
-		&["assert", "Test262Error", "$DONE"]
-	} else {
-		&["assert", "Test262Error"]
-	};
-	for &name in names {
+	for name in ["assert", "Test262Error", "$DONE", "compareArray"] {
+		if name == "$DONE" && !asynchronous
+			|| name == "compareArray" && !compare_array
+		{
+			continue;
+		}
 		let export = interpreter
 			.module_export(HARNESS, name)
 			.map_err(|error| format!("export {name}: {error:?}"))?
@@ -132,9 +153,16 @@ fn drive(
 			.define_native("$DONOTEVALUATE", DO_NOT_EVALUATE)
 			.map_err(|error| format!("define harness function: {error:?}"))?;
 	}
-	let asynchronous = matches!(harness, Harness::AssertionsAsync);
-	if matches!(harness, Harness::Assertions | Harness::AssertionsAsync) {
-		install_assertions(&mut interpreter, asynchronous)?;
+	let asynchronous = matches!(
+		harness,
+		Harness::AssertionsAsync | Harness::AssertionsAsyncCompareArray
+	);
+	let compare_array = matches!(
+		harness,
+		Harness::AssertionsCompareArray | Harness::AssertionsAsyncCompareArray
+	);
+	if !matches!(harness, Harness::Bare | Harness::EarlyError) {
+		install_assertions(&mut interpreter, asynchronous, compare_array)?;
 	}
 	let source = std::fs::read_to_string(entry)?;
 	interpreter
@@ -227,6 +255,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 		Some("early-error") => Harness::EarlyError,
 		Some("assertions") => Harness::Assertions,
 		Some("assertions-async") => Harness::AssertionsAsync,
+		Some("assertions+compare-array") => Harness::AssertionsCompareArray,
+		Some("assertions-async+compare-array") => {
+			Harness::AssertionsAsyncCompareArray
+		}
 		_ => return Err("unknown harness mode".into()),
 	};
 	println!("{}", drive(&Path::new(entry).canonicalize()?, harness)?);
@@ -308,6 +340,21 @@ mod tests {
 				"complete",
 			),
 			("await 0;", Harness::AssertionsAsync, "async-incomplete"),
+			(
+				"assert(compareArray([NaN, undefined], [NaN, ,])); assert.compareArray(['42', -0], ['42', -0]);",
+				Harness::AssertionsCompareArray,
+				"complete",
+			),
+			(
+				"assert.compareArray([0], [-0]);",
+				Harness::AssertionsCompareArray,
+				"runtime:throw",
+			),
+			(
+				"await 0; assert.compareArray([42], [42]); $DONE();",
+				Harness::AssertionsAsyncCompareArray,
+				"complete",
+			),
 			(
 				"$DONE({failure: true});",
 				Harness::AssertionsAsync,

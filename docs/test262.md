@@ -52,6 +52,10 @@ Early-error cases use `$DONOTEVALUATE()`. Positive cases without
 extra harness requirements use basic assertions installed through the
 Rust embedding API. The assertion implementation supports `assert`,
 `assert.sameValue`, `assert.notSameValue`, and `assert.throws`.
+Cases that request `compareArray.js` also receive `compareArray` and
+`assert.compareArray`. The helper compares lengths and elements in the
+pinned harness's order and reports mismatches through the standard
+assertion failure signal. [Pinned compareArray helper](https://github.com/tc39/test262/blob/6a73fa8f114611269ce4442e8f19a31239cb3827/harness/compareArray.js)
 The runner treats a terminal `throw new Test262Error(...)` as a failure
 signal. Tests using that constructor as a value or catching exceptions
 require more harness support. Supported asynchronous

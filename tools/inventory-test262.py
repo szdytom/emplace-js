@@ -38,6 +38,7 @@ TEST_ERROR_THROW = re.compile(r"\bthrow[^\S\r\n]+new[^\S\r\n]+Test262Error(?=\s*
 CATCH = re.compile(r"\bcatch\b")
 ASYNC_DONE = re.compile(r"\$DONE\b")
 BASIC_ASSERTIONS = {"_isSameValue", "sameValue", "notSameValue", "throws"}
+SUPPORTED_INCLUDES = {"compareArray.js"}
 EXPRESSION_GROUPS = frozenset({
     "addition",
     "bitwise-and",
@@ -98,23 +99,27 @@ def disposition(path, metadata):
 def check_source(engine, file, content, metadata):
     flags = metadata.get("flags", ())
     negative = metadata.get("negative", {})
+    includes = set(metadata.get("includes", ()))
+    assertion_methods = BASIC_ASSERTIONS | ({"compareArray"} if "compareArray.js" in includes else set())
     phase = negative.get("phase")
     source = FRONTMATTER.sub("", content, count=1)
     if phase in {"parse", "resolution"} and DO_NOT_EVALUATE.search(source):
         expected = f"{phase}:{negative['type']}"
         harness = "early-error"
-    elif "raw" in flags and "async" not in flags and not negative and not metadata.get("includes"):
+    elif "raw" in flags and "async" not in flags and not negative and not includes:
         expected = "complete"
         harness = "bare"
     elif phase in {"parse", "resolution"}:
         return {"result": "unrun", "reason": "missing-early-error-sentinel"}
-    elif ("raw" not in flags and not negative and not metadata.get("includes")
+    elif ("raw" not in flags and not negative and includes <= SUPPORTED_INCLUDES
           and not ADDITIONAL_HARNESS.search(source)
           and supports_error_signal(source)
           and ("async" in flags) == bool(ASYNC_DONE.search(source))
-          and set(ASSERTION_PROPERTIES.findall(source)) <= BASIC_ASSERTIONS):
+          and set(ASSERTION_PROPERTIES.findall(source)) <= assertion_methods):
         expected = "complete"
         harness = "assertions-async" if "async" in flags else "assertions"
+        if "compareArray.js" in includes:
+            harness += "+compare-array"
     else:
         return {"result": "unrun", "reason": "requires-runtime-harness"}
 
