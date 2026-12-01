@@ -98,6 +98,16 @@ fn array_reduction_preserves_accumulators_and_direction_across_snapshots() {
 		}, seed) !== seed || seed.text !== "c2b1a0") throw 3;
 		if ([,].reduce(() => {throw 4;}, undefined) !== undefined) throw 5;
 		if ([, seed].reduceRight(() => {throw 6;}) !== seed) throw 7;
+		const changing = [1, 2, 3, 4];
+		if (changing.reduceRight((acc, value, index) => {
+			if (index === 3) {
+				delete changing[2];
+				delete changing[0];
+				changing[1] = 6;
+				changing[0] = 7;
+			}
+			return acc + value;
+		}, 0) !== 17) throw 12;
 		try { [,,].reduce(() => {}); throw 8; }
 		catch (error) { if (!(error instanceof TypeError)) throw error; }
 		try { [].reduceRight(3, seed); throw 9; }
@@ -132,6 +142,25 @@ fn array_reduction_preserves_accumulators_and_direction_across_snapshots() {
 			});
 	}
 	panic!("array reduction did not finish");
+}
+
+#[test]
+fn dense_array_traversal_reuses_its_index_cursor_in_both_directions() {
+	let source = r#"
+		const values = [];
+		for (let i = 0; i < 256; i++) values.push(i);
+		const left = values.reduce((a, v) => a + v, 0);
+		const right = values.reduceRight((a, v) => a + v, 0);
+		if (left !== 32640 || right !== 32640) throw 1;
+		throw 42;
+	"#;
+	let mut memory = vec![0; 256 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	assert_eq!(
+		interpreter.step(120_000),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
 }
 
 #[test]

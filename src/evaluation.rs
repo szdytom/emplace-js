@@ -4177,7 +4177,8 @@ fn invoke<C>(
 		}
 		Outcome::StepArrayTraversal(cursor) => {
 			use crate::array_traversal::{self, Step};
-			match array_traversal::step(heap, cursor) {
+			match array_traversal::step(heap, cursor)? {
+				Step::Pending => return Ok(work),
 				Step::Request(request) => {
 					request_array_like(
 						heap,

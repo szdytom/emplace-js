@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 102 |
+| 8 | 4 | Format version, currently 103 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -133,7 +133,7 @@ All payload integers are unsigned unless otherwise specified.
 | 99 | Object binding pattern | Previous stack slot, source operand, excluded-property object | |
 | 100 | Parameter access | Current argument operand, optional array under construction for a rest pattern | Remaining positional offset at 0 |
 | 101 | Array length change | Array, optional original length operand | Conversion or application phase at 0, requested attribute flags at 1, converted 32-bit length at 4 |
-| 102 | Array traversal | Receiver operand, optional argument list, optional pending length or element operand, optional reduction accumulator operand | Built-in at 0, phase at 1, 64-bit count of visited indices at 8 and captured length at 16. The built-in selects the direction of traversal. |
+| 102 | Array traversal | Receiver operand, optional argument list, optional pending length or element operand, optional reduction accumulator operand, optional own array item cursor | Built-in at 0, phase at 1, 64-bit count of visited indices at 8, captured length at 16, observed array revision at 24. The built-in selects the direction of traversal. |
 
 ## Evaluation state
 
