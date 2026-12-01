@@ -87,6 +87,52 @@ fn waiting(status: StepStatus) -> ModuleRequestId {
 }
 
 #[test]
+fn a_cyclic_import_can_call_a_hoisted_export_before_the_exporter_runs() {
+	let mut memory = [0; 64 * 1024];
+	let mut other = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_named_module(
+		ModuleId(1),
+		"import './consumer.js'; throw 900; export function answer(addend) { return 40 + addend; }",
+	).unwrap();
+	let request = waiting(run(&mut interpreter, &mut Vec::new(), 1));
+	interpreter
+		.provide_module(
+			request,
+			ModuleId(2),
+			"import { answer } from './entry.js'; throw answer(2);",
+		)
+		.unwrap();
+	let request = waiting(run(&mut interpreter, &mut Vec::new(), 1));
+	interpreter
+		.provide_module(request, ModuleId(1), "")
+		.unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+
+	for boundary in 0..1000 {
+		if boundary % 7 == 0 {
+			let mut image = vec![0; interpreter.snapshot_size()];
+			interpreter.capture(&mut image).unwrap();
+			let mut restored =
+				Interpreter::restore(&mut other, &image).unwrap();
+			assert_eq!(
+				run(&mut restored, &mut Vec::new(), 1),
+				expected,
+				"boundary {boundary}"
+			);
+		}
+		match interpreter.step(1) {
+			StepStatus::BudgetExhausted => {}
+			status => {
+				assert_eq!(status, expected);
+				return;
+			}
+		}
+	}
+	panic!("evaluation did not finish");
+}
+
+#[test]
 fn linking_loads_the_graph_before_running_any_module_body() {
 	let mut memory = [0; 32 * 1024];
 	let mut other = [0; 32 * 1024];

@@ -1605,16 +1605,17 @@ fn execute(
 			job.edges[STACK] = heap.allocate(operand)?;
 		}
 		Op::Push | Op::PushFunction => {
-			let mut operand = Record::new(Kind::Operand);
-			operand.edges[0] = job.edges[STACK];
-			if op == Op::PushFunction {
+			let mut operand = if op == Op::PushFunction {
 				heap.require(2)?;
-				let mut function = Record::new(Kind::Function);
-				function.edges[0] = instruction.edges[1];
-				function.edges[1] = current_scope(heap, job);
-				operand.edges[1] = heap.allocate(function)?;
-				operand.data[0] = intrinsic::SCRIPT_FUNCTION;
-			}
+				lexical::closure(
+					heap,
+					instruction.edges[1],
+					current_scope(heap, job),
+				)?
+			} else {
+				Record::new(Kind::Operand)
+			};
+			operand.edges[0] = job.edges[STACK];
 			Value::decode(&instruction).unwrap().encode(&mut operand);
 			job.edges[STACK] = heap.allocate(operand)?;
 		}

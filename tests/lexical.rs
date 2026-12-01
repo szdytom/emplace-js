@@ -128,3 +128,40 @@ fn strict_function_parameters_bind_arguments_in_source_order() {
 		assert_eq!(drive(&mut interpreter), expected, "{source}");
 	}
 }
+
+#[test]
+fn function_declarations_are_initialized_when_a_scope_opens() {
+	for source in [
+		"throw factorial(5) - 78; function factorial(n) { if (n < 2) return 1; return n * factorial(n - 1); }",
+		"let outside; { outside = local; function local(n) { return n + 1; } } throw outside(41);",
+		"function outer(inner) { return inner(); function inner() { return 0; } function inner() { return 42; } } throw outer(null);",
+		"let n = 41; { function n() { return 90; } } function add() { return n + 1; } throw add();",
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert_eq!(
+			drive(&mut interpreter),
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
+			"{source}",
+		);
+	}
+
+	for source in [
+		"function f() {} function f() {}",
+		"{ function f() {} let f; }",
+		"if (true) function f() {}",
+		"function outer() { function f() {} let f; }",
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert!(
+			matches!(
+				drive(&mut interpreter),
+				StepStatus::Failed(ScriptError::Syntax { .. }),
+			),
+			"{source}"
+		);
+	}
+}

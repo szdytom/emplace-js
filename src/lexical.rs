@@ -6,6 +6,8 @@ pub(crate) const EXPORTED: u8 = 2;
 pub(crate) const IMPORTED: u8 = 4;
 pub(crate) const PARAMETER: u8 = 8;
 pub(crate) const CATCH: u8 = 16;
+pub(crate) const HOISTED_FUNCTION: u8 = 32;
+pub(crate) const FUNCTION_VAR: u8 = 64;
 pub(crate) const INITIALIZED: usize = 32;
 
 pub(crate) const PARENT_SCOPE: usize = 0;
@@ -22,6 +24,20 @@ const REMAINING_PARAMETERS: usize = 4;
 
 const OPEN: u8 = 0;
 const INITIALIZE: u8 = 1;
+
+pub(crate) fn closure(
+	heap: &mut Heap<'_>,
+	entry: Id,
+	scope: Id,
+) -> Result<Record, MemoryError> {
+	let mut function = Record::new(Kind::Function);
+	function.edges[0] = entry;
+	function.edges[1] = scope;
+	let mut operand = Record::new(Kind::Operand);
+	operand.data[0] = intrinsic::SCRIPT_FUNCTION;
+	operand.edges[1] = heap.allocate(function)?;
+	Ok(operand)
+}
 
 pub(crate) fn prepare_scope(
 	heap: &mut Heap<'_>,
@@ -55,7 +71,11 @@ pub(crate) fn scope_step(
 	let mut binding = Record::new(Kind::Binding);
 	binding.edges[NEXT] = env.edges[BINDINGS];
 	binding.edges[DEFINITION] = declaration;
-	if definition.data[0] & PARAMETER != 0 {
+	if definition.data[0] & HOISTED_FUNCTION != 0 {
+		heap.require(2)?;
+		let value = closure(heap, definition.edges[2], scope)?;
+		assign_value(&mut binding, value);
+	} else if definition.data[0] & PARAMETER != 0 {
 		if setup.data[LOOKUP_PARAMETER] == 0 {
 			setup.data[LOOKUP_PARAMETER] = 1;
 			setup.edges[ARGUMENT_CURSOR] = setup.edges[ARGUMENTS];
@@ -148,7 +168,13 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	match record.kind {
 		Kind::Declaration => {
 			record.data[0]
-				& !(CONSTANT | EXPORTED | IMPORTED | PARAMETER | CATCH)
+				& !(CONSTANT
+					| EXPORTED
+					| IMPORTED
+					| PARAMETER
+					| CATCH
+					| HOISTED_FUNCTION
+					| FUNCTION_VAR)
 				== 0
 				&& record.word(4) != 0
 				&& syntax::has_span(
@@ -158,9 +184,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					record.word(4),
 				)
 				&& optional(record.edges[0], Kind::Declaration)
-				&& if record.data[0] & IMPORTED == 0 {
-					record.edges[2..].iter().all(|&edge| edge == Id::NONE)
-				} else {
+				&& if record.data[0] & IMPORTED != 0 {
 					is(record.edges[2], Kind::Import)
 						&& record.word(12) != 0
 						&& syntax::has_span(
@@ -170,6 +194,13 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							record.word(12),
 						)
 						&& optional(record.edges[4], Kind::Binding)
+				} else {
+					record.edges[3..].iter().all(|&edge| edge == Id::NONE)
+						&& if record.data[0] & HOISTED_FUNCTION != 0 {
+							optional(record.edges[2], Kind::Instruction)
+						} else {
+							record.edges[2] == Id::NONE
+						}
 				}
 		}
 		Kind::Environment => {

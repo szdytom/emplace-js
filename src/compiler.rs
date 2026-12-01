@@ -13,6 +13,7 @@ const FUNCTION_DEPTH: usize = 0;
 const UNARY_PRECEDENCE: u8 = 13;
 const CONSTRUCTOR_HEAD: u8 = 15;
 const LOGICAL_KIND: usize = 35;
+const FUNCTION_BODY: u8 = 3;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
@@ -513,9 +514,21 @@ impl Compiler<'_, '_> {
 			task.edges[4] = Id::NONE;
 			self.replace(id, task, Task::DeclarationCheck, flags);
 		} else if remaining == 1 {
-			return Err(CompileError::Syntax(
-				self.heap.read(task.edges[1]).word(8),
-			));
+			let mut previous = self.heap.read(task.edges[2]);
+			if flags & lexical::FUNCTION_VAR == 0
+				|| previous.data[0]
+					& (lexical::FUNCTION_VAR | lexical::PARAMETER)
+					== 0
+			{
+				return Err(CompileError::Syntax(
+					self.heap.read(task.edges[1]).word(8),
+				));
+			}
+			previous.data[0] = flags;
+			self.heap.write(task.edges[2], previous);
+			task.edges[1] = task.edges[2];
+			task.edges[2..].fill(Id::NONE);
+			self.replace(id, task, Task::DeclarationValue, flags);
 		} else {
 			task.edges[3] = next_left;
 			task.edges[4] = next_right;
@@ -648,13 +661,25 @@ impl Compiler<'_, '_> {
 					self.consume(token);
 					self.replace(id, task, Task::ModuleExport, 0);
 				}
-				Token::Let | Token::Const if arg <= 1 => {
+				Token::Let | Token::Const if arg != 2 => {
 					self.consume(token);
 					let flags = if symbol == Token::Const {
 						lexical::CONSTANT
 					} else {
 						0
 					};
+					self.replace(id, task, Task::DeclarationName, flags);
+				}
+				Token::Function if arg != 2 => {
+					self.consume(token);
+					let flags = lexical::HOISTED_FUNCTION
+						| if arg == FUNCTION_BODY
+							|| arg == 0 && self.mode() != Mode::Module
+						{
+							lexical::FUNCTION_VAR
+						} else {
+							0
+						};
 					self.replace(id, task, Task::DeclarationName, flags);
 				}
 				Token::Function => {
@@ -899,14 +924,17 @@ impl Compiler<'_, '_> {
 				self.pop(task);
 			}
 			Task::ModuleExport
-				if matches!(symbol, Token::Let | Token::Const) =>
+				if matches!(
+					symbol,
+					Token::Let | Token::Const | Token::Function
+				) =>
 			{
 				self.consume(token);
 				let flags = lexical::EXPORTED
-					| if symbol == Token::Const {
-						lexical::CONSTANT
-					} else {
-						0
+					| match symbol {
+						Token::Const => lexical::CONSTANT,
+						Token::Function => lexical::HOISTED_FUNCTION,
+						_ => 0,
 					};
 				self.replace(id, task, Task::DeclarationName, flags);
 			}
@@ -924,6 +952,11 @@ impl Compiler<'_, '_> {
 			Task::DeclarationValue if arg & lexical::CATCH != 0 => {
 				self.emit(Op::Initialize, task.edges[1], Value::Undefined)?;
 				self.pop(task);
+			}
+			Task::DeclarationValue if arg & lexical::HOISTED_FUNCTION != 0 => {
+				task.edges[4] = task.edges[1];
+				task.edges[1] = Id::NONE;
+				self.replace(id, task, Task::FunctionStart, 0);
 			}
 			Task::DeclarationValue
 				if arg & (lexical::IMPORTED | lexical::PARAMETER) != 0 =>
@@ -1093,7 +1126,7 @@ impl Compiler<'_, '_> {
 				(_, Token::RightParen) => {
 					self.consume(token);
 					self.expect(Token::LeftBrace)?;
-					self.push(Task::Statements, 1)?;
+					self.push(Task::Statements, FUNCTION_BODY)?;
 					let top = self.state.edges[TOP];
 					let mut body = self.heap.read(top);
 					body.edges[1] = task.edges[3];
@@ -1133,19 +1166,27 @@ impl Compiler<'_, '_> {
 			Task::FunctionBody => {
 				self.heap.require(2)?;
 				self.append(Op::ReturnUndefined)?;
-				let function = self.emit(
-					Op::PushFunction,
-					task.edges[2],
-					Value::Undefined,
-				)?;
-				self.patch(task.edges[1], function);
 				self.state.set_word(
 					FUNCTION_DEPTH,
 					self.state.word(FUNCTION_DEPTH) - 1,
 				);
-				task.edges[1] = Id::NONE;
-				task.edges[2] = Id::NONE;
-				self.replace(id, task, Task::Infix, arg);
+				if let Some(mut declaration) = self.heap.get(task.edges[4]) {
+					let skip = self.append(Op::Nop)?;
+					declaration.edges[2] = task.edges[2];
+					self.heap.write(task.edges[4], declaration);
+					self.patch(task.edges[1], skip);
+					self.pop(task);
+				} else {
+					let function = self.emit(
+						Op::PushFunction,
+						task.edges[2],
+						Value::Undefined,
+					)?;
+					self.patch(task.edges[1], function);
+					task.edges[1] = Id::NONE;
+					task.edges[2] = Id::NONE;
+					self.replace(id, task, Task::Infix, arg);
+				}
 			}
 			Task::ArrayValue => match symbol {
 				Token::RightBracket => {
@@ -1454,6 +1495,13 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				| Task::ObjectValue
 				| Task::PropertyAssignment => is(record.edges[3], Kind::Token),
 				Task::StringLiteral => is(record.edges[4], Kind::TextBuilder),
+				Task::FunctionStart
+				| Task::FunctionParameters
+				| Task::FunctionBody => {
+					optional(record.edges[1], Kind::Instruction)
+						&& optional(record.edges[2], Kind::Instruction)
+						&& optional(record.edges[4], Kind::Declaration)
+				}
 				Task::ImportList | Task::ImportFrom => {
 					is(record.edges[2], Kind::Import)
 						&& optional(record.edges[3], Kind::Token)

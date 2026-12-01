@@ -60,7 +60,7 @@ All payload integers are unsigned unless otherwise specified.
 | 25 | Module task | Current evaluation, static dependency stack, dynamic import or promise reaction awaiting completion, next parked task, kept-object list | Task type at 0, with evaluation (0), cleanup (1), and promise reaction (2) |
 | 26 | Host completion | Next completion, pending promise | 64-bit completion ID at 0 |
 | 27 | Compiler context | Code instance, current lexical scope instruction | Compilation mode at 0 |
-| 28 | Declaration | Next declaration, name source cursor, import, remote name source cursor, linked binding | Declaration state |
+| 28 | Declaration | Next declaration, name source cursor, import or hoisted function entry, remote name source cursor, linked binding | Declaration state |
 | 29 | Lexical environment | Parent environment, first binding | |
 | 30 | Binding | Next binding, declaration, referenced value | Value payload and initialized flag at 32 |
 | 31 | Scope setup | Next declaration or binding, environment or initializing declaration, argument list, argument lookup cursor | Operation and parameter lookup state |
@@ -211,7 +211,9 @@ promise. Await reactions mark their task eligible and make it the next
 task selected from the parked list.
 
 A declaration stores flags at byte 0 for constant (bit 0), exported
-(bit 1), imported (bit 2), parameter (bit 3), and catch binding (bit 4). Byte 1 is the local name's chunk offset,
+(bit 1), imported (bit 2), parameter (bit 3), catch binding (bit 4),
+hoisted function (bit 5), and a var-scoped function declaration (bit 6).
+Byte 1 is the local name's chunk offset,
 and bytes 4 and 8 hold its 32-bit length and position. An imported
 declaration also stores the remote chunk offset at byte 2 and the remote
 name's 32-bit length and position at bytes 12 and 16. Its linked binding
@@ -219,6 +221,10 @@ is the same mutable cell accessed by the exporting module. A parameter
 stores its 32-bit argument index at byte 20. The scope setup frame stores
 the operation at byte 0, a lookup-active flag at byte 1, and a 32-bit
 remaining argument count at byte 4.
+
+Opening a scope initializes its hoisted function cells with closures
+capturing the new environment. Module scope setup runs before linking
+dependencies, making exported function cells available in cycles.
 
 An export lookup stores its phase at byte 0 (selecting a candidate or
 comparing bytes), the original chunk offset at byte 1, the comparison
