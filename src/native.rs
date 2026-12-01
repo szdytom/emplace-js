@@ -323,10 +323,12 @@ pub(crate) enum Outcome {
 	GetObjectPrototype(Record),
 	HasProperty {
 		owner: Id,
+		key: Id,
 		cursor: Id,
 		own: bool,
 		describe: bool,
 		box_primitives: bool,
+		enumerable: bool,
 	},
 	StartPropertyKeys(Record),
 	StepPropertyKeys(Id),
@@ -550,6 +552,8 @@ pub(crate) fn step<C>(
 								| Builtin::PromiseThen
 								| Builtin::PromiseCatch
 								| Builtin::PromiseFinally
+								| Builtin::HasOwnProperty
+								| Builtin::PropertyIsEnumerable
 						)
 					) {
 						frame.edges[GLOBAL] = function.edges[2];
@@ -946,10 +950,27 @@ pub(crate) fn step<C>(
 			property @ (Builtin::ObjectHasOwn
 			| Builtin::ReflectHas
 			| Builtin::ObjectGetOwnPropertyDescriptor
-			| Builtin::ReflectGetOwnPropertyDescriptor) => {
+			| Builtin::ReflectGetOwnPropertyDescriptor
+			| Builtin::HasOwnProperty
+			| Builtin::PropertyIsEnumerable) => {
+				let arguments = frame.edges[ARGUMENTS];
+				let method = property.object_receiver();
+				let owner = if method {
+					frame.edges[GLOBAL]
+				} else {
+					arguments
+				};
+				let key = if frame.edges[GLOBAL_CURSOR] != Id::NONE {
+					frame.edges[GLOBAL_CURSOR]
+				} else if method {
+					arguments
+				} else {
+					heap.get(arguments).map_or(Id::NONE, |value| value.edges[0])
+				};
 				return (
 					Outcome::HasProperty {
-						owner: frame.edges[ARGUMENTS],
+						owner,
+						key,
 						cursor: frame.edges[NAME_CURSOR],
 						own: !matches!(property, Builtin::ReflectHas),
 						describe: matches!(
@@ -957,10 +978,15 @@ pub(crate) fn step<C>(
 							Builtin::ObjectGetOwnPropertyDescriptor
 								| Builtin::ReflectGetOwnPropertyDescriptor
 						),
-						box_primitives: matches!(
+						box_primitives: method
+							|| matches!(
+								property,
+								Builtin::ObjectHasOwn
+									| Builtin::ObjectGetOwnPropertyDescriptor
+							),
+						enumerable: matches!(
 							property,
-							Builtin::ObjectHasOwn
-								| Builtin::ObjectGetOwnPropertyDescriptor
+							Builtin::PropertyIsEnumerable
 						),
 					},
 					1,
@@ -1866,6 +1892,12 @@ pub(crate) fn set_builtin_cursor(heap: &mut Heap<'_>, frame: Id, cursor: Id) {
 	heap.write(frame, record);
 }
 
+pub(crate) fn set_property_key(heap: &mut Heap<'_>, frame: Id, key: Id) {
+	let mut record = heap.read(frame);
+	record.edges[GLOBAL_CURSOR] = key;
+	heap.write(frame, record);
+}
+
 pub(crate) fn follow_binding(heap: &mut Heap<'_>, id: Id, target: Id) {
 	let mut frame = heap.read(id);
 	frame.data[PHASE] = FOLLOW_BINDING;
@@ -1968,6 +2000,19 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			let phase = record.data[PHASE];
 			let resolving = matches!(phase, FIND | COMPARE);
 			let builtin = Builtin::decode(record.data[BUILTIN]);
+			let object_method = phase == INVOKE_BUILTIN
+				&& builtin.is_some_and(Builtin::object_receiver);
+			let property_query = object_method
+				|| phase == INVOKE_BUILTIN
+					&& matches!(
+						builtin,
+						Some(
+							Builtin::ObjectHasOwn
+								| Builtin::ReflectHas
+								| Builtin::ObjectGetOwnPropertyDescriptor
+								| Builtin::ReflectGetOwnPropertyDescriptor
+						)
+					);
 			let weak_reference = phase == INVOKE_BUILTIN
 				&& matches!(
 					builtin,
@@ -1985,6 +2030,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							is(record.edges[GLOBAL], Kind::HostCompletion)
 						} else if phase == GLOBAL_PROPERTY {
 							is(record.edges[GLOBAL], Kind::Object)
+						} else if object_method {
+							optional(record.edges[GLOBAL], Kind::Operand)
 						} else if phase == INVOKE_BUILTIN {
 							optional(record.edges[GLOBAL], Kind::DateObject)
 								|| is(record.edges[GLOBAL], Kind::Weak)
@@ -2070,7 +2117,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					INVOKE_BUILTIN
 						if matches!(
 							builtin,
-							Some(Builtin::ObjectHasOwn | Builtin::ReflectHas)
+							Some(
+								Builtin::ObjectHasOwn
+									| Builtin::ReflectHas
+									| Builtin::HasOwnProperty
+									| Builtin::PropertyIsEnumerable
+							)
 						) =>
 					{
 						record.edges[NAME_CURSOR] == Id::NONE
@@ -2217,6 +2269,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				}
 				&& (weak_reference
 					|| phase == INVOKE_SCRIPT
+					|| property_query
+						&& optional(record.edges[GLOBAL_CURSOR], Kind::Operand)
 					|| syntax::valid_cursor(
 						heap,
 						record.edges[GLOBAL_CURSOR],

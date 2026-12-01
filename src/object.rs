@@ -24,6 +24,7 @@ const RIGHT: usize = 2;
 const PROTOTYPE_OWNER: usize = 3;
 const COMPARING: u8 = 1;
 const GLOBAL_OBJECT: usize = 1;
+const OBJECT_PROTOTYPE_SLOTS: u32 = 8;
 pub(crate) const NON_EXTENSIBLE: usize = 31;
 
 pub(crate) const WRITABLE: u8 = 1;
@@ -98,7 +99,7 @@ pub(crate) fn object_prototype(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 	if let Some(realm) = heap.get(heap.realm()) {
 		return Ok(realm.edges[0]);
 	}
-	heap.require(4)?;
+	heap.require(OBJECT_PROTOTYPE_SLOTS)?;
 	let prototype = with_prototype(heap, Id::NONE)?;
 	add_intrinsic_property(
 		heap,
@@ -106,6 +107,20 @@ pub(crate) fn object_prototype(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 		"constructor",
 		intrinsic::callable_value(intrinsic::Builtin::Object),
 	)?;
+	for (name, builtin) in [
+		("hasOwnProperty", intrinsic::Builtin::HasOwnProperty),
+		(
+			"propertyIsEnumerable",
+			intrinsic::Builtin::PropertyIsEnumerable,
+		),
+	] {
+		add_intrinsic_property(
+			heap,
+			prototype,
+			name,
+			intrinsic::callable_value(builtin),
+		)?;
+	}
 	let mut realm = Record::new(Kind::Realm);
 	realm.edges[0] = prototype;
 	let id = heap.allocate(realm)?;
@@ -137,7 +152,13 @@ pub(crate) fn global_object(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 	if global != Id::NONE {
 		return Ok(global);
 	}
-	heap.require(3 + if heap.realm() == Id::NONE { 4 } else { 0 })?;
+	heap.require(
+		3 + if heap.realm() == Id::NONE {
+			OBJECT_PROTOTYPE_SLOTS
+		} else {
+			0
+		},
+	)?;
 	object_prototype(heap)?;
 	let global = wrap(heap, None)?;
 	let id = global.edges[1];

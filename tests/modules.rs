@@ -96,7 +96,8 @@ fn namespace_and_import_meta_report_null_prototypes() {
 			|| Object.preventExtensions(ns) !== ns) throw 0;
 		const entry = Object.getOwnPropertyDescriptor(ns, 'x');
 		if (!entry.writable || !entry.enumerable || entry.configurable || entry.value !== 42
-			|| Reflect.getOwnPropertyDescriptor(ns, 'missing') !== undefined) throw 0;
+			|| Reflect.getOwnPropertyDescriptor(ns, 'missing') !== undefined
+			|| !Object.prototype.hasOwnProperty.call(ns, 'x') || !Object.prototype.propertyIsEnumerable.call(ns, 'x')) throw 0;
 		if (Object.defineProperty(ns, 'x', {value: 42}) !== ns || !Reflect.defineProperty(ns, 'x', {})
 			|| Reflect.defineProperty(ns, 'x', {value: 0}) || Reflect.defineProperty(ns, 'x', {configurable: true})
 			|| Reflect.defineProperty(ns, 'x', {get: undefined}) || Reflect.defineProperty(ns, 'missing', {})) throw 0;
@@ -119,6 +120,8 @@ fn namespace_own_property_queries_check_uninitialized_exports() {
 	let mut interpreter = Interpreter::new(&mut memory).unwrap();
 	interpreter.start_named_module(ModuleId(1), "import * as ns from './self.js';
 		if (!Reflect.has(ns, 'x') || !('x' in ns) || Object.hasOwn(ns, 'missing')) throw 0;
+		try { Object.prototype.hasOwnProperty.call(ns, 'x'); throw 0; }
+		catch (err) { if (!(err instanceof ReferenceError)) throw err; }
 		try { Object.hasOwn(ns, 'x'); } catch (err) { if (err instanceof ReferenceError) throw 42; }
 		export const x = 0;").unwrap();
 	let request = waiting(run(&mut interpreter, &mut Vec::new(), 1));

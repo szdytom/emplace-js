@@ -2332,6 +2332,10 @@ fn attach_receiver(
 		&& intrinsic::callable(receiver)
 	{
 		*value = intrinsic::call_reference(heap, receiver)?;
+	} else if intrinsic::uses_object_receiver(*value) {
+		receiver.edges[0] = Id::NONE;
+		intrinsic::detach_receiver(&mut receiver);
+		value.edges[intrinsic::SCRIPT_RECEIVER] = heap.allocate(receiver)?;
 	}
 	Ok(())
 }
@@ -2554,12 +2558,14 @@ fn invoke<C>(
 		}
 		Outcome::HasProperty {
 			owner: owner_id,
+			key: key_id,
 			mut cursor,
 			own,
 			describe,
 			box_primitives,
+			enumerable,
 		} => {
-			let Some(mut owner) = heap.get(owner_id) else {
+			let Some(owner) = heap.get(owner_id) else {
 				raise_runtime(heap, job, TYPE);
 				return Ok(work);
 			};
@@ -2578,12 +2584,11 @@ fn invoke<C>(
 				raise_runtime(heap, job, TYPE);
 				return Ok(work);
 			}
-			let key_id = owner.edges[0];
 			let Some(key) = heap.get(key_id) else {
 				heap.require(3)?;
 				let key = text::operand(text::ascii(heap, "undefined")?);
-				owner.edges[0] = heap.allocate(key)?;
-				heap.write(owner_id, owner);
+				let key = heap.allocate(key)?;
+				native::set_property_key(heap, frame, key);
 				return Ok(work);
 			};
 			if key.data[0] != intrinsic::TEXT {
@@ -2611,8 +2616,7 @@ fn invoke<C>(
 				| PropertyPresence::Absent)
 					if !describe =>
 				{
-					let present =
-						matches!(presence, PropertyPresence::Present(..));
+					let present = matches!(presence, PropertyPresence::Present(_, flags) if !enumerable || flags & object::ENUMERABLE != 0);
 					let mut value = Record::new(Kind::Operand);
 					Value::Boolean(present).encode(&mut value);
 					value

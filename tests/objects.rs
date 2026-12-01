@@ -228,7 +228,11 @@ fn own_property_queries_and_reflect_has_use_the_correct_lookup_scope() {
 		child.local = undefined;
 		child.undefined = 0;
 		const array = [undefined, , 0];
+		Object.defineProperty(child, 'hidden', { value: 42 });
 		if (Object.hasOwn(child, 'shared') || !Reflect.has(child, 'shared') || !Object.hasOwn(child, 'local')
+			|| !child.hasOwnProperty() || !child.hasOwnProperty('hidden') || child.propertyIsEnumerable('hidden')
+			|| !child.propertyIsEnumerable('local') || !Object.prototype.hasOwnProperty.call(array, 0)
+			|| Object.prototype.hasOwnProperty.call(array, 1) || !Object.prototype.propertyIsEnumerable.call('🎮', 1)
 			|| !Object.hasOwn(child) || !Object.hasOwn(array, 'length') || Object.hasOwn(array, 'push')
 			|| !Object.hasOwn(array, 0) || Object.hasOwn(array, 1) || !Object.hasOwn('🎮', 1)
 			|| Object.hasOwn('🎮', 2) || !Object.hasOwn('🎮', 'length') || Object.hasOwn(3, 'value')) throw 0;

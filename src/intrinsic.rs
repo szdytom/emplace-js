@@ -89,6 +89,8 @@ pub(crate) enum Builtin {
 	ReflectPreventExtensions,
 	ObjectIsExtensible,
 	ReflectIsExtensible,
+	HasOwnProperty,
+	PropertyIsEnumerable,
 }
 
 impl Builtin {
@@ -154,8 +156,14 @@ impl Builtin {
 			58 => Self::ReflectPreventExtensions,
 			59 => Self::ObjectIsExtensible,
 			60 => Self::ReflectIsExtensible,
+			61 => Self::HasOwnProperty,
+			62 => Self::PropertyIsEnumerable,
 			_ => return None,
 		})
+	}
+
+	pub(crate) fn object_receiver(self) -> bool {
+		matches!(self, Self::HasOwnProperty | Self::PropertyIsEnumerable)
 	}
 }
 
@@ -435,9 +443,17 @@ pub(crate) fn builtin_instance(
 }
 
 pub(crate) fn detach_receiver(value: &mut Record) {
-	if value.data[0] == SCRIPT_FUNCTION || is_function_call(*value) {
+	if value.data[0] == SCRIPT_FUNCTION
+		|| is_function_call(*value)
+		|| uses_object_receiver(*value)
+	{
 		value.edges[SCRIPT_RECEIVER] = Id::NONE;
 	}
+}
+
+pub(crate) fn uses_object_receiver(value: Record) -> bool {
+	value.data[0] == BUILTIN_FUNCTION
+		&& Builtin::decode(value.data[1]).is_some_and(Builtin::object_receiver)
 }
 
 pub(crate) fn is_function_call(value: Record) -> bool {
@@ -477,6 +493,10 @@ pub(crate) fn bind_explicit_receiver(
 		.get(receiver)
 		.unwrap_or_else(|| Record::new(crate::heap::Kind::Operand));
 	let builtin = Builtin::decode(target.data[1]).unwrap();
+	if builtin.object_receiver() {
+		target.edges[SCRIPT_RECEIVER] = receiver;
+		return;
+	}
 	if matches!(builtin, Builtin::FunctionCall) {
 		target.edges[SCRIPT_RECEIVER] =
 			if callable(value) { receiver } else { Id::NONE };
@@ -633,6 +653,14 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 								target.kind == crate::heap::Kind::Operand
 									&& callable(target)
 							},
+						)
+				}
+				Some(
+					Builtin::HasOwnProperty | Builtin::PropertyIsEnumerable,
+				) => {
+					operand.edges[SCRIPT_RECEIVER] == Id::NONE
+						|| heap.get(operand.edges[SCRIPT_RECEIVER]).is_some_and(
+							|owner| owner.kind == crate::heap::Kind::Operand,
 						)
 				}
 				Some(Builtin::WeakDeref) => {
