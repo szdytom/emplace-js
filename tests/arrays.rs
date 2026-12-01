@@ -1245,3 +1245,83 @@ fn array_slice_captures_length_and_defines_properties_on_species_results() {
 	"#;
 	check_traversal_snapshots(source, "array slice");
 }
+
+#[test]
+fn array_from_builds_iterables_with_ordered_callbacks_and_iterator_close() {
+	let source = r#"
+		let trace = '';
+		const context = {};
+		const output = Object.create({set 0(v) { throw 1; },
+			set length(v) { trace += 'length' + v + ';'; }});
+		function Custom() {
+			if (arguments.length !== 0) throw 2;
+			trace += 'construct;';
+			return output;
+		}
+		let index = 0;
+		const iterable = { get [Symbol.iterator]() {
+			trace += 'method;';
+			return function () {
+				if (this !== iterable) throw 3;
+				trace += 'iterator;';
+				return { next() { trace += 'next;'; return { value: index++, done: index > 2 }; },
+					return() { trace += 'close;'; return {}; } };
+			};
+		} };
+		const result = Array.from.call(Custom, iterable, function (value, i) {
+			if (this !== context || arguments.length !== 2 || value !== i) throw 4;
+			trace += 'map' + i + ';';
+			return value + 20;
+		}, context);
+		if (result !== output || result[0] !== 20 || result[1] !== 21 ||
+		    trace !== 'method;construct;iterator;next;map0;next;map1;next;length2;') throw 5;
+		if (Array.from('a💩b').join(',') !== 'a,💩,b' ||
+		    Array.from.call(null, new Set([2, 5])).join(',') !== '2,5') throw 6;
+		const sentinel = {};
+		index = 0;
+		try { Array.from(iterable, () => { throw sentinel; }); throw 7; }
+		catch (error) { if (error !== sentinel || !trace.endsWith('iterator;next;close;')) throw error; }
+		function Locked() { return Object.defineProperty({}, '0', {value: 0}); }
+		index = 0;
+		try { Array.from.call(Locked, iterable); throw 8; }
+		catch (error) { if (!(error instanceof TypeError) || !trace.endsWith('iterator;next;close;')) throw error; }
+		const prior = trace;
+		try { Array.from(iterable, null); throw 9; }
+		catch (error) { if (!(error instanceof TypeError) || trace !== prior) throw error; }
+		throw result[1] * 2;
+	"#;
+	check_traversal_snapshots(source, "iterable Array.from");
+}
+
+#[test]
+fn array_from_and_of_resume_custom_construction_for_indexed_inputs() {
+	let source = r#"
+		let trace = '';
+		const input = { [Symbol.iterator]: null,
+			get length() { trace += 'length;'; return { valueOf() { trace += 'convert;'; return 2.7; } }; },
+			get 0() { trace += 'get;'; return 40; }
+		};
+		function Result(length) {
+			if (arguments.length !== 1 || length !== 2) throw 1;
+			trace += 'construct;';
+		}
+		const result = Array.from.call(Result, input, function (value, i) {
+			if (this !== undefined) throw 2;
+			trace += i + ';';
+			return value === undefined ? 2 : value;
+		});
+		if (!(result instanceof Result) || result.length !== 2 ||
+		    trace !== 'length;convert;construct;get;0;1;' || result[0] !== 40 || result[1] !== 2) throw 3;
+		const other = Array.of.call(Result, 40, 2);
+		if (!(other instanceof Result) || other.length !== 2 || other[0] !== 40 || other[1] !== 2 ||
+		    trace !== 'length;convert;construct;get;0;1;construct;') throw 4;
+		const dense = Array.from({ length: 2, 1: 1 });
+		if (!Object.hasOwn(dense, 0) || dense[0] !== undefined || dense[1] !== 1 ||
+		    Array.from(19).length !== 0 || Array.of().length !== 0 ||
+		    !Array.isArray(Array.of.call(undefined, 42))) throw 5;
+		try { Array.from({length: 4294967296}); throw 6; }
+		catch (error) { if (!(error instanceof RangeError)) throw error; }
+		throw other[0] + other[1];
+	"#;
+	check_traversal_snapshots(source, "array-like Array.from and Array.of");
+}

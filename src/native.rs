@@ -562,6 +562,12 @@ pub(crate) enum Outcome {
 		arguments: Id,
 	},
 	StepArrayConcat(Id),
+	StartArrayBuild {
+		constructor: Id,
+		arguments: Id,
+		variadic: bool,
+	},
+	StepArrayBuild(Id),
 	StartCollection {
 		flavor: crate::collection::Flavor,
 		input: Id,
@@ -2360,6 +2366,27 @@ pub(crate) fn step<C>(
 					},
 					1,
 				);
+			}
+			builtin @ (Builtin::ArrayFrom | Builtin::ArrayOf) => {
+				let cursor = frame.edges[NAME_CURSOR];
+				if cursor != Id::NONE {
+					return (Outcome::StepArrayBuild(cursor), 1);
+				}
+				let arguments = frame.edges[ARGUMENTS];
+				let variadic = matches!(builtin, Builtin::ArrayOf);
+				let outcome = if !variadic
+					&& (heap.get(arguments).is_none_or(object::is_nullish)
+						|| !crate::array_build::valid_mapper(heap, arguments))
+				{
+					Outcome::NotCallable
+				} else {
+					Outcome::StartArrayBuild {
+						constructor: frame.edges[GLOBAL],
+						arguments,
+						variadic,
+					}
+				};
+				return (outcome, 1);
 			}
 			method @ (Builtin::ArrayEvery
 			| Builtin::ArraySome
@@ -4647,6 +4674,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						if matches!(builtin, Some(Builtin::ArrayConcat)) =>
 					{
 						optional(record.edges[NAME_CURSOR], Kind::ArrayConcat)
+					}
+					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::ArrayFrom | Builtin::ArrayOf)) => {
+						optional(record.edges[NAME_CURSOR], Kind::ArrayBuild)
 					}
 					INVOKE_BUILTIN
 						if builtin.is_some_and(Builtin::array_traversal) =>

@@ -236,6 +236,8 @@ pub(crate) enum Builtin {
 	DecodeUri,
 	DecodeUriComponent,
 	ObjectFromEntries,
+	ArrayFrom,
+	ArrayOf,
 }
 
 impl Builtin {
@@ -449,6 +451,8 @@ impl Builtin {
 			206 => Self::DecodeUri,
 			207 => Self::DecodeUriComponent,
 			208 => Self::ObjectFromEntries,
+			209 => Self::ArrayFrom,
+			210 => Self::ArrayOf,
 			_ => return None,
 		})
 	}
@@ -531,6 +535,8 @@ impl Builtin {
 				| Self::ArrayBufferTransferToFixed
 				| Self::ArrayBufferSlice
 				| Self::ArrayConcat
+				| Self::ArrayFrom
+				| Self::ArrayOf
 				| Self::Species
 				| Self::TypedArrayGetter
 				| Self::TypedArrayJoin
@@ -773,6 +779,8 @@ impl Builtin {
 			Self::ArrayBufferTransferToFixed => ("transferToFixedLength", 0.0),
 			Self::ArrayBufferSlice => ("slice", 2.0),
 			Self::ArrayConcat => ("concat", 1.0),
+			Self::ArrayFrom => ("from", 1.0),
+			Self::ArrayOf => ("of", 0.0),
 			Self::TypedArrayIntrinsic => ("TypedArray", 0.0),
 			Self::Species => ("get [Symbol.species]", 0.0),
 			Self::TypedArrayGetter => {
@@ -1159,14 +1167,14 @@ fn property_method(
 	}
 	if object.data[0] == BUILTIN_FUNCTION
 		&& object.data[1] == Builtin::Array as u8
-		&& syntax::span_matches(
-			heap,
-			instruction.edges[1],
-			instruction.data[1],
-			instruction.word(16),
-			b"isArray",
-		) {
-		return Some(Builtin::IsArray);
+	{
+		let (name, length) = read_name(heap, instruction);
+		return match &name[..length] {
+			b"isArray" => Some(Builtin::IsArray),
+			b"from" => Some(Builtin::ArrayFrom),
+			b"of" => Some(Builtin::ArrayOf),
+			_ => None,
+		};
 	}
 	if object.data[0] != NAMESPACE {
 		return None;

@@ -3288,6 +3288,94 @@ fn drive_set_operation(
 	Ok(None)
 }
 
+fn drive_array_build(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	frame: Id,
+	state: Id,
+) -> Result<Option<Record>, MemoryError> {
+	use crate::array_build::{self, Step};
+	use crate::iterator_protocol::{Mode, Step as Protocol};
+	let mut resume = Record::new(Kind::Instruction);
+	resume.data[0] = Op::ArrayBuildValue as u8;
+	resume.edges[1] = frame;
+	resume.edges[2] = state;
+	match array_build::step(heap, state)? {
+		Step::Pending => {}
+		Step::Request(request) => request_array_like(
+			heap,
+			job,
+			frame,
+			state,
+			Op::ArrayBuildValue,
+			request,
+		)?,
+		Step::Construct { function, length } => {
+			let function = heap.read(function);
+			if let Some(length) = length {
+				construct_with_length(heap, job, resume, function, length)?;
+			} else {
+				construct_with_arguments(heap, job, resume, function, &[])?;
+			}
+		}
+		Step::Iterate(protocol) => {
+			match drive_iterator_protocol(
+				heap,
+				job,
+				protocol,
+				frame,
+				Mode::Read,
+			)? {
+				Some(Protocol::Value) => {
+					heap.require(2)?;
+					array_build::yielded(heap, state);
+					guard_iterator_body(heap, job, protocol)?;
+				}
+				Some(Protocol::Done) => array_build::exhausted(heap, state),
+				Some(Protocol::Invalid) => raise_runtime(heap, job, TYPE),
+				None => {}
+				_ => unreachable!(),
+			}
+		}
+		Step::Map {
+			function,
+			receiver,
+			value,
+			index,
+		} => {
+			let mut position = Record::new(Kind::Operand);
+			Value::Number(index as f64).encode(&mut position);
+			let receiver = heap
+				.get(receiver)
+				.unwrap_or_else(|| Record::new(Kind::Operand));
+			call_with_arguments(
+				heap,
+				job,
+				resume,
+				heap.read(function),
+				receiver,
+				&[heap.read(value), position],
+			)?;
+		}
+		Step::ConvertNumber { cursor, value } => {
+			request_property_number(heap, job, frame, cursor, value)?
+		}
+		Step::Written(Some(protocol)) => {
+			leave_iterator_body(heap, job, protocol)
+		}
+		Step::Written(None) => {}
+		Step::IndexLimit(protocol) => {
+			heap.require(2)?;
+			guard_iterator_body(heap, job, protocol)?;
+			raise_runtime(heap, job, TYPE);
+		}
+		Step::Done(result) => return Ok(Some(result)),
+		Step::TypeError => raise_runtime(heap, job, TYPE),
+		Step::RangeError => raise_runtime(heap, job, RANGE),
+	}
+	Ok(None)
+}
+
 fn finish_iterator_helper(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
@@ -5831,6 +5919,29 @@ fn invoke<C>(
 			let cursor = crate::array_concat::start(heap, receiver, arguments)?;
 			native::set_builtin_cursor(heap, frame, cursor);
 			return Ok(work);
+		}
+		Outcome::StartArrayBuild {
+			constructor,
+			arguments,
+			variadic,
+		} => {
+			let state = crate::array_build::start(
+				heap,
+				constructor,
+				arguments,
+				variadic,
+			)?;
+			native::set_builtin_cursor(heap, frame, state);
+			return Ok(work);
+		}
+		Outcome::StepArrayBuild(state) => {
+			let Some(value) = drive_array_build(heap, job, frame, state)?
+			else {
+				return Ok(work);
+			};
+			job.edges[STACK] =
+				native::push_operand(heap, frame, job.edges[STACK], value);
+			job.edges[ACTIVE] = instruction.edges[0];
 		}
 		Outcome::StepArrayConcat(cursor) => {
 			use crate::array_concat::{self, Step};
@@ -8772,6 +8883,14 @@ fn execute(
 			let iterator = group_by::receive(heap, state, slot)?;
 			job.edges[STACK] = guard;
 			leave_iterator_body(heap, job, iterator);
+			job.edges[NATIVE] = instruction.edges[1];
+		}
+		Op::ArrayBuildValue => {
+			job.edges[STACK] = crate::array_build::receive(
+				heap,
+				instruction.edges[2],
+				job.edges[STACK],
+			);
 			job.edges[NATIVE] = instruction.edges[1];
 		}
 		Op::SetOperationValue => {

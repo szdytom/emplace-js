@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 191 |
+| 8 | 4 | Format version, currently 192 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -186,6 +186,7 @@ All payload integers are unsigned unless otherwise specified.
 | 152 | Set operation | Source Set operand, set-like operand state, optional traversal state, optional lookup cursor, optional result Set operand | Method, phase, source-side traversal flag, and removal flag at 0 through 3. |
 | 153 | Set-like operand state | Operand, optional `has` and `keys` methods, optional current key, optional entry to copy | Converted binary64 size at 8. |
 | 154 | URI conversion | Optional input source cursor, output text builder | Mode at 0 and input chunk offset at 1. |
+| 155 | Array construction from input | Optional constructor operand, optional call arguments, optional input operand or iterator protocol, array output state | Variadic flag, phase, and iterable flag at 0 through 2. A 64-bit captured input length starts at 8. |
 
 ## Evaluation state
 
