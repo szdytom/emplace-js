@@ -11,6 +11,68 @@ fn run(interpreter: &mut Interpreter<'_>) -> StepStatus {
 }
 
 #[test]
+fn join_reads_array_like_values_and_formats_separators() {
+	let source = r#"
+		const join = Function.prototype.call.bind(Array.prototype.join);
+		if ([null, , undefined, 4].join() !== ',,,4') throw 1;
+		if ([0, -0, NaN, Infinity, true].join('|') !== '0|0|NaN|Infinity|true') throw 2;
+		if (join({ __proto__: null, length: '3', 0: 'a', 2: 'b' }, '--') !== 'a----b') throw 3;
+		const base = { 1: 2 };
+		const input = Object.create(base);
+		input[0] = 40;
+		input.length = 2;
+		if (join(input, new String(' / ')) !== '40 / 2') throw 4;
+		if (join('xyz', null) !== 'xnullynullz') throw 5;
+		if (join(new Uint8Array(3), '') !== '000' || [].join('x') !== '') throw 6;
+		if (join({ length: -1, 0: 99 }) !== '' || !Object.hasOwn(Array.prototype, 'join')) throw 7;
+		if (Array.prototype.join.name !== 'join' || Array.prototype.join.length !== 1) throw 8;
+		try { join(null); throw 9; } catch (error) { if (!(error instanceof TypeError)) throw error; }
+		throw 42;
+	"#;
+	let mut memory = [0; 96 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	assert_eq!(
+		run(&mut interpreter),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
+fn join_resumes_copying_long_elements_and_utf16_separators() {
+	let word = "ab".repeat(350);
+	let source = format!(
+		r#"const value = ['{word}', , 'xy'].join('\uD83D\uDE00');
+		if (value.length === {length} && value[{first}] === '\uD83D' && value[{second}] === '\uDE00'
+		&& value[{last}] === 'y') throw 42;"#,
+		length = word.len() + 6,
+		first = word.len(),
+		second = word.len() + 3,
+		last = word.len() + 5
+	);
+	let mut memory = vec![0; 96 * 1024];
+	let mut destination = vec![0; 96 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(&source).unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in 0..150 {
+		let status = interpreter.step(31);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("array join did not finish");
+}
+
+#[test]
 fn shared_array_prototype_exposes_methods_and_inherited_properties() {
 	let mut memory = [0; 96 * 1024];
 	let mut destination = [0; 96 * 1024];

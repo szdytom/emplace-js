@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 57 |
+| 8 | 4 | Format version, currently 58 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -114,10 +114,11 @@ All payload integers are unsigned unless otherwise specified.
 | 80 | Module namespace visit | Parent visit, module, cursor through previous visits, bindings, aliases, or imports, previous completed visit | Phase at 0 |
 | 81 | Module namespace name | Next name, source, insertion predecessor, insertion successor, active comparison | Source offset at 0, byte length at 4 |
 | 82 | Iteration | Previous stack slot, input or current owner operand, current item or enumeration state, value lookup or visited-key object, optional key lookup | String chunk offset at 0, key enumeration flag at 1, key enumeration phase at 2, next value index at 4, observed array revision at 8 |
-| 83 | Apply arguments | Input storage, first argument, last argument, active cursor, optional lookup name | Phase at 0, string chunk offset at 1, 64-bit next index at 8 and length at 16 |
+| 83 | Array-like argument reader | Input storage, first argument, last argument, active cursor, optional lookup name | Phase at 0, string chunk offset at 1, stream elements without retaining the list at 2, 64-bit next index at 8 and length at 16 |
 | 84 | Bound function | Callable target, bound receiver, first bound argument, first own property | Constructable flag at 0, non-extensible flag at 31 |
 | 85 | Bound call | Bound function, next argument to copy, first copied argument, last copied argument | |
 | 86 | Accessor | Optional getter operand, optional setter operand | |
+| 87 | Array join | Array-like reader, output text builder, separator text, current string chunk, pending element | Phase at 0, chunk offset at 1, separator-needed flag at 2, remaining UTF-16 units at 4 |
 
 ## Evaluation state
 

@@ -9,6 +9,7 @@ const TAIL: usize = 2;
 const CURSOR: usize = 3;
 const KEY: usize = 4;
 const OFFSET: usize = 1;
+const STREAMING: usize = 2;
 const INDEX: usize = 8;
 const LENGTH: usize = 16;
 
@@ -24,9 +25,18 @@ pub(crate) fn start(
 	heap: &mut Heap<'_>,
 	source: Record,
 ) -> Result<Id, MemoryError> {
+	start_sequence(heap, source, false)
+}
+
+pub(crate) fn start_sequence(
+	heap: &mut Heap<'_>,
+	source: Record,
+	streaming: bool,
+) -> Result<Id, MemoryError> {
 	let mut list = Record::new(Kind::ApplyArguments);
+	list.data[STREAMING] = u8::from(streaming);
 	let id = source.edges[1];
-	let primitive = object::boxed_value(heap, source);
+	let primitive = object::boxed_value(heap, source).unwrap_or(source);
 	match source.data[0] {
 		intrinsic::ARRAY => {
 			let array = heap.read(id);
@@ -43,10 +53,8 @@ pub(crate) fn start(
 				u64::from(buffer::element_count(heap.read(id))),
 			);
 		}
-		_ if primitive
-			.is_some_and(|value| value.data[0] == intrinsic::TEXT) =>
-		{
-			let id = primitive.unwrap().edges[1];
+		_ if primitive.data[0] == intrinsic::TEXT => {
+			let id = primitive.edges[1];
 			let text = heap.read(id);
 			list.data[0] = TEXT;
 			list.edges[SOURCE] = id;
@@ -98,13 +106,7 @@ fn lookup_value(
 	})
 }
 
-fn append(
-	heap: &mut Heap<'_>,
-	list: &mut Record,
-	mut operand: Record,
-) -> Result<(), MemoryError> {
-	intrinsic::detach_receiver(&mut operand);
-	let id = heap.allocate(operand)?;
+fn append(heap: &mut Heap<'_>, list: &mut Record, id: Id) {
 	let tail = list.edges[TAIL];
 	if let Some(mut previous) = heap.get(tail) {
 		previous.edges[0] = id;
@@ -113,21 +115,59 @@ fn append(
 		list.edges[HEAD] = id;
 	}
 	list.edges[TAIL] = id;
-	list.set_number(INDEX, list.number(INDEX) + 1);
-	Ok(())
+}
+
+pub(crate) enum Sequence {
+	Pending,
+	Element(Id),
+	Done,
+}
+
+pub(crate) fn advance(
+	heap: &mut Heap<'_>,
+	id: Id,
+) -> Result<Sequence, MemoryError> {
+	let mut list = heap.read(id);
+	let outcome = match read(heap, &mut list)? {
+		Read::Pending => Sequence::Pending,
+		Read::Done => Sequence::Done,
+		Read::Element(mut operand) => {
+			intrinsic::detach_receiver(&mut operand);
+			let operand = heap.allocate(operand)?;
+			if list.data[STREAMING] == 0 {
+				append(heap, &mut list, operand);
+			}
+			list.set_number(INDEX, list.number(INDEX) + 1);
+			Sequence::Element(operand)
+		}
+	};
+	heap.write(id, list);
+	Ok(outcome)
 }
 
 pub(crate) fn step(
 	heap: &mut Heap<'_>,
 	id: Id,
 ) -> Result<Option<Id>, MemoryError> {
-	let mut list = heap.read(id);
+	Ok(match advance(heap, id)? {
+		Sequence::Done => Some(heap.read(id).edges[HEAD]),
+		_ => None,
+	})
+}
+
+enum Read {
+	Pending,
+	Element(Record),
+	Done,
+}
+
+fn read(heap: &mut Heap<'_>, list: &mut Record) -> Result<Read, MemoryError> {
 	let index = list.number(INDEX);
 	let cursor = list.edges[CURSOR];
 	if list.data[0] == FIND_LENGTH {
 		if cursor == Id::NONE {
-			begin_lookup(heap, &mut list, None)?;
-		} else if let Some(length) = lookup_value(heap, list)? {
+			begin_lookup(heap, list, None)?;
+		} else if let Some(length) = lookup_value(heap, *list)? {
 			let value = object::boxed_value(heap, length).unwrap_or(length);
 			list.edges[KEY] = Id::NONE;
 			if value.data[0] == intrinsic::TEXT {
@@ -146,7 +186,7 @@ pub(crate) fn step(
 		}
 	} else if list.data[0] == CONVERT_LENGTH {
 		let number = match syntax::step_numeric(heap, cursor) {
-			syntax::NumericStep::Running => return Ok(None),
+			syntax::NumericStep::Running => return Ok(Read::Pending),
 			syntax::NumericStep::Invalid => 0.0,
 			syntax::NumericStep::Done(number) => number,
 		};
@@ -154,22 +194,22 @@ pub(crate) fn step(
 		list.edges[CURSOR] = Id::NONE;
 		list.data[0] = FIND_INDEX;
 	} else if index == list.number(LENGTH) {
-		return Ok(Some(list.edges[HEAD]));
+		return Ok(Read::Done);
 	} else {
 		match list.data[0] {
 			ARRAY => {
 				let (next, value) = array::take_at(heap, cursor, index as u32);
-				append(heap, &mut list, value)?;
 				list.edges[CURSOR] = next;
+				return Ok(Read::Element(value));
 			}
 			TEXT => {
 				heap.require(3)?;
 				let (unit, next, offset) =
 					text::read_unit(heap, cursor, list.data[OFFSET]);
 				let value = text::operand(text::single_unit(heap, unit)?);
-				append(heap, &mut list, value)?;
 				list.edges[CURSOR] = next;
 				list.data[OFFSET] = offset;
+				return Ok(Read::Element(value));
 			}
 			TYPED => {
 				if cursor == Id::NONE {
@@ -181,24 +221,23 @@ pub(crate) fn step(
 				{
 					let mut value = Record::new(Kind::Operand);
 					number.encode(&mut value);
-					append(heap, &mut list, value)?;
 					list.edges[CURSOR] = Id::NONE;
+					return Ok(Read::Element(value));
 				}
 			}
 			FIND_INDEX => {
 				if cursor == Id::NONE {
-					begin_lookup(heap, &mut list, Some(index))?;
-				} else if let Some(value) = lookup_value(heap, list)? {
-					append(heap, &mut list, value)?;
+					begin_lookup(heap, list, Some(index))?;
+				} else if let Some(value) = lookup_value(heap, *list)? {
 					list.edges[CURSOR] = Id::NONE;
 					list.edges[KEY] = Id::NONE;
+					return Ok(Read::Element(value));
 				}
 			}
 			_ => unreachable!(),
 		}
 	}
-	heap.write(id, list);
-	Ok(None)
+	Ok(Read::Pending)
 }
 
 pub(crate) fn valid(heap: &Heap<'_>, list: Record) -> bool {
@@ -210,7 +249,11 @@ pub(crate) fn valid(heap: &Heap<'_>, list: Record) -> bool {
 	list.number(INDEX) <= list.number(LENGTH)
 		&& optional(list.edges[HEAD], Kind::Operand)
 		&& optional(list.edges[TAIL], Kind::Operand)
-		&& (list.number(INDEX) == 0) == (list.edges[HEAD] == Id::NONE)
+		&& match list.data[STREAMING] {
+			0 => (list.number(INDEX) == 0) == (list.edges[HEAD] == Id::NONE),
+			1 => list.edges[HEAD] == Id::NONE,
+			_ => false,
+		}
 		&& (list.edges[HEAD] == Id::NONE) == (list.edges[TAIL] == Id::NONE)
 		&& match list.data[0] {
 			ARRAY => {

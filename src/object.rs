@@ -33,7 +33,7 @@ const ARRAY_PROTOTYPE: usize = 4;
 const OBJECT_PROTOTYPE_SLOTS: u32 = 14;
 const STRING_PROTOTYPE_SLOTS: u32 = 8;
 const FUNCTION_PROTOTYPE_SLOTS: u32 = 15;
-const ARRAY_PROTOTYPE_SLOTS: u32 = 7;
+const ARRAY_PROTOTYPE_SLOTS: u32 = 9;
 pub(crate) const NON_EXTENSIBLE: usize = 31;
 
 pub(crate) const WRITABLE: u8 = 1;
@@ -316,6 +316,7 @@ pub(crate) fn array_prototype(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 	heap.write(prototype, array);
 	for (name, builtin) in [
 		("constructor", intrinsic::Builtin::Array),
+		("join", intrinsic::Builtin::ArrayJoin),
 		("pop", intrinsic::Builtin::ArrayPop),
 		("push", intrinsic::Builtin::ArrayPush),
 	] {

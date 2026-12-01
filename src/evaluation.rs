@@ -3258,6 +3258,22 @@ fn invoke<C>(
 			native::set_builtin_cursor(heap, frame, cursor);
 			return Ok(work);
 		}
+		Outcome::StartArrayJoin {
+			receiver,
+			separator,
+		} => {
+			let cursor = crate::array_join::start(heap, receiver, separator)?;
+			native::set_builtin_cursor(heap, frame, cursor);
+			return Ok(work);
+		}
+		Outcome::StepArrayJoin(cursor) => {
+			let Some(result) = crate::array_join::step(heap, cursor)? else {
+				return Ok(work);
+			};
+			job.edges[STACK] =
+				native::push_operand(heap, frame, job.edges[STACK], result);
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
 		Outcome::StepStringify(cursor) => {
 			match crate::json_stringify::step(heap, cursor)? {
 				crate::json_stringify::Step::Pending => return Ok(work),

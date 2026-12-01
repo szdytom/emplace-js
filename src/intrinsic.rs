@@ -106,6 +106,7 @@ pub(crate) enum Builtin {
 	ObjectIsPrototypeOf,
 	Hypot,
 	ThrowTypeError,
+	ArrayJoin,
 }
 
 impl Builtin {
@@ -188,6 +189,7 @@ impl Builtin {
 			75 => Self::ObjectIsPrototypeOf,
 			76 => Self::Hypot,
 			77 => Self::ThrowTypeError,
+			78 => Self::ArrayJoin,
 			_ => return None,
 		})
 	}
@@ -200,6 +202,7 @@ impl Builtin {
 				| Self::ObjectToString
 				| Self::ObjectValueOf
 				| Self::ObjectIsPrototypeOf
+				| Self::ArrayJoin
 				| Self::StringToString
 				| Self::StringValueOf
 		)
@@ -214,7 +217,7 @@ impl Builtin {
 		})
 	}
 
-	fn math_signature(self, method: u8) -> Option<(&'static str, f64)> {
+	fn signature(self, method: u8) -> Option<(&'static str, f64)> {
 		Some(match self {
 			Self::MathNumeric => {
 				let (name, operation) = math::method(method)?;
@@ -229,6 +232,7 @@ impl Builtin {
 			Self::Min => ("min", 2.0),
 			Self::Hypot => ("hypot", 2.0),
 			Self::Random => ("random", 0.0),
+			Self::ArrayJoin => ("join", 1.0),
 			_ => return None,
 		})
 	}
@@ -352,7 +356,7 @@ pub(crate) fn property(
 	}
 	if owner.data[0] == BUILTIN_FUNCTION {
 		if let Some((method, length)) = Builtin::decode(owner.data[1])
-			.and_then(|builtin| builtin.math_signature(owner.data[3]))
+			.and_then(|builtin| builtin.signature(owner.data[3]))
 		{
 			if name == b"name" {
 				return Ok(Some(text::operand(text::ascii(heap, method)?)));

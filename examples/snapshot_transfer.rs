@@ -82,7 +82,7 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		     const descriptor = {
 		       get() { return this.value; },
 		       get configurable() {
-		         for (const key in { enabled: true }) { checkpoint(); return key === 'enabled'; }
+		         for (const key in { enabled: true }) { checkpoint(); return [key].join() === 'enabled'; }
 		       }
 		     };
 		     Object.defineProperty(Box.prototype, 'current', descriptor);

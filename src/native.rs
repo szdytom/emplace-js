@@ -367,6 +367,11 @@ pub(crate) enum Outcome {
 	},
 	StepPropertyKeys(Id),
 	StartStringify(Record),
+	StartArrayJoin {
+		receiver: Record,
+		separator: Record,
+	},
+	StepArrayJoin(Id),
 	StepStringify(Id),
 	StartPropertyDefinition(Id),
 	StepPropertyDefinition {
@@ -1231,6 +1236,32 @@ pub(crate) fn step<C>(
 					return (Outcome::NotCallable, 1);
 				}
 				return (Outcome::Resolved(array::pop(heap, receiver)), 1);
+			}
+			Builtin::ArrayJoin => {
+				let cursor = frame.edges[NAME_CURSOR];
+				if cursor != Id::NONE {
+					return (Outcome::StepArrayJoin(cursor), 1);
+				}
+				let Some(receiver) = heap.get(frame.edges[GLOBAL]) else {
+					return (Outcome::NotCallable, 1);
+				};
+				if receiver.data[0] == intrinsic::PRIMITIVE
+					&& matches!(
+						Value::decode(&receiver),
+						Some(Value::Undefined | Value::Null)
+					) {
+					return (Outcome::NotCallable, 1);
+				}
+				let separator = heap
+					.get(frame.edges[ARGUMENTS])
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				return (
+					Outcome::StartArrayJoin {
+						receiver,
+						separator,
+					},
+					1,
+				);
 			}
 			Builtin::Array | Builtin::ArrayPush => {
 				let constructor = frame.data[BUILTIN] == Builtin::Array as u8;
@@ -2379,6 +2410,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 												math::Operation::Binary(_)
 											)
 								})
+					}
+					INVOKE_BUILTIN
+						if matches!(builtin, Some(Builtin::ArrayJoin)) =>
+					{
+						optional(record.edges[NAME_CURSOR], Kind::ArrayJoin)
 					}
 					INVOKE_BUILTIN
 						if matches!(builtin, Some(Builtin::Number)) =>

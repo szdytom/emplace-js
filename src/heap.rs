@@ -112,6 +112,7 @@ pub(crate) enum Kind {
 	BoundFunction = 84,
 	BoundCall = 85,
 	Accessor = 86,
+	ArrayJoin = 87,
 }
 
 impl Kind {
@@ -203,6 +204,7 @@ impl Kind {
 			84 => Self::BoundFunction,
 			85 => Self::BoundCall,
 			86 => Self::Accessor,
+			87 => Self::ArrayJoin,
 			_ => return None,
 		})
 	}

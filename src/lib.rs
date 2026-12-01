@@ -6,6 +6,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 mod apply_arguments;
 mod array;
+mod array_join;
 mod bound;
 mod buffer;
 mod combinator;
@@ -257,7 +258,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 57;
+const VERSION: u32 = 58;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -564,6 +565,7 @@ impl<'mem> Interpreter<'mem> {
 					Kind::Realm => object::valid_realm(&heap, record),
 					Kind::PropertyKeys => property_keys::valid(&heap, record),
 					Kind::Iteration => iteration::valid(&heap, record),
+					Kind::ArrayJoin => array_join::valid(&heap, record),
 					Kind::ApplyArguments => {
 						apply_arguments::valid(&heap, record)
 					}
