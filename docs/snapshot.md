@@ -33,7 +33,7 @@ All payload integers are unsigned unless otherwise specified.
 
 | Kind | Name | References in order | Payload |
 | ---: | --- | --- | --- |
-| 1 | Root | Snapshot registration list, entry evaluation, native names, module graph | Two 64-bit xoroshiro128++ state words at 0 and 8 |
+| 1 | Root | Snapshot registration list, entry evaluation, native names, module graph, pending host completions | Two 64-bit xoroshiro128++ state words at 0 and 8, 64-bit host completion counter at 16 |
 | 2 | Host handle | Object | 64-bit handle serial |
 | 3 | Snapshot registration | Object, next registration | 64-bit snapshot key |
 | 4 | Object | | |
@@ -47,7 +47,7 @@ All payload integers are unsigned unless otherwise specified.
 | 12 | Evaluation | Code instance, active phase, operand stack, JavaScript activation, active native frame | Phase at 0, memory recovery phase at 1, error offset at 4 or thrown value |
 | 13 | Operand | Next operand, JavaScript function code | Value or callable |
 | 14 | Native name | Next name, name source | 32-bit length at 4, 64-bit binding ID at 8 |
-| 15 | Native frame | Argument list, candidate name, source or argument cursor, candidate cursor, reserved result operand | Native frame state |
+| 15 | Native frame | Argument list, candidate name or reserved host completion, source or argument cursor, candidate cursor, reserved result operand | Native frame state |
 | 16 | Code instance | Full source, entry instruction, module subscribers, first import, last import | Identity-present flag at 0, 64-bit module identity at 8 |
 | 17 | JavaScript activation | Previous activation, saved operand stack, saved instruction, suspended native frame | |
 | 18 | Module graph | Active task, first parked task, identity cache, load queues, last parked task | 64-bit request ID counter at 0, 32-bit parked and checked counts at 8 and 12, memory recovery phase at 16 |
@@ -56,8 +56,9 @@ All payload integers are unsigned unless otherwise specified.
 | 21 | Import | Next static import, specifier source cursor, resolved evaluation, referring code, dynamic import promise | Import state |
 | 22 | Load queues | First pending node, last pending node, first ready node, last ready node | |
 | 23 | Load node | Next node, import | |
-| 24 | Promise | Fulfilled module code | State at 0, rejection phase at 1, rejection payload from 4 |
+| 24 | Promise | Fulfilled module code | State at 0, rejection phase at 1, scalar value or error payload |
 | 25 | Module task | Current evaluation, static dependency stack, dynamic import awaiting completion, next parked task | |
+| 26 | Host completion | Next completion, pending promise | 64-bit completion ID at 0 |
 
 ## Evaluation state
 
@@ -109,11 +110,12 @@ namespace or function uses byte 1 for its discriminant, defined in
 `src/intrinsic.rs`. The call opcode stores a 32-bit argument count at
 byte 20.
 
-Native frame phases 0 through 7 represent gathering arguments, finding a
+Native frame phases 0 through 8 represent gathering arguments, finding a
 candidate name, comparing the names, running the bound implementation,
 finding the JavaScript function selected for a callback, stepping a
-built-in, entering a JavaScript function, and returning from that
-function. The phase occupies
+built-in, entering a JavaScript function, returning from that function,
+and reserving a host completion and promise before invoking the host
+binding. The phase occupies
 byte 0. Bytes 1 and 2 hold source chunk offsets. Byte 3 records callback
 completion, where tags 0 through 3 represent no result, return, throw and
 an invalid callback argument. Byte 4 holds a 32-bit argument index or
@@ -140,7 +142,11 @@ queue already have a host result and keep that result across restoration.
 
 A promise has state 0 (pending), 1 (fulfilled), or 2 (rejected). A
 fulfilled import points to the evaluated code instance that provides its
-namespace. A rejected import stores the evaluation error phase at byte
+namespace. A fulfilled host promise stores its scalar value at the
+standard value offset. A rejected host promise stores a throw phase
+and a scalar reason. Pending host completions remain linked from the
+root across restoration. The host controls if or when to repeat the
+associated operation. A rejected import stores the evaluation error phase at byte
 1 and the corresponding error payload at bytes 4 through 15.
 The dynamic import opcode uses the same span fields as name resolution
 with the span pointing to the quoted module specifier.

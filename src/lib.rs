@@ -10,6 +10,7 @@ mod heap;
 mod intrinsic;
 mod module;
 mod native;
+mod promise;
 mod syntax;
 
 use heap::{Heap, Id, Kind, Record, SLOT_BYTES};
@@ -22,6 +23,8 @@ pub use native::{
 	BindingId, DefineNativeError, NativeAction, NativeBinding, NativeFrame,
 	NativeResume, NativeState, NativeStep,
 };
+
+pub use promise::{HostCompletionError, HostCompletionId};
 
 /// Failure to supply a memory region usable by the interpreter.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -466,6 +469,9 @@ impl<'mem> Interpreter<'mem> {
 			}) {
 			return Err(SnapshotError::Malformed);
 		}
+		if !promise::valid_pending(&heap, record) {
+			return Err(SnapshotError::Malformed);
+		}
 		let mut remaining = count - 1;
 		let mut next = record.edges[0];
 		while next != Id::NONE {
@@ -512,8 +518,10 @@ impl<'mem> Interpreter<'mem> {
 					| Kind::ModuleTask
 					| Kind::Import
 					| Kind::LoadQueue
-					| Kind::LoadNode
-					| Kind::Promise => module::valid(&heap, record),
+					| Kind::LoadNode => module::valid(&heap, record),
+					Kind::Promise | Kind::HostCompletion => {
+						promise::valid(&heap, record)
+					}
 					Kind::Evaluation
 					| Kind::Operand
 					| Kind::Code

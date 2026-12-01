@@ -3,6 +3,7 @@ use crate::heap::{Heap, Id, Kind, Record};
 use crate::intrinsic;
 use crate::module::{self, ModuleId};
 use crate::native::{self, HostTick, NativeBinding, Outcome};
+use crate::promise;
 use crate::syntax::{self, LexStep};
 use crate::{
 	Interpreter, MemoryError, ScriptError, StartError, StepStatus, Value,
@@ -20,7 +21,7 @@ const COMPILE: u8 = 1;
 const RUN: u8 = 2;
 const COMPLETE: u8 = 3;
 const SYNTAX: u8 = 4;
-const THROW: u8 = 5;
+pub(crate) const THROW: u8 = 5;
 const REFERENCE: u8 = 6;
 const INCOMPATIBLE: u8 = 7;
 const WORK_LIMIT: u8 = 8;
@@ -92,7 +93,9 @@ impl Interpreter<'_> {
 				if !ready && !scan {
 					return module::oldest_pending(&self.heap, graph)
 						.unwrap_or_else(|| {
-							if module::has_parked(&graph) {
+							if module::has_parked(&graph)
+								|| promise::has_pending(&self.heap, self.root)
+							{
 								StepStatus::WaitingForHost
 							} else {
 								status(&self.heap.read(root.edges[JOB]))
@@ -509,7 +512,7 @@ fn await_dependency(heap: &Heap<'_>, job: Record) -> bool {
 fn await_pending(heap: &Heap<'_>, job: Record) -> bool {
 	let value = heap.read(job.edges[STACK]);
 	value.data[0] == intrinsic::PROMISE
-		&& heap.read(value.edges[1]).data[0] == module::UNSETTLED
+		&& heap.read(value.edges[1]).data[0] == promise::UNSETTLED
 }
 
 fn resume_await(heap: &mut Heap<'_>, job: &mut Record) {
@@ -518,14 +521,18 @@ fn resume_await(heap: &mut Heap<'_>, job: &mut Record) {
 	if value.data[0] == intrinsic::PROMISE {
 		let promise = heap.read(value.edges[1]);
 		match promise.data[0] {
-			module::FULFILLED => {
+			promise::FULFILLED => {
 				let mut result = Record::new(Kind::Operand);
 				result.edges[0] = value.edges[0];
-				result.edges[1] = promise.edges[0];
-				result.data[0] = intrinsic::MODULE_NAMESPACE;
+				if promise.edges[0] == Id::NONE {
+					Value::decode(&promise).unwrap().encode(&mut result);
+				} else {
+					result.edges[1] = promise.edges[0];
+					result.data[0] = intrinsic::MODULE_NAMESPACE;
+				}
 				heap.write(slot, result);
 			}
-			module::REJECTED => {
+			promise::REJECTED => {
 				stop(job, promise.data[1]);
 				job.data[4..16].copy_from_slice(&promise.data[4..16]);
 				return;
@@ -559,6 +566,10 @@ fn invoke<C>(
 		native::step(heap, frame, &mut job.edges[STACK], instruction, host);
 	match outcome {
 		Outcome::Pending => return Ok(work),
+		Outcome::ReserveCompletion => {
+			native::reserve_completion(heap, frame, host.root)?;
+			return Ok(work);
+		}
 		Outcome::Call(code) => {
 			let mut activation = Record::new(Kind::Activation);
 			activation.edges[0] = job.edges[ACTIVATION];

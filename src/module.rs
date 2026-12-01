@@ -1,7 +1,7 @@
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::{
 	Interpreter, MemoryError, SnapshotError, StartError, StepStatus,
-	evaluation, syntax,
+	evaluation, promise, syntax,
 };
 
 pub(crate) const GRAPH: usize = 3;
@@ -43,10 +43,6 @@ pub(crate) const NEW: u8 = 0;
 pub(crate) const WAITING: u8 = 1;
 pub(crate) const LOADED: u8 = 2;
 pub(crate) const FAILED: u8 = 3;
-
-pub(crate) const UNSETTLED: u8 = 0;
-pub(crate) const FULFILLED: u8 = 1;
-pub(crate) const REJECTED: u8 = 2;
 
 /// An identity selected by the module loader after resolving a specifier.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -599,7 +595,7 @@ pub(crate) fn settle_import(heap: &mut Heap<'_>, id: Id, job: Record) {
 	let import = heap.read(id);
 	if evaluation::completed(job) {
 		let mut promise = Record::new(Kind::Promise);
-		promise.data[0] = FULFILLED;
+		promise.data[0] = promise::FULFILLED;
 		promise.edges[0] = job.edges[evaluation::CODE];
 		heap.write(import.edges[PROMISE], promise);
 	} else {
@@ -614,7 +610,7 @@ fn reject_import(
 	job: Option<Record>,
 ) {
 	let mut promise = Record::new(Kind::Promise);
-	promise.data[0] = REJECTED;
+	promise.data[0] = promise::REJECTED;
 	promise.data[1] = error;
 	if let Some(job) = job {
 		promise.data[4..16].copy_from_slice(&job.data[4..16]);
@@ -815,15 +811,6 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			optional(record.edges[0], Kind::LoadNode)
 				&& is(record.edges[1], Kind::Import)
 		}
-		Kind::Promise => match record.data[0] {
-			UNSETTLED => record.edges[0] == Id::NONE,
-			FULFILLED => is(record.edges[0], Kind::Code),
-			REJECTED => {
-				evaluation::is_error(record.data[1])
-					&& record.edges[0] == Id::NONE
-			}
-			_ => false,
-		},
 		_ => unreachable!(),
 	}
 }

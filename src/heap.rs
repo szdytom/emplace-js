@@ -51,6 +51,7 @@ pub(crate) enum Kind {
 	LoadNode = 23,
 	Promise = 24,
 	ModuleTask = 25,
+	HostCompletion = 26,
 }
 
 impl Kind {
@@ -81,6 +82,7 @@ impl Kind {
 			23 => Self::LoadNode,
 			24 => Self::Promise,
 			25 => Self::ModuleTask,
+			26 => Self::HostCompletion,
 			_ => return None,
 		})
 	}

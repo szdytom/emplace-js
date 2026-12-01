@@ -2,7 +2,9 @@ use core::num::NonZeroU64;
 
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::intrinsic::{self, Builtin};
-use crate::{Interpreter, MemoryError, Value, syntax};
+use crate::{
+	HostCompletionId, Interpreter, MemoryError, Value, promise, syntax,
+};
 
 pub(crate) const GLOBALS: usize = 2;
 const ARGUMENTS: usize = 0;
@@ -28,6 +30,7 @@ const SEEK_CALLBACK: u8 = 4;
 const INVOKE_BUILTIN: u8 = 5;
 const INVOKE_SCRIPT: u8 = 6;
 const SCRIPT_RETURNED: u8 = 7;
+const RESERVE_COMPLETION: u8 = 8;
 
 /// Stable identifier of a native implementation.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -59,6 +62,8 @@ pub enum NativeAction {
 		state: NativeState,
 	},
 	Return(Value),
+	/// Returns a promise to be resolved through the frame's completion ID.
+	ReturnPromise,
 	Throw(Value),
 	IncompatibleContinuation,
 }
@@ -99,6 +104,13 @@ pub struct NativeFrame<'view, 'mem> {
 impl NativeFrame<'_, '_> {
 	pub fn state(&self) -> NativeState {
 		self.record.data[STATE..STATE + 16].try_into().unwrap()
+	}
+
+	/// Identifies a promise returned by this invocation.
+	///
+	/// The ID becomes pending when a step returns [`NativeAction::ReturnPromise`].
+	pub fn completion_id(&self) -> HostCompletionId {
+		promise::completion_id(&self.heap.read(self.record.edges[GLOBAL]))
 	}
 
 	/// Returns the completion delivered by the preceding JavaScript call.
@@ -192,6 +204,7 @@ fn same_name(heap: &Heap<'_>, global: &Record, name: &str) -> bool {
 pub(crate) enum Outcome {
 	Pending,
 	Resolved(Record),
+	ReserveCompletion,
 	Call(Id),
 	Return(Value),
 	Throw(Value),
@@ -249,7 +262,7 @@ pub(crate) fn step<C>(
 			match function.data[0] {
 				intrinsic::NATIVE_FUNCTION => {
 					frame.set_number(BINDING, function.number(16));
-					frame.data[PHASE] = INVOKE;
+					frame.data[PHASE] = RESERVE_COMPLETION;
 				}
 				intrinsic::BUILTIN_FUNCTION => {
 					let method = function.data[1];
@@ -383,14 +396,16 @@ pub(crate) fn step<C>(
 			};
 			return (result, 1);
 		}
+		RESERVE_COMPLETION => {
+			let id = BindingId(frame.number(BINDING));
+			if binding_for(host.bindings, id).is_some() {
+				return (Outcome::ReserveCompletion, 1);
+			}
+			return (Outcome::Return(Value::Undefined), 1);
+		}
 		INVOKE => {
 			let id = BindingId(frame.number(BINDING));
-			let Some(binding) = host
-				.bindings
-				.binary_search_by_key(&id, |binding| binding.id)
-				.ok()
-				.map(|index| &host.bindings[index])
-			else {
+			let Some(binding) = binding_for(host.bindings, id) else {
 				return (Outcome::Return(Value::Undefined), 1);
 			};
 			let input = NativeFrame {
@@ -419,6 +434,13 @@ pub(crate) fn step<C>(
 					Outcome::Pending
 				}
 				NativeAction::Return(value) => Outcome::Return(value),
+				NativeAction::ReturnPromise => {
+					let mut operand = Record::new(Kind::Operand);
+					operand.data[0] = intrinsic::PROMISE;
+					operand.edges[1] =
+						promise::publish(heap, host.root, frame.edges[GLOBAL]);
+					Outcome::Resolved(operand)
+				}
 				NativeAction::Throw(value) => Outcome::Throw(value),
 				NativeAction::IncompatibleContinuation => {
 					Outcome::Incompatible(id)
@@ -430,6 +452,28 @@ pub(crate) fn step<C>(
 	}
 	heap.write(frame_id, frame);
 	(Outcome::Pending, 1)
+}
+
+fn binding_for<C>(
+	bindings: &[NativeBinding<C>],
+	id: BindingId,
+) -> Option<&NativeBinding<C>> {
+	let index = bindings
+		.binary_search_by_key(&id, |binding| binding.id)
+		.ok()?;
+	Some(&bindings[index])
+}
+
+pub(crate) fn reserve_completion(
+	heap: &mut Heap<'_>,
+	id: Id,
+	root: Id,
+) -> Result<(), MemoryError> {
+	let mut frame = heap.read(id);
+	frame.edges[GLOBAL] = promise::reserve(heap, root)?;
+	frame.data[PHASE] = INVOKE;
+	heap.write(id, frame);
+	Ok(())
 }
 
 pub(crate) fn deliver(
@@ -488,10 +532,14 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& is(record.edges[1], Kind::Source)
 		}
 		Kind::Native => {
-			record.data[PHASE] <= SCRIPT_RETURNED
+			record.data[PHASE] <= RESERVE_COMPLETION
 				&& record.data[RESUME] <= 3
 				&& optional(record.edges[ARGUMENTS], Kind::Operand)
-				&& optional(record.edges[GLOBAL], Kind::Global)
+				&& if matches!(record.data[PHASE], INVOKE | SEEK_CALLBACK) {
+					is(record.edges[GLOBAL], Kind::HostCompletion)
+				} else {
+					optional(record.edges[GLOBAL], Kind::Global)
+				}
 				&& match record.data[PHASE] {
 					SEEK_CALLBACK => {
 						optional(record.edges[NAME_CURSOR], Kind::Operand)
