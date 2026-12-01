@@ -41,7 +41,13 @@ const LINK_FAILED: u8 = 16;
 const NATIVE_OBJECT: u8 = 17;
 const RANGE: u8 = 18;
 const UNWIND: u8 = 19;
+const RETURN_COMPLETION: u8 = 20;
 const EXCEPTION: usize = 3;
+
+const CATCH_HANDLER: u8 = 0;
+const FINALLY_HANDLER: u8 = 1;
+const FINALLY_COMPLETION: u8 = 2;
+const HANDLER_RESULT: usize = 1;
 
 const NORMAL: u8 = 0;
 const FINISH_COLLECTION: u8 = 1;
@@ -598,6 +604,20 @@ fn raise_operand(heap: &Heap<'_>, job: &mut Record, operand: Id, rest: Id) {
 	}
 }
 
+fn begin_return(heap: &mut Heap<'_>, job: &mut Record, operand: Id, rest: Id) {
+	job.edges[STACK] = rest;
+	if rest == Id::NONE {
+		let value = heap
+			.get(operand)
+			.unwrap_or_else(|| Record::new(Kind::Operand));
+		return_from_call(heap, job, Ok(value));
+	} else {
+		job.data[0] = UNWIND;
+		job.data[EXCEPTION] = RETURN_COMPLETION;
+		job.edges[NATIVE] = operand;
+	}
+}
+
 fn materialize_error(
 	heap: &mut Heap<'_>,
 	job: &Record,
@@ -631,26 +651,38 @@ pub(crate) fn reject_job_result(heap: &mut Heap<'_>, promise: Id, job: Record) {
 }
 
 fn unwind(heap: &mut Heap<'_>, job: &mut Record) -> Result<(), MemoryError> {
-	if let Some(entry) = heap.get(job.edges[STACK]) {
-		if entry.kind != Kind::Handler {
+	let completion = job.data[EXCEPTION];
+	let stack = job.edges[STACK];
+	if let Some(entry) = heap.get(stack) {
+		if entry.kind != Kind::Handler
+			|| entry.data[0] == FINALLY_COMPLETION
+			|| (completion == RETURN_COMPLETION
+				&& entry.data[0] == CATCH_HANDLER)
+		{
 			job.edges[STACK] = entry.edges[0];
+			return Ok(());
+		}
+		if entry.data[0] == FINALLY_HANDLER {
+			let mut pending = entry;
+			pending.data[0] = FINALLY_COMPLETION;
+			pending.data[HANDLER_RESULT] = completion;
+			pending.data[4..16].copy_from_slice(&job.data[4..16]);
+			pending.edges[3] = job.edges[NATIVE];
+			heap.write(stack, pending);
+			enter_handler(heap, job, entry);
 			return Ok(());
 		}
 		let operand = materialize_error(heap, job)?;
 		let mut value = heap.read(operand);
 		value.edges[0] = entry.edges[0];
 		heap.write(operand, value);
-		if let Some(mut activation) = heap.get(job.edges[ACTIVATION]) {
-			activation.edges[lexical::ACT_SCOPE] = entry.edges[2];
-			heap.write(job.edges[ACTIVATION], activation);
-		}
 		job.edges[STACK] = operand;
-		job.edges[ACTIVE] = entry.edges[1];
-		job.edges[NATIVE] = Id::NONE;
-		job.data[0] = RUN;
+		enter_handler(heap, job, entry);
 		return Ok(());
 	}
-	if called(heap, job) {
+	if completion == RETURN_COMPLETION {
+		begin_return(heap, job, job.edges[NATIVE], Id::NONE);
+	} else if called(heap, job) {
 		let operand = materialize_error(heap, job)?;
 		return_from_call(heap, job, Err(heap.read(operand)));
 	} else if job.data[EXCEPTION] == THROW {
@@ -659,6 +691,16 @@ fn unwind(heap: &mut Heap<'_>, job: &mut Record) -> Result<(), MemoryError> {
 		stop(job, job.data[EXCEPTION]);
 	}
 	Ok(())
+}
+
+fn enter_handler(heap: &mut Heap<'_>, job: &mut Record, handler: Record) {
+	if let Some(mut activation) = heap.get(job.edges[ACTIVATION]) {
+		activation.edges[lexical::ACT_SCOPE] = handler.edges[2];
+		heap.write(job.edges[ACTIVATION], activation);
+	}
+	job.edges[ACTIVE] = handler.edges[1];
+	job.edges[NATIVE] = Id::NONE;
+	job.data[0] = RUN;
 }
 
 fn advance<C>(
@@ -1632,8 +1674,13 @@ fn execute(
 
 	match op {
 		Op::Nop => {}
-		Op::EnterHandler => {
+		Op::EnterHandler | Op::EnterFinally => {
 			let mut handler = Record::new(Kind::Handler);
+			handler.data[0] = if op == Op::EnterFinally {
+				FINALLY_HANDLER
+			} else {
+				CATCH_HANDLER
+			};
 			handler.edges[0] = job.edges[STACK];
 			handler.edges[1] = instruction.edges[1];
 			handler.edges[2] = current_scope(heap, job);
@@ -1641,6 +1688,22 @@ fn execute(
 		}
 		Op::LeaveHandler => {
 			job.edges[STACK] = heap.read(job.edges[STACK]).edges[0]
+		}
+		Op::BeginFinally => {
+			let mut handler = heap.read(job.edges[STACK]);
+			handler.data[0] = FINALLY_COMPLETION;
+			heap.write(job.edges[STACK], handler);
+		}
+		Op::EndFinally => {
+			let handler = heap.read(job.edges[STACK]);
+			job.edges[STACK] = handler.edges[0];
+			if handler.data[HANDLER_RESULT] != 0 {
+				job.data[0] = UNWIND;
+				job.data[EXCEPTION] = handler.data[HANDLER_RESULT];
+				job.data[4..16].copy_from_slice(&handler.data[4..16]);
+				job.edges[NATIVE] = handler.edges[3];
+				return Ok(());
+			}
 		}
 		Op::PushText => {
 			let mut operand = text::operand(instruction.edges[1]);
@@ -1814,7 +1877,7 @@ fn execute(
 			job.edges[STACK] = operand.edges[0];
 		}
 		Op::ReturnUndefined => {
-			return_from_call(heap, job, Ok(Record::new(Kind::Operand)));
+			begin_return(heap, job, Id::NONE, job.edges[STACK]);
 			return Ok(());
 		}
 		_ => {
@@ -1824,7 +1887,7 @@ fn execute(
 			match op {
 				Op::Drop => job.edges[STACK] = operand.edges[0],
 				Op::Return => {
-					return_from_call(heap, job, Ok(operand));
+					begin_return(heap, job, top, operand.edges[0]);
 					return Ok(());
 				}
 				Op::Throw => {
@@ -1985,7 +2048,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				}
 				UNWIND => {
 					is(active, Kind::Instruction)
-						&& catchable(record.data[EXCEPTION])
+						&& (catchable(record.data[EXCEPTION])
+							|| record.data[EXCEPTION] == RETURN_COMPLETION)
 						&& (record.data[EXCEPTION] != THROW
 							|| is(record.edges[NATIVE], Kind::Operand))
 				}
@@ -2108,6 +2172,22 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			stack(record.edges[0])
 				&& is(record.edges[1], Kind::Instruction)
 				&& optional(record.edges[2], Kind::Environment)
+				&& match record.data[0] {
+					CATCH_HANDLER | FINALLY_HANDLER => {
+						record.edges[3] == Id::NONE
+					}
+					FINALLY_COMPLETION => match record.data[HANDLER_RESULT] {
+						THROW => is(record.edges[3], Kind::Operand),
+						RETURN_COMPLETION => {
+							optional(record.edges[3], Kind::Operand)
+						}
+						phase => {
+							(phase == 0 || catchable(phase))
+								&& record.edges[3] == Id::NONE
+						}
+					},
+					_ => false,
+				}
 		}
 		Kind::ErrorObject => {
 			record.data[0] != THROW && catchable(record.data[0])

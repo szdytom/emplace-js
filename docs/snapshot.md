@@ -41,7 +41,7 @@ All payload integers are unsigned unless otherwise specified.
 | 6 | Source | Next source chunk | Byte count at 0, UTF-8 bytes from 1 |
 | 7 | Lexer | Input cursor, first token, last token, token start cursor | Lexer state |
 | 8 | Token | Next token, source cursor | Token state |
-| 9 | Compiler | Current token, first instruction, last instruction, top task, compiler context | 32-bit function nesting depth at 0 |
+| 9 | Compiler | Current token, first instruction, last instruction, top task, compiler context | 32-bit function and finally nesting depths at 0 and 4 |
 | 10 | Compiler task | Next task, pending branch, loop start | Task state |
 | 11 | Instruction | Next instruction, branch or function entry target or name cursor, lexical code owner for calls and dynamic imports | Opcode at 0, value or call metadata |
 | 12 | Evaluation | Code instance, active phase, operand stack, JavaScript activation, native frame or thrown operand | Phase at 0, memory recovery phase at 1, exception or await state at 3, error offset at 4 or thrown value |
@@ -87,7 +87,7 @@ All payload integers are unsigned unless otherwise specified.
 | 52 | Array | First item, last item, first own property | 32-bit length at 0 |
 | 53 | Array item | Next item, previous item, referenced value | Value payload and 32-bit index at 24 |
 | 54 | Array index lookup | Next candidate and previous item | 32-bit target index at 0 |
-| 55 | Exception handler | Previous stack slot, catch instruction, saved lexical environment | |
+| 55 | Exception handler | Previous stack slot, handler instruction, saved lexical environment, pending abrupt operand | Handler type at 0, pending completion at 1, saved error payload at 4 |
 | 56 | Error object | | Error phase at 0 and source offset at 4 when present |
 | 57 | Promise reaction | Next reaction, source promise, destination promise or awaiting task, fulfillment callback, rejection callback | Reaction type at 0, with callback (0), await (1), forwarding (2), and adoption (3) |
 | 58 | Promise reaction queue | First ready reaction, last ready reaction, selected awaiting task | |
@@ -135,6 +135,12 @@ once the reaction releases the task. Phase 15 instantiates the module's lexical 
 linking, and phase 16 is a module link error with the usual source offset at
 byte 4. A reference error records the 32-bit source
 position at byte 4. Native errors store the 64-bit binding ID at byte 8.
+Phase 19 unwinds stack entries for an abrupt completion. Byte 3 holds
+the exception phase or the return completion tag (20). A handler's type
+is catch (0), installed finally (1), or running finally (2). A running
+finally can retain the pending return or exception while its body runs,
+including during a suspension. A pending tag of zero resumes normal
+execution.
 Recovery phases 0 through 3 represent normal allocation, finishing a
 previous collection cycle, starting and finishing a new collection
 cycle, and retrying the pending operation.

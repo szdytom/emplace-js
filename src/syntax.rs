@@ -86,10 +86,11 @@ pub(crate) enum Token {
 	Catch,
 	TypeOf,
 	Void,
+	Finally,
 }
 
 impl Token {
-	const ALL: [Self; 52] = [
+	const ALL: [Self; 53] = [
 		Self::End,
 		Self::Name,
 		Self::Number,
@@ -142,6 +143,7 @@ impl Token {
 		Self::Catch,
 		Self::TypeOf,
 		Self::Void,
+		Self::Finally,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -171,6 +173,7 @@ impl Token {
 				| Self::Catch
 				| Self::TypeOf
 				| Self::Void
+				| Self::Finally
 		)
 	}
 
@@ -195,6 +198,7 @@ impl Token {
 			b"catch" => Self::Catch,
 			b"typeof" => Self::TypeOf,
 			b"void" => Self::Void,
+			b"finally" => Self::Finally,
 			_ => Self::Name,
 		}
 	}

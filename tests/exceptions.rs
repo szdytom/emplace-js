@@ -39,6 +39,61 @@ fn catch_receives_values_and_runtime_errors_and_restores_scope() {
 }
 
 #[test]
+fn finally_runs_on_normal_returned_and_thrown_completions() {
+	for source in [
+		"let n = 0; try { n = 40; } finally { n = n + 2; } throw n;",
+		"let n = 40; function f() { try { return n; } finally { n = 2; } } throw f() + n;",
+		"function f() { try { return 800; } finally { return 42; } } throw f();",
+		"function f() { try { return; } finally { throw 42; } } f();",
+		"function f() { try { throw 800; } finally { return 42; } } throw f();",
+		"let n = 0; try { try { throw 10; } finally { n = 2; } } catch (error) { n = n + error; } finally { n = n + 30; } throw n;",
+		"let n = 40; try { let n = 800; missing(); } finally { if (n === 40) throw 42; }",
+		"let n = 0; try { try { null.x; } finally { n = 2; } } catch (error) { if (error.name === 'TypeError') throw n + 40; }",
+		"throw eval('try { 42; } finally { 800; }');",
+		"if (eval('800; try {} finally { 900; }') === undefined) throw 42;",
+		"if (eval('try { 800; throw 900; } catch {}') === undefined) throw 42;",
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert_eq!(
+			drive(&mut interpreter),
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
+			"{source}"
+		);
+	}
+}
+
+#[test]
+fn an_abrupt_completion_survives_an_await_inside_finally() {
+	let source = "let n = 40; try { try { throw n; } finally { n = await Promise.resolve(2); } } catch (result) { throw result + n; }";
+	let mut bytes = [0; 64 * 1024];
+	let mut other = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter.start_module(source).unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for step in 0..1500 {
+		if step % 7 == 0 {
+			let mut image = vec![0; interpreter.snapshot_size()];
+			interpreter.capture(&mut image).unwrap();
+			let mut restored = Interpreter::restore(&mut other, &image)
+				.unwrap_or_else(|error| {
+					panic!("restore at work step {step}: {error:?}")
+				});
+			assert_eq!(drive(&mut restored), expected, "work step {step}");
+		}
+		match interpreter.step(1) {
+			StepStatus::BudgetExhausted => {}
+			status => {
+				assert_eq!(status, expected);
+				return;
+			}
+		}
+	}
+	panic!("evaluation did not finish");
+}
+
+#[test]
 fn native_frames_can_rethrow_a_guest_error_into_the_caller() {
 	fn bridge(_: &mut (), frame: NativeFrame<'_, '_>) -> NativeStep {
 		let action = match frame.resume() {

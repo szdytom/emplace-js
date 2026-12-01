@@ -11,6 +11,7 @@ const OWNER: usize = 0;
 const SCOPE: usize = 1;
 const FUNCTION_TOKENS: usize = 2;
 const FUNCTION_DEPTH: usize = 0;
+const FINALLY_DEPTH: usize = 4;
 const UNARY_PRECEDENCE: u8 = 13;
 const CONSTRUCTOR_HEAD: u8 = 15;
 const LOGICAL_KIND: usize = 35;
@@ -72,10 +73,13 @@ pub(crate) enum Op {
 	ReactionResult,
 	TypeOf,
 	Void,
+	EnterFinally,
+	BeginFinally,
+	EndFinally,
 }
 
 impl Op {
-	const ALL: [Self; 52] = [
+	const ALL: [Self; 55] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -128,6 +132,9 @@ impl Op {
 		Self::ReactionResult,
 		Self::TypeOf,
 		Self::Void,
+		Self::EnterFinally,
+		Self::BeginFinally,
+		Self::EndFinally,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -184,10 +191,11 @@ enum Task {
 	CatchBody,
 	TypeOf,
 	ImportNamespace,
+	FinallyBody,
 }
 
 impl Task {
-	const ALL: [Self; 46] = [
+	const ALL: [Self; 47] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -234,6 +242,7 @@ impl Task {
 		Self::CatchBody,
 		Self::TypeOf,
 		Self::ImportNamespace,
+		Self::FinallyBody,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -426,6 +435,56 @@ impl Compiler<'_, '_> {
 		let mut instruction = self.heap.read(branch);
 		instruction.edges[1] = target;
 		self.heap.write(branch, instruction);
+	}
+
+	fn disable(&mut self, slot: Id) {
+		let mut instruction = self.heap.read(slot);
+		instruction.data[0] = Op::Nop as u8;
+		instruction.edges[1] = Id::NONE;
+		self.heap.write(slot, instruction);
+	}
+
+	fn start_finally(
+		&mut self,
+		id: Id,
+		task: Record,
+	) -> Result<(), CompileError> {
+		self.expect(Token::Finally)?;
+		let token = self.token();
+		if token.data[0] != Token::LeftBrace as u8 {
+			return Err(CompileError::Syntax(token.word(4)));
+		}
+		self.heap.require(3)?;
+		let normal = self.append(Op::BeginFinally)?;
+		let body = self.append(Op::Nop)?;
+		self.patch(task.edges[3], body);
+		if task.edges[2] != Id::NONE {
+			self.patch(task.edges[2], normal);
+		} else {
+			self.disable(task.edges[1]);
+		}
+		self.state
+			.set_word(FINALLY_DEPTH, self.state.word(FINALLY_DEPTH) + 1);
+		self.push(Task::Statement, 2)?;
+		self.replace(id, task, Task::FinallyBody, 0);
+		Ok(())
+	}
+
+	fn records_eval_value(&self) -> bool {
+		self.mode() == Mode::Eval
+			&& self.state.word(FUNCTION_DEPTH) == 0
+			&& self.state.word(FINALLY_DEPTH) == 0
+	}
+
+	fn reset_eval_value(&mut self, reserve: u32) -> Result<(), MemoryError> {
+		if self.records_eval_value() {
+			self.heap.require(reserve + 2)?;
+			self.append(Op::Push)?;
+			self.append(Op::EvalValue)?;
+		} else {
+			self.heap.require(reserve)?;
+		}
+		Ok(())
 	}
 
 	fn scope_context(&self) -> Record {
@@ -738,7 +797,8 @@ impl Compiler<'_, '_> {
 					if next.data[0] != Token::LeftBrace as u8 {
 						return Err(CompileError::Syntax(next.word(4)));
 					}
-					self.heap.require(2)?;
+					self.reset_eval_value(3)?;
+					task.edges[3] = self.append(Op::EnterFinally)?;
 					task.edges[1] = self.append(Op::EnterHandler)?;
 					self.push(Task::Statement, 2)?;
 					self.replace(id, task, Task::TryBody, 0);
@@ -768,7 +828,11 @@ impl Compiler<'_, '_> {
 							if next.data[1] != 0
 								|| matches!(
 									Token::decode(next.data[0]),
-									Some(Token::RightBrace | Token::Semicolon)
+									Some(
+										Token::RightBrace
+											| Token::Semicolon
+											| Token::End
+									)
 								) {
 								self.append(Op::ReturnUndefined)?;
 								if next.data[0] == Token::Semicolon as u8 {
@@ -790,17 +854,16 @@ impl Compiler<'_, '_> {
 					let op = match symbol {
 						Token::Return => Op::Return,
 						Token::Throw => Op::Throw,
-						_ if self.mode() == Mode::Eval
-							&& self.state.word(FUNCTION_DEPTH) == 0 =>
-						{
-							Op::EvalValue
-						}
+						_ if self.records_eval_value() => Op::EvalValue,
 						_ => Op::Drop,
 					};
 					self.push(Task::Expression, 0)?;
 					self.replace(id, task, Task::Terminator, op as u8);
 				}
 			},
+			Task::TryBody if symbol == Token::Finally => {
+				self.start_finally(id, task)?
+			}
 			Task::TryBody => {
 				self.expect(Token::Catch)?;
 				self.heap.require(3)?;
@@ -812,14 +875,14 @@ impl Compiler<'_, '_> {
 				self.replace(id, task, Task::CatchStart, 0);
 			}
 			Task::CatchStart if symbol == Token::LeftBrace => {
-				self.heap.require(2)?;
+				self.reset_eval_value(2)?;
 				self.append(Op::Drop)?;
 				self.push(Task::Statement, 2)?;
 				self.replace(id, task, Task::CatchBody, 0);
 			}
 			Task::CatchStart => {
 				self.expect(Token::LeftParen)?;
-				self.heap.require(3)?;
+				self.reset_eval_value(3)?;
 				self.enter_scope(&mut task)?;
 				self.push(Task::DeclarationName, lexical::CATCH)?;
 				let binding = self.state.edges[TOP];
@@ -841,9 +904,21 @@ impl Compiler<'_, '_> {
 				self.heap.write(top, body);
 				self.replace(id, task, Task::CatchBody, 0);
 			}
+			Task::CatchBody if symbol == Token::Finally => {
+				self.start_finally(id, task)?
+			}
 			Task::CatchBody => {
 				let end = self.append(Op::Nop)?;
 				self.patch(task.edges[2], end);
+				self.disable(task.edges[3]);
+				self.pop(task);
+			}
+			Task::FinallyBody => {
+				self.append(Op::EndFinally)?;
+				self.state.set_word(
+					FINALLY_DEPTH,
+					self.state.word(FINALLY_DEPTH) - 1,
+				);
 				self.pop(task);
 			}
 			Task::ControlStart => {
