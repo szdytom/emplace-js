@@ -251,6 +251,13 @@ fn peek(heap: &Heap<'_>, builder: &Record) -> Option<u8> {
 }
 
 fn raw_point(heap: &Heap<'_>, builder: &mut Record, first: u8) -> Option<u32> {
+	decode_point(first, || read(heap, builder))
+}
+
+pub(crate) fn decode_point(
+	first: u8,
+	mut next: impl FnMut() -> Option<u8>,
+) -> Option<u32> {
 	if first < 0x80 {
 		return Some(u32::from(first));
 	}
@@ -262,7 +269,7 @@ fn raw_point(heap: &Heap<'_>, builder: &mut Record, first: u8) -> Option<u32> {
 	};
 	let mut point = u32::from(first & mask);
 	for _ in 1..width {
-		let byte = read(heap, builder)?;
+		let byte = next()?;
 		if byte & 0xc0 != 0x80 {
 			return None;
 		}

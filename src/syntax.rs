@@ -1,6 +1,10 @@
 use crate::MemoryError;
 use crate::heap::{DATA_BYTES, Heap, Id, Kind, Record};
 
+mod identifier;
+
+use identifier::{COPY_PREFIX, ESCAPE_BRACED, SCAN as IDENTIFIER};
+
 pub(crate) const CHUNK_BYTES: usize = DATA_BYTES - 1;
 const MATCHING_DELIMITER: usize = 2;
 const ENCLOSING_DELIMITER: usize = 3;
@@ -26,7 +30,6 @@ const JSON_LEXER: usize = 33;
 const TEMPLATE_CONTINUATION: usize = 34;
 
 const SCAN: u8 = 0;
-const IDENTIFIER: u8 = 1;
 const DECIMAL: u8 = 2;
 const PUNCTUATOR: u8 = 3;
 const LINE_COMMENT: u8 = 4;
@@ -171,10 +174,11 @@ pub(crate) enum Token {
 	Switch,
 	Case,
 	Yield,
+	EscapedReserved,
 }
 
 impl Token {
-	const ALL: [Self; 102] = [
+	const ALL: [Self; 103] = [
 		Self::End,
 		Self::Name,
 		Self::Number,
@@ -277,6 +281,7 @@ impl Token {
 		Self::Switch,
 		Self::Case,
 		Self::Yield,
+		Self::EscapedReserved,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -331,6 +336,7 @@ impl Token {
 		matches!(
 			self,
 			Self::Name
+				| Self::EscapedReserved
 				| Self::While
 				| Self::If
 				| Self::Else
@@ -466,6 +472,10 @@ pub(crate) fn valid_cursor(heap: &Heap<'_>, id: Id, offset: u8) -> bool {
 			chunk.kind == Kind::Source && offset < chunk.data[0]
 		})
 	}
+}
+
+pub(crate) fn keyword(heap: &Heap<'_>, token: Record, expected: &[u8]) -> bool {
+	token.data[3] == 0 && matches_text(heap, token, expected)
 }
 
 pub(crate) fn matches_text(
@@ -829,7 +839,13 @@ fn decimal_step(
 				|| json && phase == FRACTION && flags & LAST_DIGIT == 0
 				|| (phase >= EXPONENT_SIGN && flags & LAST_DIGIT == 0)
 				|| next.is_some_and(|byte| {
-					byte.is_ascii_alphanumeric() || matches!(byte, b'$' | b'_')
+					byte.is_ascii_digit()
+						|| if literal && !json {
+							identifier::starts(heap, state, byte)
+						} else {
+							byte.is_ascii_alphabetic()
+								|| matches!(byte, b'$' | b'_')
+						}
 				}) {
 				return NumericStep::Invalid;
 			}
@@ -964,7 +980,8 @@ fn finish_token(
 	let enclosing =
 		matched.map_or(opening, |open| open.edges[ENCLOSING_DELIMITER]);
 	let mut record = Record::new(Kind::Token);
-	record.edges[1] = state.edges[START];
+	let name = identifier::token_name(heap, state);
+	record.edges[1] = name.map_or(state.edges[START], |(name, _)| name.cursor);
 	if token.opens_delimiter() {
 		record.edges[ENCLOSING_DELIMITER] = enclosing;
 	} else if token != Token::End {
@@ -972,9 +989,11 @@ fn finish_token(
 	}
 	record.data[0] = token as u8;
 	record.data[1] = state.data[LINE_BREAK];
-	record.data[2] = state.data[START_OFFSET];
+	record.data[2] =
+		name.map_or(state.data[START_OFFSET], |(name, _)| name.offset);
+	record.data[3] = u8::from(name.is_some_and(|(_, escaped)| escaped));
 	record.set_word(4, state.word(TOKEN_POSITION));
-	record.set_word(8, length(state));
+	record.set_word(8, name.map_or(length(state), |(name, _)| name.length));
 	record.set_number(16, state.number(NUMBER));
 	let id = heap.allocate(record)?;
 	if let Some(mut last) = last {
@@ -1062,9 +1081,10 @@ pub(crate) fn step(
 			b'/' | b'\'' if json => {
 				return Ok(LexStep::Syntax(state.word(POSITION)));
 			}
-			b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'$' => {
+			_ if !json && identifier::starts(heap, &state, ch) => {
 				begin(&mut state, IDENTIFIER)
 			}
+			b'f' | b'n' | b't' if json => begin(&mut state, IDENTIFIER),
 			b'/' | b'*' | b'<' | b'>' | b'=' | b'!' | b'&' | b'|' | b'?'
 			| b'+' | b'-' | b'%' | b'^' => {
 				begin(&mut state, PUNCTUATOR);
@@ -1124,23 +1144,12 @@ pub(crate) fn step(
 				finish_token(heap, &mut state, token)?;
 			}
 		},
-		(IDENTIFIER, Some(ch))
-			if ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'$') =>
-		{
-			let size = length(&state) as usize;
-			if size < WORD_BYTES {
-				state.data[WORD + size] = ch;
+		(IDENTIFIER | COPY_PREFIX..=ESCAPE_BRACED, _) => {
+			if let result @ LexStep::Syntax(_) =
+				identifier::step(heap, &mut state, input, json)?
+			{
+				return Ok(result);
 			}
-			advance(heap, &mut state);
-		}
-		(IDENTIFIER, _) => {
-			let size = length(&state) as usize;
-			let token = if size <= WORD_BYTES {
-				Token::identifier(&state.data[WORD..WORD + size])
-			} else {
-				Token::Name
-			};
-			finish_token(heap, &mut state, token)?;
 		}
 		(DECIMAL, _) => match decimal_step(heap, &mut state, input) {
 			NumericStep::Running => {}
@@ -1169,7 +1178,8 @@ pub(crate) fn step(
 			if state.data[RADIX_DIGIT] == 0
 				|| state.data[RADIX_SEPARATOR] != 0
 				|| next.is_some_and(|byte| {
-					byte.is_ascii_alphanumeric() || matches!(byte, b'$' | b'_')
+					byte.is_ascii_digit()
+						|| identifier::starts(heap, &state, byte)
 				}) {
 				return Ok(LexStep::Syntax(state.word(TOKEN_POSITION)));
 			}
@@ -1373,8 +1383,15 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			let mode = record.data[MODE];
 			(if literal {
 				(mode <= RADIX_INTEGER
-					|| matches!(mode, TEMPLATE | TEMPLATE_ESCAPE)
-						&& record.data[JSON_LEXER] == 0)
+					|| matches!(
+						mode,
+						TEMPLATE | TEMPLATE_ESCAPE | COPY_PREFIX
+							..=ESCAPE_BRACED
+					) && record.data[JSON_LEXER] == 0)
+					&& (!matches!(
+						mode,
+						IDENTIFIER | COPY_PREFIX..=ESCAPE_BRACED
+					) || identifier::valid(heap, record))
 					&& record.data[HASHBANG] <= 1
 					&& record.data[JSON_LEXER] <= 1
 					&& record.data[TEMPLATE_CONTINUATION]
@@ -1447,6 +1464,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			};
 			let matching = record.edges[MATCHING_DELIMITER];
 			length_valid
+				&& match token {
+					Some(Token::Name) => record.data[3] <= 1,
+					Some(Token::EscapedReserved) => record.data[3] == 1,
+					_ => record.data[3] == 0,
+				}
 				&& optional(record.edges[0], Kind::Token)
 				&& if let Some(opener) =
 					token.filter(|token| token.opens_delimiter())

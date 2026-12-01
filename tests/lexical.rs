@@ -1352,3 +1352,95 @@ fn comma_expressions_cannot_be_targets_or_unparenthesized_of_sources() {
 		);
 	}
 }
+
+#[test]
+fn unicode_identifiers_keep_the_same_names_across_source_and_escape_spellings()
+{
+	let source = r#"
+		const café = 13;
+		const 𐐀 = caf\u00e9;
+		const x\u{200C}\u{200d} = 𐐀 + 7;
+		const \u{000000000000000000000010401} = x‌‍;
+		const prefixAcrossMultipleSourceChunksAndFurthermore\u0041 = \u{10401};
+		const a\u0073ync = value => value + 2;
+		const obj = {
+			\u0069f: a\u0073ync(𐐁),
+			g\u0065t() { return this.\u{69}f; },
+			𐐀() { return this["\u{10400}"] === obj.\u{10400}; }
+		};
+		class Example {
+			\u0064efault() { return obj.get(); }
+			\u0073tatic() { return 1; }
+			st\u0061tic = 2;
+		}
+		const instance = new Example();
+		const generated = Function('𐐀', '"use strict"; return 𐐀 + 1;');
+		const result = eval('const 𐐀 = 42; 𐐀;');
+		if (obj.𐐀() && instance.default() === 22 && instance.static === 2 &&
+		    prefixAcrossMultipleSourceChunksAndFurthermoreA === 20 && generated(41) === 42)
+			throw result;
+		throw 0;
+	"#;
+	let mut memory = vec![0; 128 * 1024];
+	let mut destination = vec![0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..4000 {
+		match interpreter.step(3) {
+			StepStatus::BudgetExhausted => {
+				let mut snapshot = vec![0; interpreter.snapshot_size()];
+				interpreter.capture(&mut snapshot).unwrap();
+				core::mem::swap(&mut memory, &mut destination);
+				interpreter = Interpreter::restore(&mut memory, &snapshot)
+					.unwrap_or_else(|error| {
+						panic!("restore at boundary {boundary}: {error:?}")
+					});
+			}
+			status => {
+				assert_eq!(
+					status,
+					StepStatus::Failed(ScriptError::Thrown(Value::Number(
+						42.0
+					)))
+				);
+				return;
+			}
+		}
+	}
+	panic!("evaluation did not finish");
+}
+
+#[test]
+fn escaped_keywords_and_invalid_identifier_code_points_are_syntax_errors() {
+	for source in [
+		r"const \u0069f = 1;",
+		r"const aw\u0061it = 1;",
+		r"const \u0065val = 1;",
+		r"const constr\u{110000} = 1;",
+		r"const \u{d800} = 1;",
+		r"const \u0030name = 1;",
+		r"const \u200cname = 1;",
+		r"const x\u002d = 1;",
+		r"const name\u{} = 1;",
+		r"const name\u123 = 1;",
+		r"const name\x31 = 1;",
+		r"const 🦀 = 1;",
+		r"const α = 1β;",
+		r"const α = 0x1β;",
+		r"const α = 1\u0061;",
+		r"const x = class { g\u0065t value() {} };",
+		r"const x = a\u0073ync () => {};",
+		r"impor\u0074 './dep.js';",
+	] {
+		let mut memory = [0; 48 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert!(
+			matches!(
+				drive(&mut interpreter),
+				StepStatus::Failed(ScriptError::Syntax { .. })
+			),
+			"{source}"
+		);
+	}
+}

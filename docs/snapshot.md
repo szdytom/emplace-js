@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 162 |
+| 8 | 4 | Format version, currently 163 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -38,8 +38,8 @@ All payload integers are unsigned unless otherwise specified.
 | 4 | Object | First own property, optional boxed string or symbol, explicit prototype, optional iterator cursor, generator context or async generator state, optional DataView backing record | Null prototype flag at 0, boxed value type at 1, arguments object flag at 2, iterator mode at 3 (5 for a generator, 6 for an async generator), iterator callback running at 4, optional scalar value at 7, non-extensible flag at 31 |
 | 5 | Weak edge | Target (weak) | |
 | 6 | Source | Next source chunk | Byte count at 0, UTF-8 bytes from 1 |
-| 7 | Lexer | Input cursor, first token, last token, token start cursor, first significant decimal digit cursor | Lexer state |
-| 8 | Token | Next token, source cursor, matching closing delimiter if known, enclosing unmatched delimiter for an opener, current unmatched delimiter on the latest lexer token | Token state. A decoded module name has no next token and its source cursor points into the decoded WTF-8 name or at the opening quote for an empty name. |
+| 7 | Lexer | Input cursor, first token, last token, token start cursor, first significant decimal digit cursor or identifier text builder | Lexer state. Identifier modes retain a builder when an escaped name or a raw astral code point needs normalization. |
+| 8 | Token | Next token, source cursor, matching closing delimiter if known, enclosing unmatched delimiter for an opener, current unmatched delimiter on the latest lexer token | Token state. Byte 3 records whether the identifier contains a Unicode escape. The cursor and length point to the decoded WTF-8 name when needed. A decoded module name has no next token and its source cursor points into the decoded WTF-8 name or at the opening quote for an empty name. |
 | 9 | Compiler | Current token, first instruction, last instruction, top task, compiler context | 32-bit function, finally, loop, and switch nesting depths at 0, 4, 8, and 20, function context flags at 15, static block return restriction at 16 |
 | 10 | Compiler task | Next task, pending branch, loop start | Task state |
 | 11 | Instruction | Next instruction, opcode-specific target, lexical code owner or export aliases, persistent module environment, compiler block metadata or cached import.meta object | Opcode at 0, value or call metadata, generator function entry flag for `OpenScope` at 1, function context flags for `Call` at 2, dynamic function arity for `OpenScope` at 20 |

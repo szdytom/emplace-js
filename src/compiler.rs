@@ -1076,7 +1076,7 @@ impl Compiler<'_, '_> {
 	fn iteration_separator(&self, token: Record) -> bool {
 		token.data[0] == Token::In as u8
 			|| token.data[0] == Token::Name as u8
-				&& syntax::matches_text(self.heap, token, b"of")
+				&& syntax::keyword(self.heap, token, b"of")
 	}
 
 	fn allows_await(&self) -> bool {
@@ -1135,7 +1135,7 @@ impl Compiler<'_, '_> {
 				syntax::matches_text(self.heap, name, name_text)
 			}) || !enumeration
 				&& task.data[FOR_AWAIT] == 0
-				&& syntax::matches_text(self.heap, name, b"async")
+				&& syntax::keyword(self.heap, name, b"async")
 			{
 				return Err(CompileError::Syntax(name.word(4)));
 			}
@@ -1430,7 +1430,7 @@ impl Compiler<'_, '_> {
 	) -> Result<(), CompileError> {
 		let token = self.token();
 		let derived = token.data[0] == Token::Reserved as u8
-			&& syntax::matches_text(self.heap, token, b"extends");
+			&& syntax::keyword(self.heap, token, b"extends");
 		if !derived {
 			self.expect(Token::LeftBrace)?;
 		}
@@ -1514,7 +1514,7 @@ impl Compiler<'_, '_> {
 		token: Record,
 	) -> Result<(), CompileError> {
 		let next = self.heap.read(token.edges[0]);
-		let static_method = syntax::matches_text(self.heap, token, b"static")
+		let static_method = syntax::keyword(self.heap, token, b"static")
 			&& !matches!(
 				Token::decode(next.data[0]),
 				Some(
@@ -1870,7 +1870,7 @@ impl Compiler<'_, '_> {
 	}
 
 	fn async_function_after(&self, token: Record) -> Option<Record> {
-		if !syntax::matches_text(self.heap, token, b"async") {
+		if !syntax::keyword(self.heap, token, b"async") {
 			return None;
 		}
 		let next = self.heap.read(token.edges[0]);
@@ -2171,7 +2171,7 @@ impl Compiler<'_, '_> {
 	}
 
 	fn async_method_prefix(&self, token: Record) -> bool {
-		if !syntax::matches_text(self.heap, token, b"async") {
+		if !syntax::keyword(self.heap, token, b"async") {
 			return false;
 		}
 		let next = self.heap.read(token.edges[0]);
@@ -2184,9 +2184,9 @@ impl Compiler<'_, '_> {
 		if !Self::property_name_token(self.heap.read(token.edges[0])) {
 			return 0;
 		}
-		if syntax::matches_text(self.heap, token, b"get") {
+		if syntax::keyword(self.heap, token, b"get") {
 			GETTER
-		} else if syntax::matches_text(self.heap, token, b"set") {
+		} else if syntax::keyword(self.heap, token, b"set") {
 			SETTER
 		} else {
 			0
@@ -3811,7 +3811,7 @@ impl Compiler<'_, '_> {
 				self.replace(id, task, Task::ImportFrom, 0);
 			}
 			Task::ImportNamespace => {
-				if !syntax::matches_text(self.heap, token, b"as") {
+				if !syntax::keyword(self.heap, token, b"as") {
 					return Err(CompileError::Syntax(token.word(4)));
 				}
 				self.consume(token);
@@ -3844,7 +3844,7 @@ impl Compiler<'_, '_> {
 					self.start_quoted_module_name(QUOTED_IMPORT_NAME, token)?;
 				}
 				1 if symbol == Token::Name
-					&& syntax::matches_text(self.heap, token, b"as") =>
+					&& syntax::keyword(self.heap, token, b"as") =>
 				{
 					self.consume(token);
 					self.replace(id, task, Task::ImportList, 2);
@@ -3875,7 +3875,7 @@ impl Compiler<'_, '_> {
 			},
 			Task::ImportFrom => {
 				if symbol != Token::Name
-					|| !syntax::matches_text(self.heap, token, b"from")
+					|| !syntax::keyword(self.heap, token, b"from")
 				{
 					return Err(CompileError::Syntax(token.word(4)));
 				}
@@ -4015,7 +4015,7 @@ impl Compiler<'_, '_> {
 			Task::ModuleExport if symbol == Token::Multiply => {
 				self.consume(token);
 				let alias = self.token();
-				if syntax::matches_text(self.heap, alias, b"from") {
+				if syntax::keyword(self.heap, alias, b"from") {
 					self.heap.require(3)?;
 					let import = module::prepare_import(
 						self.heap,
@@ -4029,7 +4029,7 @@ impl Compiler<'_, '_> {
 					self.start_import_specifier(id, task)?;
 					return Ok(());
 				}
-				if !syntax::matches_text(self.heap, alias, b"as") {
+				if !syntax::keyword(self.heap, alias, b"as") {
 					return Err(CompileError::Syntax(alias.word(4)));
 				}
 				self.consume(alias);
@@ -4077,7 +4077,7 @@ impl Compiler<'_, '_> {
 					self.start_quoted_module_name(QUOTED_EXPORT_SOURCE, token)?;
 				}
 				(1, Token::Name)
-					if syntax::matches_text(self.heap, token, b"as") =>
+					if syntax::keyword(self.heap, token, b"as") =>
 				{
 					self.consume(token);
 					self.replace(id, task, Task::ExportList, 2);
@@ -4103,7 +4103,7 @@ impl Compiler<'_, '_> {
 			},
 			Task::ExportFinish
 				if symbol == Token::Name
-					&& syntax::matches_text(self.heap, token, b"from") =>
+					&& syntax::keyword(self.heap, token, b"from") =>
 			{
 				task.edges[1] = task.edges[2];
 				task.edges[3] = crate::module::prepare_import(
@@ -4557,7 +4557,7 @@ impl Compiler<'_, '_> {
 							.read(self.heap.read(token.edges[0]).edges[0]);
 						if self.state.data[FUNCTION_CONTEXT] & HAS_NEW_TARGET
 							== 0
-							|| !syntax::matches_text(self.heap, name, b"target")
+							|| !syntax::keyword(self.heap, name, b"target")
 						{
 							return Err(CompileError::Syntax(token.word(4)));
 						}
@@ -4574,9 +4574,7 @@ impl Compiler<'_, '_> {
 						if self.state.data[FUNCTION_CONTEXT]
 							& HAS_SUPER_PROPERTY
 							!= 0
-							&& syntax::matches_text(
-								self.heap, token, b"super",
-							)
+							&& syntax::keyword(self.heap, token, b"super")
 							&& matches!(
 								Token::decode(
 									self.heap.read(token.edges[0]).data[0]
@@ -4609,9 +4607,7 @@ impl Compiler<'_, '_> {
 							&& self.state.data[FUNCTION_CONTEXT]
 								& HAS_SUPER_CALL
 								!= 0
-							&& syntax::matches_text(
-								self.heap, token, b"super",
-							) =>
+							&& syntax::keyword(self.heap, token, b"super") =>
 					{
 						self.consume(token);
 						self.expect(Token::LeftParen)?;
@@ -4742,7 +4738,7 @@ impl Compiler<'_, '_> {
 						let next = self.heap.read(token.edges[0]);
 						let async_arrow = arg == 0
 							&& next.data[1] == 0
-							&& syntax::matches_text(self.heap, token, b"async");
+							&& syntax::keyword(self.heap, token, b"async");
 						if async_arrow && next.data[0] == Token::LeftParen as u8
 						{
 							task.edges[3] = next.edges[0];
@@ -5018,7 +5014,7 @@ impl Compiler<'_, '_> {
 				let name = self.token();
 				if self.mode() != Mode::Module
 					|| name.data[0] != Token::Name as u8
-					|| !syntax::matches_text(self.heap, name, b"meta")
+					|| !syntax::keyword(self.heap, name, b"meta")
 				{
 					return Err(CompileError::Syntax(name.word(4)));
 				}
@@ -5353,7 +5349,7 @@ impl Compiler<'_, '_> {
 					}
 				}
 				Token::Semicolon => self.consume(token),
-				_ if syntax::matches_text(self.heap, token, b"static")
+				_ if syntax::keyword(self.heap, token, b"static")
 					&& self.heap.read(token.edges[0]).data[0]
 						== Token::LeftBrace as u8 =>
 				{
