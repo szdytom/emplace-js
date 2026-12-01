@@ -1,6 +1,6 @@
 # Snapshot format
 
-Version 5 is an implementation format for this development version of Emplace
+Version 6 is an implementation format for this development version of Emplace
 JS. A snapshot contains an explicit little-endian encoding of state. All
 offsets below are byte offsets. Reserved bytes must be zero.
 
@@ -9,7 +9,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 5 |
+| 8 | 4 | Format version, currently 6 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -167,6 +167,10 @@ A pending tag of zero resumes normal execution.
 Phase 23 validates local export aliases before module loading. The
 active reference holds the current alias and the scratch reference
 holds its validation frame.
+Phase 24 checks the remaining asynchronous dependencies. Phase 25
+waits for the module graph's evaluation revision to change. Phase 26
+discovers and loads static dependencies. Phase 27 completes discovery
+before the separate linking traversal begins.
 Recovery phases 0 through 3 represent normal allocation, finishing a
 previous collection cycle, starting and finishing a new collection
 cycle, and retrying the pending operation.

@@ -1216,6 +1216,54 @@ fn typescript_emitted_modules_run_with_a_small_shared_budget() {
 }
 
 #[test]
+fn static_graph_loading_precedes_named_import_validation() {
+	for invalid_source in [false, true] {
+		let mut memory = [0; 64 * 1024];
+		let mut destination = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter
+			.start_module("import { absent } from './a.js'; import './b.js';")
+			.unwrap();
+		let request = waiting(run(&mut interpreter, &mut Vec::new(), 1));
+		interpreter
+			.provide_module(request, ModuleId(2), "export const a = 2;")
+			.unwrap();
+		let request = waiting(run(&mut interpreter, &mut Vec::new(), 1));
+		assert!(
+			interpreter
+				.pending_module_load()
+				.unwrap()
+				.specifier_bytes()
+				.eq("./b.js".bytes())
+		);
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		let mut restored =
+			Interpreter::restore(&mut destination, &snapshot).unwrap();
+		restored
+			.provide_module(
+				request,
+				ModuleId(3),
+				if invalid_source {
+					"const = 0;"
+				} else {
+					"export {};"
+				},
+			)
+			.unwrap();
+		let StepStatus::Failed(error) = run(&mut restored, &mut Vec::new(), 1)
+		else {
+			panic!("expected the static graph to fail");
+		};
+		if invalid_source {
+			assert!(matches!(error, ScriptError::Syntax { .. }));
+		} else {
+			assert!(matches!(error, ScriptError::ModuleLink { .. }));
+		}
+	}
+}
+
+#[test]
 fn a_static_sibling_runs_while_a_cyclic_dependency_waits() {
 	let mut memory = [0; 128 * 1024];
 	let mut destination = [0; 128 * 1024];
