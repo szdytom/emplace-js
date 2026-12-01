@@ -1519,13 +1519,6 @@ pub(crate) fn step<C>(
 				let separator = heap
 					.get(frame.edges[ARGUMENTS])
 					.unwrap_or_else(|| Record::new(Kind::Operand));
-				if object::boxed_value(heap, separator)
-					.unwrap_or(separator)
-					.data[0]
-					== intrinsic::SYMBOL
-				{
-					return (Outcome::NotCallable, 1);
-				}
 				return (
 					Outcome::StartArrayJoin {
 						receiver,

@@ -364,6 +364,62 @@ fn apply_and_join_resume_array_like_getters_and_length_coercion() {
 	panic!("array-like reads did not finish");
 }
 
+#[test]
+fn join_coerces_the_separator_after_length_and_each_element_after_get() {
+	let source = r#"
+		let log = "";
+		const source = {
+			get length() { log += "L"; return 2; },
+			get 0() { log += "A"; return {toString() { log += "a"; return "one"; }}; },
+			get 1() {
+				log += "B";
+				return {[Symbol.toPrimitive](hint) {
+					if (hint !== "string") throw 1;
+					log += "b";
+					return "two";
+				}};
+			}
+		};
+		const separator = {[Symbol.toPrimitive](hint) {
+			if (hint !== "string") throw 2;
+			log += "S";
+			return "|";
+		}};
+		const join = Array.prototype.join;
+		if (join.call(source, separator) !== "one|two" || log !== "LSAaBb") throw 3;
+		const wrapped = Object(Symbol("original"));
+		Object.defineProperty(wrapped, Symbol.toPrimitive, {value() { return "wrapped"; }});
+		if ([wrapped, null, undefined].join() !== "wrapped,,") throw 4;
+		let lengths = 0;
+		try { join.call({get length() { lengths++; return 0; }}, Symbol()); throw 5; }
+		catch (error) { if (!(error instanceof TypeError) || lengths !== 1) throw error; }
+		try { join.call({get length() { throw 42; }}, Symbol()); throw 6; }
+		catch (error) { throw error; }
+	"#;
+	let mut memory = vec![0; 192 * 1024];
+	let mut destination = vec![0; 192 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1200 {
+		let status = interpreter.step(31);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("array join coercion did not finish");
+}
+
 fn run(interpreter: &mut Interpreter<'_>) -> StepStatus {
 	for _ in 0..20_000 {
 		match interpreter.step(1) {

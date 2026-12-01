@@ -209,10 +209,12 @@ pub(crate) enum Op {
 	ArrayIteratorValue,
 	ArrayPopContinue,
 	ArrayLikeValue,
+	ToString,
+	ArrayJoinString,
 }
 
 impl Op {
-	const ALL: [Self; 121] = [
+	const ALL: [Self; 123] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -334,6 +336,8 @@ impl Op {
 		Self::ArrayIteratorValue,
 		Self::ArrayPopContinue,
 		Self::ArrayLikeValue,
+		Self::ToString,
+		Self::ArrayJoinString,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -5422,6 +5426,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::ArrayLikeValue) => {
 						is(record.edges[2], Kind::ApplyArguments)
 					}
+					Some(Op::ArrayJoinString) => {
+						is(record.edges[2], Kind::ArrayJoin)
+					}
 					Some(Op::RotateBindingInputs) => {
 						(1..=2).contains(&record.data[BINDING_SOURCE_SLOTS])
 							&& (1..=2)
@@ -5533,6 +5540,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							| Op::ArrayIteratorValue
 							| Op::ArrayPopContinue
 							| Op::ArrayLikeValue
+							| Op::ArrayJoinString
 							| Op::OwnValueResult
 							| Op::ObjectTagResult
 							| Op::BulkDescriptorValue

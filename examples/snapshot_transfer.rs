@@ -8,7 +8,7 @@ use emplace_js::{
 	NativeResume, NativeStep, ScriptError, StepStatus, Value,
 };
 
-const MEMORY_BYTES: usize = 64 * 1024;
+const MEMORY_BYTES: usize = 96 * 1024;
 const SNAPSHOT_BYTES: usize = MEMORY_BYTES + 16;
 const BRIDGE: BindingId = BindingId(1);
 const CHECKPOINT: BindingId = BindingId(2);
@@ -103,20 +103,22 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		               return '' + { [Symbol.toPrimitive](hint) {
 		                 const tag = Object.prototype.toString.call({
 		                   get [Symbol.toStringTag]() {
-		                     const parts = [, 'unused'];
-		                     Object.defineProperty(parts, '1', { enumerable: false });
-		                     Object.defineProperty(Array.prototype, '0', { configurable: true, get() {
-		                       let conversions = 0;
-		                       const length = { valueOf() {
-		                         if (++conversions === 1) checkpoint();
-		                         return 1;
-		                       } };
-		                       Object.defineProperty(parts, 'length', { value: length });
-		                       return key;
-		                     } });
-		                     const part = parts.values().next().value;
-		                     delete Array.prototype[0];
-		                     return [part].join();
+		                     return [{ toString() {
+		                       const parts = [, 'unused'];
+		                       Object.defineProperty(parts, '1', { enumerable: false });
+		                       Object.defineProperty(Array.prototype, '0', { configurable: true, get() {
+		                         let conversions = 0;
+		                         const length = { valueOf() {
+		                           if (++conversions === 1) checkpoint();
+		                           return 1;
+		                         } };
+		                         Object.defineProperty(parts, 'length', { value: length });
+		                         return key;
+		                       } });
+		                       const part = parts.values().next().value;
+		                       delete Array.prototype[0];
+		                       return part;
+		                     } }].join();
 		                   }
 		                 });
 		                 return hint === 'default' && tag === '[object enabled]' ? key : '';

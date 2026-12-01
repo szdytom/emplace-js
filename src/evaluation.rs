@@ -1814,16 +1814,26 @@ fn request_length_number(
 	job: &mut Record,
 	resume_native: Id,
 	state: Id,
+	value: Record,
+) -> Result<(), MemoryError> {
+	let mut resume = Record::new(Kind::Instruction);
+	resume.data[0] = Op::ArrayLengthValue as u8;
+	resume.edges[1] = resume_native;
+	resume.edges[2] = state;
+	request_conversion(heap, job, resume, Op::Positive, value)
+}
+
+fn request_conversion(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	mut resume: Record,
+	op: Op,
 	mut value: Record,
 ) -> Result<(), MemoryError> {
 	heap.require(3)?;
-	let mut resume = Record::new(Kind::Instruction);
-	resume.data[0] = Op::ArrayLengthValue as u8;
 	resume.edges[0] = job.edges[ACTIVE];
-	resume.edges[1] = resume_native;
-	resume.edges[2] = state;
 	let mut convert = Record::new(Kind::Instruction);
-	convert.data[0] = Op::Positive as u8;
+	convert.data[0] = op as u8;
 	convert.edges[0] = heap.allocate(resume)?;
 	job.edges[ACTIVE] = heap.allocate(convert)?;
 	value.edges[0] = job.edges[STACK];
@@ -4046,8 +4056,12 @@ fn invoke<C>(
 					request_array_like(heap, job, frame, sequence, request)?;
 					return Ok(work);
 				}
-				crate::array_join::Step::Invalid => {
-					raise_runtime(heap, job, TYPE);
+				crate::array_join::Step::ToString(value) => {
+					let mut resume = Record::new(Kind::Instruction);
+					resume.data[0] = Op::ArrayJoinString as u8;
+					resume.edges[1] = frame;
+					resume.edges[2] = cursor;
+					request_conversion(heap, job, resume, Op::ToString, value)?;
 					return Ok(work);
 				}
 				crate::array_join::Step::Done(result) => result,
@@ -4920,6 +4934,16 @@ fn execute(
 			crate::apply_arguments::receive(heap, instruction.edges[2], value);
 			job.edges[NATIVE] = instruction.edges[1];
 		}
+		Op::ArrayJoinString => {
+			let value = heap.read(job.edges[STACK]);
+			crate::array_join::receive_string(
+				heap,
+				instruction.edges[2],
+				value.edges[1],
+			);
+			job.edges[STACK] = value.edges[0];
+			job.edges[NATIVE] = instruction.edges[1];
+		}
 		Op::BulkDescriptorValue => {
 			let value = heap.read(job.edges[STACK]);
 			if !crate::bulk_definitions::receive(
@@ -5002,6 +5026,26 @@ fn execute(
 				raise_runtime(heap, job, TYPE);
 				return Ok(());
 			}
+		}
+		Op::ToString => {
+			let top = job.edges[STACK];
+			let input = heap.read(top);
+			if coerce_object_operand(heap, job, top, input, Hint::String)? {
+				return Ok(());
+			}
+			if input.data[0] == intrinsic::SYMBOL {
+				raise_runtime(heap, job, TYPE);
+				return Ok(());
+			}
+			let text = if let Some(text) = text::primitive_text(heap, input)? {
+				text
+			} else {
+				text::ascii(heap, intrinsic::object_tag(heap, input))?
+			};
+			let mut value = text::operand(text);
+			value.edges[0] = input.edges[0];
+			heap.write(top, value);
+			job.edges[NATIVE] = Id::NONE;
 		}
 		Op::EnterHandler | Op::EnterFinally | Op::EnterLoop => {
 			let mut handler = Record::new(Kind::Handler);
@@ -6073,7 +6117,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 											Kind::Coercion,
 										)
 								}
-								Some(Op::ToPropertyKey) => {
+								Some(Op::ToPropertyKey | Op::ToString) => {
 									is(record.edges[NATIVE], Kind::Coercion)
 								}
 								Some(Op::DynamicImport) => {

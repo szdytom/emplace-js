@@ -129,6 +129,10 @@ pub(crate) fn arguments(heap: &Heap<'_>, id: Id) -> Id {
 	heap.read(id).edges[HEAD]
 }
 
+pub(crate) fn length_ready(heap: &Heap<'_>, id: Id) -> bool {
+	heap.read(id).data[0] != FIND_LENGTH
+}
+
 pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) {
 	let mut value = heap.read(slot);
 	value.edges[0] = Id::NONE;

@@ -15,40 +15,36 @@ const NEXT: u8 = 0;
 const COPY_SEPARATOR: u8 = 1;
 const COERCE: u8 = 2;
 const COPY_ELEMENT: u8 = 3;
+const PREPARE: u8 = 4;
 
 pub(crate) enum Step {
 	Pending,
 	Request { sequence: Id, request: Request },
+	ToString(Record),
 	Done(Record),
-	Invalid,
-}
-
-fn as_text(heap: &mut Heap<'_>, value: Record) -> Result<Id, MemoryError> {
-	let value = object::boxed_value(heap, value).unwrap_or(value);
-	if let Some(id) = text::primitive_text(heap, value)? {
-		Ok(id)
-	} else {
-		text::ascii(heap, intrinsic::object_tag(heap, value))
-	}
 }
 
 pub(crate) fn start(
 	heap: &mut Heap<'_>,
-	receiver: Record,
-	separator: Record,
+	mut receiver: Record,
+	mut separator: Record,
 ) -> Result<Id, MemoryError> {
-	heap.require(6)?;
-	let separator = if separator.data[0] == intrinsic::PRIMITIVE
-		&& Value::decode(&separator) == Some(Value::Undefined)
-	{
-		text::ascii(heap, ",")?
-	} else {
-		as_text(heap, separator)?
+	let wrapper_slots = match receiver.data[0] {
+		intrinsic::PRIMITIVE => 1,
+		intrinsic::SYMBOL => 1 + crate::symbol::prototype_slots(heap),
+		_ => 0,
 	};
+	heap.require(5 + wrapper_slots)?;
+	if wrapper_slots != 0 {
+		receiver = object::wrap(heap, Some(receiver))?;
+	}
+	separator.edges[0] = Id::NONE;
+	intrinsic::detach_receiver(&mut separator);
 	let mut state = Record::new(Kind::ArrayJoin);
+	state.data[0] = PREPARE;
 	state.edges[INPUT] = apply_arguments::start_sequence(heap, receiver, true)?;
 	state.edges[OUTPUT] = text::start_output(heap)?;
-	state.edges[SEPARATOR] = separator;
+	state.edges[SEPARATOR] = heap.allocate(separator)?;
 	heap.allocate(state)
 }
 
@@ -59,9 +55,48 @@ fn copy(state: &mut Record, source: Record, phase: u8) {
 	state.set_word(REMAINING, source.word(0));
 }
 
+fn set_separator(state: &mut Record, text: Id) {
+	state.edges[SEPARATOR] = text;
+	state.data[0] = NEXT;
+}
+
+pub(crate) fn receive_string(heap: &mut Heap<'_>, id: Id, text: Id) {
+	let mut state = heap.read(id);
+	if state.data[0] == PREPARE {
+		set_separator(&mut state, text);
+	} else {
+		copy(&mut state, heap.read(text), COPY_ELEMENT);
+		state.edges[ELEMENT] = Id::NONE;
+	}
+	heap.write(id, state);
+}
+
 pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 	let mut state = heap.read(id);
 	match state.data[0] {
+		PREPARE => {
+			let sequence = state.edges[INPUT];
+			if !apply_arguments::length_ready(heap, sequence) {
+				return Ok(match apply_arguments::advance(heap, sequence)? {
+					Sequence::Request(request) => {
+						Step::Request { sequence, request }
+					}
+					Sequence::Pending => Step::Pending,
+					_ => unreachable!(),
+				});
+			}
+			let separator = heap.read(state.edges[SEPARATOR]);
+			let converted = if separator.data[0] == intrinsic::PRIMITIVE
+				&& Value::decode(&separator) == Some(Value::Undefined)
+			{
+				text::ascii(heap, ",")?
+			} else if let Some(text) = text::primitive_text(heap, separator)? {
+				text
+			} else {
+				return Ok(Step::ToString(separator));
+			};
+			set_separator(&mut state, converted);
+		}
 		NEXT => match apply_arguments::advance(heap, state.edges[INPUT])? {
 			Sequence::Pending => return Ok(Step::Pending),
 			Sequence::Request(request) => {
@@ -86,21 +121,17 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 		},
 		COERCE => {
 			let value = heap.read(state.edges[ELEMENT]);
-			if object::boxed_value(heap, value).unwrap_or(value).data[0]
-				== intrinsic::SYMBOL
-			{
-				return Ok(Step::Invalid);
-			}
 			if value.data[0] == intrinsic::PRIMITIVE
 				&& matches!(
 					Value::decode(&value),
 					Some(Value::Undefined | Value::Null)
 				) {
 				state.data[0] = NEXT;
-			} else {
-				let source = as_text(heap, value)?;
+			} else if let Some(source) = text::primitive_text(heap, value)? {
 				let source = heap.read(source);
 				copy(&mut state, source, COPY_ELEMENT);
+			} else {
+				return Ok(Step::ToString(value));
 			}
 			state.edges[ELEMENT] = Id::NONE;
 		}
@@ -134,11 +165,18 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 	let is = |id, kind| heap.get(id).is_some_and(|record| record.kind == kind);
 	let phase = state.data[0];
 	let copy_text = matches!(phase, COPY_SEPARATOR | COPY_ELEMENT);
-	phase <= COPY_ELEMENT
+	phase <= PREPARE
 		&& state.data[SEPARATE] <= 1
 		&& is(state.edges[INPUT], Kind::ApplyArguments)
 		&& is(state.edges[OUTPUT], Kind::TextBuilder)
-		&& is(state.edges[SEPARATOR], Kind::Text)
+		&& is(
+			state.edges[SEPARATOR],
+			if phase == PREPARE {
+				Kind::Operand
+			} else {
+				Kind::Text
+			},
+		)
 		&& if matches!(phase, COERCE | COPY_SEPARATOR) {
 			is(state.edges[ELEMENT], Kind::Operand)
 		} else {
