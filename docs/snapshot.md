@@ -1,6 +1,6 @@
 # Snapshot format
 
-Version 10 is an implementation format for this development version of Emplace
+Version 11 is an implementation format for this development version of Emplace
 JS. A snapshot contains an explicit little-endian encoding of state. All
 offsets below are byte offsets. Reserved bytes must be zero.
 
@@ -9,7 +9,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 10 |
+| 8 | 4 | Format version, currently 11 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -36,7 +36,7 @@ All payload integers are unsigned unless otherwise specified.
 | 1 | Root | Snapshot registration list, entry evaluation, native names, module graph, pending host completions | Two 64-bit xoroshiro128++ state words at 0 and 8, 64-bit host completion counter at 16 |
 | 2 | Host handle | Object | 64-bit handle serial |
 | 3 | Snapshot registration | Object, next registration | 64-bit snapshot key |
-| 4 | Object | First own property, optional boxed string | Null prototype flag at 0, boxed value type at 1, and optional scalar value at 7 |
+| 4 | Object | First own property, optional boxed string, explicit prototype | Null prototype flag at 0, boxed value type at 1, and optional scalar value at 7 |
 | 5 | Weak edge | Target (weak) | |
 | 6 | Source | Next source chunk | Byte count at 0, UTF-8 bytes from 1 |
 | 7 | Lexer | Input cursor, first token, last token, token start cursor, first significant decimal digit cursor | Lexer state |
@@ -67,8 +67,8 @@ All payload integers are unsigned unless otherwise specified.
 | 32 | JavaScript function | Entry instruction, captured environment, optional generated code owner, first own property, captured arrow receiver | Async and arrow flags at 0 and 1 |
 | 33 | Import name | Next import name, declaration | |
 | 34 | Explicit export lookup | Candidate binding or alias, original name source, two comparison cursors | Lookup state |
-| 35 | Own property | Next property, name source, referenced value | Value payload, 32-bit name length at 24, chunk offset at 28 |
-| 36 | Property lookup | Candidate property, two comparison cursors | Phase at 0, comparison offsets at 1 and 2, 32-bit remaining length at 4 |
+| 35 | Own property | Next property, name source, referenced value | Value payload, 32-bit name length at 24, chunk offset at 28, non-enumerable flag at 29 |
+| 36 | Property lookup | Candidate property, two comparison cursors, object whose prototype is next to search | Phase at 0, comparison offsets at 1 and 2, 32-bit remaining length at 4 |
 | 37 | String | First text chunk | 32-bit UTF-16 unit count at 0 and encoded byte count at 4 |
 | 38 | String builder | Input cursor, output string, last output chunk, second string for concatenation | String builder state |
 | 39 | String comparison | Left and right input cursors | Chunk offsets at 0 and 1, length ordering at 2, 32-bit remaining common prefix length at 4 |
@@ -105,6 +105,7 @@ All payload integers are unsigned unless otherwise specified.
 | 70 | Visited export pair | Next visit, frame with module and requested name | |
 | 71 | Promise resolving-function cell | Target promise | Shared claimed flag at 0 |
 | 72 | Thenable lookup | Target promise, receiver object, current property | Completion flag at 0 |
+| 73 | Realm | Shared `Object.prototype` | |
 
 ## Evaluation state
 

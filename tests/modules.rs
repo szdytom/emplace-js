@@ -87,6 +87,21 @@ fn waiting(status: StepStatus) -> ModuleRequestId {
 }
 
 #[test]
+fn namespace_and_import_meta_report_null_prototypes() {
+	let mut memory = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module("import * as ns from './dep.js'; if (Object.getPrototypeOf(ns) === null && Object.getPrototypeOf(import.meta) === null) throw ns.x;").unwrap();
+	let request = waiting(run(&mut interpreter, &mut Vec::new(), 1));
+	interpreter
+		.provide_module(request, ModuleId(2), "export const x = 42;")
+		.unwrap();
+	assert_eq!(
+		run(&mut interpreter, &mut Vec::new(), 1),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
 fn json_modules_share_their_default_value_between_static_and_dynamic_imports() {
 	struct JsonLoader;
 	impl ModuleLoader for JsonLoader {

@@ -98,6 +98,7 @@ pub(crate) enum Kind {
 	ExportVisit = 70,
 	PromiseResolver = 71,
 	ThenableLookup = 72,
+	Realm = 73,
 }
 
 impl Kind {
@@ -175,6 +176,7 @@ impl Kind {
 			70 => Self::ExportVisit,
 			71 => Self::PromiseResolver,
 			72 => Self::ThenableLookup,
+			73 => Self::Realm,
 			_ => return None,
 		})
 	}
@@ -267,6 +269,7 @@ pub(crate) struct Heap<'mem> {
 	gray: Id,
 	cleanup: Id,
 	reactions: Id,
+	realm: Id,
 	color: u8,
 	cursor: u32,
 	phase: Phase,
@@ -292,6 +295,7 @@ impl<'mem> Heap<'mem> {
 			gray: Id::NONE,
 			cleanup: Id::NONE,
 			reactions: Id::NONE,
+			realm: Id::NONE,
 			color: 0,
 			cursor: 0,
 			phase: Phase::Idle,
@@ -314,6 +318,7 @@ impl<'mem> Heap<'mem> {
 			gray: self.gray,
 			cleanup: self.cleanup,
 			reactions: self.reactions,
+			realm: self.realm,
 			color: self.color,
 			cursor: self.cursor,
 			phase: self.phase,
@@ -449,6 +454,19 @@ impl<'mem> Heap<'mem> {
 
 	pub(crate) fn cleanup(&self) -> Id {
 		self.cleanup
+	}
+
+	pub(crate) fn realm(&self) -> Id {
+		self.realm
+	}
+
+	pub(crate) fn attach_realm(&mut self, realm: Id) -> bool {
+		if self.realm != Id::NONE {
+			return false;
+		}
+		self.realm = realm;
+		self.pin(realm, true);
+		true
 	}
 
 	pub(crate) fn attach_cleanup(&mut self, queue: Id) -> bool {

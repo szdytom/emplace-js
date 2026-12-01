@@ -17,6 +17,51 @@ fn drive(interpreter: &mut Interpreter<'_>) -> StepStatus {
 }
 
 #[test]
+fn ordinary_objects_read_inherited_properties_and_shadow_them_on_assignment() {
+	let source = "
+		const root = Object['prototype'];
+		const base = Object.create(null);
+		base.value = 20;
+		base.read = function () { return this.value; };
+		const middle = Object.create(base);
+		const leaf = Object.create(middle);
+		if (leaf['value'] !== 20 || leaf.read() !== 20 || base.constructor !== undefined) throw 0;
+		leaf.value = 42;
+		if (base.value === 20 && middle.value === 20 && leaf.read() === 42
+			&& Object.getPrototypeOf(leaf) === middle && Object.getPrototypeOf(middle) === base
+			&& Object.getPrototypeOf(base) === null && Object.getPrototypeOf({}) === root
+			&& Object.getPrototypeOf(root) === null && ({}).constructor === Object) throw 42;
+	";
+	let mut memory = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	assert_eq!(
+		drive(&mut interpreter),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
+fn prototypes_survive_collection_and_restore_without_a_guest_reference() {
+	let mut memory = [0; 64 * 1024];
+	let mut other = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter
+		.start_module("Object.prototype.answer = 42;")
+		.unwrap();
+	assert_eq!(drive(&mut interpreter), StepStatus::Complete);
+	while interpreter.collect_step() != Collection::Complete {}
+	let mut snapshot = vec![0; interpreter.snapshot_size()];
+	interpreter.capture(&mut snapshot).unwrap();
+	let mut restored = Interpreter::restore(&mut other, &snapshot).unwrap();
+	restored.start_module("throw ({}).answer;").unwrap();
+	assert_eq!(
+		drive(&mut restored),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
 fn object_literals_support_shorthand_and_methods_with_strict_receivers() {
 	for source in [
 		"const n = 41; const obj = { n, read(step) { return this.n + step; } }; throw obj.read(1);",

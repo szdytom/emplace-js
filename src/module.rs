@@ -605,9 +605,7 @@ pub(crate) fn import_meta(
 	let mut meta = root.edges[IMPORT_META];
 	if meta == Id::NONE {
 		heap.require(2)?;
-		let mut object = Record::new(Kind::Object);
-		object.data[object::NULL_PROTOTYPE] = 1;
-		meta = heap.allocate(object)?;
+		meta = object::with_prototype(heap, Id::NONE)?;
 		root.edges[IMPORT_META] = meta;
 		heap.write(entry, root);
 	}

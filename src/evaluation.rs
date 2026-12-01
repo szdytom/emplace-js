@@ -1509,7 +1509,7 @@ fn index_property(
 				intrinsic::BUILTIN_FUNCTION | intrinsic::NAMESPACE
 			) {
 			let named = name_instruction(instruction, name);
-			if let Some(mut result) = intrinsic::property(heap, base, named) {
+			if let Some(mut result) = intrinsic::property(heap, base, named)? {
 				result.edges[0] = base.edges[0];
 				heap.write(top, result);
 				job.edges[ACTIVE] = instruction.edges[0];
@@ -1740,17 +1740,19 @@ fn object_property(
 ) -> Result<(), MemoryError> {
 	let target = heap.read(target_id);
 	let frame = job.edges[NATIVE];
+	let read = matches!(op, Op::GetProperty | Op::GetIndex);
 	if frame == Id::NONE {
-		job.edges[NATIVE] = object::prepare_search(heap, target.edges[1])?;
+		job.edges[NATIVE] =
+			object::prepare_search(heap, target.edges[1], read)?;
 		return Ok(());
 	}
-	let property = match object::search(heap, frame, name) {
+	let property = match object::search(heap, frame, name)? {
 		object::Search::Pending => return Ok(()),
 		object::Search::Found(id) => id,
 		object::Search::Missing => Id::NONE,
 	};
 	let id = job.edges[STACK];
-	if matches!(op, Op::GetProperty | Op::GetIndex) {
+	if read {
 		let mut value = if let Some(property) = heap.get(property) {
 			object::operand(property)
 		} else if target.data[0] == intrinsic::ARRAY {
@@ -1989,6 +1991,30 @@ fn invoke<C>(
 			let value = object::wrap(heap, primitive)?;
 			job.edges[STACK] =
 				native::push_operand(heap, frame, job.edges[STACK], value);
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
+		Outcome::CreateWithPrototype(prototype) => {
+			let object = object::with_prototype(heap, prototype)?;
+			job.edges[STACK] = native::push_operand(
+				heap,
+				frame,
+				job.edges[STACK],
+				object::ordinary(object),
+			);
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
+		Outcome::GetObjectPrototype(owner) => {
+			let prototype = object::prototype(heap, owner)?;
+			job.edges[STACK] = if prototype == Id::NONE {
+				native::push_result(heap, frame, job.edges[STACK], Value::Null)
+			} else {
+				native::push_operand(
+					heap,
+					frame,
+					job.edges[STACK],
+					object::ordinary(prototype),
+				)
+			};
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
 		Outcome::StartNumberConversion(text) => {
@@ -2862,7 +2888,7 @@ fn execute(
 				property = text::length_operand(heap.read(operand.edges[1]));
 				property.edges[0] = operand.edges[0];
 			} else if let Some(mut value) =
-				intrinsic::property(heap, operand, instruction)
+				intrinsic::property(heap, operand, instruction)?
 			{
 				value.edges[0] = operand.edges[0];
 				property = value;

@@ -248,7 +248,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 10;
+const VERSION: u32 = 11;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -552,6 +552,7 @@ impl<'mem> Interpreter<'mem> {
 			if let Some(record) = heap.get(id) {
 				let valid = match record.kind {
 					Kind::Root => false,
+					Kind::Realm => object::valid_realm(&heap, record),
 					Kind::Source
 					| Kind::Lexer
 					| Kind::Token
@@ -633,6 +634,11 @@ impl<'mem> Interpreter<'mem> {
 				has_registry |= record.kind == Kind::Registry;
 				has_reaction |= record.kind == Kind::Reaction;
 				match record.kind {
+					Kind::Realm => {
+						if !heap.attach_realm(id) {
+							return Err(SnapshotError::Malformed);
+						}
+					}
 					Kind::CleanupQueue => {
 						if !heap.attach_cleanup(id) {
 							return Err(SnapshotError::Malformed);

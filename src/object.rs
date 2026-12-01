@@ -3,9 +3,10 @@ use crate::linking::Name;
 use crate::{MemoryError, Value, intrinsic, syntax};
 
 const PROPERTIES: usize = 0;
-pub(crate) const NULL_PROTOTYPE: usize = 0;
+const NULL_PROTOTYPE: usize = 0;
 const BOXED: usize = 1;
 const BOXED_TEXT: usize = 1;
+const PROTOTYPE: usize = 2;
 const BOXED_SCALAR: u8 = 1;
 const BOXED_STRING: u8 = 2;
 const NEXT: usize = 0;
@@ -13,10 +14,12 @@ const KEY: usize = 1;
 const VALUE: usize = 2;
 const LENGTH: usize = 24;
 const OFFSET: usize = 28;
+const NON_ENUMERABLE: usize = 29;
 
 const CANDIDATE: usize = 0;
 const LEFT: usize = 1;
 const RIGHT: usize = 2;
+const PROTOTYPE_OWNER: usize = 3;
 const COMPARING: u8 = 1;
 
 pub(crate) enum Search {
@@ -70,6 +73,63 @@ pub(crate) fn ordinary(object: Id) -> Record {
 	operand.edges[1] = object;
 	operand.data[0] = intrinsic::ORDINARY_OBJECT;
 	operand
+}
+
+pub(crate) fn with_prototype(
+	heap: &mut Heap<'_>,
+	prototype: Id,
+) -> Result<Id, MemoryError> {
+	let mut object = Record::new(Kind::Object);
+	object.data[NULL_PROTOTYPE] = u8::from(prototype == Id::NONE);
+	object.edges[PROTOTYPE] = prototype;
+	heap.allocate(object)
+}
+
+pub(crate) fn object_prototype(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
+	if let Some(realm) = heap.get(heap.realm()) {
+		return Ok(realm.edges[0]);
+	}
+	heap.require(4)?;
+	let prototype = with_prototype(heap, Id::NONE)?;
+	let name = Name {
+		cursor: syntax::store_source(heap, "constructor", 0)?,
+		offset: 0,
+		length: 11,
+	};
+	set_property(
+		heap,
+		prototype,
+		Id::NONE,
+		name,
+		intrinsic::callable_value(intrinsic::Builtin::Object),
+	)?;
+	let property_id = first_property(heap.read(prototype));
+	let mut property = heap.read(property_id);
+	property.data[NON_ENUMERABLE] = 1;
+	heap.write(property_id, property);
+	let mut realm = Record::new(Kind::Realm);
+	realm.edges[0] = prototype;
+	let id = heap.allocate(realm)?;
+	heap.attach_realm(id);
+	Ok(prototype)
+}
+
+pub(crate) fn prototype(
+	heap: &mut Heap<'_>,
+	object: Record,
+) -> Result<Id, MemoryError> {
+	if object.data[NULL_PROTOTYPE] != 0 || object.edges[PROTOTYPE] != Id::NONE {
+		return Ok(object.edges[PROTOTYPE]);
+	}
+	object_prototype(heap)
+}
+
+pub(crate) fn valid_realm(heap: &Heap<'_>, realm: Record) -> bool {
+	heap.get(realm.edges[0]).is_some_and(|prototype| {
+		prototype.kind == Kind::Object
+			&& prototype.data[NULL_PROTOTYPE] == 1
+			&& prototype.edges[PROTOTYPE] == Id::NONE
+	})
 }
 
 pub(crate) fn from_id(heap: &Heap<'_>, object: Id) -> Option<Record> {
@@ -140,22 +200,40 @@ pub(crate) fn next_property(property: Record) -> Id {
 pub(crate) fn prepare_search(
 	heap: &mut Heap<'_>,
 	object: Id,
+	inherit: bool,
 ) -> Result<Id, MemoryError> {
 	let mut search = Record::new(Kind::PropertySearch);
-	let object = heap.read(object);
-	search.edges[CANDIDATE] = first_property(object);
+	let record = heap.read(object);
+	search.edges[CANDIDATE] = first_property(record);
+	if inherit && record.kind == Kind::Object {
+		search.edges[PROTOTYPE_OWNER] = object;
+	}
 	heap.allocate(search)
 }
 
-pub(crate) fn search(heap: &mut Heap<'_>, id: Id, name: Name) -> Search {
+pub(crate) fn search(
+	heap: &mut Heap<'_>,
+	id: Id,
+	name: Name,
+) -> Result<Search, MemoryError> {
 	let mut search = heap.read(id);
 	let Some(property) = heap.get(search.edges[CANDIDATE]) else {
-		return Search::Missing;
+		let Some(owner) = heap.get(search.edges[PROTOTYPE_OWNER]) else {
+			return Ok(Search::Missing);
+		};
+		let parent = prototype(heap, owner)?;
+		let Some(record) = heap.get(parent) else {
+			return Ok(Search::Missing);
+		};
+		search.edges[CANDIDATE] = first_property(record);
+		search.edges[PROTOTYPE_OWNER] = parent;
+		heap.write(id, search);
+		return Ok(Search::Pending);
 	};
 	if search.data[0] != COMPARING {
 		if property.word(LENGTH) == name.length {
 			if name.length == 0 {
-				return Search::Found(search.edges[CANDIDATE]);
+				return Ok(Search::Found(search.edges[CANDIDATE]));
 			}
 			search.data[0] = COMPARING;
 			search.edges[LEFT] = name.cursor;
@@ -177,7 +255,7 @@ pub(crate) fn search(heap: &mut Heap<'_>, id: Id, name: Name) -> Search {
 			search.edges[LEFT] = Id::NONE;
 			search.edges[RIGHT] = Id::NONE;
 		} else if search.word(4) == 1 {
-			return Search::Found(search.edges[CANDIDATE]);
+			return Ok(Search::Found(search.edges[CANDIDATE]));
 		} else {
 			search.edges[LEFT] = next_left;
 			search.edges[RIGHT] = next_right;
@@ -187,7 +265,7 @@ pub(crate) fn search(heap: &mut Heap<'_>, id: Id, name: Name) -> Search {
 		}
 	}
 	heap.write(id, search);
-	Search::Pending
+	Ok(Search::Pending)
 }
 
 pub(crate) fn operand(property: Record) -> Record {
@@ -236,6 +314,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		Kind::Object => {
 			record.data[NULL_PROTOTYPE] <= 1
 				&& optional(record.edges[PROPERTIES], Kind::Property)
+				&& optional(record.edges[PROTOTYPE], Kind::Object)
+				&& (record.data[NULL_PROTOTYPE] == 0
+					|| record.edges[PROTOTYPE] == Id::NONE)
 				&& match record.data[BOXED] {
 					0 => record.edges[BOXED_TEXT] == Id::NONE,
 					BOXED_SCALAR => {
@@ -256,6 +337,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		Kind::Property => {
 			let value = operand(record);
 			optional(record.edges[NEXT], Kind::Property)
+				&& record.data[NON_ENUMERABLE] <= 1
 				&& (record.word(LENGTH) != 0 || record.edges[KEY] == Id::NONE)
 				&& syntax::has_span(
 					heap,
@@ -268,6 +350,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		}
 		Kind::PropertySearch => {
 			optional(record.edges[CANDIDATE], Kind::Property)
+				&& optional(record.edges[PROTOTYPE_OWNER], Kind::Object)
 				&& match record.data[0] {
 					0 => {
 						record.edges[LEFT] == Id::NONE

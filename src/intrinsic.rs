@@ -1,5 +1,5 @@
 use crate::heap::{Heap, Id, Record};
-use crate::{Value, error, syntax};
+use crate::{MemoryError, Value, error, object, syntax};
 
 pub(crate) const PRIMITIVE: u8 = 0;
 pub(crate) const NATIVE_FUNCTION: u8 = 1;
@@ -70,6 +70,8 @@ pub(crate) enum Builtin {
 	PromiseAllSettled,
 	PromiseAny,
 	JsonParse,
+	ObjectCreate,
+	ObjectGetPrototypeOf,
 }
 
 impl Builtin {
@@ -118,6 +120,8 @@ impl Builtin {
 			41 => Self::PromiseAllSettled,
 			42 => Self::PromiseAny,
 			43 => Self::JsonParse,
+			44 => Self::ObjectCreate,
+			45 => Self::ObjectGetPrototypeOf,
 			_ => return None,
 		})
 	}
@@ -217,21 +221,25 @@ pub(crate) fn callable_value(builtin: Builtin) -> Record {
 }
 
 pub(crate) fn property(
-	heap: &Heap<'_>,
-	object: Record,
+	heap: &mut Heap<'_>,
+	owner: Record,
 	instruction: Record,
-) -> Option<Record> {
-	if object.data[0] == BUILTIN_FUNCTION
-		&& object.data[1] == Builtin::Number as u8
-	{
+) -> Result<Option<Record>, MemoryError> {
+	if owner.data[0] == BUILTIN_FUNCTION {
 		let (name, length) = read_name(heap, instruction);
-		if let Some(value) = number_constant(&name[..length]) {
+		let name = &name[..length];
+		if owner.data[1] == Builtin::Object as u8 && name == b"prototype" {
+			return Ok(Some(object::ordinary(object::object_prototype(heap)?)));
+		}
+		if owner.data[1] == Builtin::Number as u8
+			&& let Some(value) = number_constant(name)
+		{
 			let mut operand = Record::new(crate::heap::Kind::Operand);
 			value.encode(&mut operand);
-			return Some(operand);
+			return Ok(Some(operand));
 		}
 	}
-	property_method(heap, object, instruction).map(callable_value)
+	Ok(property_method(heap, owner, instruction).map(callable_value))
 }
 
 fn property_method(
@@ -241,14 +249,14 @@ fn property_method(
 ) -> Option<Builtin> {
 	if object.data[0] == BUILTIN_FUNCTION
 		&& object.data[1] == Builtin::Object as u8
-		&& syntax::span_matches(
-			heap,
-			instruction.edges[1],
-			instruction.data[1],
-			instruction.word(16),
-			b"is",
-		) {
-		return Some(Builtin::ObjectIs);
+	{
+		let (name, length) = read_name(heap, instruction);
+		return match &name[..length] {
+			b"is" => Some(Builtin::ObjectIs),
+			b"create" => Some(Builtin::ObjectCreate),
+			b"getPrototypeOf" => Some(Builtin::ObjectGetPrototypeOf),
+			_ => None,
+		};
 	}
 	if object.data[0] == BUILTIN_FUNCTION
 		&& object.data[1] == Builtin::Array as u8

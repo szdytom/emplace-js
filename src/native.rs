@@ -307,6 +307,8 @@ pub(crate) enum Outcome {
 	Buffer(buffer::Request),
 	BufferStep(Id),
 	WrapObject(Option<Record>),
+	CreateWithPrototype(Id),
+	GetObjectPrototype(Record),
 	StartNumberConversion(Id),
 	StartTextComparison {
 		left: Id,
@@ -812,6 +814,39 @@ pub(crate) fn step<C>(
 					Some(value) => Outcome::Resolved(value),
 				};
 				return (result, 1);
+			}
+			Builtin::ObjectCreate => {
+				let outcome = match heap.get(frame.edges[ARGUMENTS]) {
+					Some(value)
+						if value.data[0] == intrinsic::ORDINARY_OBJECT =>
+					{
+						Outcome::CreateWithPrototype(value.edges[1])
+					}
+					Some(value)
+						if value.data[0] == intrinsic::PRIMITIVE
+							&& Value::decode(&value) == Some(Value::Null) =>
+					{
+						Outcome::CreateWithPrototype(Id::NONE)
+					}
+					_ => Outcome::NotCallable,
+				};
+				return (outcome, 1);
+			}
+			Builtin::ObjectGetPrototypeOf => {
+				let outcome = match heap.get(frame.edges[ARGUMENTS]) {
+					Some(value)
+						if value.data[0] == intrinsic::ORDINARY_OBJECT =>
+					{
+						Outcome::GetObjectPrototype(heap.read(value.edges[1]))
+					}
+					Some(value)
+						if value.data[0] == intrinsic::MODULE_NAMESPACE =>
+					{
+						Outcome::Return(Value::Null)
+					}
+					_ => Outcome::NotCallable,
+				};
+				return (outcome, 1);
 			}
 			Builtin::ObjectIs => {
 				let left = heap

@@ -66,12 +66,21 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 	let source = if throws {
 		"throw 100 + bridge(function () { checkpoint(); throw 83; });"
 	} else {
-		"Math.random(); throw 100 + bridge(function () { checkpoint(); return 1; }) + Math.random();"
+		"const root = Object.prototype;
+		 const proto = { read() { return this.value; } };
+		 const object = Object.create(proto);
+		 object.value = JSON.parse('1');
+		 Math.random();
+		 throw 100 + bridge(function () {
+		   checkpoint();
+		   if (Object.getPrototypeOf(proto) !== root) throw 0;
+		   return object.read();
+		 }) + Math.random();"
 	};
 	interpreter.start_module(source).unwrap();
 	let mut calls = 0;
 	assert_eq!(
-		interpreter.step_with(1000, &mut calls, &BINDINGS),
+		interpreter.step_with(1800, &mut calls, &BINDINGS),
 		StepStatus::BudgetExhausted
 	);
 	assert_eq!(calls, 2);
