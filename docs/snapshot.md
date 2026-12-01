@@ -63,7 +63,7 @@ All payload integers are unsigned unless otherwise specified.
 | 29 | Lexical environment | Parent environment, first binding | |
 | 30 | Binding | Next binding, declaration, referenced value or remaining arguments, optional arguments object under construction | Value payload and initialized flag at 32. A pending arguments binding stores the number of copied arguments at 8. |
 | 31 | Scope setup | Next declaration or binding, environment or initializing declaration, argument list or next enclosing environment, argument or parameter binding cursor, partial rest array | Operation at 0, with scope opening (0), binding initialization (1), and per-iteration cloning (2), followed by parameter lookup state |
-| 32 | JavaScript function | Entry instruction, captured environment, optional generated code owner, first own property, captured arrow receiver, method home object, constructor prototype operand, or class heritage | Async, arrow, method, and class flags at 0 through 3, shared function prototype flag at 4, non-extensible flag at 31 |
+| 32 | JavaScript function | Entry instruction, captured environment, optional generated code owner, first own property, captured arrow receiver, method home object, constructor prototype operand, or class heritage | Async, arrow, method, and class flags at 0 through 3, shared function prototype flag at 4, read-only constructor prototype flag at 5, non-extensible flag at 31 |
 | 33 | Import name | Next import name, declaration | |
 | 34 | Explicit export lookup | Candidate binding or alias, original name source, two comparison cursors | Lookup state |
 | 35 | Own property | Next property in insertion order, name source or symbol, referenced value or accessor, last property on the first entry | Value payload, 32-bit name length at 24, chunk offset at 28, disabled writable, enumerable, and configurable flags at 29, accessor flag at 30, symbol-key flag at 31, canonical array index or maximum 32-bit value at 32 |
@@ -110,7 +110,7 @@ All payload integers are unsigned unless otherwise specified.
 | 76 | JSON serialization | Output text builder, top traversal frame | |
 | 77 | JSON traversal frame | Parent, value operand, ancestor or array cursor, enumeration or property lookup or queued child, string source chunk | Phase at 0, quote offset at 1, index or comma state at 4, remaining UTF-16 units at 8 |
 | 78 | Property definition | Target, key text or symbol, descriptor object or existing property or next prepared definition, supplied value operand or accessor, lookup cursor | Phase at 0, supplied fields at 1, enabled attributes at 2, next descriptor field at 3, collect-only flag at 4 |
-| 79 | Module namespace keys | Root module, active visit or name, visited modules or result array, sorted names, pending insertion, export resolution, or text builder | Phase at 0, check binding initialization flag at 1, include `Symbol.toStringTag` flag at 2 |
+| 79 | Module namespace keys | Root module, active visit or name, visited modules or optional result array, sorted names, pending insertion, export resolution, or text builder | Phase at 0, binding check mode at 1 (none, enumeration, sealing, or freezing), include `Symbol.toStringTag` flag at 2 |
 | 80 | Module namespace visit | Parent visit, module, cursor through previous visits, bindings, aliases, or imports, previous completed visit | Phase at 0 |
 | 81 | Module namespace name | Next name, source, insertion predecessor, insertion successor, active comparison | Source offset at 0, byte length at 4 |
 | 82 | Iteration | Previous stack slot, input, array-like receiver operand, current owner operand, or iterator protocol, current item or enumeration state, value lookup or visited-key object, optional key lookup | String chunk offset at 0, iteration mode at 1, key enumeration phase at 2, next value index at 4, observed array revision or 64-bit array-like index at 8 |
@@ -315,6 +315,12 @@ and Number, respectively. Numbers use IEEE 754 binary64 bits. In an evaluation r
 stores a syntax error offset or a thrown value.
 
 ## Native calls
+
+An object integrity operation stores its target in the argument list
+and its current array item or named property in the third reference.
+Byte 34 records whether it has started scanning indices (1) or named
+properties (2). Namespace operations use that reference for the
+namespace key and binding traversal.
 
 A global name stores its entry type at byte 0, with native binding (0)
 or embedded value (1). Its name length is a 32-bit word at byte 4. A

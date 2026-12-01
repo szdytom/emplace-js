@@ -52,6 +52,9 @@ const BIND_FUNCTION: u8 = 16;
 const CALL_BOUND: u8 = 17;
 const CREATE_OBJECT_RECEIVER: u8 = 18;
 
+const INTEGRITY_INDICES: u8 = 1;
+const INTEGRITY_PROPERTIES: u8 = 2;
+
 /// Stable identifier of a native implementation.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct BindingId(pub u64);
@@ -386,6 +389,11 @@ pub(crate) enum Outcome {
 		cursor: Id,
 	},
 	StepPropertyKeys(Id),
+	NamespaceIntegrity {
+		module: Id,
+		cursor: Id,
+		operation: Builtin,
+	},
 	StartPropertyValues {
 		input: Record,
 		mode: own_values::Mode,
@@ -1286,6 +1294,12 @@ pub(crate) fn step<C>(
 					.get(frame.edges[ARGUMENTS])
 					.unwrap_or_else(|| Record::new(Kind::Operand));
 				return (extensibility(heap, operation, input), 1);
+			}
+			operation @ (Builtin::ObjectSeal
+			| Builtin::ObjectFreeze
+			| Builtin::ObjectIsSealed
+			| Builtin::ObjectIsFrozen) => {
+				return (integrity_level(heap, frame_id, frame, operation), 1);
 			}
 			Builtin::ObjectDefineProperties => {
 				let state = frame.edges[NAME_CURSOR];
@@ -2373,6 +2387,107 @@ fn extensibility(
 	}
 }
 
+fn integrity_level(
+	heap: &mut Heap<'_>,
+	frame_id: Id,
+	mut frame: Record,
+	operation: Builtin,
+) -> Outcome {
+	let checking =
+		matches!(operation, Builtin::ObjectIsSealed | Builtin::ObjectIsFrozen);
+	let frozen =
+		matches!(operation, Builtin::ObjectFreeze | Builtin::ObjectIsFrozen);
+	let input = heap
+		.get(frame.edges[ARGUMENTS])
+		.unwrap_or_else(|| Record::new(Kind::Operand));
+	let result = || {
+		if checking {
+			Outcome::Return(Value::Boolean(true))
+		} else {
+			Outcome::Resolved(input)
+		}
+	};
+	let rejected = Outcome::Return(Value::Boolean(false));
+	if crate::coercion::is_primitive(input) {
+		return result();
+	}
+	let Some(target) = object::operand_id(input) else {
+		return if checking {
+			rejected
+		} else {
+			Outcome::NotCallable
+		};
+	};
+	let owner = heap.read(target);
+	if owner.kind == Kind::Evaluation {
+		return Outcome::NamespaceIntegrity {
+			module: target,
+			cursor: frame.edges[NAME_CURSOR],
+			operation,
+		};
+	}
+	match frame.data[LOOKUP_GLOBALS] {
+		0 => {
+			if checking {
+				if object::is_extensible(owner) {
+					return rejected;
+				}
+			} else if !object::prevent_extensions(heap, target) {
+				return Outcome::NotCallable;
+			}
+			if owner.kind == Kind::Array {
+				if frozen && array::length_writable(owner) {
+					if checking {
+						return rejected;
+					}
+					array::make_length_readonly(heap, target);
+				}
+				frame.data[LOOKUP_GLOBALS] = INTEGRITY_INDICES;
+				frame.edges[NAME_CURSOR] = array::first_item(owner);
+			} else {
+				if frozen
+					&& owner.kind == Kind::Function
+					&& lexical::is_constructor(owner)
+					&& lexical::prototype_writable(owner)
+				{
+					if checking {
+						return rejected;
+					}
+					let mut function = heap.read(target);
+					function.data[lexical::PROTOTYPE_READONLY] = 1;
+					heap.write(target, function);
+				}
+				frame.data[LOOKUP_GLOBALS] = INTEGRITY_PROPERTIES;
+				frame.edges[NAME_CURSOR] = object::first_property(owner);
+			}
+		}
+		phase => {
+			let cursor = frame.edges[NAME_CURSOR];
+			if let Some(property) = heap.get(cursor) {
+				let mut restricted = object::CONFIGURABLE;
+				if frozen && object::accessor(property).is_none() {
+					restricted |= object::WRITABLE;
+				}
+				let flags = object::attributes(property);
+				if flags & restricted != 0 {
+					if checking {
+						return rejected;
+					}
+					object::set_attributes(heap, cursor, flags & !restricted);
+				}
+				frame.edges[NAME_CURSOR] = object::next_property(property);
+			} else if phase == INTEGRITY_INDICES {
+				frame.data[LOOKUP_GLOBALS] = INTEGRITY_PROPERTIES;
+				frame.edges[NAME_CURSOR] = object::first_property(owner);
+			} else {
+				return result();
+			}
+		}
+	}
+	heap.write(frame_id, frame);
+	Outcome::Pending
+}
+
 fn aggregate_step(heap: &Heap<'_>, frame: Record, input: Record) -> Outcome {
 	if frame.data[LOOKUP_GLOBALS] == 0 {
 		if input.data[0] != intrinsic::ARRAY {
@@ -2888,6 +3003,29 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 									record.edges[GLOBAL_CURSOR],
 								)
 								.is_some())
+					}
+					INVOKE_BUILTIN
+						if matches!(
+							builtin,
+							Some(
+								Builtin::ObjectSeal
+									| Builtin::ObjectFreeze
+									| Builtin::ObjectIsSealed
+									| Builtin::ObjectIsFrozen
+							)
+						) =>
+					{
+						let cursor = record.edges[NAME_CURSOR];
+						match record.data[LOOKUP_GLOBALS] {
+							0 => optional(cursor, Kind::NamespaceKeys),
+							INTEGRITY_INDICES => {
+								optional(cursor, Kind::ArrayItem)
+							}
+							INTEGRITY_PROPERTIES => {
+								optional(cursor, Kind::Property)
+							}
+							_ => false,
+						}
 					}
 					INVOKE_BUILTIN
 						if matches!(builtin, Some(Builtin::Unregister)) =>

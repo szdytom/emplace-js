@@ -2396,7 +2396,7 @@ fn object_property(
 		&& key.matches(heap, b"prototype");
 	if function_prototype
 		&& !read
-		&& heap.read(target.edges[1]).data[lexical::CLASS_CLOSURE] != 0
+		&& !lexical::prototype_writable(heap.read(target.edges[1]))
 	{
 		raise_runtime(heap, job, TYPE);
 		return Ok(());
@@ -2556,7 +2556,7 @@ fn virtual_property_writable(
 			if lexical::is_constructor(target)
 				&& key.matches(heap, b"prototype") =>
 		{
-			Some(target.data[lexical::CLASS_CLOSURE] == 0)
+			Some(lexical::prototype_writable(target))
 		}
 		_ => {
 			let string = object::boxed_string(heap, target)?;
@@ -3571,12 +3571,8 @@ pub(crate) fn has_property(
 			{
 				let function = heap.read(target);
 				if lexical::is_constructor(function) {
-					let attributes =
-						if function.data[lexical::CLASS_CLOSURE] == 0 {
-							object::WRITABLE
-						} else {
-							0
-						};
+					let attributes = object::WRITABLE
+						* u8::from(lexical::prototype_writable(function));
 					let value = if describe {
 						object::function_prototype(heap, target)?
 					} else {
@@ -4670,6 +4666,50 @@ fn invoke<C>(
 					raise_runtime(heap, job, REFERENCE);
 					return Ok(work);
 				}
+			};
+			job.edges[STACK] =
+				native::push_operand(heap, frame, job.edges[STACK], result);
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
+		Outcome::NamespaceIntegrity {
+			module,
+			cursor,
+			operation,
+		} => {
+			use crate::intrinsic::Builtin;
+			use crate::namespace_keys::{self, Step};
+			if cursor == Id::NONE {
+				let frozen = matches!(
+					operation,
+					Builtin::ObjectFreeze | Builtin::ObjectIsFrozen
+				);
+				let state =
+					namespace_keys::start_integrity(heap, module, frozen)?;
+				native::set_builtin_cursor(heap, frame, state);
+				return Ok(work);
+			}
+			let has_export = match namespace_keys::step(heap, cursor)? {
+				Step::Pending => return Ok(work),
+				Step::Uninitialized => {
+					raise_runtime(heap, job, REFERENCE);
+					return Ok(work);
+				}
+				Step::Done(result) => {
+					Value::decode(&result) == Some(Value::Boolean(true))
+				}
+			};
+			let result = match operation {
+				Builtin::ObjectFreeze if has_export => {
+					raise_runtime(heap, job, TYPE);
+					return Ok(work);
+				}
+				Builtin::ObjectIsFrozen | Builtin::ObjectIsSealed => {
+					let mut result = Record::new(Kind::Operand);
+					let sealed = matches!(operation, Builtin::ObjectIsSealed);
+					Value::Boolean(sealed || !has_export).encode(&mut result);
+					result
+				}
+				_ => crate::module::namespace(module),
 			};
 			job.edges[STACK] =
 				native::push_operand(heap, frame, job.edges[STACK], result);
@@ -7591,6 +7631,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& record.data[object::NON_EXTENSIBLE] <= 1
 				&& record.data[lexical::ARROW_CLOSURE] <= 1
 				&& record.data[lexical::METHOD_CLOSURE] <= 1
+				&& record.data[lexical::PROTOTYPE_READONLY] <= 1
 				&& record.data[lexical::CLASS_CLOSURE]
 					<= u8::from(lexical::is_constructor(record))
 				&& if record.data[lexical::CLASS_CLOSURE] == 1

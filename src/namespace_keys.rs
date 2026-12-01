@@ -1,8 +1,8 @@
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::linking::{self, Name};
 use crate::{
-	MemoryError, array, evaluation, export_resolution, lexical, module, object,
-	property_keys::Mode, symbol, syntax, text,
+	MemoryError, Value, array, evaluation, export_resolution, lexical, module,
+	object, property_keys::Mode, symbol, syntax, text,
 };
 
 const ROOT: usize = 0;
@@ -12,6 +12,8 @@ const KEYS: usize = 3;
 const WORK: usize = 4;
 const CHECK_BINDINGS: usize = 1;
 const INCLUDE_TAG: usize = 2;
+const SEALED: u8 = 2;
+const FROZEN: u8 = 3;
 
 const COLLECT: u8 = 0;
 const RESOLVE: u8 = 1;
@@ -72,6 +74,18 @@ pub(crate) fn start(
 	heap.allocate(state)
 }
 
+pub(crate) fn start_integrity(
+	heap: &mut Heap<'_>,
+	module: Id,
+	frozen: bool,
+) -> Result<Id, MemoryError> {
+	let id = start(heap, module, Mode::Enumerable)?;
+	let mut state = heap.read(id);
+	state.data[CHECK_BINDINGS] = if frozen { FROZEN } else { SEALED };
+	heap.write(id, state);
+	Ok(id)
+}
+
 fn scope_head(heap: &Heap<'_>, module: Id, list: usize) -> Id {
 	let job = heap.read(module);
 	heap.get(evaluation::module_scope(heap, &job))
@@ -91,7 +105,11 @@ fn matches_default(heap: &Heap<'_>, name: Name) -> bool {
 fn collect(heap: &mut Heap<'_>, state: &mut Record) -> Result<(), MemoryError> {
 	let active = state.edges[ACTIVE];
 	let Some(mut entry) = heap.get(active) else {
-		state.edges[SEEN_OR_RESULT] = array::allocate(heap, 0)?;
+		state.edges[SEEN_OR_RESULT] = if state.data[CHECK_BINDINGS] >= SEALED {
+			Id::NONE
+		} else {
+			array::allocate(heap, 0)?
+		};
 		state.edges[ACTIVE] = state.edges[KEYS];
 		state.edges[KEYS] = Id::NONE;
 		state.data[0] = RESOLVE;
@@ -223,11 +241,15 @@ fn insert(
 
 pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 	let mut state = heap.read(id);
+	let integrity = state.data[CHECK_BINDINGS];
 	if state.data[0] == COLLECT {
 		collect(heap, &mut state)?;
 	} else {
 		let result = state.edges[SEEN_OR_RESULT];
 		let Some(key) = heap.get(state.edges[ACTIVE]) else {
+			if integrity >= SEALED {
+				return Ok(integrity_result(false));
+			}
 			if state.data[INCLUDE_TAG] != 0 {
 				let tag = symbol::well_known(heap, symbol::TO_STRING_TAG)?;
 				array::append(heap, result, Some(symbol::operand(tag)))?;
@@ -275,8 +297,16 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 							lexical::BindingRead::Value(_) => {}
 						}
 					}
-					state.edges[WORK] = text::copy_name(heap, name(key))?;
-					state.data[0] = BUILD;
+					if integrity == FROZEN {
+						return Ok(integrity_result(true));
+					}
+					if integrity == SEALED {
+						state.edges[ACTIVE] = key.edges[NEXT_KEY];
+						state.edges[WORK] = Id::NONE;
+					} else {
+						state.edges[WORK] = text::copy_name(heap, name(key))?;
+						state.data[0] = BUILD;
+					}
 				}
 			}
 		}
@@ -285,15 +315,21 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 	Ok(Step::Pending)
 }
 
+fn integrity_result(has_export: bool) -> Step {
+	let mut result = Record::new(Kind::Operand);
+	Value::Boolean(has_export).encode(&mut result);
+	Step::Done(result)
+}
+
 pub(crate) fn valid(heap: &Heap<'_>, entry: Record) -> bool {
 	let is = |id, kind| heap.get(id).is_some_and(|value| value.kind == kind);
 	let optional = |id, kind| id == Id::NONE || is(id, kind);
 	match entry.kind {
 		Kind::NamespaceKeys => {
 			is(entry.edges[ROOT], Kind::Evaluation)
-				&& u16::from(entry.data[CHECK_BINDINGS])
-					+ u16::from(entry.data[INCLUDE_TAG])
-					<= 1
+				&& entry.data[CHECK_BINDINGS] <= FROZEN
+				&& entry.data[INCLUDE_TAG]
+					<= u8::from(entry.data[CHECK_BINDINGS] == 0)
 				&& match entry.data[0] {
 					COLLECT => {
 						optional(entry.edges[ACTIVE], Kind::NamespaceKeyFrame)
@@ -306,7 +342,12 @@ pub(crate) fn valid(heap: &Heap<'_>, entry: Record) -> bool {
 					}
 					RESOLVE | BUILD => {
 						optional(entry.edges[ACTIVE], Kind::NamespaceKey)
-							&& is(entry.edges[SEEN_OR_RESULT], Kind::Array)
+							&& if entry.data[CHECK_BINDINGS] >= SEALED {
+								entry.edges[SEEN_OR_RESULT] == Id::NONE
+									&& entry.data[0] == RESOLVE
+							} else {
+								is(entry.edges[SEEN_OR_RESULT], Kind::Array)
+							}
 							&& entry.edges[KEYS] == Id::NONE
 							&& if entry.data[0] == BUILD {
 								is(entry.edges[WORK], Kind::TextBuilder)

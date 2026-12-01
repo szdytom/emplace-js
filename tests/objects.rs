@@ -1858,6 +1858,93 @@ fn non_extensible_objects_reject_new_properties_and_prototype_changes() {
 }
 
 #[test]
+fn sealing_and_freezing_update_own_descriptors_across_snapshots() {
+	let mut memory = [0; 96 * 1024];
+	let mut destination = [0; 96 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter
+		.start_module(
+			"
+		let effects = 0;
+		const key = Symbol('key');
+		const parent = { inherited: 900 };
+		const object = Object.create(parent);
+		Object.defineProperty(object, 'access', {
+			configurable: true, enumerable: true,
+			get() { return effects; }, set(value) { effects = value; }
+		});
+		object[key] = 900;
+		Object.defineProperty(object, 'hidden', {writable: true, value: 0});
+		Object.preventExtensions(object);
+		if (Object.isSealed(object) || Object.seal(object) !== object ||
+		    !Object.isSealed(object) || Object.isFrozen(object) ||
+		    Reflect.deleteProperty(object, key)) throw 1;
+		object[key] = 20;
+		object.hidden = 10;
+		if (Object.freeze(object) !== object || !Object.isFrozen(object) ||
+		    Object.isExtensible(object) || effects !== 0 ||
+		    Reflect.defineProperty(object, key, {value: 900}) ||
+		    Object.getOwnPropertyDescriptor(object, 'hidden').writable ||
+		    !Object.isExtensible(parent)) throw 2;
+		object.access = 5;
+		const values = [1, , 2]; values.extra = 4;
+		Object.seal(values); values[2] = 3;
+		if (Object.isFrozen(values) || !Object.isSealed(values)) throw 3;
+		Object.freeze(values);
+		if (!Object.isFrozen(values) ||
+		    Object.getOwnPropertyDescriptor(values, 'length').writable ||
+		    Object.getOwnPropertyDescriptor(values, 'extra').writable ||
+		    Reflect.deleteProperty(values, 0) || 1 in values) throw 4;
+		try { values.push(); throw 5; }
+		catch (error) { if (error.constructor !== TypeError) throw error; }
+		if (Object.freeze(7) === 7 && Object.seal(null) === null &&
+		    Object.isFrozen(undefined) && Object.isSealed(key))
+			throw object[key] + object.hidden + object.access + values[2] + values.extra;
+	",
+		)
+		.unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in 0..1200 {
+		let status = interpreter.step(37);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		let mut restored = Interpreter::restore(&mut destination, &image)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+		assert_eq!(drive(&mut restored), expected);
+	}
+	panic!("object integrity operations did not finish");
+}
+
+#[test]
+fn freezing_a_constructor_makes_its_lazy_prototype_read_only() {
+	let mut memory = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module("
+		function C(n) { this.n = n; }
+		Object.seal(C);
+		if (!Object.isSealed(C) || Object.isFrozen(C)) throw 1;
+		Object.freeze(C);
+		if (!Object.isFrozen(C) || Object.getOwnPropertyDescriptor(C, 'prototype').writable)
+			throw 2;
+		try { C.prototype = {}; throw 3; }
+		catch (error) { if (error.constructor !== TypeError) throw error; }
+		C.prototype.extra = 2;
+		const instance = new C(40);
+		if (instance instanceof C) throw instance.n + instance.extra;
+	").unwrap();
+	assert_eq!(
+		drive(&mut interpreter),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
 fn deletion_unlinks_configurable_properties_and_keeps_array_length() {
 	for source in [
 		"const parent = {a: 42}; const own = Object.create(parent); own.a = 0; own.b = 0; own.c = 0; own.d = 0;

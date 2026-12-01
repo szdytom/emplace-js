@@ -151,6 +151,10 @@ pub(crate) enum Builtin {
 	ArrayMap,
 	ArrayFilter,
 	StringRaw,
+	ObjectSeal,
+	ObjectFreeze,
+	ObjectIsSealed,
+	ObjectIsFrozen,
 }
 
 impl Builtin {
@@ -277,6 +281,10 @@ impl Builtin {
 			119 => Self::ArrayMap,
 			120 => Self::ArrayFilter,
 			121 => Self::StringRaw,
+			122 => Self::ObjectSeal,
+			123 => Self::ObjectFreeze,
+			124 => Self::ObjectIsSealed,
+			125 => Self::ObjectIsFrozen,
 			_ => return None,
 		})
 	}
@@ -398,6 +406,10 @@ impl Builtin {
 			}
 			Self::ObjectCreate => ("create", 2.0),
 			Self::ObjectAssign => ("assign", 2.0),
+			Self::ObjectSeal => ("seal", 1.0),
+			Self::ObjectFreeze => ("freeze", 1.0),
+			Self::ObjectIsSealed => ("isSealed", 1.0),
+			Self::ObjectIsFrozen => ("isFrozen", 1.0),
 			Self::ObjectToString => ("toString", 0.0),
 			Self::ObjectGetOwnPropertySymbols => ("getOwnPropertySymbols", 1.0),
 			Self::ReflectOwnKeys => ("ownKeys", 1.0),
@@ -693,6 +705,10 @@ fn property_method(
 			b"defineProperties" => Some(Builtin::ObjectDefineProperties),
 			b"preventExtensions" => Some(Builtin::ObjectPreventExtensions),
 			b"isExtensible" => Some(Builtin::ObjectIsExtensible),
+			b"seal" => Some(Builtin::ObjectSeal),
+			b"freeze" => Some(Builtin::ObjectFreeze),
+			b"isSealed" => Some(Builtin::ObjectIsSealed),
+			b"isFrozen" => Some(Builtin::ObjectIsFrozen),
 			b"getOwnPropertyDescriptor" => {
 				Some(Builtin::ObjectGetOwnPropertyDescriptor)
 			}

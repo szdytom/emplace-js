@@ -1083,6 +1083,56 @@ fn a_module_namespace_reads_the_persistent_module_scope() {
 }
 
 #[test]
+fn namespace_integrity_resolves_live_exports_in_key_order() {
+	for source in [
+		"import * as self from './self.js';
+		 if (!Object.isFrozen(self) || !Object.isSealed(self) ||
+		     Object.freeze(self) !== self) throw 900;
+		 throw 42;",
+		"import * as self from './self.js';
+		 export const a = 40;
+		 if (Object.isFrozen(self)) throw 900;
+		 try { Object.freeze(self); throw 900; }
+		 catch (e) { if (e.constructor !== TypeError) throw e; }
+		 try { Object.isSealed(self); throw 900; }
+		 catch (e) { if (e.constructor !== ReferenceError) throw e; }
+		 try { Object.seal(self); throw 900; }
+		 catch (e) { if (e.constructor !== ReferenceError) throw e; }
+		 export const z = 2;
+		 if (Object.isSealed(self) && Object.seal(self) === self)
+		   throw self.a + self.z;",
+	] {
+		let mut bytes = [0; 64 * 1024];
+		let mut other = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+		interpreter.start_named_module(ModuleId(1), source).unwrap();
+		let request = waiting(run(&mut interpreter, &mut Vec::new(), 1));
+		interpreter
+			.provide_module(request, ModuleId(1), "")
+			.unwrap();
+		let expected =
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+		let mut complete = false;
+		for boundary in 0..1200 {
+			let status = interpreter.step(17);
+			if status != StepStatus::BudgetExhausted {
+				assert_eq!(status, expected, "{source}");
+				complete = true;
+				break;
+			}
+			let mut image = vec![0; interpreter.snapshot_size()];
+			interpreter.capture(&mut image).unwrap();
+			let mut restored = Interpreter::restore(&mut other, &image)
+				.unwrap_or_else(|error| {
+					panic!("restore at boundary {boundary}: {error:?}")
+				});
+			assert_eq!(run(&mut restored, &mut Vec::new(), 13), expected);
+		}
+		assert!(complete);
+	}
+}
+
+#[test]
 fn local_export_aliases_share_live_cells_in_imports_namespaces_and_rust() {
 	let mut bytes = [0; 64 * 1024];
 	let mut other = [0; 64 * 1024];

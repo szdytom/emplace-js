@@ -28,6 +28,7 @@ pub(crate) const ARROW_CLOSURE: usize = 1;
 pub(crate) const METHOD_CLOSURE: usize = 2;
 pub(crate) const CLASS_CLOSURE: usize = 3;
 pub(crate) const FUNCTION_INTRINSIC: usize = 4;
+pub(crate) const PROTOTYPE_READONLY: usize = 5;
 pub(crate) const CAPTURED_THIS: usize = 4;
 pub(crate) const FUNCTION_PROTOTYPE: usize = CAPTURED_THIS;
 const HOME_OBJECT: usize = 4;
@@ -36,6 +37,10 @@ pub(crate) fn is_constructor(function: Record) -> bool {
 	function.data[0] == 0
 		&& function.data[ARROW_CLOSURE] == 0
 		&& function.data[METHOD_CLOSURE] == 0
+}
+
+pub(crate) fn prototype_writable(function: Record) -> bool {
+	function.data[CLASS_CLOSURE] == 0 && function.data[PROTOTYPE_READONLY] == 0
 }
 
 const NEXT: usize = 0;
