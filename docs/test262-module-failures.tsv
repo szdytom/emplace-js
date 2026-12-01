@@ -49,7 +49,6 @@ language/module-code/instn-star-props-nrml.js	assertions	complete	dependency-par
 language/module-code/instn-uniq-env-rec.js	assertions	complete	parse:SyntaxError
 language/module-code/namespace/internals/define-own-property.js	assertions	complete	runtime:TypeError
 language/module-code/namespace/internals/get-nested-namespace-props-nrml.js	assertions	complete	dependency-parse:SyntaxError
-language/module-code/namespace/internals/own-property-keys-binding-types.js	assertions	complete	runtime:TypeError
 language/module-code/namespace/internals/own-property-keys-sort.js	assertions	complete	parse:SyntaxError
 language/module-code/namespace/internals/set.js	assertions	complete	runtime:TypeError
 language/module-code/privatename-valid-no-earlyerr.js	assertions	complete	parse:SyntaxError
@@ -89,18 +88,8 @@ language/module-code/top-level-await/syntax/export-lex-decl-await-expr-regexp.js
 language/module-code/top-level-await/syntax/export-lex-decl-await-expr-template-literal.js	assertions	complete	parse:SyntaxError
 language/module-code/top-level-await/syntax/export-var-await-expr-regexp.js	assertions	complete	parse:SyntaxError
 language/module-code/top-level-await/syntax/export-var-await-expr-template-literal.js	assertions	complete	parse:SyntaxError
-language/module-code/top-level-await/syntax/for-await-await-expr-array-literal.js	assertions	complete	parse:SyntaxError
-language/module-code/top-level-await/syntax/for-await-await-expr-func-expression.js	assertions	complete	parse:SyntaxError
-language/module-code/top-level-await/syntax/for-await-await-expr-identifier.js	assertions	complete	parse:SyntaxError
-language/module-code/top-level-await/syntax/for-await-await-expr-literal-number.js	assertions	complete	parse:SyntaxError
-language/module-code/top-level-await/syntax/for-await-await-expr-literal-string.js	assertions	complete	parse:SyntaxError
-language/module-code/top-level-await/syntax/for-await-await-expr-nested.js	assertions	complete	parse:SyntaxError
-language/module-code/top-level-await/syntax/for-await-await-expr-new-expr.js	assertions	complete	parse:SyntaxError
-language/module-code/top-level-await/syntax/for-await-await-expr-null.js	assertions	complete	parse:SyntaxError
-language/module-code/top-level-await/syntax/for-await-await-expr-obj-literal.js	assertions	complete	parse:SyntaxError
 language/module-code/top-level-await/syntax/for-await-await-expr-regexp.js	assertions	complete	parse:SyntaxError
 language/module-code/top-level-await/syntax/for-await-await-expr-template-literal.js	assertions	complete	parse:SyntaxError
-language/module-code/top-level-await/syntax/for-await-await-expr-this.js	assertions	complete	parse:SyntaxError
 language/module-code/top-level-await/syntax/for-await-expr-regexp.js	assertions	complete	parse:SyntaxError
 language/module-code/top-level-await/syntax/for-await-expr-template-literal.js	assertions	complete	parse:SyntaxError
 language/module-code/top-level-await/syntax/for-in-await-expr-regexp.js	assertions	complete	parse:SyntaxError
