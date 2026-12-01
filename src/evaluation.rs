@@ -15,7 +15,7 @@ use crate::{
 	array, array_length, buffer, date, export_resolution, finalizer, generated,
 	import_options,
 };
-use crate::{promise, reaction};
+use crate::{generator, promise, reaction};
 use crate::{text, thenable, truncated_modulo, weak};
 use core::cmp::Ordering;
 
@@ -82,6 +82,7 @@ const DELAY_CLOSE_REJECTION: usize = 2;
 const SCRIPT_ACTIVATION: u8 = 1;
 const PROMISE_ACTIVATION: u8 = 2;
 const ASYNC_ACTIVATION: u8 = 3;
+const GENERATOR_ACTIVATION: u8 = 4;
 
 const NORMAL: u8 = 0;
 const FINISH_COLLECTION: u8 = 1;
@@ -819,7 +820,10 @@ pub(crate) fn error_phase(class: error::Class) -> u8 {
 
 fn called(heap: &Heap<'_>, job: &Record) -> bool {
 	heap.get(job.edges[ACTIVATION]).is_some_and(|frame| {
-		matches!(frame.data[0], SCRIPT_ACTIVATION | PROMISE_ACTIVATION)
+		matches!(
+			frame.data[0],
+			SCRIPT_ACTIVATION | PROMISE_ACTIVATION | GENERATOR_ACTIVATION
+		)
 	})
 }
 
@@ -857,9 +861,22 @@ fn raise_operand(heap: &Heap<'_>, job: &mut Record, operand: Id, rest: Id) {
 	}
 }
 
-fn begin_return(heap: &mut Heap<'_>, job: &mut Record, operand: Id, rest: Id) {
-	job.edges[STACK] = rest;
+fn begin_return(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	operand: Id,
+	rest: Id,
+) -> Result<(), MemoryError> {
 	if rest == Id::NONE {
+		if let Some(context) = running_generator(heap, job) {
+			let value = heap
+				.get(operand)
+				.unwrap_or_else(|| Record::new(Kind::Operand));
+			let result = crate::iterator_object::result(heap, value, true)?;
+			generator::end(heap, context);
+			return_from_call(heap, job, Ok(result));
+			return Ok(());
+		}
 		if job.data[ASYNC_JOB] != 0 && !called(heap, job) {
 			stop(job, COMPLETE);
 			job.edges[NATIVE] = operand;
@@ -870,10 +887,12 @@ fn begin_return(heap: &mut Heap<'_>, job: &mut Record, operand: Id, rest: Id) {
 			return_from_call(heap, job, Ok(value));
 		}
 	} else {
+		job.edges[STACK] = rest;
 		job.data[0] = UNWIND;
 		job.data[EXCEPTION] = RETURN_COMPLETION;
 		job.edges[NATIVE] = operand;
 	}
+	Ok(())
 }
 
 fn materialize_error(
@@ -1019,9 +1038,12 @@ fn unwind(heap: &mut Heap<'_>, job: &mut Record) -> Result<(), MemoryError> {
 		return Ok(());
 	}
 	if completion == RETURN_COMPLETION {
-		begin_return(heap, job, job.edges[NATIVE], Id::NONE);
+		begin_return(heap, job, job.edges[NATIVE], Id::NONE)?;
 	} else if called(heap, job) {
 		let operand = materialize_error(heap, job)?;
+		if let Some(context) = running_generator(heap, job) {
+			generator::end(heap, context);
+		}
 		return_from_call(heap, job, Err(heap.read(operand)));
 	} else if job.data[EXCEPTION] == THROW {
 		finish_throw(heap, job, job.edges[NATIVE]);
@@ -2550,7 +2572,7 @@ fn object_property(
 		return Ok(());
 	}
 	let function_prototype = target.data[0] == intrinsic::SCRIPT_FUNCTION
-		&& lexical::is_constructor(heap.read(target.edges[1]))
+		&& lexical::has_own_prototype(heap.read(target.edges[1]))
 		&& key.matches(heap, b"prototype");
 	if function_prototype
 		&& !read
@@ -2711,7 +2733,7 @@ fn virtual_property_writable(
 			Some(array::length_writable(target))
 		}
 		Kind::Function
-			if lexical::is_constructor(target)
+			if lexical::has_own_prototype(target)
 				&& key.matches(heap, b"prototype") =>
 		{
 			Some(lexical::prototype_writable(target))
@@ -3478,7 +3500,7 @@ fn delete_own_property(
 		}
 	}
 	if owner.data[0] == intrinsic::SCRIPT_FUNCTION
-		&& lexical::is_constructor(heap.read(id))
+		&& lexical::has_own_prototype(heap.read(id))
 		&& key.matches(heap, b"prototype")
 	{
 		return Ok(Some(false));
@@ -3740,7 +3762,7 @@ pub(crate) fn has_property(
 				&& name_is(heap, b"prototype")
 			{
 				let function = heap.read(target);
-				if lexical::is_constructor(function) {
+				if lexical::has_own_prototype(function) {
 					let attributes = object::WRITABLE
 						* u8::from(lexical::prototype_writable(function));
 					let value = if describe {
@@ -3937,7 +3959,7 @@ fn instance_of(
 		} else if intrinsic::is_promise_constructor(right) {
 			object::promise_prototype(heap)?
 		} else if right.data[0] == intrinsic::SCRIPT_FUNCTION
-			&& lexical::is_constructor(heap.read(right.edges[1]))
+			&& lexical::has_own_prototype(heap.read(right.edges[1]))
 		{
 			let prototype = object::function_prototype(heap, right.edges[1])?;
 			if crate::coercion::is_primitive(prototype) {
@@ -4298,6 +4320,46 @@ fn invoke<C>(
 		Outcome::CreateScriptReceiver { derived } => {
 			native::create_script_receiver(heap, frame, derived)?;
 			return Ok(work);
+		}
+		Outcome::ResumeGenerator {
+			context,
+			resume,
+			value,
+		} => {
+			use generator::Resume;
+			let phase = heap.read(context).data[0];
+			match (phase, resume) {
+				(generator::RUNNING, _) => raise_runtime(heap, job, TYPE),
+				(generator::START | generator::COMPLETE, Resume::Throw) => {
+					generator::end(heap, context);
+					let error =
+						native::push_operand(heap, frame, Id::NONE, value);
+					raise_operand(heap, job, error, job.edges[STACK]);
+					return Ok(work);
+				}
+				(generator::START | generator::COMPLETE, Resume::Return)
+				| (generator::COMPLETE, Resume::Next) => {
+					let value = if matches!(resume, Resume::Return) {
+						value
+					} else {
+						Record::new(Kind::Operand)
+					};
+					let result =
+						crate::iterator_object::result(heap, value, true)?;
+					generator::end(heap, context);
+					job.edges[STACK] = native::push_operand(
+						heap,
+						frame,
+						job.edges[STACK],
+						result,
+					);
+					job.edges[ACTIVE] = instruction.edges[0];
+				}
+				_ => {
+					resume_generator(heap, job, frame, context, resume, value)?;
+					return Ok(work);
+				}
+			}
 		}
 		Outcome::ConstructFromPrototype(target) => {
 			let instance = native::construct_receiver(heap, target)?;
@@ -6167,6 +6229,10 @@ fn current_receiver(heap: &Heap<'_>, job: &Record) -> Id {
 	match activation.data[0] {
 		SCRIPT_ACTIVATION => native::js_receiver(heap, activation.edges[3]),
 		ASYNC_ACTIVATION => activation.edges[0],
+		GENERATOR_ACTIVATION => {
+			let context = native::active_generator(heap, activation.edges[3]);
+			heap.read(context).edges[generator::RECEIVER]
+		}
 		_ => Id::NONE,
 	}
 }
@@ -6219,12 +6285,14 @@ fn binding_input(heap: &Heap<'_>, mut top: Id, target_slots: u8) -> Id {
 
 fn current_arguments(heap: &Heap<'_>, job: &Record) -> Id {
 	heap.get(job.edges[ACTIVATION])
-		.map_or(Id::NONE, |activation| {
-			if activation.data[0] == ASYNC_ACTIVATION {
-				activation.edges[3]
-			} else {
-				native::js_arguments(heap, activation.edges[3])
+		.map_or(Id::NONE, |activation| match activation.data[0] {
+			ASYNC_ACTIVATION => activation.edges[3],
+			GENERATOR_ACTIVATION => {
+				let context =
+					native::active_generator(heap, activation.edges[3]);
+				heap.read(context).edges[generator::ARGUMENTS]
 			}
+			_ => native::js_arguments(heap, activation.edges[3]),
 		})
 }
 
@@ -6430,13 +6498,68 @@ fn stop(job: &mut Record, phase: u8) {
 	job.edges[NATIVE] = Id::NONE;
 }
 
+fn running_generator(heap: &Heap<'_>, job: &Record) -> Option<Id> {
+	let activation = heap.get(job.edges[ACTIVATION])?;
+	(activation.data[0] == GENERATOR_ACTIVATION)
+		.then(|| native::active_generator(heap, activation.edges[3]))
+}
+
+fn resume_generator(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	frame: Id,
+	context: Id,
+	resume: generator::Resume,
+	mut value: Record,
+) -> Result<(), MemoryError> {
+	let mut suspended = heap.read(context);
+	let yielded = suspended.data[0] == generator::YIELDED;
+	heap.require(1 + u32::from(yielded))?;
+	let mut activation = Record::new(Kind::Activation);
+	activation.data[0] = GENERATOR_ACTIVATION;
+	activation.edges[0] = job.edges[ACTIVATION];
+	activation.edges[1] = job.edges[STACK];
+	activation.edges[2] = job.edges[ACTIVE];
+	activation.edges[3] = frame;
+	activation.edges[lexical::ACT_SCOPE] = suspended.edges[generator::SCOPE];
+	job.edges[ACTIVATION] = heap.allocate(activation)?;
+	job.edges[ACTIVE] = suspended.edges[generator::INSTRUCTION];
+	job.edges[STACK] = suspended.edges[generator::STACK];
+	job.edges[NATIVE] = Id::NONE;
+	suspended.data[0] = generator::RUNNING;
+	suspended.edges[..3].fill(Id::NONE);
+	heap.write(context, suspended);
+	if yielded {
+		intrinsic::detach_receiver(&mut value);
+		value.edges[0] = if matches!(resume, generator::Resume::Next) {
+			job.edges[STACK]
+		} else {
+			Id::NONE
+		};
+		let value = heap.allocate(value)?;
+		match resume {
+			generator::Resume::Next => job.edges[STACK] = value,
+			generator::Resume::Return => {
+				job.data[0] = UNWIND;
+				job.edges[NATIVE] = value;
+				job.data[EXCEPTION] = RETURN_COMPLETION;
+			}
+			generator::Resume::Throw => {
+				raise_operand(heap, job, value, job.edges[STACK]);
+			}
+		}
+	}
+	Ok(())
+}
+
 fn return_from_call(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
 	result: Result<Record, Record>,
 ) {
+	let activation_id = job.edges[ACTIVATION];
 	if let Some(activation) = heap
-		.get(job.edges[ACTIVATION])
+		.get(activation_id)
 		.filter(|activation| activation.data[0] != 0)
 	{
 		job.data[0] = RUN;
@@ -6461,6 +6584,9 @@ fn return_from_call(
 			job.edges[NATIVE] = Id::NONE;
 		} else {
 			native::deliver(heap, activation.edges[3], result);
+			if activation.data[0] == GENERATOR_ACTIVATION {
+				heap.write(activation_id, Record::new(Kind::Activation));
+			}
 		}
 	} else {
 		unreachable!();
@@ -7710,6 +7836,34 @@ fn execute(
 			return_from_call(heap, job, Ok(result));
 			return Ok(());
 		}
+		Op::StartGenerator => {
+			let activation = heap.read(job.edges[ACTIVATION]);
+			let frame = activation.edges[3];
+			let mut context = Record::new(Kind::GeneratorContext);
+			context.edges[generator::INSTRUCTION] = next;
+			context.edges[generator::SCOPE] = current_scope(heap, job);
+			context.edges[generator::RECEIVER] =
+				capture_receiver(heap, job, 0)?;
+			context.edges[generator::ARGUMENTS] =
+				native::js_arguments(heap, frame);
+			let function = native::script_function(heap, frame);
+			let result = generator::create(heap, function, context)?;
+			return_from_call(heap, job, Ok(result));
+			return Ok(());
+		}
+		Op::Yield => {
+			let value = heap.read(job.edges[STACK]);
+			let result = crate::iterator_object::result(heap, value, false)?;
+			let generator = running_generator(heap, job).unwrap();
+			let mut context = heap.read(generator);
+			context.data[0] = generator::YIELDED;
+			context.edges[generator::INSTRUCTION] = next;
+			context.edges[generator::STACK] = value.edges[0];
+			context.edges[generator::SCOPE] = current_scope(heap, job);
+			heap.write(generator, context);
+			return_from_call(heap, job, Ok(result));
+			return Ok(());
+		}
 		Op::EvalValue => {
 			let activation = heap.read(job.edges[ACTIVATION]);
 			let operand = heap.read(job.edges[STACK]);
@@ -7717,7 +7871,7 @@ fn execute(
 			job.edges[STACK] = operand.edges[0];
 		}
 		Op::ReturnUndefined => {
-			begin_return(heap, job, Id::NONE, job.edges[STACK]);
+			begin_return(heap, job, Id::NONE, job.edges[STACK])?;
 			return Ok(());
 		}
 		Op::PromiseExecutorResult | Op::PromiseTryResult => {
@@ -7747,7 +7901,7 @@ fn execute(
 			match op {
 				Op::Drop => job.edges[STACK] = operand.edges[0],
 				Op::Return => {
-					begin_return(heap, job, top, operand.edges[0]);
+					begin_return(heap, job, top, operand.edges[0])?;
 					return Ok(());
 				}
 				Op::Throw => {
@@ -8256,7 +8410,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						&& record.edges[2] == Id::NONE
 						&& optional(record.edges[3], Kind::Operand)
 				}
-				SCRIPT_ACTIVATION | PROMISE_ACTIVATION => {
+				SCRIPT_ACTIVATION | PROMISE_ACTIVATION
+				| GENERATOR_ACTIVATION => {
 					optional(record.edges[0], Kind::Activation)
 						&& stack(record.edges[1])
 						&& heap.get(record.edges[2]).is_some_and(|entry| {
@@ -8267,6 +8422,18 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								)
 						})
 						&& is(record.edges[3], Kind::Native)
+						&& (record.data[0] != GENERATOR_ACTIVATION
+							|| native::generator_context(
+								heap,
+								heap.read(record.edges[3]),
+							)
+							.and_then(|context| heap.get(context))
+							.is_some_and(
+								|context| {
+									context.kind == Kind::GeneratorContext
+										&& context.data[0] == generator::RUNNING
+								},
+							))
 				}
 				_ => false,
 			}
@@ -8282,6 +8449,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& record.data[lexical::ARROW_CLOSURE] <= 1
 				&& record.data[lexical::METHOD_CLOSURE] <= 1
 				&& record.data[lexical::PROTOTYPE_READONLY] <= 1
+				&& (record.data[lexical::GENERATOR_CLOSURE] == 0
+					|| record.data[lexical::GENERATOR_CLOSURE] == 1
+						&& record.data[0] == 0
+						&& record.data[lexical::ARROW_CLOSURE] == 0
+						&& record.data[lexical::METHOD_CLOSURE] == 0
+						&& record.data[lexical::FUNCTION_INTRINSIC] == 0)
 				&& record.data[lexical::CLASS_CLOSURE]
 					<= u8::from(lexical::is_constructor(record))
 				&& if record.data[lexical::CLASS_CLOSURE] == 1
@@ -8295,7 +8468,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						heap,
 						record.edges[lexical::CAPTURED_THIS],
 					)
-				} else if lexical::is_constructor(record) {
+				} else if lexical::has_own_prototype(record) {
 					optional(
 						record.edges[lexical::CAPTURED_THIS],
 						Kind::Operand,

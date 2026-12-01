@@ -180,6 +180,9 @@ pub(crate) enum Builtin {
 	TypedArraySubarray,
 	TypedArraySlice,
 	TypedArrayCopyWithin,
+	GeneratorNext,
+	GeneratorReturn,
+	GeneratorThrow,
 }
 
 impl Builtin {
@@ -335,6 +338,9 @@ impl Builtin {
 			148 => Self::TypedArraySubarray,
 			149 => Self::TypedArraySlice,
 			150 => Self::TypedArrayCopyWithin,
+			151 => Self::GeneratorNext,
+			152 => Self::GeneratorReturn,
+			153 => Self::GeneratorThrow,
 			_ => return None,
 		})
 	}
@@ -391,6 +397,9 @@ impl Builtin {
 				| Self::TypedArraySubarray
 				| Self::TypedArraySlice
 				| Self::TypedArrayCopyWithin
+				| Self::GeneratorNext
+				| Self::GeneratorReturn
+				| Self::GeneratorThrow
 		)
 	}
 
@@ -505,6 +514,9 @@ impl Builtin {
 			Self::TypedArraySubarray => ("subarray", 2.0),
 			Self::TypedArraySlice => ("slice", 2.0),
 			Self::TypedArrayCopyWithin => ("copyWithin", 2.0),
+			Self::GeneratorNext => ("next", 1.0),
+			Self::GeneratorReturn => ("return", 1.0),
+			Self::GeneratorThrow => ("throw", 1.0),
 			Self::StringIterator | Self::IteratorIdentity => {
 				("[Symbol.iterator]", 0.0)
 			}

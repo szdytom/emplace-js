@@ -900,6 +900,15 @@ pub(crate) fn function_prototype(
 		}
 		return Ok(prototype);
 	}
+	if function.data[lexical::GENERATOR_CLOSURE] != 0 {
+		let parent = crate::generator::instance_prototype(heap)?;
+		heap.require(2)?;
+		let prototype = ordinary(with_prototype(heap, parent)?);
+		function.edges[lexical::FUNCTION_PROTOTYPE] =
+			heap.allocate(prototype)?;
+		heap.write(id, function);
+		return Ok(prototype);
+	}
 	heap.require(4)?;
 	let prototype = wrap(heap, None)?;
 	add_intrinsic_property(
@@ -969,6 +978,11 @@ pub(crate) fn prototype(
 			object_prototype(heap)
 		};
 	}
+	if object.kind == Kind::Function
+		&& object.data[lexical::GENERATOR_CLOSURE] != 0
+	{
+		return crate::generator::function_prototype(heap);
+	}
 	if object.kind == Kind::BoundFunction
 		|| object.kind == Kind::Function
 			&& object.data[lexical::FUNCTION_INTRINSIC] == 0
@@ -1029,6 +1043,11 @@ pub(crate) fn known_prototype(heap: &Heap<'_>, object: Record) -> Id {
 		return crate::buffer::view_prototype(object);
 	}
 	if matches!(object.kind, Kind::Function | Kind::BoundFunction) {
+		if object.kind == Kind::Function
+			&& object.data[lexical::GENERATOR_CLOSURE] != 0
+		{
+			return crate::generator::known_function_prototype(heap);
+		}
 		return heap.get(heap.realm()).map_or(Id::NONE, |realm| {
 			if object.data[lexical::FUNCTION_INTRINSIC] == 0 {
 				realm.edges[FUNCTION_PROTOTYPE_INTRINSIC]

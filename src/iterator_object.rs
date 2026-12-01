@@ -55,7 +55,7 @@ pub(crate) enum LengthStep {
 	Read { receiver: Record, index: u64 },
 }
 
-fn prototypes(heap: &mut Heap<'_>) -> Result<Record, MemoryError> {
+pub(crate) fn prototypes(heap: &mut Heap<'_>) -> Result<Record, MemoryError> {
 	if let Some(prototypes) = heap.get(symbol::iterator_prototypes(heap)) {
 		return Ok(prototypes);
 	}
@@ -326,14 +326,26 @@ pub(crate) fn result(
 }
 
 pub(crate) fn valid_prototypes(heap: &Heap<'_>, record: Record) -> bool {
-	record.edges[..3].iter().all(|&edge| {
+	let is_object = |edge| {
 		heap.get(edge)
 			.is_some_and(|record| record.kind == Kind::Object)
-	}) && record.edges[3..].iter().all(|&edge| edge == Id::NONE)
+	};
+	record.edges[..3].iter().copied().all(is_object)
+		&& if record.edges[3] == Id::NONE {
+			record.edges[4] == Id::NONE
+		} else {
+			record.edges[3..].iter().copied().all(is_object)
+		}
 }
 
 pub(crate) fn valid_object(heap: &Heap<'_>, record: Record) -> bool {
 	let cursor = record.edges[CURSOR];
+	if record.data[ITERATOR_MODE] == crate::generator::OBJECT_MODE {
+		return record.data[RUNNING] == 0
+			&& heap
+				.get(cursor)
+				.is_some_and(|entry| entry.kind == Kind::GeneratorContext);
+	}
 	if record.data[ITERATOR_MODE] == 0 {
 		return cursor == Id::NONE && record.data[RUNNING] == 0;
 	}

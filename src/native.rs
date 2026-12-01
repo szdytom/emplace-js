@@ -377,6 +377,11 @@ pub(crate) enum Outcome {
 		arguments: Id,
 	},
 	StepTypedArrayCopyWithin(Id),
+	ResumeGenerator {
+		context: Id,
+		resume: crate::generator::Resume,
+		value: Record,
+	},
 	StartBufferResize {
 		target: Id,
 		length: u32,
@@ -1979,6 +1984,32 @@ pub(crate) fn step<C>(
 					1,
 				);
 			}
+			Builtin::GeneratorNext
+			| Builtin::GeneratorReturn
+			| Builtin::GeneratorThrow => {
+				use crate::generator::Resume;
+				let Some(context) = generator_context(heap, frame) else {
+					return (Outcome::NotCallable, 1);
+				};
+				let resume = match Builtin::decode(frame.data[BUILTIN]).unwrap()
+				{
+					Builtin::GeneratorNext => Resume::Next,
+					Builtin::GeneratorReturn => Resume::Return,
+					Builtin::GeneratorThrow => Resume::Throw,
+					_ => unreachable!(),
+				};
+				let value = heap
+					.get(frame.edges[ARGUMENTS])
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				return (
+					Outcome::ResumeGenerator {
+						context,
+						resume,
+						value,
+					},
+					1,
+				);
+			}
 			Builtin::Species => {
 				let receiver = heap
 					.get(frame.edges[GLOBAL])
@@ -3038,7 +3069,7 @@ fn integrity_level(
 			} else {
 				if frozen
 					&& owner.kind == Kind::Function
-					&& lexical::is_constructor(owner)
+					&& lexical::has_own_prototype(owner)
 					&& lexical::prototype_writable(owner)
 				{
 					if checking {
@@ -3356,6 +3387,31 @@ pub(crate) fn js_receiver(heap: &Heap<'_>, frame: Id) -> Id {
 	heap.read(frame).edges[GLOBAL_CURSOR]
 }
 
+pub(crate) fn script_function(heap: &Heap<'_>, frame: Id) -> Id {
+	heap.read(frame).edges[NAME_CURSOR]
+}
+
+pub(crate) fn generator_context(heap: &Heap<'_>, frame: Record) -> Option<Id> {
+	if frame.kind != Kind::Native
+		|| frame.data[PHASE] != INVOKE_BUILTIN
+		|| !matches!(
+			Builtin::decode(frame.data[BUILTIN]),
+			Some(
+				Builtin::GeneratorNext
+					| Builtin::GeneratorReturn
+					| Builtin::GeneratorThrow
+			)
+		) {
+		return None;
+	}
+	let receiver = heap.get(frame.edges[GLOBAL])?;
+	crate::generator::context(heap, receiver)
+}
+
+pub(crate) fn active_generator(heap: &Heap<'_>, frame: Id) -> Id {
+	generator_context(heap, heap.read(frame)).unwrap()
+}
+
 pub(crate) fn base_instance_elements(heap: &Heap<'_>, frame: Id) -> Id {
 	let frame = heap.read(frame);
 	if frame.data[CONSTRUCT] == 0
@@ -3452,6 +3508,7 @@ pub(crate) fn deliver(
 	result: Result<Record, Record>,
 ) {
 	let mut frame = heap.read(id);
+	let generator = generator_context(heap, frame).is_some();
 	let derived = frame.data[PHASE] == INVOKE_SCRIPT
 		&& frame.data[CONSTRUCT] != 0
 		&& lexical::derived_class(heap, frame.edges[GLOBAL_CURSOR]) != Id::NONE;
@@ -3482,7 +3539,7 @@ pub(crate) fn deliver(
 	value.data[2] = 0;
 	heap.write(frame.edges[RESULT], value);
 	frame.data[RESUME] = resume;
-	frame.data[PHASE] = if frame.data[PHASE] == INVOKE_SCRIPT {
+	frame.data[PHASE] = if frame.data[PHASE] == INVOKE_SCRIPT || generator {
 		SCRIPT_RETURNED
 	} else {
 		INVOKE

@@ -29,6 +29,7 @@ pub(crate) const METHOD_CLOSURE: usize = 2;
 pub(crate) const CLASS_CLOSURE: usize = 3;
 pub(crate) const FUNCTION_INTRINSIC: usize = 4;
 pub(crate) const PROTOTYPE_READONLY: usize = 5;
+pub(crate) const GENERATOR_CLOSURE: usize = 6;
 pub(crate) const CAPTURED_THIS: usize = 4;
 pub(crate) const FUNCTION_PROTOTYPE: usize = CAPTURED_THIS;
 const HOME_OBJECT: usize = 4;
@@ -37,6 +38,11 @@ pub(crate) fn is_constructor(function: Record) -> bool {
 	function.data[0] == 0
 		&& function.data[ARROW_CLOSURE] == 0
 		&& function.data[METHOD_CLOSURE] == 0
+		&& function.data[GENERATOR_CLOSURE] == 0
+}
+
+pub(crate) fn has_own_prototype(function: Record) -> bool {
+	is_constructor(function) || function.data[GENERATOR_CLOSURE] != 0
 }
 
 pub(crate) fn prototype_writable(function: Record) -> bool {
@@ -77,6 +83,11 @@ pub(crate) fn closure(
 	let mut function = Record::new(Kind::Function);
 	function.data[0] = u8::from(asynchronous);
 	function.data[METHOD_CLOSURE] = u8::from(method);
+	let entry_code = heap.read(entry);
+	if entry_code.data[0] == crate::compiler::Op::OpenScope as u8 {
+		function.data[GENERATOR_CLOSURE] =
+			entry_code.data[crate::compiler::GENERATOR_ENTRY];
+	}
 	function.edges[0] = entry;
 	function.edges[1] = scope;
 	if let Some(receiver) = lexical_this {

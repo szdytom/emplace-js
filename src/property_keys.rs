@@ -117,7 +117,7 @@ pub(crate) fn start(
 			intrinsic::ARRAY => VIRTUAL_LENGTH,
 			_ if primitive.data[0] == intrinsic::TEXT => VIRTUAL_LENGTH,
 			intrinsic::SCRIPT_FUNCTION
-				if lexical::is_constructor(heap.read(input.edges[1])) =>
+				if lexical::has_own_prototype(heap.read(input.edges[1])) =>
 			{
 				VIRTUAL_PROTOTYPE
 			}

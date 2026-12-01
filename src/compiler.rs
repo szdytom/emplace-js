@@ -44,6 +44,8 @@ pub(crate) const HAS_NEW_TARGET: u8 = 1;
 pub(crate) const HAS_SUPER_CALL: u8 = 2;
 pub(crate) const HAS_SUPER_PROPERTY: u8 = 4;
 pub(crate) const IN_CLASS_INITIALIZER: u8 = 8;
+const GENERATOR_CONTEXT: u8 = 16;
+pub(crate) const GENERATOR_ENTRY: usize = 1;
 pub(crate) const MAX_EVAL_CONTEXT: u8 =
 	HAS_NEW_TARGET | HAS_SUPER_CALL | HAS_SUPER_PROPERTY | IN_CLASS_INITIALIZER;
 pub(crate) const STATIC_METHOD: usize = 2;
@@ -94,6 +96,7 @@ const CLASS_DERIVED: usize = 7;
 const CLASS_HAS_STATIC_ELEMENTS: usize = 23;
 const CLASS_INITIALIZER_BLOCK: usize = 3;
 const FUNCTION_SUPER_CALL: usize = 7;
+const FUNCTION_GENERATOR: usize = 27;
 const CALL_SUPER: usize = 15;
 const COMPUTED_SUPER: usize = 17;
 const QUOTED_IMPORT_NAME: u8 = 0;
@@ -281,10 +284,12 @@ pub(crate) enum Op {
 	TypedArrayFillValue,
 	TypedArrayRangeValue,
 	TypedArrayCopyWithinValue,
+	StartGenerator,
+	Yield,
 }
 
 impl Op {
-	const ALL: [Self; 165] = [
+	const ALL: [Self; 167] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -450,6 +455,8 @@ impl Op {
 		Self::TypedArrayFillValue,
 		Self::TypedArrayRangeValue,
 		Self::TypedArrayCopyWithinValue,
+		Self::StartGenerator,
+		Self::Yield,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -1320,6 +1327,7 @@ impl Compiler<'_, '_> {
 		if !arrow {
 			let mut scope = self.heap.read(task.edges[2]);
 			scope.edges[1] = lexical::arguments_declaration(self.heap)?;
+			scope.data[GENERATOR_ENTRY] = task.data[FUNCTION_GENERATOR];
 			self.heap.write(task.edges[2], scope);
 		}
 		self.set_scope(task.edges[2]);
@@ -1336,6 +1344,7 @@ impl Compiler<'_, '_> {
 		self.state.data[ASYNC_CONTEXT] = task.data[FUNCTION_ASYNC];
 		task.data[ENCLOSING_FUNCTION_CONTEXT] =
 			self.state.data[FUNCTION_CONTEXT];
+		self.state.data[FUNCTION_CONTEXT] &= !GENERATOR_CONTEXT;
 		if !arrow {
 			self.state.data[FUNCTION_CONTEXT] = HAS_NEW_TARGET;
 			if task.data[FUNCTION_METHOD] != 0 {
@@ -1343,6 +1352,9 @@ impl Compiler<'_, '_> {
 			}
 			if task.data[FUNCTION_SUPER_CALL] != 0 {
 				self.state.data[FUNCTION_CONTEXT] |= HAS_SUPER_CALL;
+			}
+			if task.data[FUNCTION_GENERATOR] != 0 {
+				self.state.data[FUNCTION_CONTEXT] |= GENERATOR_CONTEXT;
 			}
 		}
 		task.data[ENCLOSING_PARAMETER_CONTEXT] =
@@ -2267,8 +2279,12 @@ impl Compiler<'_, '_> {
 		self.expect(Token::LeftBrace)?;
 		let defaults = task.data[PARAMETER_DEFAULTS] != 0;
 		let non_simple = task.data[3] == REST_END || defaults;
-		self.heap
-			.require(1 + u32::from(non_simple) + 2 * u32::from(defaults))?;
+		let generator = task.data[FUNCTION_GENERATOR] != 0;
+		self.heap.require(
+			1 + u32::from(non_simple)
+				+ 2 * u32::from(defaults)
+				+ u32::from(generator),
+		)?;
 		let mut outer = task.edges[3];
 		if defaults {
 			let mut body = Record::new(Kind::Task);
@@ -2280,6 +2296,9 @@ impl Compiler<'_, '_> {
 			self.heap.write(metadata, record);
 		} else {
 			task.edges[3] = Id::NONE;
+		}
+		if generator {
+			self.append(Op::StartGenerator)?;
 		}
 		self.push(Task::Statements, FUNCTION_BODY)?;
 		let top = self.state.edges[TOP];
@@ -2946,7 +2965,8 @@ impl Compiler<'_, '_> {
 		instruction.set_word(20, count);
 		instruction.data[SUPER_CALL] = task.data[CALL_SUPER];
 		if task.data[3] == 0 {
-			instruction.data[EVAL_CONTEXT] = self.state.data[FUNCTION_CONTEXT];
+			instruction.data[EVAL_CONTEXT] =
+				self.state.data[FUNCTION_CONTEXT] & MAX_EVAL_CONTEXT;
 		}
 		self.heap.write(call, instruction);
 		if task.data[CALL_SUPER] != 0 {
@@ -3895,11 +3915,16 @@ impl Compiler<'_, '_> {
 					})
 				};
 				if let Some((keyword, flags)) = function
-					&& self.heap.read(keyword.edges[0]).data[0]
-						== Token::Name as u8
+					&& let first = self.heap.read(keyword.edges[0])
+					&& let name = if first.data[0] == Token::Multiply as u8 {
+						first.edges[0]
+					} else {
+						keyword.edges[0]
+					}
+					&& self.heap.read(name).data[0] == Token::Name as u8
 				{
 					let exported = self.state.edges[TOKEN];
-					self.add_export_alias(keyword.edges[0], exported)?;
+					self.add_export_alias(name, exported)?;
 					self.consume(keyword);
 					task.data[DEFAULT_EXPORT] = 0;
 					self.replace(id, task, Task::DeclarationName, flags);
@@ -4032,6 +4057,16 @@ impl Compiler<'_, '_> {
 				task.edges[2] = task.edges[3];
 				task.edges[3] = Id::NONE;
 				self.start_import_specifier(id, task)?;
+			}
+			Task::DeclarationName
+				if symbol == Token::Multiply
+					&& arg & lexical::HOISTED_FUNCTION != 0
+					&& arg & lexical::ASYNC_FUNCTION == 0
+					&& task.data[FUNCTION_GENERATOR] == 0 =>
+			{
+				self.consume(token);
+				task.data[FUNCTION_GENERATOR] = 1;
+				self.heap.write(id, task);
 			}
 			Task::DeclarationName
 				if matches!(symbol, Token::LeftBrace | Token::LeftBracket)
@@ -4564,6 +4599,37 @@ impl Compiler<'_, '_> {
 						task.data[2] = Op::Await as u8;
 						self.replace(id, task, Task::Emit, arg);
 					}
+					Token::Yield
+						if arg == 0
+							&& self.state.data[FUNCTION_CONTEXT]
+								& GENERATOR_CONTEXT
+								!= 0
+							&& self.state.data[PARAMETER_CONTEXT] == 0 =>
+					{
+						let next = self.heap.read(token.edges[0]);
+						if next.data[1] != 0
+							|| matches!(
+								Token::decode(next.data[0]),
+								Some(
+									Token::End
+										| Token::RightBrace
+										| Token::RightParen
+										| Token::RightBracket
+										| Token::Semicolon
+										| Token::Comma
+										| Token::Colon
+								)
+							) {
+							self.heap.require(2)?;
+							self.append(Op::Push)?;
+							self.append(Op::Yield)?;
+							self.pop(task);
+						} else {
+							self.push(Task::Expression, 0)?;
+							task.data[2] = Op::Yield as u8;
+							self.replace(id, task, Task::Emit, arg);
+						}
+					}
 					Token::Name
 						if let Some(function) =
 							self.async_function_after(token) =>
@@ -4888,6 +4954,16 @@ impl Compiler<'_, '_> {
 					self.consume(token);
 				}
 				self.finish_dynamic_import(id, task, arg, true)?;
+			}
+			Task::FunctionStart
+				if symbol == Token::Multiply
+					&& task.data[FUNCTION_ASYNC] == 0
+					&& task.data[FUNCTION_METHOD] == 0
+					&& task.data[FUNCTION_GENERATOR] == 0 =>
+			{
+				self.consume(token);
+				task.data[FUNCTION_GENERATOR] = 1;
+				self.heap.write(id, task);
 			}
 			Task::FunctionStart
 				if symbol == Token::Name
@@ -5713,6 +5789,11 @@ impl Compiler<'_, '_> {
 			}
 			Task::Emit => {
 				let op = Op::decode(task.data[2]).unwrap();
+				if op == Op::Yield {
+					self.append(op)?;
+					self.pop(task);
+					return Ok(());
+				}
 				if symbol == Token::Exponent
 					&& matches!(
 						op,
@@ -5900,7 +5981,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			is(record.edges[TOKEN], Kind::Token)
 				&& record.data[ASYNC_CONTEXT] <= 1
 				&& record.data[PARAMETER_CONTEXT] <= 1
-				&& record.data[FUNCTION_CONTEXT] <= MAX_EVAL_CONTEXT
+				&& record.data[FUNCTION_CONTEXT]
+					<= MAX_EVAL_CONTEXT | GENERATOR_CONTEXT
 				&& record.data[NO_RETURN] <= 1
 				&& is(record.edges[CONTEXT], Kind::CompilerContext)
 				&& optional(record.edges[FIRST], Kind::Instruction)
@@ -6551,7 +6633,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							record.word(16),
 						)
 				} else if record.data[0] == Op::OpenScope as u8 {
-					optional(record.edges[1], Kind::Declaration)
+					record.data[GENERATOR_ENTRY] <= 1
+						&& optional(record.edges[1], Kind::Declaration)
 						&& crate::linking::valid_aliases(heap, record.edges[2])
 						&& optional(record.edges[3], Kind::Environment)
 						&& (optional(

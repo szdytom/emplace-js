@@ -288,7 +288,7 @@ fn read_options(
 			return Ok(check_typed_index(heap, state, key));
 		}
 		if kind == Kind::Function
-			&& lexical::is_constructor(heap.read(target))
+			&& lexical::has_own_prototype(heap.read(target))
 			&& key.matches(heap, b"prototype")
 		{
 			return Ok(Step::Invalid);

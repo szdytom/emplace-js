@@ -29,6 +29,7 @@ mod export_resolution;
 mod finalizer;
 mod for_in;
 mod generated;
+mod generator;
 mod heap;
 mod import_options;
 mod intrinsic;
@@ -285,7 +286,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 150;
+const VERSION: u32 = 151;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -716,6 +717,7 @@ impl<'mem> Interpreter<'mem> {
 					Kind::TypedArrayCopyWithin => {
 						typed_array_copy_within::valid(&heap, record)
 					}
+					Kind::GeneratorContext => generator::valid(&heap, record),
 					Kind::DateObject => date::valid(record),
 					Kind::Object
 					| Kind::Property

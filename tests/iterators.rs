@@ -26,6 +26,59 @@ fn assert_snapshot_result(source: &str) {
 }
 
 #[test]
+fn generators_resume_with_values_and_abrupt_completions_across_snapshots() {
+	assert_snapshot_result(
+		r#"
+		let calls = 0;
+		function* generate([start], added = ++calls) {
+			try {
+				const value = yield start + added;
+				yield value + this.offset;
+			} catch (error) {
+				yield error;
+			} finally {
+				yield 'finally';
+			}
+			return 42;
+		}
+		const receiver = {offset: 2};
+		const g = generate.call(receiver, [1]);
+		if (calls !== 1 || g[Symbol.iterator]() !== g || g.next(99).value !== 2 ||
+		    g.next(38).value !== 40) throw 1;
+		if (g.throw(9).value !== 9 || g.next().value !== 'finally') throw 2;
+		const finished = g.next();
+		if (!finished.done || finished.value !== 42 || !g.next().done) throw 3;
+		const stopped = generate.call(receiver, [1]);
+		stopped.next();
+		if (stopped.return(97).value !== 'finally') throw 4;
+		const returned = stopped.next();
+		if (!returned.done || returned.value !== 97 || calls !== 2) throw 5;
+		function* blank() { yield; return 42; }
+		const empty = blank();
+		if (empty.next().value !== undefined || !empty.next().done) throw 6;
+		const initial = blank();
+		try { initial.throw(19); throw 7; } catch (e) { if (e !== 19 || !initial.next().done) throw e; }
+		let active;
+		const recursive = function* named() {
+			try { active.next(); throw 8; }
+			catch (e) { if (e.constructor !== TypeError) throw e; }
+			yield named === recursive ? 40 : 9;
+			yield 2;
+		};
+		active = recursive();
+		const values = [...active];
+		if (Object.prototype.toString.call(active) !== '[object Generator]' ||
+		    Object.getPrototypeOf(active) !== recursive.prototype ||
+		    Object.getPrototypeOf(recursive.prototype) !== Object.getPrototypeOf(blank.prototype) ||
+		    Object.prototype.toString.call(recursive) !== '[object GeneratorFunction]') throw 10;
+		try { new recursive(); throw 11; } catch (e) { if (e.constructor !== TypeError) throw e; }
+		try { active.next.call({}); throw 12; } catch (e) { if (e.constructor !== TypeError) throw e; }
+		throw values[0] + values[1];
+	"#,
+	);
+}
+
+#[test]
 fn array_and_string_iterator_objects_resume_with_live_positions() {
 	let source = r#"
 		const iterate = Symbol.iterator;

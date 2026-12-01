@@ -153,6 +153,7 @@ pub(crate) enum Kind {
 	TypedArrayFill = 125,
 	TypedArrayRange = 126,
 	TypedArrayCopyWithin = 127,
+	GeneratorContext = 128,
 }
 
 impl Kind {
@@ -285,6 +286,7 @@ impl Kind {
 			125 => Self::TypedArrayFill,
 			126 => Self::TypedArrayRange,
 			127 => Self::TypedArrayCopyWithin,
+			128 => Self::GeneratorContext,
 			_ => return None,
 		})
 	}

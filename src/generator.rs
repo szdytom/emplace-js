@@ -1,0 +1,164 @@
+use crate::heap::{Heap, Id, Kind, Record};
+use crate::intrinsic::{self, Builtin};
+use crate::{MemoryError, iterator_object, lexical, object, symbol, text};
+
+pub(crate) const OBJECT_MODE: u8 = 5;
+const MODE: usize = 3;
+const CONTEXT: usize = 3;
+const INSTANCE_PROTOTYPE: usize = 3;
+const FUNCTION_PROTOTYPE: usize = 4;
+pub(crate) const INSTRUCTION: usize = 0;
+pub(crate) const STACK: usize = 1;
+pub(crate) const SCOPE: usize = 2;
+pub(crate) const RECEIVER: usize = 3;
+pub(crate) const ARGUMENTS: usize = 4;
+
+pub(crate) const START: u8 = 0;
+pub(crate) const YIELDED: u8 = 1;
+pub(crate) const RUNNING: u8 = 2;
+pub(crate) const COMPLETE: u8 = 3;
+
+#[derive(Clone, Copy)]
+pub(crate) enum Resume {
+	Next,
+	Return,
+	Throw,
+}
+
+fn prototypes(heap: &mut Heap<'_>) -> Result<Record, MemoryError> {
+	let mut prototypes = iterator_object::prototypes(heap)?;
+	if prototypes.edges[INSTANCE_PROTOTYPE] != Id::NONE {
+		return Ok(prototypes);
+	}
+	let parent = object::function_prototype_intrinsic(heap)?;
+	let tag = symbol::well_known(heap, symbol::TO_STRING_TAG)?;
+	heap.require(18)?;
+	let generator = object::with_prototype(heap, prototypes.edges[0])?;
+	let function = object::with_prototype(heap, parent)?;
+	for (name, builtin) in [
+		("next", Builtin::GeneratorNext),
+		("return", Builtin::GeneratorReturn),
+		("throw", Builtin::GeneratorThrow),
+	] {
+		object::add_intrinsic_property(
+			heap,
+			generator,
+			name,
+			intrinsic::callable_value(builtin),
+			object::WRITABLE | object::CONFIGURABLE,
+		)?;
+	}
+	for (id, label) in
+		[(generator, "Generator"), (function, "GeneratorFunction")]
+	{
+		let value = text::operand(text::ascii(heap, label)?);
+		object::set_data_property(
+			heap,
+			id,
+			Id::NONE,
+			object::PropertyKey::Symbol(tag),
+			value,
+			object::CONFIGURABLE,
+		)?;
+	}
+	object::add_intrinsic_property(
+		heap,
+		generator,
+		"constructor",
+		object::ordinary(function),
+		object::CONFIGURABLE,
+	)?;
+	object::add_intrinsic_property(
+		heap,
+		function,
+		"prototype",
+		object::ordinary(generator),
+		object::CONFIGURABLE,
+	)?;
+	prototypes.edges[INSTANCE_PROTOTYPE] = generator;
+	prototypes.edges[FUNCTION_PROTOTYPE] = function;
+	heap.write(symbol::iterator_prototypes(heap), prototypes);
+	Ok(prototypes)
+}
+
+pub(crate) fn function_prototype(
+	heap: &mut Heap<'_>,
+) -> Result<Id, MemoryError> {
+	Ok(prototypes(heap)?.edges[FUNCTION_PROTOTYPE])
+}
+
+pub(crate) fn known_function_prototype(heap: &Heap<'_>) -> Id {
+	heap.get(symbol::iterator_prototypes(heap))
+		.map_or(Id::NONE, |prototypes| prototypes.edges[FUNCTION_PROTOTYPE])
+}
+
+pub(crate) fn instance_prototype(
+	heap: &mut Heap<'_>,
+) -> Result<Id, MemoryError> {
+	Ok(prototypes(heap)?.edges[INSTANCE_PROTOTYPE])
+}
+
+pub(crate) fn create(
+	heap: &mut Heap<'_>,
+	function: Id,
+	context: Record,
+) -> Result<Record, MemoryError> {
+	let default = instance_prototype(heap)?;
+	let candidate = object::function_prototype(heap, function)?;
+	let prototype = if object::stores_properties(candidate) {
+		candidate.edges[1]
+	} else if intrinsic::callable(candidate) {
+		object::operand_prototype(heap, candidate, true)?.unwrap_or(default)
+	} else {
+		default
+	};
+	heap.require(2)?;
+	let context = heap.allocate(context)?;
+	let id = object::with_prototype(heap, prototype)?;
+	let mut object = heap.read(id);
+	object.data[MODE] = OBJECT_MODE;
+	object.edges[CONTEXT] = context;
+	heap.write(id, object);
+	Ok(object::ordinary(id))
+}
+
+pub(crate) fn context(heap: &Heap<'_>, receiver: Record) -> Option<Id> {
+	if receiver.data[0] != intrinsic::ORDINARY_OBJECT {
+		return None;
+	}
+	let object = heap.get(receiver.edges[1])?;
+	(object.data[MODE] == OBJECT_MODE).then_some(object.edges[CONTEXT])
+}
+
+pub(crate) fn end(heap: &mut Heap<'_>, id: Id) {
+	let mut complete = Record::new(Kind::GeneratorContext);
+	complete.data[0] = COMPLETE;
+	heap.write(id, complete);
+}
+
+pub(crate) fn valid(heap: &Heap<'_>, context: Record) -> bool {
+	let is = |id, kind| heap.get(id).is_some_and(|entry| entry.kind == kind);
+	let optional = |id, kind| id == Id::NONE || is(id, kind);
+	let stack = context.edges[STACK];
+	let environment = context.edges[SCOPE];
+	let instruction = context.edges[INSTRUCTION];
+	match context.data[0] {
+		COMPLETE => context.edges.iter().all(|&edge| edge == Id::NONE),
+		START | YIELDED | RUNNING => {
+			lexical::is_receiver(heap, context.edges[RECEIVER])
+				&& optional(context.edges[ARGUMENTS], Kind::Operand)
+				&& if context.data[0] == RUNNING {
+					context.edges[..3].iter().all(|&edge| edge == Id::NONE)
+				} else {
+					is(instruction, Kind::Instruction)
+						&& optional(environment, Kind::Environment)
+						&& (stack == Id::NONE
+							|| context.data[0] == YIELDED
+								&& crate::evaluation::valid_stack_slot(
+									heap, stack,
+								))
+				}
+		}
+		_ => false,
+	}
+}
