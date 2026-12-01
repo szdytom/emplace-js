@@ -180,14 +180,28 @@ pub(crate) fn append(
 	Ok(())
 }
 
-fn remove_tail(heap: &mut Heap<'_>, array: &mut Record, tail: Record) {
-	array.edges[TAIL] = tail.edges[PREVIOUS];
-	if let Some(mut last) = heap.get(tail.edges[PREVIOUS]) {
-		last.edges[NEXT] = Id::NONE;
-		heap.write(tail.edges[PREVIOUS], last);
+fn unlink(heap: &mut Heap<'_>, array: &mut Record, item: Record) {
+	let previous = item.edges[PREVIOUS];
+	let next = item.edges[NEXT];
+	if let Some(mut predecessor) = heap.get(previous) {
+		predecessor.edges[NEXT] = next;
+		heap.write(previous, predecessor);
 	} else {
-		array.edges[HEAD] = Id::NONE;
+		array.edges[HEAD] = next;
 	}
+	if let Some(mut successor) = heap.get(next) {
+		successor.edges[PREVIOUS] = previous;
+		heap.write(next, successor);
+	} else {
+		array.edges[TAIL] = previous;
+	}
+}
+
+pub(crate) fn remove_item(heap: &mut Heap<'_>, owner: Id, item: Id) {
+	let mut array = heap.read(owner);
+	let item = heap.read(item);
+	unlink(heap, &mut array, item);
+	heap.write(owner, array);
 }
 
 pub(crate) fn pop(heap: &mut Heap<'_>, id: Id) -> Record {
@@ -202,7 +216,7 @@ pub(crate) fn pop(heap: &mut Heap<'_>, id: Id) -> Record {
 		.filter(|tail| tail.word(INDEX) == length - 1)
 	{
 		value = operand(tail);
-		remove_tail(heap, &mut array, tail);
+		unlink(heap, &mut array, tail);
 	}
 	array.set_word(0, length - 1);
 	heap.write(id, array);
@@ -215,7 +229,7 @@ pub(crate) fn resize_step(heap: &mut Heap<'_>, id: Id, length: u32) -> bool {
 		.get(array.edges[TAIL])
 		.filter(|tail| tail.word(INDEX) >= length)
 	{
-		remove_tail(heap, &mut array, tail);
+		unlink(heap, &mut array, tail);
 		heap.write(id, array);
 		false
 	} else {

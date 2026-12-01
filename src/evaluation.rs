@@ -1124,6 +1124,10 @@ fn advance<C>(
 				define_class_method(heap, job, instruction)?;
 				return Ok(1);
 			}
+			if matches!(op, Op::DeleteProperty | Op::DeleteIndex) {
+				delete_property_operation(heap, job, instruction, op)?;
+				return Ok(1);
+			}
 			if matches!(
 				op,
 				Op::CreateArray | Op::ArrayInsert | Op::ArrayElision
@@ -1943,6 +1947,143 @@ fn define_class_method(
 	Ok(())
 }
 
+fn delete_property_operation(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	instruction: Record,
+	op: Op,
+) -> Result<(), MemoryError> {
+	let top = job.edges[STACK];
+	let operand = heap.read(top);
+	let owner = if op == Op::DeleteIndex {
+		heap.read(operand.edges[0])
+	} else {
+		operand
+	};
+	if owner.data[0] == intrinsic::PRIMITIVE
+		&& matches!(Value::decode(&owner), Some(Value::Null | Value::Undefined))
+	{
+		raise_runtime(heap, job, TYPE);
+		return Ok(());
+	}
+	let name = if op == Op::DeleteIndex {
+		let Some(name) = linking::Name::from_text(heap, operand) else {
+			if !rewrite_property_key(heap, top, operand)? {
+				raise_runtime(heap, job, TYPE);
+			}
+			return Ok(());
+		};
+		name
+	} else {
+		linking::Name::from_instruction(instruction)
+	};
+	let Some(deleted) =
+		delete_own_property(heap, owner, name, &mut job.edges[NATIVE])?
+	else {
+		return Ok(());
+	};
+	if !deleted {
+		raise_runtime(heap, job, TYPE);
+		return Ok(());
+	}
+	write_scalar(heap, top, owner.edges[0], Value::Boolean(true));
+	job.edges[NATIVE] = Id::NONE;
+	job.edges[ACTIVE] = instruction.edges[0];
+	Ok(())
+}
+
+fn delete_own_property(
+	heap: &mut Heap<'_>,
+	owner: Record,
+	name: linking::Name,
+	cursor: &mut Id,
+) -> Result<Option<bool>, MemoryError> {
+	let id = owner.edges[1];
+	let is_length = syntax::span_matches(
+		heap,
+		name.cursor,
+		name.offset,
+		name.length,
+		b"length",
+	);
+	let unboxed = object::boxed_value(heap, owner).unwrap_or(owner);
+	if unboxed.data[0] == intrinsic::TEXT
+		&& (is_length
+			|| text::index_name(heap, name).is_some_and(|index| {
+				index < heap.read(unboxed.edges[1]).word(0)
+			})) {
+		return Ok(Some(false));
+	}
+	if owner.data[0] == intrinsic::ARRAY {
+		if is_length {
+			return Ok(Some(false));
+		}
+		if let Some(index) = text::index_name(heap, name) {
+			if *cursor == Id::NONE {
+				*cursor = array::start_search(heap, id, index)?;
+				return Ok(None);
+			}
+			return Ok(match array::search(heap, *cursor) {
+				array::Search::Pending => None,
+				array::Search::Missing { .. } => Some(true),
+				array::Search::Found(item) => {
+					array::remove_item(heap, id, item);
+					Some(true)
+				}
+			});
+		}
+	}
+	if owner.data[0] == intrinsic::SCRIPT_FUNCTION
+		&& lexical::is_constructor(heap.read(id))
+		&& syntax::span_matches(
+			heap,
+			name.cursor,
+			name.offset,
+			name.length,
+			b"prototype",
+		) {
+		return Ok(Some(false));
+	}
+	let deleted = match owner.data[0] {
+		intrinsic::ORDINARY_OBJECT
+		| intrinsic::ARRAY
+		| intrinsic::SCRIPT_FUNCTION => {
+			if *cursor == Id::NONE {
+				*cursor = object::prepare_search(heap, id, false)?;
+				return Ok(None);
+			}
+			match object::search(heap, *cursor, name)? {
+				object::Search::Pending => None,
+				object::Search::Missing => Some(true),
+				object::Search::Found(property) => {
+					let configurable = object::attributes(heap.read(property))
+						& object::CONFIGURABLE
+						!= 0;
+					if configurable {
+						object::remove_property(heap, id, property, *cursor);
+					}
+					Some(configurable)
+				}
+			}
+		}
+		intrinsic::MODULE_NAMESPACE if name.length != 0 => {
+			if *cursor == Id::NONE {
+				*cursor = export_resolution::start(heap, id, name, Id::NONE)?;
+				return Ok(None);
+			}
+			match export_resolution::step(heap, *cursor)? {
+				export_resolution::Step::Pending
+				| export_resolution::Step::Waiting => None,
+				export_resolution::Step::Found(_) => Some(false),
+				export_resolution::Step::Missing
+				| export_resolution::Step::Ambiguous => Some(true),
+			}
+		}
+		_ => Some(true),
+	};
+	Ok(deleted)
+}
+
 fn rewrite_property_key(
 	heap: &mut Heap<'_>,
 	id: Id,
@@ -1956,6 +2097,17 @@ fn rewrite_property_key(
 	string.edges[0] = key.edges[0];
 	heap.write(id, string);
 	Ok(true)
+}
+
+fn prepare_undefined_key(
+	heap: &mut Heap<'_>,
+	frame: Id,
+) -> Result<(), MemoryError> {
+	heap.require(3)?;
+	let name = text::operand(text::ascii(heap, "undefined")?);
+	let key = heap.allocate(name)?;
+	native::set_property_key(heap, frame, key);
+	Ok(())
 }
 
 fn property_membership(
@@ -2585,10 +2737,7 @@ fn invoke<C>(
 				return Ok(work);
 			}
 			let Some(key) = heap.get(key_id) else {
-				heap.require(3)?;
-				let key = text::operand(text::ascii(heap, "undefined")?);
-				let key = heap.allocate(key)?;
-				native::set_property_key(heap, frame, key);
+				prepare_undefined_key(heap, frame)?;
 				return Ok(work);
 			};
 			if key.data[0] != intrinsic::TEXT {
@@ -2636,6 +2785,41 @@ fn invoke<C>(
 			let cursor = crate::property_keys::start(heap, input)?;
 			native::set_builtin_cursor(heap, frame, cursor);
 			return Ok(work);
+		}
+		Outcome::DeleteProperty {
+			owner,
+			key,
+			mut cursor,
+		} => {
+			let Some(owner) = heap.get(owner).filter(|owner| {
+				!matches!(owner.data[0], intrinsic::PRIMITIVE | intrinsic::TEXT)
+			}) else {
+				raise_runtime(heap, job, TYPE);
+				return Ok(work);
+			};
+			let Some(operand) = heap.get(key) else {
+				prepare_undefined_key(heap, frame)?;
+				return Ok(work);
+			};
+			let Some(name) = linking::Name::from_text(heap, operand) else {
+				if !rewrite_property_key(heap, key, operand)? {
+					raise_runtime(heap, job, TYPE);
+				}
+				return Ok(work);
+			};
+			let Some(deleted) =
+				delete_own_property(heap, owner, name, &mut cursor)?
+			else {
+				native::set_builtin_cursor(heap, frame, cursor);
+				return Ok(work);
+			};
+			job.edges[STACK] = native::push_result(
+				heap,
+				frame,
+				job.edges[STACK],
+				Value::Boolean(deleted),
+			);
+			job.edges[ACTIVE] = instruction.edges[0];
 		}
 		Outcome::StartPropertyDefinition(arguments) => {
 			let Some(owner) = heap.get(arguments).filter(|value| {
@@ -3576,6 +3760,15 @@ fn execute(
 			let top = job.edges[STACK];
 			write_scalar(heap, top, heap.read(top).edges[0], Value::Undefined);
 		}
+		Op::DeleteValue => {
+			let top = job.edges[STACK];
+			write_scalar(
+				heap,
+				top,
+				heap.read(top).edges[0],
+				Value::Boolean(true),
+			);
+		}
 		Op::GetProperty => {
 			let id = job.edges[STACK];
 			let operand = heap.read(id);
@@ -4040,7 +4233,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								Some(Op::SpreadArray | Op::SpreadArgument) => {
 									is(record.edges[NATIVE], Kind::ArraySpread)
 								}
-								Some(Op::HasProperty) => valid_property_cursor(
+								Some(
+									Op::HasProperty
+									| Op::DeleteProperty
+									| Op::DeleteIndex,
+								) => valid_property_cursor(
 									heap,
 									record.edges[NATIVE],
 								),

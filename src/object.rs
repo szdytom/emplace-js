@@ -22,6 +22,7 @@ const CANDIDATE: usize = 0;
 const LEFT: usize = 1;
 const RIGHT: usize = 2;
 const PROTOTYPE_OWNER: usize = 3;
+const PREVIOUS_PROPERTY: usize = 4;
 const COMPARING: u8 = 1;
 const GLOBAL_OBJECT: usize = 1;
 const OBJECT_PROTOTYPE_SLOTS: u32 = 8;
@@ -371,6 +372,40 @@ pub(crate) fn search_owner(heap: &Heap<'_>, search: Id) -> Id {
 	heap.read(search).edges[PROTOTYPE_OWNER]
 }
 
+pub(crate) fn remove_property(
+	heap: &mut Heap<'_>,
+	owner: Id,
+	property: Id,
+	lookup: Id,
+) {
+	let mut object = heap.read(owner);
+	let slot = property_slot(&object).unwrap();
+	let head = object.edges[slot];
+	let previous = heap.read(lookup).edges[PREVIOUS_PROPERTY];
+	let removed = heap.read(property);
+	let next = removed.edges[NEXT];
+	if previous == Id::NONE {
+		object.edges[slot] = next;
+		heap.write(owner, object);
+		if let Some(mut entry) = heap.get(next) {
+			let tail = removed.edges[LAST_PROPERTY];
+			entry.edges[LAST_PROPERTY] =
+				if tail == next { Id::NONE } else { tail };
+			heap.write(next, entry);
+		}
+	} else {
+		let mut entry = heap.read(previous);
+		entry.edges[NEXT] = next;
+		heap.write(previous, entry);
+		if next == Id::NONE {
+			let mut first = heap.read(head);
+			first.edges[LAST_PROPERTY] =
+				if previous == head { Id::NONE } else { previous };
+			heap.write(head, first);
+		}
+	}
+}
+
 pub(crate) fn property_index(property: Record) -> u32 {
 	property.word(ARRAY_INDEX)
 }
@@ -405,6 +440,7 @@ pub(crate) fn search(
 		};
 		search.edges[CANDIDATE] = first_property(record);
 		search.edges[PROTOTYPE_OWNER] = parent;
+		search.edges[PREVIOUS_PROPERTY] = Id::NONE;
 		heap.write(id, search);
 		return Ok(Search::Pending);
 	};
@@ -420,6 +456,7 @@ pub(crate) fn search(
 			search.data[2] = property.data[OFFSET];
 			search.set_word(4, name.length);
 		} else {
+			search.edges[PREVIOUS_PROPERTY] = search.edges[CANDIDATE];
 			search.edges[CANDIDATE] = property.edges[NEXT];
 		}
 	} else {
@@ -429,6 +466,7 @@ pub(crate) fn search(
 			syntax::read_source(heap, search.edges[RIGHT], search.data[2]);
 		if left != right {
 			search.data[0] = 0;
+			search.edges[PREVIOUS_PROPERTY] = search.edges[CANDIDATE];
 			search.edges[CANDIDATE] = property.edges[NEXT];
 			search.edges[LEFT] = Id::NONE;
 			search.edges[RIGHT] = Id::NONE;
@@ -616,6 +654,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		}
 		Kind::PropertySearch => {
 			optional(record.edges[CANDIDATE], Kind::Property)
+				&& optional(record.edges[PREVIOUS_PROPERTY], Kind::Property)
 				&& optional(record.edges[PROTOTYPE_OWNER], Kind::Object)
 				&& match record.data[0] {
 					0 => {

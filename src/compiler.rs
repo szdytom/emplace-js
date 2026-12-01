@@ -137,10 +137,13 @@ pub(crate) enum Op {
 	DefineClassMethod,
 	SetClassConstructor,
 	Duplicate,
+	DeleteProperty,
+	DeleteIndex,
+	DeleteValue,
 }
 
 impl Op {
-	const ALL: [Self; 83] = [
+	const ALL: [Self; 86] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -224,6 +227,9 @@ impl Op {
 		Self::DefineClassMethod,
 		Self::SetClassConstructor,
 		Self::Duplicate,
+		Self::DeleteProperty,
+		Self::DeleteIndex,
+		Self::DeleteValue,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -327,10 +333,11 @@ enum Task {
 	ClassStart,
 	ClassBody,
 	ClassMethod,
+	Delete,
 }
 
 impl Task {
-	const ALL: [Self; 93] = [
+	const ALL: [Self; 94] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -424,6 +431,7 @@ impl Task {
 		Self::ClassStart,
 		Self::ClassBody,
 		Self::ClassMethod,
+		Self::Delete,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -2565,6 +2573,10 @@ impl Compiler<'_, '_> {
 						self.push(Task::Expression, UNARY_PRECEDENCE)?;
 						self.replace(id, task, Task::TypeOf, arg);
 					}
+					Token::Delete => {
+						self.push(Task::Expression, UNARY_PRECEDENCE)?;
+						self.replace(id, task, Task::Delete, arg);
+					}
 					Token::Increment | Token::Decrement => {
 						task.data[2] = UPDATE_PREFIX
 							| if symbol == Token::Decrement {
@@ -3210,6 +3222,31 @@ impl Compiler<'_, '_> {
 				task.edges[1] = Id::NONE;
 				self.replace(id, task, Task::Infix, arg);
 			}
+			Task::Delete => {
+				if symbol == Token::Exponent {
+					return Err(CompileError::Syntax(token.word(4)));
+				}
+				let last = self.state.edges[LAST];
+				let mut operand = self.heap.read(last);
+				let op = Op::decode(operand.data[0]).unwrap();
+				match op {
+					Op::ResolveName => {
+						return Err(CompileError::Syntax(operand.word(24)));
+					}
+					Op::GetIndex | Op::GetProperty => {
+						operand.data[0] = if op == Op::GetIndex {
+							Op::DeleteIndex
+						} else {
+							Op::DeleteProperty
+						} as u8;
+						self.heap.write(last, operand);
+					}
+					_ => {
+						self.append(Op::DeleteValue)?;
+					}
+				}
+				self.replace(id, task, Task::Infix, arg);
+			}
 		}
 		Ok(())
 	}
@@ -3493,6 +3530,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							| Op::UpdateName
 							| Op::DefineProperty
 							| Op::DefineClassMethod
+							| Op::DeleteProperty
 							| Op::SetProperty
 					)
 				) {

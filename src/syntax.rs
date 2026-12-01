@@ -140,10 +140,11 @@ pub(crate) enum Token {
 	Ellipsis,
 	In,
 	Class,
+	Delete,
 }
 
 impl Token {
-	const ALL: [Self; 77] = [
+	const ALL: [Self; 78] = [
 		Self::End,
 		Self::Name,
 		Self::Number,
@@ -221,6 +222,7 @@ impl Token {
 		Self::Ellipsis,
 		Self::In,
 		Self::Class,
+		Self::Delete,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -262,6 +264,7 @@ impl Token {
 				| Self::InstanceOf
 				| Self::In
 				| Self::Class
+				| Self::Delete
 				| Self::This
 		)
 	}
@@ -299,10 +302,10 @@ impl Token {
 			b"instanceof" => Self::InstanceOf,
 			b"in" => Self::In,
 			b"class" => Self::Class,
-			b"case" | b"debugger" | b"delete" | b"enum" | b"extends"
-			| b"implements" | b"interface" | b"package" | b"private"
-			| b"protected" | b"public" | b"static" | b"super" | b"switch"
-			| b"yield" => Self::Reserved,
+			b"delete" => Self::Delete,
+			b"case" | b"debugger" | b"enum" | b"extends" | b"implements"
+			| b"interface" | b"package" | b"private" | b"protected"
+			| b"public" | b"static" | b"super" | b"switch" | b"yield" => Self::Reserved,
 			_ => Self::Name,
 		}
 	}

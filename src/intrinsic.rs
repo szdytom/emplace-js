@@ -91,6 +91,7 @@ pub(crate) enum Builtin {
 	ReflectIsExtensible,
 	HasOwnProperty,
 	PropertyIsEnumerable,
+	ReflectDeleteProperty,
 }
 
 impl Builtin {
@@ -158,6 +159,7 @@ impl Builtin {
 			60 => Self::ReflectIsExtensible,
 			61 => Self::HasOwnProperty,
 			62 => Self::PropertyIsEnumerable,
+			63 => Self::ReflectDeleteProperty,
 			_ => return None,
 		})
 	}
@@ -369,6 +371,7 @@ fn property_method(
 			Some(Builtin::ReflectPreventExtensions)
 		}
 		(REFLECT, b"isExtensible") => Some(Builtin::ReflectIsExtensible),
+		(REFLECT, b"deleteProperty") => Some(Builtin::ReflectDeleteProperty),
 		(REFLECT, b"getOwnPropertyDescriptor") => {
 			Some(Builtin::ReflectGetOwnPropertyDescriptor)
 		}

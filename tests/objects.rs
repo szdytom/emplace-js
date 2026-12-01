@@ -378,6 +378,38 @@ fn non_extensible_objects_reject_new_properties_and_prototype_changes() {
 }
 
 #[test]
+fn deletion_unlinks_configurable_properties_and_keeps_array_length() {
+	for source in [
+		"const parent = {a: 42}; const own = Object.create(parent); own.a = 0; own.b = 0; own.c = 0; own.d = 0;
+		 if (!delete own.a || !Reflect.deleteProperty(own, 'd') || !delete (own['c'])) throw 0;
+		 own.e = 0; const keys = Object.keys(own);
+		 if (keys.length === 2 && keys[0] === 'b' && keys[1] === 'e' && !Object.hasOwn(own, 'a')) throw own.a;",
+		"const a = [10, 0, 32]; if (!delete a[1] || (1 in a) || a.length !== 3 || Reflect.deleteProperty(a, 'length')) throw 0;
+		 a[1] = 0; if (Reflect.deleteProperty(a, 0) && Reflect.deleteProperty(a, 2) && a.length === 3 && 1 in a) throw 42;",
+		"const object = {}; Object.defineProperty(object, 'fixed', {value: 42});
+		 if (Reflect.deleteProperty(object, 'fixed')) throw 0; try { delete object.fixed; } catch (err) { if (err instanceof TypeError) throw object.fixed; }",
+		"let hit = 0; function f() { hit = 42; return {}; } if (delete f()) throw hit;",
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert_eq!(drive(&mut interpreter), StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))), "{source}");
+	}
+	for source in ["let x; delete x;", "let x; delete ((x));"] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert!(
+			matches!(
+				drive(&mut interpreter),
+				StepStatus::Failed(ScriptError::Syntax { .. })
+			),
+			"{source}"
+		);
+	}
+}
+
+#[test]
 fn prototype_mutation_rejects_cycles_and_restores_during_the_check() {
 	let source = "
 		const target = {};

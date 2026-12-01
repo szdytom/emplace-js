@@ -331,6 +331,11 @@ pub(crate) enum Outcome {
 		enumerable: bool,
 	},
 	StartPropertyKeys(Record),
+	DeleteProperty {
+		owner: Id,
+		key: Id,
+		cursor: Id,
+	},
 	StepPropertyKeys(Id),
 	StartStringify(Record),
 	StepStringify(Id),
@@ -988,6 +993,22 @@ pub(crate) fn step<C>(
 							property,
 							Builtin::PropertyIsEnumerable
 						),
+					},
+					1,
+				);
+			}
+			Builtin::ReflectDeleteProperty => {
+				let owner = frame.edges[ARGUMENTS];
+				let key = if frame.edges[GLOBAL_CURSOR] != Id::NONE {
+					frame.edges[GLOBAL_CURSOR]
+				} else {
+					heap.get(owner).map_or(Id::NONE, |value| value.edges[0])
+				};
+				return (
+					Outcome::DeleteProperty {
+						owner,
+						key,
+						cursor: frame.edges[NAME_CURSOR],
 					},
 					1,
 				);
@@ -2011,6 +2032,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								| Builtin::ReflectHas
 								| Builtin::ObjectGetOwnPropertyDescriptor
 								| Builtin::ReflectGetOwnPropertyDescriptor
+								| Builtin::ReflectDeleteProperty
 						)
 					);
 			let weak_reference = phase == INVOKE_BUILTIN
@@ -2122,6 +2144,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 									| Builtin::ReflectHas
 									| Builtin::HasOwnProperty
 									| Builtin::PropertyIsEnumerable
+									| Builtin::ReflectDeleteProperty
 							)
 						) =>
 					{

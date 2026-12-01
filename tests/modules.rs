@@ -94,6 +94,8 @@ fn namespace_and_import_meta_report_null_prototypes() {
 		if (!('x' in ns) || 'constructor' in ns) throw 0;
 		if (Object.isExtensible(ns) || Reflect.isExtensible(ns) || !Reflect.preventExtensions(ns)
 			|| Object.preventExtensions(ns) !== ns) throw 0;
+		if (Reflect.deleteProperty(ns, 'x') || !delete ns.missing) throw 0;
+		try { delete ns.x; throw 0; } catch (err) { if (!(err instanceof TypeError)) throw err; }
 		const entry = Object.getOwnPropertyDescriptor(ns, 'x');
 		if (!entry.writable || !entry.enumerable || entry.configurable || entry.value !== 42
 			|| Reflect.getOwnPropertyDescriptor(ns, 'missing') !== undefined
