@@ -589,6 +589,87 @@ fn script_constructor_receiver_survives_restoration() {
 }
 
 #[test]
+fn class_heritage_links_prototypes_and_default_constructors_across_snapshots() {
+	let source = r#"
+		class Base {
+			constructor(first, second) { this.sum = first + second; }
+			read() { return this.sum; }
+			static owner() { return this; }
+		}
+		let selected = 0;
+		function choose(base) { selected++; return base; }
+		class Child extends choose(await Promise.resolve(Base)) {}
+		class Grandchild extends Child {}
+		const instance = new Grandchild(...[20, 22]);
+		if (selected !== 1 || instance.read() !== 42 || instance.constructor !== Grandchild ||
+				!(instance instanceof Base) || !(instance instanceof Child) ||
+				Object.getPrototypeOf(instance) !== Grandchild.prototype ||
+				Object.getPrototypeOf(Grandchild.prototype) !== Child.prototype ||
+				Object.getPrototypeOf(Child.prototype) !== Base.prototype ||
+				Object.getPrototypeOf(Child) !== Base || Grandchild.owner() !== Grandchild) throw 1;
+
+		class ObjectChild extends Object {}
+		const ordinary = new ObjectChild({unused: true});
+		if (!(ordinary instanceof ObjectChild) || Object.getPrototypeOf(ObjectChild.prototype) !== Object.prototype ||
+				Object.hasOwn(ordinary, 'unused')) throw 2;
+		class NullBase extends null {
+			constructor() { return {read: 42}; }
+		}
+		if (new NullBase().read !== 42 || Object.getPrototypeOf(NullBase.prototype) !== null ||
+				Object.getPrototypeOf(NullBase) !== Function.prototype) throw 3;
+		try { const C = class extends null {}; new C(); throw 4; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		try { const C = class extends Base { constructor() { return 0; } }; new C(); throw 5; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		try { const C = class extends Base { constructor() { this.read(); } }; new C(); throw 6; }
+		catch (error) { if (!(error instanceof ReferenceError)) throw error; }
+		try { const C = class extends Base { constructor() {} }; new C(); throw 7; }
+		catch (error) { if (!(error instanceof ReferenceError)) throw error; }
+		try { const C = class Self extends Self {}; throw 8; }
+		catch (error) { if (!(error instanceof ReferenceError)) throw error; }
+
+		const bound = Base.bind(undefined);
+		let reads = 0;
+		Object.defineProperty(bound, 'prototype', {get() {
+			if (this !== bound) throw 9;
+			reads++;
+			return Base.prototype;
+		}});
+		class FromBound extends bound {}
+		if (reads !== 1 || Object.getPrototypeOf(FromBound.prototype) !== Base.prototype) throw 10;
+		try { class Bad extends (() => {}) {} throw 11; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		function Invalid() {}
+		Invalid.prototype = 1;
+		try { class Bad extends Invalid {} throw 12; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		throw instance.read();
+	"#;
+	let mut memory = vec![0; 256 * 1024];
+	let mut destination = vec![0; 256 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1500 {
+		let status = interpreter.step(23);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter =
+			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}");
+			});
+	}
+	panic!("derived class evaluation did not finish");
+}
+
+#[test]
 fn base_classes_construct_instances_with_hidden_methods_and_private_name_bindings()
  {
 	for source in [

@@ -503,6 +503,7 @@ pub(crate) enum Outcome {
 	WorkLimit(BindingId),
 	InvalidObject(BindingId),
 	UnknownName,
+	UninitializedReceiver,
 	NotCallable,
 }
 
@@ -676,6 +677,7 @@ pub(crate) fn step<C>(
 							return (Outcome::NotCallable, 1);
 						}
 						frame.edges[NAME_CURSOR] = function.edges[1];
+						frame.edges[GLOBAL] = function.edges[1];
 						frame.data[PHASE] = CREATE_SCRIPT_RECEIVER;
 						heap.write(frame_id, frame);
 						return (Outcome::Pending, 1);
@@ -1928,7 +1930,28 @@ pub(crate) fn step<C>(
 		GENERATING => {
 			return (Outcome::AdvanceGenerated(frame.edges[NAME_CURSOR]), 1);
 		}
-		CREATE_SCRIPT_RECEIVER => return (Outcome::CreateScriptReceiver, 1),
+		CREATE_SCRIPT_RECEIVER => {
+			let function = heap.read(frame.edges[NAME_CURSOR]);
+			if let Some(heritage) = crate::class::heritage(heap, function) {
+				if crate::class::has_explicit_constructor(heritage) {
+					frame.data[PHASE] = INVOKE_SCRIPT;
+					heap.write(frame_id, frame);
+					return (Outcome::Pending, 1);
+				}
+				let parent = crate::class::superclass(heap, heritage);
+				if parent.data[0] == intrinsic::SCRIPT_FUNCTION {
+					frame.edges[NAME_CURSOR] = parent.edges[1];
+					heap.write(frame_id, frame);
+					return (Outcome::Pending, 1);
+				}
+				if parent.data[0] != intrinsic::BUILTIN_FUNCTION
+					|| parent.data[1] != Builtin::Object as u8
+				{
+					return (Outcome::NotCallable, 1);
+				}
+			}
+			return (Outcome::CreateScriptReceiver, 1);
+		}
 		GATHER_SPREAD => return (Outcome::GatherSpread, 1),
 		CALL_WITH_THIS => return (Outcome::BindExplicitCall, 1),
 		APPLY_ARGUMENTS => {
@@ -1976,10 +1999,11 @@ pub(crate) fn step<C>(
 		}
 		SCRIPT_RETURNED => {
 			let value = heap.read(frame.edges[RESULT]);
-			let result = if frame.data[RESUME] == 1 {
-				Outcome::Resolved(value)
-			} else {
-				Outcome::Throw(value)
+			let result = match frame.data[RESUME] {
+				0 => Outcome::NotCallable,
+				1 => Outcome::Resolved(value),
+				2 => Outcome::Throw(value),
+				_ => Outcome::UninitializedReceiver,
 			};
 			return (result, 1);
 		}
@@ -2451,7 +2475,7 @@ pub(crate) fn create_script_receiver(
 	id: Id,
 ) -> Result<(), MemoryError> {
 	let mut frame = heap.read(id);
-	let target = frame.edges[NAME_CURSOR];
+	let target = frame.edges[GLOBAL];
 	let function = heap.read(target);
 	heap.require(
 		2 + if function.edges[lexical::FUNCTION_PROTOTYPE] == Id::NONE {
@@ -2509,6 +2533,13 @@ pub(crate) fn js_arguments(heap: &Heap<'_>, frame: Id) -> Id {
 
 pub(crate) fn js_receiver(heap: &Heap<'_>, frame: Id) -> Id {
 	heap.read(frame).edges[GLOBAL_CURSOR]
+}
+
+pub(crate) fn receiver_uninitialized(heap: &Heap<'_>, id: Id) -> bool {
+	let frame = heap.read(id);
+	frame.data[PHASE] == INVOKE_SCRIPT
+		&& frame.data[CONSTRUCT] != 0
+		&& frame.edges[GLOBAL_CURSOR] == Id::NONE
 }
 
 pub(crate) fn set_builtin_cursor(heap: &mut Heap<'_>, frame: Id, cursor: Id) {
@@ -2579,6 +2610,14 @@ pub(crate) fn deliver(
 	let mut frame = heap.read(id);
 	let (resume, mut value) = match result {
 		Ok(value)
+			if receiver_uninitialized(heap, id)
+				&& crate::coercion::is_primitive(value) =>
+		{
+			let undefined = value.data[0] == intrinsic::PRIMITIVE
+				&& Value::decode(&value) == Some(Value::Undefined);
+			(if undefined { 3 } else { 0 }, value)
+		}
+		Ok(value)
 			if frame.data[PHASE] == INVOKE_SCRIPT
 				&& frame.data[CONSTRUCT] != 0
 				&& crate::coercion::is_primitive(value) =>
@@ -2600,6 +2639,9 @@ pub(crate) fn deliver(
 	};
 	frame.edges[NAME_CURSOR] = Id::NONE;
 	frame.edges[GLOBAL_CURSOR] = Id::NONE;
+	if frame.data[PHASE] == SCRIPT_RETURNED {
+		frame.edges[GLOBAL] = Id::NONE;
+	}
 	heap.write(id, frame);
 }
 
@@ -2677,6 +2719,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							is(record.edges[GLOBAL], Kind::HostCompletion)
 						} else if phase == GLOBAL_PROPERTY {
 							is(record.edges[GLOBAL], Kind::Object)
+						} else if matches!(
+							phase,
+							CREATE_SCRIPT_RECEIVER | INVOKE_SCRIPT
+						) && record.data[CONSTRUCT] == 1
+						{
+							is(record.edges[GLOBAL], Kind::Function)
 						} else if object_method {
 							optional(record.edges[GLOBAL], Kind::Operand)
 						} else if phase == INVOKE_BUILTIN {
@@ -3027,10 +3075,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								Kind::BoundFunction,
 							)
 					}
-					SCRIPT_RETURNED => {
-						matches!(record.data[RESUME], 1 | 2)
-							&& record.edges[NAME_CURSOR] == Id::NONE
-					}
+					SCRIPT_RETURNED => record.edges[NAME_CURSOR] == Id::NONE,
 					_ => syntax::valid_cursor(
 						heap,
 						record.edges[NAME_CURSOR],

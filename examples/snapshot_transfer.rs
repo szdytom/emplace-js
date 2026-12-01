@@ -82,8 +82,10 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		 const ready = Symbol.for('ready');
 		 const marker = { [ready]: 42, [Symbol.iterator]: ready };
 		 const iterator = [0, 42].values();
-		 class Box {
+		 class BaseBox {
 		   constructor(...values) { this.value = values[0]; }
+		 }
+		 class Box extends BaseBox {
 		   ['read'](value = this.current + arguments.length - 1) { return value; }
 		 }
 		 const object = new Box(...[JSON.parse('1')]);
@@ -139,7 +141,9 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		       }
 		     };
 		     Object.defineProperties(Box.prototype, { [{ toString() { return 'current'; } }]: descriptor });
-		     if (!(saved instanceof Box) || !('value' in object) || Object.getPrototypeOf(Box.prototype) !== root
+		     if (!(saved instanceof Box) || !(saved instanceof BaseBox) || !('value' in object)
+		         || Object.getPrototypeOf(Box.prototype) !== BaseBox.prototype
+		         || Object.getPrototypeOf(BaseBox.prototype) !== root
 		         || functionPrototype !== Function.prototype || Object.getPrototypeOf([]) !== arrayPrototype
 		         || Object.getOwnPropertyNames(Box.prototype)[1] !== 'read' || value !== object
 		         || marker[Symbol.for('ready')] !== 42 || marker[Symbol.iterator] !== ready

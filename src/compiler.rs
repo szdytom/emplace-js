@@ -219,10 +219,12 @@ pub(crate) enum Op {
 	ThenableGetterResult,
 	FinishAsyncThenable,
 	PromiseCatchMethod,
+	ReadClassHeritage,
+	SetClassHeritage,
 }
 
 impl Op {
-	const ALL: [Self; 129] = [
+	const ALL: [Self; 131] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -352,6 +354,8 @@ impl Op {
 		Self::ThenableGetterResult,
 		Self::FinishAsyncThenable,
 		Self::PromiseCatchMethod,
+		Self::ReadClassHeritage,
+		Self::SetClassHeritage,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -453,6 +457,7 @@ enum Task {
 	JsonParseEnd,
 	CheckFunctionDirectives,
 	ClassStart,
+	ClassHeritage,
 	ClassBody,
 	ClassMethod,
 	Delete,
@@ -485,7 +490,7 @@ enum Task {
 }
 
 impl Task {
-	const ALL: [Self; 120] = [
+	const ALL: [Self; 121] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -577,6 +582,7 @@ impl Task {
 		Self::JsonParseEnd,
 		Self::CheckFunctionDirectives,
 		Self::ClassStart,
+		Self::ClassHeritage,
 		Self::ClassBody,
 		Self::ClassMethod,
 		Self::Delete,
@@ -1198,8 +1204,14 @@ impl Compiler<'_, '_> {
 		arg: u8,
 		name: Option<crate::linking::Name>,
 	) -> Result<(), CompileError> {
-		self.expect(Token::LeftBrace)?;
-		self.heap.require(4 + u32::from(name.is_some()))?;
+		let token = self.token();
+		let derived = token.data[0] == Token::Reserved as u8
+			&& syntax::matches_text(self.heap, token, b"extends");
+		if !derived {
+			self.expect(Token::LeftBrace)?;
+		}
+		self.heap
+			.require(4 + u32::from(name.is_some()) + u32::from(derived))?;
 		let mut exit = Record::new(Kind::Instruction);
 		exit.data[0] = Op::ReturnUndefined as u8;
 		let exit = self.heap.allocate(exit)?;
@@ -1224,7 +1236,31 @@ impl Compiler<'_, '_> {
 			task.edges[4] = declaration;
 		}
 		task.data[CLASS_HAS_CONSTRUCTOR] = 0;
-		self.replace(id, task, Task::ClassBody, arg);
+		if derived {
+			self.consume(token);
+			let base = self.token();
+			if matches!(
+				Token::decode(base.data[0]),
+				Some(
+					Token::Await
+						| Token::Not
+						| Token::BitNot
+						| Token::Plus
+						| Token::Minus
+						| Token::TypeOf
+						| Token::Void
+						| Token::Delete
+						| Token::Increment
+						| Token::Decrement
+				)
+			) {
+				return Err(CompileError::Syntax(base.word(4)));
+			}
+			self.push(Task::Expression, CONSTRUCTOR_HEAD - 1)?;
+			self.replace(id, task, Task::ClassHeritage, arg);
+		} else {
+			self.replace(id, task, Task::ClassBody, arg);
+		}
 		Ok(())
 	}
 
@@ -4429,6 +4465,11 @@ impl Compiler<'_, '_> {
 				};
 				self.begin_class(id, task, arg, name)?;
 			}
+			Task::ClassHeritage => {
+				self.expect(Token::LeftBrace)?;
+				self.append(Op::ReadClassHeritage)?;
+				self.replace(id, task, Task::ClassBody, arg);
+			}
 			Task::ClassBody => match symbol {
 				Token::RightBrace => {
 					self.heap.require(
@@ -5328,6 +5369,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						&& record.data[ACCESSOR_METHOD] <= SETTER
 				}
 				Task::ClassBody
+				| Task::ClassHeritage
 				| Task::ClassMethod
 				| Task::ClassComputed
 				| Task::ClassString => {

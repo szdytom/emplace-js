@@ -4871,6 +4871,7 @@ fn invoke<C>(
 			raise_runtime(heap, job, REFERENCE);
 			job.set_word(4, instruction.word(24));
 		}
+		Outcome::UninitializedReceiver => raise_runtime(heap, job, REFERENCE),
 		Outcome::NotCallable => raise_runtime(heap, job, TYPE),
 		Outcome::Incompatible(id) => {
 			stop(job, INCOMPATIBLE);
@@ -5785,6 +5786,13 @@ fn execute(
 			job.edges[STACK] = heap.allocate(operand)?;
 		}
 		Op::This => {
+			if heap.get(job.edges[ACTIVATION]).is_some_and(|activation| {
+				activation.data[0] == SCRIPT_ACTIVATION
+					&& native::receiver_uninitialized(heap, activation.edges[3])
+			}) {
+				raise_runtime(heap, job, REFERENCE);
+				return Ok(());
+			}
 			let mut operand = heap
 				.get(current_receiver(heap, job))
 				.unwrap_or_else(|| Record::new(Kind::Operand));
@@ -5863,11 +5871,43 @@ fn execute(
 			heap.write(last_source, input);
 			job.edges[STACK] = source;
 		}
+		Op::ReadClassHeritage => {
+			let slot = job.edges[STACK];
+			let parent = heap.read(slot);
+			if crate::class::is_null(parent) {
+				let class = heap.read(parent.edges[0]);
+				crate::class::attach(heap, class.edges[1], parent, parent)?;
+				job.edges[STACK] = parent.edges[0];
+			} else {
+				if !intrinsic::constructable(heap, parent) {
+					raise_runtime(heap, job, TYPE);
+					return Ok(());
+				}
+				heap.require(4)?;
+				let mut resume = Record::new(Kind::Instruction);
+				resume.data[0] = Op::SetClassHeritage as u8;
+				resume.edges[0] = next;
+				let resume = heap.allocate(resume)?;
+				schedule_named_read(heap, job, resume, parent, "prototype")?;
+				return Ok(());
+			}
+		}
+		Op::SetClassHeritage => {
+			let proto = heap.read(job.edges[STACK]);
+			let parent = heap.read(proto.edges[0]);
+			let class = heap.read(parent.edges[0]);
+			if !crate::class::attach(heap, class.edges[1], parent, proto)? {
+				raise_runtime(heap, job, TYPE);
+				return Ok(());
+			}
+			job.edges[STACK] = parent.edges[0];
+		}
 		Op::SetClassConstructor => {
 			let implementation = heap.read(job.edges[STACK]);
 			let class = heap.read(implementation.edges[0]);
 			let mut function = heap.read(class.edges[1]);
 			function.edges[0] = heap.read(implementation.edges[1]).edges[0];
+			crate::class::set_explicit_constructor(heap, function);
 			heap.write(class.edges[1], function);
 			job.edges[STACK] = implementation.edges[0];
 		}
@@ -6738,7 +6778,13 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& record.data[lexical::METHOD_CLOSURE] <= 1
 				&& record.data[lexical::CLASS_CLOSURE]
 					<= u8::from(lexical::is_constructor(record))
-				&& if record.data[lexical::ARROW_CLOSURE] != 0
+				&& if record.data[lexical::CLASS_CLOSURE] == 1
+					&& is(
+						record.edges[lexical::FUNCTION_PROTOTYPE],
+						Kind::ClassHeritage,
+					) {
+					true
+				} else if record.data[lexical::ARROW_CLOSURE] != 0
 					|| lexical::is_constructor(record)
 				{
 					optional(

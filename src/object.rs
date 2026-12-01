@@ -591,6 +591,9 @@ pub(crate) fn function_prototype(
 	if let Some(prototype) =
 		heap.get(function.edges[lexical::FUNCTION_PROTOTYPE])
 	{
+		if prototype.kind == Kind::ClassHeritage {
+			return Ok(crate::class::instance_prototype(heap, prototype));
+		}
 		return Ok(prototype);
 	}
 	heap.require(4)?;
@@ -629,6 +632,11 @@ pub(crate) fn prototype(
 	heap: &mut Heap<'_>,
 	object: Record,
 ) -> Result<Id, MemoryError> {
+	if object.kind == Kind::Function
+		&& let Some(parent) = class_parent(heap, object)
+	{
+		return Ok(parent);
+	}
 	if object.kind == Kind::Promise {
 		return if let Some(prototype) =
 			crate::promise::prototype_override(object)
@@ -680,6 +688,11 @@ pub(crate) fn operand_prototype(
 }
 
 pub(crate) fn known_prototype(heap: &Heap<'_>, object: Record) -> Id {
+	if object.kind == Kind::Function
+		&& let Some(parent) = class_parent(heap, object)
+	{
+		return parent;
+	}
 	if object.kind == Kind::Array {
 		return if object.data[crate::array::ARRAY_INTRINSIC] == 0 {
 			extra_intrinsic(heap, ARRAY_PROTOTYPE)
@@ -709,6 +722,12 @@ pub(crate) fn known_prototype(heap: &Heap<'_>, object: Record) -> Id {
 	}
 	heap.get(heap.realm())
 		.map_or(Id::NONE, |realm| realm.edges[0])
+}
+
+fn class_parent(heap: &Heap<'_>, function: Record) -> Option<Id> {
+	let heritage = crate::class::heritage(heap, function)?;
+	let superclass = crate::class::superclass(heap, heritage);
+	stores_properties(superclass).then_some(superclass.edges[1])
 }
 
 pub(crate) fn array_index_prototype(heap: &Heap<'_>, owner: Record) -> Id {

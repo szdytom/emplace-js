@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 113 |
+| 8 | 4 | Format version, currently 114 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -135,6 +135,7 @@ All payload integers are unsigned unless otherwise specified.
 | 101 | Array length change | Array, optional original length operand | Conversion or application phase at 0, requested attribute flags at 1, converted 32-bit length at 4 |
 | 102 | Array traversal | Receiver operand, optional argument list, optional pending length or element operand, optional reduction accumulator or string comparison, optional own array item cursor | Built-in at 0, phase at 1, 64-bit offset from the start of traversal at 8, captured length at 16, observed array revision at 24. The built-in selects the direction of traversal. |
 | 103 | Additional intrinsic prototypes | Optional `Array.prototype`, optional `Promise.prototype` | |
+| 104 | Class heritage | Derived instance prototype operand, superclass constructor or null operand | Explicit constructor flag at 0 |
 
 ## Evaluation state
 
@@ -157,6 +158,11 @@ The handler routes a getter exception to the target promise.
 `PromiseCatchMethod` takes the retrieved `then` callable and the saved
 rejection argument from the operand stack, then calls the method with
 the original receiver.
+
+For a derived class, the function's prototype slot refers to the class
+heritage record. A script construction frame keeps its original
+constructor while it follows inherited default constructors. The
+original constructor supplies the new instance's prototype.
 
 `ArrayPopContinue` keeps the native call frame and the source span for
 `length`. Payload byte 1 selects the next phase and the retained index
