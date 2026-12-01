@@ -89,7 +89,7 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		         }
 		       }
 		     };
-		     Object.defineProperty(Box.prototype, 'current', descriptor);
+		     Object.defineProperty(Box.prototype, { toString() { return 'current'; } }, descriptor);
 		     if (!(saved instanceof Box) || !('value' in object) || Object.getPrototypeOf(Box.prototype) !== root
 		         || functionPrototype !== Function.prototype || Object.getPrototypeOf([]) !== arrayPrototype
 		         || Object.getOwnPropertyNames(Box.prototype)[1] !== 'read' || value !== object) throw 0;

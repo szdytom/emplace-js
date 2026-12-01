@@ -175,10 +175,11 @@ pub(crate) enum Op {
 	AccessorResult,
 	DescriptorField,
 	CoercionResult,
+	ToPropertyKey,
 }
 
 impl Op {
-	const ALL: [Self; 96] = [
+	const ALL: [Self; 97] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -275,6 +276,7 @@ impl Op {
 		Self::AccessorResult,
 		Self::DescriptorField,
 		Self::CoercionResult,
+		Self::ToPropertyKey,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -3665,6 +3667,8 @@ impl Compiler<'_, '_> {
 			},
 			Task::ClassComputed => {
 				self.expect(Token::RightBracket)?;
+				self.heap.require(2)?;
+				self.append(Op::ToPropertyKey)?;
 				self.start_class_method(id, task, arg)?;
 			}
 			Task::ClassString => {
@@ -3800,6 +3804,8 @@ impl Compiler<'_, '_> {
 			Task::ObjectComputedKey => {
 				if task.data[2] != 0 {
 					self.expect(Token::RightBracket)?;
+					self.heap.require(2)?;
+					self.append(Op::ToPropertyKey)?;
 				}
 				self.object_property_value(task)?;
 				self.replace(id, task, Task::ObjectComputedValue, arg);

@@ -1531,6 +1531,9 @@ fn index_property(
 		raise_runtime(heap, job, TYPE);
 		return Ok(());
 	}
+	if coerce_object_operand(heap, job, index_id, index, true)? {
+		return Ok(());
+	}
 	if base.data[0] == intrinsic::ARRAY
 		&& text::index_key(heap, index).is_some()
 	{
@@ -2165,6 +2168,9 @@ fn delete_property_operation(
 		return Ok(());
 	}
 	let name = if op == Op::DeleteIndex {
+		if coerce_object_operand(heap, job, top, operand, true)? {
+			return Ok(());
+		}
 		let Some(name) = linking::Name::from_text(heap, operand) else {
 			if !rewrite_property_key(heap, top, operand)? {
 				raise_runtime(heap, job, TYPE);
@@ -2197,6 +2203,11 @@ fn delete_own_property(
 	cursor: &mut Id,
 ) -> Result<Option<bool>, MemoryError> {
 	let id = owner.edges[1];
+	if owner.data[0] == intrinsic::TYPED_ARRAY
+		&& let Some(index) = text::index_name(heap, name)
+	{
+		return Ok(Some(index >= buffer::element_count(heap.read(id))));
+	}
 	if intrinsic::is_math_constant(
 		heap,
 		owner,
@@ -2311,6 +2322,36 @@ fn prepare_undefined_key(
 	Ok(())
 }
 
+fn convert_native_key(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	frame: Id,
+	slot: Id,
+	key: Record,
+	cursor: Id,
+) -> Result<(), MemoryError> {
+	let mut value = object::unbox_scalar(heap, key);
+	if object::stores_properties(value) {
+		if cursor == Id::NONE {
+			let conversion = crate::coercion::start(heap, key, true)?;
+			native::set_builtin_cursor(heap, frame, conversion);
+			return Ok(());
+		}
+		let Some(primitive) = continue_coercion(heap, job, frame, cursor)?
+		else {
+			return Ok(());
+		};
+		value = primitive;
+	}
+	value.edges[0] = key.edges[0];
+	if rewrite_property_key(heap, slot, value)? {
+		native::set_builtin_cursor(heap, frame, Id::NONE);
+	} else {
+		raise_runtime(heap, job, TYPE);
+	}
+	Ok(())
+}
+
 fn property_membership(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
@@ -2325,6 +2366,9 @@ fn property_membership(
 		return Ok(());
 	}
 	if key.data[0] != intrinsic::TEXT {
+		if coerce_object_operand(heap, job, key_id, key, true)? {
+			return Ok(());
+		}
 		if !rewrite_property_key(heap, key_id, key)? {
 			raise_runtime(heap, job, TYPE);
 		}
@@ -2593,6 +2637,7 @@ pub(crate) fn valid_property_cursor(heap: &Heap<'_>, id: Id) -> bool {
 				| Kind::PropertySearch
 				| Kind::ExportResolution
 				| Kind::ByteAccess
+				| Kind::Coercion
 		)
 	})
 }
@@ -3145,9 +3190,7 @@ fn invoke<C>(
 				return Ok(work);
 			};
 			if key.data[0] != intrinsic::TEXT {
-				if !rewrite_property_key(heap, key_id, key)? {
-					raise_runtime(heap, job, TYPE);
-				}
+				convert_native_key(heap, job, frame, key_id, key, cursor)?;
 				return Ok(work);
 			}
 			let result = match has_property(
@@ -3225,9 +3268,7 @@ fn invoke<C>(
 				return Ok(work);
 			};
 			let Some(name) = linking::Name::from_text(heap, operand) else {
-				if !rewrite_property_key(heap, key, operand)? {
-					raise_runtime(heap, job, TYPE);
-				}
+				convert_native_key(heap, job, frame, key, operand, cursor)?;
 				return Ok(work);
 			};
 			let Some(deleted) =
@@ -3244,7 +3285,7 @@ fn invoke<C>(
 			);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
-		Outcome::StartPropertyDefinition(arguments) => {
+		Outcome::StartPropertyDefinition { arguments, cursor } => {
 			let Some(owner) = heap.get(arguments).filter(|value| {
 				value.data[0] == intrinsic::MODULE_NAMESPACE
 					|| (value.data[0] != intrinsic::ARRAY
@@ -3258,6 +3299,10 @@ fn invoke<C>(
 				raise_runtime(heap, job, TYPE);
 				return Ok(work);
 			};
+			if key.data[0] != intrinsic::TEXT {
+				convert_native_key(heap, job, frame, key_id, key, cursor)?;
+				return Ok(work);
+			}
 			let Some(source) = heap
 				.get(key.edges[0])
 				.filter(|value| object::stores_properties(*value))
@@ -3265,12 +3310,6 @@ fn invoke<C>(
 				raise_runtime(heap, job, TYPE);
 				return Ok(work);
 			};
-			if key.data[0] != intrinsic::TEXT {
-				if !rewrite_property_key(heap, key_id, key)? {
-					raise_runtime(heap, job, TYPE);
-				}
-				return Ok(work);
-			}
 			let state = crate::property_definition::start(
 				heap,
 				owner.edges[1],
@@ -4180,6 +4219,19 @@ fn execute(
 			);
 			job.edges[NATIVE] = instruction.edges[1];
 		}
+		Op::ToPropertyKey => {
+			let slot = job.edges[STACK];
+			let key = heap.read(slot);
+			if coerce_object_operand(heap, job, slot, key, true)? {
+				return Ok(());
+			}
+			if key.data[0] != intrinsic::TEXT
+				&& !rewrite_property_key(heap, slot, key)?
+			{
+				raise_runtime(heap, job, TYPE);
+				return Ok(());
+			}
+		}
 		Op::EnterHandler | Op::EnterFinally | Op::EnterLoop => {
 			let mut handler = Record::new(Kind::Handler);
 			handler.data[0] = match op {
@@ -4906,6 +4958,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 											Kind::Coercion,
 										)
 								}
+								Some(Op::ToPropertyKey) => {
+									is(record.edges[NATIVE], Kind::Coercion)
+								}
 								Some(Op::DynamicImport) => {
 									entry.data[compiler::IMPORT_OPTIONS] != 0
 										&& is(
@@ -4950,6 +5005,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 									) || is(
 										record.edges[NATIVE],
 										Kind::ArraySearch,
+									) || is(
+										record.edges[NATIVE],
+										Kind::Coercion,
 									)
 								}
 								_ => false,

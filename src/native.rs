@@ -374,7 +374,10 @@ pub(crate) enum Outcome {
 	},
 	StepArrayJoin(Id),
 	StepStringify(Id),
-	StartPropertyDefinition(Id),
+	StartPropertyDefinition {
+		arguments: Id,
+		cursor: Id,
+	},
 	StepPropertyDefinition {
 		state: Id,
 		reflect: bool,
@@ -1014,8 +1017,14 @@ pub(crate) fn step<C>(
 			definition @ (Builtin::ObjectDefineProperty
 			| Builtin::ReflectDefineProperty) => {
 				let state = frame.edges[NAME_CURSOR];
-				let outcome = if state == Id::NONE {
-					Outcome::StartPropertyDefinition(frame.edges[ARGUMENTS])
+				let outcome = if heap
+					.get(state)
+					.is_none_or(|cursor| cursor.kind == Kind::Coercion)
+				{
+					Outcome::StartPropertyDefinition {
+						arguments: frame.edges[ARGUMENTS],
+						cursor: state,
+					}
 				} else {
 					Outcome::StepPropertyDefinition {
 						state,
@@ -2473,7 +2482,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						optional(
 							record.edges[NAME_CURSOR],
 							Kind::PropertyDefinition,
-						)
+						) || is(record.edges[NAME_CURSOR], Kind::Coercion)
 					}
 					INVOKE_BUILTIN
 						if matches!(builtin, Some(Builtin::JsonStringify)) =>

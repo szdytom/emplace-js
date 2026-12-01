@@ -263,6 +263,78 @@ fn accessor_declarations_check_arity_and_restricted_class_names() {
 }
 
 #[test]
+fn computed_property_keys_preserve_conversion_order_for_initializers_and_assignments()
+ {
+	let source = r#"
+		let order = '';
+		const key = { toString() { order += 'k'; return 'x'; }, valueOf() { throw 1; } };
+		function rhs() { order += 'r'; return 21; }
+		const object = { [key]: rhs() };
+		if (order !== 'kr' || object.x !== 21) throw 2;
+		order = '';
+		object[key] = rhs();
+		if (order !== 'rk') throw 3;
+		order = '';
+		object[key] += rhs();
+		if (order !== 'krk' || object.x !== 42) throw 4;
+		order = '';
+		if (object[key] !== 42 || !(key in object) || order !== 'kk') throw 5;
+		if (!delete object[key] || ('x' in object) || order !== 'kkk') throw 6;
+		try { null[key]; throw 7; } catch (error) { if (!(error instanceof TypeError)) throw error; }
+		if (order !== 'kkk') throw 8;
+		class C { [key]() { return 42; } }
+		if (order !== 'kkkk') throw 9;
+		throw (new C()).x();
+	"#;
+	let mut memory = [0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	assert_eq!(
+		drive(&mut interpreter),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
+fn reflective_property_keys_resume_without_repeating_conversion() {
+	let source = r#"
+		let calls = 0;
+		const key = { get toString() { calls++; return () => { calls++; return 'value'; }; } };
+		const object = {};
+		try { Reflect.defineProperty(object, key, 0); throw 1; } catch (error) { if (!(error instanceof TypeError)) throw error; }
+		if (calls !== 2 || !Reflect.defineProperty(object, key, {value: 42, configurable: true})) throw 2;
+		if (!Object.hasOwn(object, key) || !Reflect.has(object, key)) throw 3;
+		const descriptor = Object.getOwnPropertyDescriptor(object, key);
+		if (!Reflect.deleteProperty(object, key) || object.value !== undefined || calls !== 12) throw 4;
+		throw descriptor.value;
+	"#;
+	let mut memory = [0; 96 * 1024];
+	let mut destination = [0; 96 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in (0..4500).step_by(13) {
+		let status = interpreter.step(13);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		let mut restored = Interpreter::restore(&mut destination, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+		assert_eq!(
+			drive(&mut restored),
+			expected,
+			"restore at boundary {boundary}"
+		);
+	}
+	panic!("reflective key conversion did not finish");
+}
+
+#[test]
 fn for_in_enumerates_ordered_keys_and_applies_prototype_shadowing() {
 	let source = r#"
 		const base = { hidden: 1, removed: 2, parent: 3 };
@@ -289,6 +361,7 @@ fn for_in_enumerates_ordered_keys_and_applies_prototype_shadowing() {
 		for (var index in typed) { indices += index; }
 		if (indices !== '012' || !Reflect.has(typed, 'length') || Object.hasOwn(typed, 'length')) throw 5;
 		if (Object.keys(typed)[2] !== '2' || Object.getOwnPropertyNames(typed).length !== 3 || ('3' in typed)) throw 6;
+		if (Reflect.deleteProperty(typed, {toString() { return '2'; }}) || !Reflect.deleteProperty(typed, '3')) throw 7;
 		throw Object.getOwnPropertyDescriptor(typed, '2').value;
 	"#;
 	let mut memory = [0; 128 * 1024];

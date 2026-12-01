@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 61 |
+| 8 | 4 | Format version, currently 62 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -234,6 +234,8 @@ The coercion-result instruction stores the suspended native frame or
 operator continuation in its second reference and primitive coercion
 state in the third. Byte 1 distinguishes a
 conversion method's result (0) from a method getter's result (1).
+The computed property-name instruction can suspend with a string-first
+coercion state before the property's initializer runs.
 Object and class property definition instructions use byte 3 for the
 definition type (0 for a data property, 1 for a getter, and 2 for a setter).
 The start-iteration instruction uses byte 1 for key enumeration. A key
