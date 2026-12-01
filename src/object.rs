@@ -44,7 +44,7 @@ const BUILTIN_CODE: usize = 4;
 const BUILTIN_VARIANT: usize = 5;
 const OBJECT_PROTOTYPE_SLOTS: u32 = 14;
 const STRING_PROTOTYPE_SLOTS: u32 = 25;
-const FUNCTION_PROTOTYPE_SLOTS: u32 = 15;
+const FUNCTION_PROTOTYPE_SLOTS: u32 = 23;
 const ARRAY_PROTOTYPE_SLOTS: u32 = 50;
 const PROMISE_PROTOTYPE_SLOTS: u32 = 12;
 const DATA_VIEW_PROTOTYPE_SLOTS: u32 =
@@ -371,7 +371,8 @@ pub(crate) fn function_prototype_intrinsic(
 	}
 	heap.require(
 		FUNCTION_PROTOTYPE_SLOTS
-			+ OBJECT_PROTOTYPE_SLOTS * u32::from(heap.realm() == Id::NONE),
+			+ OBJECT_PROTOTYPE_SLOTS * u32::from(heap.realm() == Id::NONE)
+			+ builtin_slots(heap),
 	)?;
 	object_prototype(heap)?;
 	let mut entry = Record::new(Kind::Instruction);
@@ -387,8 +388,22 @@ pub(crate) fn function_prototype_intrinsic(
 	add_intrinsic_property(heap, prototype, "length", length, CONFIGURABLE)?;
 	let name = crate::text::operand(crate::text::ascii(heap, "")?);
 	add_intrinsic_property(heap, prototype, "name", name, CONFIGURABLE)?;
+	let constructor = allocate_builtin(
+		heap,
+		intrinsic::Builtin::Function,
+		0,
+		prototype,
+		prototype,
+	)?;
+	define_constructor_properties(
+		heap,
+		constructor,
+		prototype,
+		"Function",
+		1.0,
+	)?;
+	publish_builtin(heap, constructor)?;
 	for (name, builtin) in [
-		("constructor", intrinsic::Builtin::Function),
 		("call", intrinsic::Builtin::FunctionCall),
 		("apply", intrinsic::Builtin::FunctionApply),
 		("bind", intrinsic::Builtin::FunctionBind),
@@ -406,6 +421,13 @@ pub(crate) fn function_prototype_intrinsic(
 	realm.edges[FUNCTION_PROTOTYPE_INTRINSIC] = prototype;
 	heap.write(realm_id, realm);
 	Ok(prototype)
+}
+
+pub(crate) fn function_constructor(
+	heap: &mut Heap<'_>,
+) -> Result<Id, MemoryError> {
+	function_prototype_intrinsic(heap)?;
+	Ok(find_builtin(heap, intrinsic::Builtin::Function, 0))
 }
 
 pub(crate) fn array_prototype(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
@@ -756,13 +778,7 @@ pub(crate) fn define_constructor_properties(
 	name: &str,
 	length: f64,
 ) -> Result<(), MemoryError> {
-	let mut arity = Record::new(Kind::Operand);
-	Value::Number(length).encode(&mut arity);
-	add_intrinsic_property(heap, constructor, "length", arity, CONFIGURABLE)?;
-	let name = crate::text::operand(crate::text::ascii(heap, name)?);
-	add_intrinsic_property(heap, constructor, "name", name, CONFIGURABLE)?;
-	let value = from_id(heap, prototype).unwrap();
-	add_intrinsic_property(heap, constructor, "prototype", value, 0)?;
+	define_constructor_metadata(heap, constructor, prototype, name, length)?;
 	add_intrinsic_property(
 		heap,
 		prototype,
@@ -770,6 +786,22 @@ pub(crate) fn define_constructor_properties(
 		from_id(heap, constructor).unwrap(),
 		WRITABLE | CONFIGURABLE,
 	)
+}
+
+pub(crate) fn define_constructor_metadata(
+	heap: &mut Heap<'_>,
+	constructor: Id,
+	prototype: Id,
+	name: &str,
+	length: f64,
+) -> Result<(), MemoryError> {
+	let mut arity = Record::new(Kind::Operand);
+	Value::Number(length).encode(&mut arity);
+	add_intrinsic_property(heap, constructor, "length", arity, CONFIGURABLE)?;
+	let name = crate::text::operand(crate::text::ascii(heap, name)?);
+	add_intrinsic_property(heap, constructor, "name", name, CONFIGURABLE)?;
+	let value = from_id(heap, prototype).unwrap();
+	add_intrinsic_property(heap, constructor, "prototype", value, 0)
 }
 
 pub(crate) fn add_species_getter(
@@ -796,6 +828,8 @@ pub(crate) fn backed_builtin(value: Record) -> bool {
 				intrinsic::Builtin::TypedArray
 					| intrinsic::Builtin::TypedArrayIntrinsic
 					| intrinsic::Builtin::ArrayBuffer
+					| intrinsic::Builtin::Function
+					| intrinsic::Builtin::GeneratorFunction
 			)
 		)
 }
@@ -1211,6 +1245,8 @@ fn builtin_index(record: Record) -> Option<u8> {
 		}
 		intrinsic::Builtin::TypedArrayIntrinsic if variant == 0 => Some(0),
 		intrinsic::Builtin::ArrayBuffer if variant == 0 => Some(11),
+		intrinsic::Builtin::Function if variant == 0 => Some(12),
+		intrinsic::Builtin::GeneratorFunction if variant == 0 => Some(13),
 		_ => None,
 	}
 }
@@ -1251,7 +1287,15 @@ pub(crate) fn valid_builtin(heap: &Heap<'_>, record: Record) -> bool {
 		} else {
 			record.data[NULL_PROTOTYPE] == 1 && parent == Id::NONE
 		}
-		&& kind(record.edges[BUILTIN_INSTANCE], Kind::Object)
+		&& if record.data[BUILTIN_CODE] == intrinsic::Builtin::Function as u8 {
+			heap.get(record.edges[BUILTIN_INSTANCE])
+				.is_some_and(|instance| {
+					instance.kind == Kind::Function
+						&& instance.data[lexical::FUNCTION_INTRINSIC] == 1
+				})
+		} else {
+			kind(record.edges[BUILTIN_INSTANCE], Kind::Object)
+		}
 		&& record.edges[4] == Id::NONE
 		&& record.data[NON_EXTENSIBLE] <= 1
 }

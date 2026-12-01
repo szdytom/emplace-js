@@ -4303,7 +4303,28 @@ fn invoke<C>(
 						);
 						return Ok(work);
 					}
+					heap.require(7)?;
+					let arity = heap
+						.read(function.edges[0])
+						.word(compiler::DYNAMIC_FUNCTION_LENGTH);
 					let function = heap.allocate(function)?;
+					let mut length = Record::new(Kind::Operand);
+					Value::Number(f64::from(arity)).encode(&mut length);
+					object::add_intrinsic_property(
+						heap,
+						function,
+						"length",
+						length,
+						object::CONFIGURABLE,
+					)?;
+					let name = text::operand(text::ascii(heap, "anonymous")?);
+					object::add_intrinsic_property(
+						heap,
+						function,
+						"name",
+						name,
+						object::CONFIGURABLE,
+					)?;
 					let mut result = Record::new(Kind::Operand);
 					result.data[0] = intrinsic::SCRIPT_FUNCTION;
 					result.edges[1] = function;

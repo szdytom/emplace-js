@@ -43,10 +43,32 @@ fn prototypes(heap: &mut Heap<'_>) -> Result<Record, MemoryError> {
 		return Ok(prototypes);
 	}
 	let parent = object::function_prototype_intrinsic(heap)?;
+	let parent_constructor = object::function_constructor(heap)?;
 	let tag = symbol::well_known(heap, symbol::TO_STRING_TAG)?;
-	heap.require(18)?;
+	heap.require(29)?;
 	let generator = object::with_prototype(heap, prototypes.edges[0])?;
 	let function = object::with_prototype(heap, parent)?;
+	let constructor = object::allocate_builtin(
+		heap,
+		Builtin::GeneratorFunction,
+		0,
+		parent_constructor,
+		function,
+	)?;
+	object::define_constructor_metadata(
+		heap,
+		constructor,
+		function,
+		"GeneratorFunction",
+		1.0,
+	)?;
+	object::add_intrinsic_property(
+		heap,
+		function,
+		"constructor",
+		object::from_id(heap, constructor).unwrap(),
+		object::CONFIGURABLE,
+	)?;
 	for (name, builtin) in [
 		("next", Builtin::GeneratorNext),
 		("return", Builtin::GeneratorReturn),
@@ -89,8 +111,14 @@ fn prototypes(heap: &mut Heap<'_>) -> Result<Record, MemoryError> {
 	)?;
 	prototypes.edges[INSTANCE_PROTOTYPE] = generator;
 	prototypes.edges[FUNCTION_PROTOTYPE] = function;
+	object::publish_builtin(heap, constructor)?;
 	heap.write(symbol::iterator_prototypes(heap), prototypes);
 	Ok(prototypes)
+}
+
+pub(crate) fn constructor(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
+	prototypes(heap)?;
+	Ok(object::find_builtin(heap, Builtin::GeneratorFunction, 0))
 }
 
 pub(crate) fn function_prototype(

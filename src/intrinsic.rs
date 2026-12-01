@@ -183,6 +183,7 @@ pub(crate) enum Builtin {
 	GeneratorNext,
 	GeneratorReturn,
 	GeneratorThrow,
+	GeneratorFunction,
 }
 
 impl Builtin {
@@ -341,6 +342,7 @@ impl Builtin {
 			151 => Self::GeneratorNext,
 			152 => Self::GeneratorReturn,
 			153 => Self::GeneratorThrow,
+			154 => Self::GeneratorFunction,
 			_ => return None,
 		})
 	}
@@ -669,6 +671,10 @@ pub(crate) fn materialize(
 			crate::typed_array::constructor(heap, Some(element))?
 		}
 		Some(Builtin::ArrayBuffer) => object::array_buffer_constructor(heap)?,
+		Some(Builtin::Function) => object::function_constructor(heap)?,
+		Some(Builtin::GeneratorFunction) => {
+			crate::generator::constructor(heap)?
+		}
 		_ => return Ok(value),
 	};
 	let mut result = object::from_id(heap, id).unwrap();
@@ -1000,6 +1006,7 @@ pub(crate) fn constructable(heap: &Heap<'_>, value: Record) -> bool {
 			Builtin::decode(value.data[1]),
 			Some(
 				Builtin::Function
+					| Builtin::GeneratorFunction
 					| Builtin::WeakRef
 					| Builtin::FinalizationRegistry
 					| Builtin::ArrayBuffer

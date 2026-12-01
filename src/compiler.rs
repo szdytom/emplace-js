@@ -47,6 +47,7 @@ pub(crate) const HAS_SUPER_PROPERTY: u8 = 4;
 pub(crate) const IN_CLASS_INITIALIZER: u8 = 8;
 const GENERATOR_CONTEXT: u8 = 16;
 pub(crate) const GENERATOR_ENTRY: usize = 1;
+pub(crate) const DYNAMIC_FUNCTION_LENGTH: usize = 20;
 pub(crate) const MAX_EVAL_CONTEXT: u8 =
 	HAS_NEW_TARGET | HAS_SUPER_CALL | HAS_SUPER_PROPERTY | IN_CLASS_INITIALIZER;
 pub(crate) const STATIC_METHOD: usize = 2;
@@ -821,8 +822,22 @@ pub(crate) fn start_function(
 	tokens: Id,
 	parameters: Id,
 	owner: Id,
+	generator: bool,
 ) -> Result<Id, MemoryError> {
-	start_compilation(heap, tokens, owner, Mode::Function, parameters)
+	let id =
+		start_compilation(heap, tokens, owner, Mode::Function, parameters)?;
+	if generator {
+		let mut compiler = heap.read(id);
+		compiler.data[FUNCTION_CONTEXT] |= GENERATOR_CONTEXT;
+		heap.write(id, compiler);
+		let mut entry = heap.read(compiler.edges[FIRST]);
+		entry.data[GENERATOR_ENTRY] = 1;
+		heap.write(compiler.edges[FIRST], entry);
+		let mut task = heap.read(compiler.edges[TOP]);
+		task.data[FUNCTION_GENERATOR] = 1;
+		heap.write(compiler.edges[TOP], task);
+	}
+	Ok(id)
 }
 
 pub(crate) fn start_eval(
@@ -5107,6 +5122,13 @@ impl Compiler<'_, '_> {
 					return Err(CompileError::Syntax(token.word(4)));
 				}
 				(_, Token::End) if task.edges[1] == Id::NONE => {
+					if task.data[FUNCTION_GENERATOR] != 0 {
+						self.append(Op::StartGenerator)?;
+					}
+					let entry = self.state.edges[FIRST];
+					let mut instruction = self.heap.read(entry);
+					instruction.set_word(DYNAMIC_FUNCTION_LENGTH, task.word(8));
+					self.heap.write(entry, instruction);
 					let mut context = self.scope_context();
 					self.state.edges[TOKEN] = context.edges[FUNCTION_TOKENS];
 					context.edges[FUNCTION_TOKENS] = Id::NONE;

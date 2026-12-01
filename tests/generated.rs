@@ -139,6 +139,31 @@ fn dynamic_function_converts_arguments_in_order_across_restoration() {
 	);
 }
 
+#[test]
+fn generator_constructor_builds_strict_functions_with_portable_bodies() {
+	assert_generated_result(
+		r#"
+		const generator = function* () {};
+		const ctor = generator.constructor;
+		if (ctor.name !== 'GeneratorFunction' || ctor.length !== 1 ||
+		    Object.getPrototypeOf(ctor) !== Function || Function.prototype.constructor !== Function ||
+		    ctor.prototype !== Object.getPrototypeOf(generator)) throw 1;
+		const defaultLength = Object.getOwnPropertyDescriptor(ctor, 'prototype');
+		if (defaultLength.writable || defaultLength.enumerable || defaultLength.configurable) throw 2;
+		const f = new ctor('x, y,', { toString() {
+			return "'use strict'; yield x; return y;";
+		} });
+		if (Object.getPrototypeOf(f) !== ctor.prototype || f.name !== 'anonymous' || f.length !== 2 ||
+		    !(f instanceof ctor)) throw 3;
+		const g = f(40, 2);
+		if (g.next().value !== 40 || g.next().value !== 2 || !g.next().done) throw 4;
+		try { ctor('yield 0;'); throw 5; } catch (e) { if (e.constructor !== SyntaxError) throw e; }
+		try { new f(); throw 6; } catch (e) { if (e.constructor !== TypeError) throw e; }
+		throw ctor("'use strict'; return 42;")().next().value;
+		"#,
+	);
+}
+
 fn assert_generated_result(source: &str) {
 	let mut bytes = [0; 128 * 1024];
 	let mut other = [0; 128 * 1024];
