@@ -175,6 +175,7 @@ fn is_terminator(token: &Record) -> bool {
 					| Token::LessEqual
 					| Token::Greater
 					| Token::GreaterEqual
+					| Token::InstanceOf
 					| Token::StrictEqual
 					| Token::StrictNotEqual
 					| Token::LogicalAnd

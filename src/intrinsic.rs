@@ -331,6 +331,49 @@ pub(crate) fn callable(value: Record) -> bool {
 		&& matches!(value.data[1], DATE | PROMISE_CONSTRUCTOR)
 }
 
+pub(crate) fn builtin_instance(
+	heap: &Heap<'_>,
+	instance: Record,
+	constructor: Record,
+) -> Option<bool> {
+	let matches_tag = |tag| instance.data[0] == tag;
+	if constructor.data[0] == NAMESPACE {
+		return Some(match constructor.data[1] {
+			DATE => matches_tag(DATE_OBJECT),
+			PROMISE_CONSTRUCTOR => matches_tag(PROMISE),
+			_ => return None,
+		});
+	}
+	if constructor.data[0] != BUILTIN_FUNCTION {
+		return None;
+	}
+	Some(match Builtin::decode(constructor.data[1])? {
+		Builtin::Object if !matches_tag(ORDINARY_OBJECT) => {
+			!matches_tag(MODULE_NAMESPACE)
+		}
+		Builtin::Function => callable(instance),
+		Builtin::Array => matches_tag(ARRAY),
+		Builtin::ArrayBuffer => matches_tag(ARRAY_BUFFER),
+		Builtin::WeakRef => matches_tag(WEAK_REFERENCE),
+		Builtin::FinalizationRegistry => matches_tag(REGISTRY),
+		Builtin::Number => {
+			object::boxed_value(heap, instance).is_some_and(|number| {
+				number.data[0] == PRIMITIVE
+					&& matches!(Value::decode(&number), Some(Value::Number(_)))
+			})
+		}
+		Builtin::ErrorConstructor => {
+			matches_tag(ERROR_OBJECT) && {
+				let expected =
+					error::Class::decode(constructor.data[3]).unwrap();
+				expected == error::Class::Error
+					|| error::class(heap.read(instance.edges[1])) == expected
+			}
+		}
+		_ => return None,
+	})
+}
+
 pub(crate) fn detach_receiver(value: &mut Record) {
 	if value.data[0] == SCRIPT_FUNCTION {
 		value.edges[SCRIPT_RECEIVER] = Id::NONE;

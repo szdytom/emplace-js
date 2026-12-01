@@ -1112,6 +1112,10 @@ fn advance<C>(
 				index_property(heap, job, instruction, op)?;
 				return Ok(1);
 			}
+			if op == Op::InstanceOf {
+				instance_of(heap, job, instruction)?;
+				return Ok(1);
+			}
 			if matches!(
 				op,
 				Op::CreateArray | Op::ArrayInsert | Op::ArrayElision
@@ -1800,6 +1804,72 @@ fn object_property(
 			heap.write(id, value);
 		}
 	}
+	job.edges[ACTIVE] = instruction.edges[0];
+	job.edges[NATIVE] = Id::NONE;
+	Ok(())
+}
+
+fn instance_of(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	instruction: Record,
+) -> Result<(), MemoryError> {
+	let top = job.edges[STACK];
+	let right = heap.read(top);
+	let left = heap.read(right.edges[0]);
+	if !intrinsic::callable(right) {
+		raise_runtime(heap, job, TYPE);
+		return Ok(());
+	}
+	let found =
+		if matches!(left.data[0], intrinsic::PRIMITIVE | intrinsic::TEXT) {
+			false
+		} else if let Some(result) =
+			intrinsic::builtin_instance(heap, left, right)
+		{
+			result
+		} else {
+			let requested = if right.data[0] == intrinsic::BUILTIN_FUNCTION
+				&& right.data[1] == intrinsic::Builtin::Object as u8
+			{
+				object::object_prototype(heap)?
+			} else if right.data[0] == intrinsic::SCRIPT_FUNCTION
+				&& lexical::is_constructor(heap.read(right.edges[1]))
+			{
+				let prototype =
+					object::function_prototype(heap, right.edges[1])?;
+				if matches!(
+					prototype.data[0],
+					intrinsic::PRIMITIVE | intrinsic::TEXT
+				) {
+					raise_runtime(heap, job, TYPE);
+					return Ok(());
+				}
+				object::operand_id(prototype).unwrap_or(Id::NONE)
+			} else {
+				raise_runtime(heap, job, TYPE);
+				return Ok(());
+			};
+			if left.data[0] == intrinsic::ORDINARY_OBJECT
+				&& requested != Id::NONE
+			{
+				let cursor = job.edges[NATIVE];
+				let owner = heap.read(if cursor == Id::NONE {
+					left.edges[1]
+				} else {
+					cursor
+				});
+				let next = object::prototype(heap, owner)?;
+				if next != Id::NONE && next != requested {
+					job.edges[NATIVE] = next;
+					return Ok(());
+				}
+				next == requested
+			} else {
+				false
+			}
+		};
+	write_scalar(heap, top, left.edges[0], Value::Boolean(found));
 	job.edges[ACTIVE] = instruction.edges[0];
 	job.edges[NATIVE] = Id::NONE;
 	Ok(())
@@ -3251,6 +3321,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 										record.edges[NATIVE],
 										Kind::PropertySearch,
 									)
+								}
+								Some(Op::InstanceOf) => {
+									is(record.edges[NATIVE], Kind::Object)
 								}
 								Some(op)
 									if is_equality(op) || is_relational(op) =>

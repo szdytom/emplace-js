@@ -120,10 +120,11 @@ pub(crate) enum Op {
 	PromiseTryResult,
 	This,
 	GetValue,
+	InstanceOf,
 }
 
 impl Op {
-	const ALL: [Self; 75] = [
+	const ALL: [Self; 76] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -199,6 +200,7 @@ impl Op {
 		Self::PromiseTryResult,
 		Self::This,
 		Self::GetValue,
+		Self::InstanceOf,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -2950,6 +2952,7 @@ fn infix(token: Token) -> Option<(Op, u8)> {
 		Token::LessEqual => (Op::LessEqual, 13),
 		Token::Greater => (Op::Greater, 13),
 		Token::GreaterEqual => (Op::GreaterEqual, 13),
+		Token::InstanceOf => (Op::InstanceOf, 13),
 		Token::LeftShift => (Op::LeftShift, 15),
 		Token::RightShift => (Op::RightShift, 15),
 		Token::UnsignedRightShift => (Op::UnsignedRightShift, 15),

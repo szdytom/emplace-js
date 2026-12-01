@@ -109,6 +109,30 @@ fn script_constructor_receiver_survives_restoration() {
 }
 
 #[test]
+fn instanceof_uses_the_live_constructor_prototype_and_handles_primitives() {
+	let source = "
+		function Game() {}
+		const before = new Game();
+		const inherited = Object.create(Object.create(before));
+		if (!(inherited instanceof Game) || !(before instanceof Object)
+			|| Object.prototype instanceof Object || Object.create(null) instanceof Object) throw 0;
+		Game.prototype = {};
+		if (before instanceof Game || !(new Game() instanceof Game) || 1 instanceof Game) throw 0;
+		Game.prototype = null;
+		try { before instanceof Game; } catch (err) {
+			if (err instanceof TypeError && err instanceof Error && !(err instanceof RangeError)) throw 42;
+		}
+	";
+	let mut memory = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	assert_eq!(
+		drive(&mut interpreter),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
 fn object_literals_support_shorthand_and_methods_with_strict_receivers() {
 	for source in [
 		"const n = 41; const obj = { n, read(step) { return this.n + step; } }; throw obj.read(1);",

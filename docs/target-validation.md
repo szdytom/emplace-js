@@ -19,8 +19,8 @@ The fixture captures snapshots after a Rust function has called back
 into JavaScript and the inner call has reached a checkpoint. For both a
 normal return and a throw, it restores each snapshot on every target and
 checks the propagated value and the number of host calls on resumption.
-The return case also verifies shared prototype identity, an inherited
-method reading a value from `JSON.parse`, and the reference
+The return case also verifies shared prototype identity, `instanceof`, a
+constructor storing a value from `JSON.parse`, and the reference
 `Math.random()` sequence for a host-supplied seed.
 The bare WebAssembly build uses caller-supplied Rust storage and is
 instantiated without host imports. A guest can call the explicitly
