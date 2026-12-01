@@ -5272,6 +5272,29 @@ fn invoke<C>(
 			native::set_builtin_cursor(heap, frame, state);
 			return Ok(work);
 		}
+		Outcome::ConvertIteratorLimit {
+			method,
+			receiver,
+			limit,
+		} => {
+			heap.require(7)?;
+			let protocol = crate::iterator_protocol::start_direct_for_close(
+				heap, receiver,
+			)?;
+			job.edges[STACK] = crate::iteration::attach_protocol(
+				heap,
+				protocol,
+				job.edges[STACK],
+			)?;
+			install_iterator_handler(heap, job, BINDING_ITERATOR_HANDLER)?;
+			let mut resume = Record::new(Kind::Instruction);
+			resume.data[0] = Op::IteratorLimitValue as u8;
+			resume.data[1] = method as u8;
+			resume.edges[1] = frame;
+			resume.edges[2] = protocol;
+			request_conversion(heap, job, resume, Op::Positive, limit)?;
+			return Ok(work);
+		}
 		Outcome::EnterIteratorHelper { state, close } => {
 			let mut guard = Record::new(Kind::Handler);
 			guard.data[0] = ITERATOR_HELPER_HANDLER;
@@ -5319,33 +5342,31 @@ fn invoke<C>(
 						_ => unreachable!(),
 					}
 				}
-				Step::Iterate(protocol) => {
-					match drive_iterator_protocol(
+				Step::Iterate(protocol, mode) => match drive_iterator_protocol(
+					heap, job, protocol, frame, mode,
+				)? {
+					None => return Ok(work),
+					Some(Protocol::Value) => {
+						iterator_helper::yielded(heap, state);
+						return Ok(work);
+					}
+					Some(Protocol::Skipped) => {
+						iterator_helper::skipped(heap, state);
+						return Ok(work);
+					}
+					Some(Protocol::Done) => finish_iterator_helper(
 						heap,
 						job,
-						protocol,
-						frame,
-						Mode::Read,
-					)? {
-						None => return Ok(work),
-						Some(Protocol::Value) => {
-							iterator_helper::yielded(heap, state);
-							return Ok(work);
-						}
-						Some(Protocol::Done) => finish_iterator_helper(
-							heap,
-							job,
-							state,
-							Record::new(Kind::Operand),
-							true,
-						)?,
-						Some(Protocol::Invalid) => {
-							raise_runtime(heap, job, TYPE);
-							return Ok(work);
-						}
-						_ => unreachable!(),
+						state,
+						Record::new(Kind::Operand),
+						true,
+					)?,
+					Some(Protocol::Invalid) => {
+						raise_runtime(heap, job, TYPE);
+						return Ok(work);
 					}
-				}
+					_ => unreachable!(),
+				},
 				Step::Call {
 					protocol,
 					callback,
@@ -8374,6 +8395,27 @@ fn execute(
 			heap.write(slot, value);
 			let frame = instruction.edges[1];
 			native::set_builtin_cursor(heap, frame, slot);
+			job.edges[NATIVE] = frame;
+		}
+		Op::IteratorLimitValue => {
+			let value = heap.read(job.edges[STACK]);
+			let number = Value::decode(&value).unwrap().numeric();
+			let limit = crate::coercion::integer_or_infinity(number);
+			if number.is_nan() || limit < 0.0 {
+				raise_runtime(heap, job, RANGE);
+				return Ok(());
+			}
+			let method =
+				crate::iterator_helper::Method::decode(instruction.data[1])
+					.unwrap();
+			let protocol = instruction.edges[2];
+			let state = crate::iterator_helper::start_limited(
+				heap, method, protocol, limit,
+			)?;
+			let handler = heap.read(value.edges[0]);
+			job.edges[STACK] = heap.read(handler.edges[0]).edges[0];
+			let frame = instruction.edges[1];
+			native::set_builtin_cursor(heap, frame, state);
 			job.edges[NATIVE] = frame;
 		}
 		Op::IteratorHelperValue => {

@@ -298,7 +298,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 183;
+const VERSION: u32 = 184;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -627,6 +627,9 @@ impl<'mem> Interpreter<'mem> {
 						iterator_constructor::valid_helper_prototypes(
 							&heap, record,
 						)
+					}
+					Kind::IteratorLimit => {
+						iterator_helper::limit::valid(&heap, record)
 					}
 					Kind::IteratorHelper => {
 						iterator_helper::valid(&heap, record)

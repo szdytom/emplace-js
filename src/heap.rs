@@ -175,6 +175,7 @@ pub(crate) enum Kind {
 	IteratorConsumer = 147,
 	IteratorHelperPrototypes = 148,
 	IteratorHelper = 149,
+	IteratorLimit = 150,
 }
 
 impl Kind {
@@ -329,6 +330,7 @@ impl Kind {
 			147 => Self::IteratorConsumer,
 			148 => Self::IteratorHelperPrototypes,
 			149 => Self::IteratorHelper,
+			150 => Self::IteratorLimit,
 			_ => return None,
 		})
 	}

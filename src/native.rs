@@ -359,6 +359,11 @@ pub(crate) enum Outcome {
 		receiver: Id,
 		callback: Id,
 	},
+	ConvertIteratorLimit {
+		method: crate::iterator_helper::Method,
+		receiver: Id,
+		limit: Record,
+	},
 	EnterIteratorHelper {
 		state: Id,
 		close: bool,
@@ -2036,16 +2041,23 @@ pub(crate) fn step<C>(
 					frame.data[BUILTIN_DIRECT],
 				)
 				.unwrap();
-				let outcome =
-					if heap.get(callback).is_some_and(intrinsic::callable) {
-						Outcome::StartIteratorHelper {
-							method,
-							receiver,
-							callback,
-						}
-					} else {
-						Outcome::InvalidIteratorCallback(receiver)
-					};
+				let outcome = if !method.has_callback() {
+					Outcome::ConvertIteratorLimit {
+						method,
+						receiver,
+						limit: heap
+							.get(callback)
+							.unwrap_or_else(|| Record::new(Kind::Operand)),
+					}
+				} else if heap.get(callback).is_some_and(intrinsic::callable) {
+					Outcome::StartIteratorHelper {
+						method,
+						receiver,
+						callback,
+					}
+				} else {
+					Outcome::InvalidIteratorCallback(receiver)
+				};
 				return (outcome, 1);
 			}
 			builtin @ (Builtin::IteratorHelperNext

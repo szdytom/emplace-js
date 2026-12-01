@@ -1025,3 +1025,59 @@ fn lazy_iterator_maps_and_filters_preserve_suspension_and_cleanup() {
 	"#,
 	);
 }
+
+#[test]
+fn iterator_take_and_drop_convert_limits_and_resume_skipping() {
+	assert_snapshot_result(
+		r#"
+		let trace = '';
+		let n = 0;
+		const source = {
+			get next() {
+				trace += 'get;';
+				return function () {
+					trace += 'next;';
+					const value = n++;
+					return {
+						get done() { return value >= 3; },
+						get value() { trace += 'value' + value + ';'; return value; }
+					};
+				};
+			},
+			return() { trace += 'return;'; return { done: true }; }
+		};
+		const dropped = Iterator.prototype.drop.call(source, { valueOf() {
+			trace += 'limit;'; return 2.8;
+		} });
+		if (trace !== 'limit;get;' || dropped.next().value !== 2 ||
+		    trace !== 'limit;get;next;next;next;value2;' || !dropped.next().done)
+			throw 1;
+		n = 0;
+		trace = '';
+		const taken = Iterator.prototype.take.call(source, 1);
+		if (trace !== 'get;' || taken.next().value !== 0 || trace !== 'get;next;value0;')
+			throw 2;
+		if (!taken.next().done || !taken.next().done || trace !== 'get;next;value0;return;')
+			throw 3;
+		trace = '';
+		const zero = Iterator.prototype.take.call(source, -0.5);
+		if (!zero.next().done || trace !== 'get;return;') throw 4;
+		trace = '';
+		for (const limit of [undefined, NaN, -1, -Infinity]) {
+			try { Iterator.prototype.drop.call(source, limit); throw 5; }
+			catch (error) { if (!(error instanceof RangeError)) throw error; }
+		}
+		if (trace !== 'return;return;return;return;') throw 6;
+		const sentinel = {};
+		try { Iterator.prototype.take.call(source, { valueOf() { throw sentinel; } }); throw 7; }
+		catch (error) { if (error !== sentinel) throw error; }
+		if (trace !== 'return;return;return;return;return;') throw 8;
+		if ([1, 2].values().take(Infinity).toArray().join(',') !== '1,2' ||
+		    [1, 2].values().drop(Infinity).toArray().length !== 0 ||
+		    [1, 2].values().take(2 ** 64).toArray().join(',') !== '1,2' ||
+		    [1, 2].values().drop(Number.MAX_VALUE).toArray().length !== 0)
+			throw 9;
+		throw 42;
+	"#,
+	);
+}

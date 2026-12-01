@@ -89,6 +89,14 @@ pub(crate) fn start_direct_for_close(
 	heap.allocate(state)
 }
 
+pub(crate) fn prepare_direct(heap: &mut Heap<'_>, id: Id) {
+	let mut state = heap.read(id);
+	state.data[0] = GET_NEXT;
+	state.data[BODY_ACTIVE] = 0;
+	state.edges[NEXT] = Id::NONE;
+	heap.write(id, state);
+}
+
 pub(crate) fn start_flattenable(
 	heap: &mut Heap<'_>,
 	input: Id,

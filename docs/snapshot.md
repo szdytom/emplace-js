@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 183 |
+| 8 | 4 | Format version, currently 184 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -180,7 +180,8 @@ All payload integers are unsigned unless otherwise specified.
 | 146 | Iterator acquisition | Iterator protocol, optional prototype cursor | Prototype traversal flag at 0. |
 | 147 | Iterator consumer | Direct iterator protocol, optional callback, optional current element, optional reduction accumulator or output array | Method at 0, phase at 1, 64-bit callback index at 8. |
 | 148 | Iterator auxiliary prototypes | Wrapped iterator prototype, Iterator helper prototype | |
-| 149 | Iterator helper state | Optional direct iterator protocol, optional callback, optional pending element or output | Kind at 0, phase at 1, and 64-bit callback index at 8. Completion clears the references. |
+| 149 | Iterator helper state | Optional direct iterator protocol, optional callback, optional pending element or output, optional wide remaining count | Kind at 0, phase at 1, unlimited flag at 2, 64-bit callback index at 8, and 64-bit remaining count at 16. Completion clears the references. |
+| 150 | Iterator limit limbs | Optional chunk of more significant limbs | Nine little-endian 32-bit limbs beginning at 0. At most four records hold a finite binary64 integer limit. |
 
 ## Evaluation state
 

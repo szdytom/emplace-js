@@ -45,30 +45,58 @@ pub(crate) fn install_base_properties(
 			object::CONFIGURABLE,
 		)?;
 	}
-	for &(name, method) in crate::iterator_consumer::METHODS {
-		let mut value = intrinsic::callable_value(Builtin::IteratorConsumer);
-		value.data[3] = method as u8;
-		object::add_intrinsic_property(
-			heap,
-			base,
-			name,
-			value,
-			object::WRITABLE | object::CONFIGURABLE,
-		)?;
+	let mut names = [0; 128];
+	let mut length = 0;
+	for (name, _, _) in prototype_methods() {
+		let end = length + name.len();
+		names[length..end].copy_from_slice(name.as_bytes());
+		length = end;
 	}
-	for &(name, method) in crate::iterator_helper::METHODS {
-		let mut value =
-			intrinsic::callable_value(Builtin::IteratorCreateHelper);
-		value.data[3] = method as u8;
-		object::add_intrinsic_property(
+	let names = core::str::from_utf8(&names[..length]).unwrap();
+	let mut cursor = syntax::store_source(heap, names, 0)?;
+	let mut offset = 0;
+	for (name, method, variant) in prototype_methods() {
+		let mut value = intrinsic::callable_value(method);
+		value.data[3] = variant;
+		let key = linking::Name {
+			cursor,
+			offset,
+			length: name.len() as u32,
+		};
+		object::set_data_property(
 			heap,
 			base,
-			name,
+			Id::NONE,
+			key,
 			value,
 			object::WRITABLE | object::CONFIGURABLE,
 		)?;
+		for _ in 0..name.len() {
+			(_, cursor, offset) = syntax::read_source(heap, cursor, offset);
+		}
 	}
 	Ok(())
+}
+
+pub(crate) fn base_property_slots() -> u32 {
+	let (count, bytes) = prototype_methods()
+		.fold((0, 0), |(count, bytes), (name, _, _)| {
+			(count + 1, bytes + name.len())
+		});
+	9 + count + bytes.div_ceil(syntax::CHUNK_BYTES) as u32
+}
+
+fn prototype_methods() -> impl Iterator<Item = (&'static str, Builtin, u8)> {
+	crate::iterator_consumer::METHODS
+		.iter()
+		.map(|&(name, method)| (name, Builtin::IteratorConsumer, method as u8))
+		.chain(
+			crate::iterator_helper::METHODS
+				.iter()
+				.map(|&(name, method)| {
+					(name, Builtin::IteratorCreateHelper, method as u8)
+				}),
+		)
 }
 
 pub(crate) fn constructor(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {

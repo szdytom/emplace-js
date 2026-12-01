@@ -310,10 +310,11 @@ pub(crate) enum Op {
 	IteratorWrappedReturn,
 	IteratorConsumerValue,
 	IteratorHelperValue,
+	IteratorLimitValue,
 }
 
 impl Op {
-	const ALL: [Self; 186] = [
+	const ALL: [Self; 187] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -500,6 +501,7 @@ impl Op {
 		Self::IteratorWrappedReturn,
 		Self::IteratorConsumerValue,
 		Self::IteratorHelperValue,
+		Self::IteratorLimitValue,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -6677,6 +6679,13 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::StringIndexValue) => {
 						is(record.edges[2], Kind::StringIndex)
 					}
+					Some(Op::IteratorLimitValue) => {
+						is(record.edges[2], Kind::IteratorProtocol)
+							&& crate::iterator_helper::Method::decode(
+								record.data[1],
+							)
+							.is_some_and(|method| !method.has_callback())
+					}
 					Some(Op::IteratorHelperValue) => {
 						is(record.edges[2], Kind::IteratorHelper)
 					}
@@ -6988,6 +6997,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							| Op::JsonReviveValue
 							| Op::IteratorConsumerValue
 							| Op::IteratorHelperValue
+							| Op::IteratorLimitValue
 							| Op::BuiltinInputValue
 							| Op::StringRawValue
 							| Op::StringAssemblyValue
