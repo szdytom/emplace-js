@@ -18,6 +18,7 @@ pub(crate) const KEPT_OBJECTS: usize = 4;
 pub(crate) const EVALUATION_TASK: u8 = 0;
 const CLEANUP_TASK: u8 = 1;
 pub(crate) const REACTION_TASK: u8 = 2;
+pub(crate) const ASYNC_TASK: u8 = 3;
 
 const PARKED_COUNT: usize = 8;
 const CHECKED: usize = 12;
@@ -581,6 +582,36 @@ pub(crate) fn activate_reaction(
 	Ok(())
 }
 
+pub(crate) fn activate_async(
+	heap: &mut Heap<'_>,
+	graph: &mut Record,
+	job: Id,
+	promise: Id,
+) -> Result<(), MemoryError> {
+	let caller = graph.edges[ACTIVE_TASK];
+	let mut task = Record::new(Kind::ModuleTask);
+	task.data[0] = ASYNC_TASK;
+	task.edges[CURRENT] = job;
+	task.edges[PARENTS] = caller;
+	task.edges[TASK_IMPORT] = promise;
+	task.edges[KEPT_OBJECTS] = heap.read(caller).edges[KEPT_OBJECTS];
+	graph.edges[ACTIVE_TASK] = heap.allocate(task)?;
+	Ok(())
+}
+
+pub(crate) fn resume_async_caller(
+	heap: &mut Heap<'_>,
+	graph: &mut Record,
+	task: Record,
+) {
+	let caller = task.edges[PARENTS];
+	if let Some(mut parent) = heap.get(caller) {
+		parent.edges[KEPT_OBJECTS] = task.edges[KEPT_OBJECTS];
+		heap.write(caller, parent);
+	}
+	graph.edges[ACTIVE_TASK] = caller;
+}
+
 pub(crate) fn push(
 	heap: &mut Heap<'_>,
 	task: &mut Record,
@@ -618,7 +649,15 @@ fn enqueue_task(heap: &mut Heap<'_>, graph: &mut Record, id: Id) {
 
 pub(crate) fn park(heap: &mut Heap<'_>, graph: &mut Record) {
 	let id = graph.edges[ACTIVE_TASK];
-	graph.edges[ACTIVE_TASK] = Id::NONE;
+	let mut task = heap.read(id);
+	if task.data[0] == ASYNC_TASK {
+		resume_async_caller(heap, graph, task);
+		task.edges[PARENTS] = Id::NONE;
+		task.edges[KEPT_OBJECTS] = Id::NONE;
+		heap.write(id, task);
+	} else {
+		graph.edges[ACTIVE_TASK] = Id::NONE;
+	}
 	enqueue_task(heap, graph, id);
 	graph.set_word(PARKED_COUNT, graph.word(PARKED_COUNT) + 1);
 	reset_scan(graph);
@@ -842,14 +881,27 @@ pub(crate) fn valid_graph(
 	}
 
 	let active = graph.edges[ACTIVE_TASK];
+	let mut lineage = active;
 	let mut found_entry = false;
-	if let Some(task) = heap.get(active) {
+	for _ in 0..heap.end() {
+		let Some(task) = heap.get(lineage) else {
+			break;
+		};
 		if task.kind != Kind::ModuleTask || task.edges[NEXT_TASK] != Id::NONE {
 			return false;
+		}
+		if task.data[0] == ASYNC_TASK {
+			lineage = task.edges[PARENTS];
+			continue;
 		}
 		found_entry = task_root(heap, task) == Some(entry)
 			&& task.edges[TASK_IMPORT] == Id::NONE
 			&& task.data[0] == EVALUATION_TASK;
+		lineage = Id::NONE;
+		break;
+	}
+	if lineage != Id::NONE {
+		return false;
 	}
 	let mut parked = graph.edges[PARKED_HEAD];
 	let mut last = Id::NONE;
@@ -862,7 +914,10 @@ pub(crate) fn valid_graph(
 		let Some(task) = heap.get(parked) else {
 			return false;
 		};
-		if task.kind != Kind::ModuleTask || parked == active {
+		if task.kind != Kind::ModuleTask
+			|| parked == active
+			|| (task.data[0] == ASYNC_TASK && task.edges[PARENTS] != Id::NONE)
+		{
 			return false;
 		}
 		if parked == priority {
@@ -886,6 +941,9 @@ pub(crate) fn valid_graph(
 }
 
 fn task_root(heap: &Heap<'_>, task: Record) -> Option<Id> {
+	if task.data[0] == ASYNC_TASK {
+		return Some(task.edges[CURRENT]);
+	}
 	let mut next = task.edges[PARENTS];
 	let mut job = task.edges[CURRENT];
 	for _ in 0..heap.end() {
@@ -915,13 +973,22 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& record.data[RECOVERY] <= 3
 		}
 		Kind::ModuleTask => {
-			record.data[0] <= REACTION_TASK
+			record.data[0] <= ASYNC_TASK
 				&& is(record.edges[CURRENT], Kind::Evaluation)
-				&& optional(record.edges[PARENTS], Kind::ModuleParent)
-				&& if record.data[0] == REACTION_TASK {
-					is(record.edges[TASK_IMPORT], Kind::Reaction)
-				} else {
-					optional(record.edges[TASK_IMPORT], Kind::Import)
+				&& optional(
+					record.edges[PARENTS],
+					if record.data[0] == ASYNC_TASK {
+						Kind::ModuleTask
+					} else {
+						Kind::ModuleParent
+					},
+				)
+				&& match record.data[0] {
+					REACTION_TASK => {
+						is(record.edges[TASK_IMPORT], Kind::Reaction)
+					}
+					ASYNC_TASK => is(record.edges[TASK_IMPORT], Kind::Promise),
+					_ => optional(record.edges[TASK_IMPORT], Kind::Import),
 				}
 				&& optional(record.edges[NEXT_TASK], Kind::ModuleTask)
 				&& optional(record.edges[KEPT_OBJECTS], Kind::KeepAlive)

@@ -338,6 +338,7 @@ pub(crate) enum Outcome {
 	Call {
 		code: Id,
 		scope: Id,
+		asynchronous: bool,
 	},
 	Return(Value),
 	Throw(Record),
@@ -573,6 +574,7 @@ pub(crate) fn step<C>(
 						Outcome::Call {
 							code: function.edges[0],
 							scope: function.edges[1],
+							asynchronous: function.data[0] != 0,
 						},
 						1,
 					);
@@ -982,6 +984,7 @@ pub(crate) fn step<C>(
 				Outcome::Call {
 					code: function.edges[0],
 					scope: function.edges[1],
+					asynchronous: function.data[0] != 0,
 				},
 				1,
 			);

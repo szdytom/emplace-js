@@ -13,6 +13,7 @@ const FUNCTION_TOKENS: usize = 2;
 const FUNCTION_DEPTH: usize = 0;
 const FINALLY_DEPTH: usize = 4;
 const LOOP_DEPTH: usize = 8;
+const ASYNC_CONTEXT: usize = 12;
 const UNARY_PRECEDENCE: u8 = 13;
 const CONSTRUCTOR_HEAD: u8 = 15;
 const LOGICAL_KIND: usize = 35;
@@ -26,6 +27,8 @@ const DEFAULT_EXPORT: usize = 12;
 const FOR_HEADER: usize = 13;
 const LOOP_CLONES: usize = 24;
 const ENCLOSING_LOOPS: usize = 28;
+const ENCLOSING_ASYNC: usize = 32;
+const FUNCTION_ASYNC: usize = 33;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
@@ -634,7 +637,29 @@ impl Compiler<'_, '_> {
 		task.set_word(8, 0);
 		task.set_word(ENCLOSING_LOOPS, self.state.word(LOOP_DEPTH));
 		self.state.set_word(LOOP_DEPTH, 0);
+		task.data[ENCLOSING_ASYNC] = self.state.data[ASYNC_CONTEXT];
+		self.state.data[ASYNC_CONTEXT] = task.data[FUNCTION_ASYNC];
 		Ok(())
+	}
+
+	fn async_function_after(&self, token: Record) -> Option<Record> {
+		if !syntax::matches_text(self.heap, token, b"async") {
+			return None;
+		}
+		let next = self.heap.read(token.edges[0]);
+		(next.data[0] == Token::Function as u8 && next.data[1] == 0)
+			.then_some(next)
+	}
+
+	fn function_declaration_flags(&self, block: u8) -> u8 {
+		lexical::HOISTED_FUNCTION
+			| if block == FUNCTION_BODY
+				|| block == 0 && self.mode() != Mode::Module
+			{
+				lexical::FUNCTION_VAR
+			} else {
+				0
+			}
 	}
 
 	fn add_parameter(
@@ -1127,16 +1152,19 @@ impl Compiler<'_, '_> {
 					};
 					self.replace(id, task, Task::DeclarationName, flags);
 				}
+				Token::Name
+					if arg != 2
+						&& let Some(function) =
+							self.async_function_after(token) =>
+				{
+					self.consume(function);
+					let flags = self.function_declaration_flags(arg)
+						| lexical::ASYNC_FUNCTION;
+					self.replace(id, task, Task::DeclarationName, flags);
+				}
 				Token::Function if arg != 2 => {
 					self.consume(token);
-					let flags = lexical::HOISTED_FUNCTION
-						| if arg == FUNCTION_BODY
-							|| arg == 0 && self.mode() != Mode::Module
-						{
-							lexical::FUNCTION_VAR
-						} else {
-							0
-						};
+					let flags = self.function_declaration_flags(arg);
 					self.replace(id, task, Task::DeclarationName, flags);
 				}
 				Token::Function => {
@@ -1565,6 +1593,21 @@ impl Compiler<'_, '_> {
 					};
 				self.replace(id, task, Task::DeclarationName, flags);
 			}
+			Task::ModuleExport
+				if symbol == Token::Name
+					&& let Some(function) =
+						self.async_function_after(token) =>
+			{
+				self.consume(function);
+				self.replace(
+					id,
+					task,
+					Task::DeclarationName,
+					lexical::EXPORTED
+						| lexical::HOISTED_FUNCTION
+						| lexical::ASYNC_FUNCTION,
+				);
+			}
 			Task::ModuleExport if symbol == Token::Default => {
 				task.data[DEFAULT_EXPORT] = 1;
 				let following = self.heap.read(token.edges[0]);
@@ -1696,6 +1739,8 @@ impl Compiler<'_, '_> {
 			Task::DeclarationValue if arg & lexical::HOISTED_FUNCTION != 0 => {
 				task.edges[4] = task.edges[1];
 				task.edges[1] = Id::NONE;
+				task.data[FUNCTION_ASYNC] =
+					u8::from(arg & lexical::ASYNC_FUNCTION != 0);
 				self.replace(id, task, Task::FunctionStart, 0);
 			}
 			Task::DeclarationValue if task.data[DEFAULT_EXPORT] != 0 => {
@@ -1776,12 +1821,22 @@ impl Compiler<'_, '_> {
 						self.replace(id, task, Task::DynamicImport, arg);
 					}
 					Token::Await
-						if self.mode() == Mode::Module
-							&& self.state.word(FUNCTION_DEPTH) == 0 =>
+						if self.state.data[ASYNC_CONTEXT] != 0
+							|| self.mode() == Mode::Module
+								&& self.state.word(FUNCTION_DEPTH) == 0 =>
 					{
 						self.push(Task::Expression, UNARY_PRECEDENCE)?;
 						task.data[2] = Op::Await as u8;
 						self.replace(id, task, Task::Emit, arg);
+					}
+					Token::Name
+						if let Some(function) =
+							self.async_function_after(token) =>
+					{
+						task.data[FUNCTION_ASYNC] = 1;
+						self.consume(function);
+						self.replace(id, task, Task::FunctionStart, arg);
+						return Ok(());
 					}
 					Token::Name => {
 						task.edges[3] = self.state.edges[TOKEN];
@@ -1984,6 +2039,7 @@ impl Compiler<'_, '_> {
 				}
 				self.next_function_depth(false);
 				self.state.set_word(LOOP_DEPTH, task.word(ENCLOSING_LOOPS));
+				self.state.data[ASYNC_CONTEXT] = task.data[ENCLOSING_ASYNC];
 				if let Some(mut declaration) = self.heap.get(task.edges[4]) {
 					let skip = self.append(Op::Nop)?;
 					declaration.edges[2] = task.edges[2];
@@ -1996,6 +2052,9 @@ impl Compiler<'_, '_> {
 						task.edges[2],
 						Value::Undefined,
 					)?;
+					let mut entry = self.heap.read(function);
+					entry.data[2] = task.data[FUNCTION_ASYNC];
+					self.heap.write(function, entry);
 					self.patch(task.edges[1], function);
 					task.edges[1] = Id::NONE;
 					task.edges[2] = Id::NONE;
@@ -2286,6 +2345,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	match record.kind {
 		Kind::Compiler => {
 			is(record.edges[TOKEN], Kind::Token)
+				&& record.data[ASYNC_CONTEXT] <= 1
 				&& is(record.edges[CONTEXT], Kind::CompilerContext)
 				&& optional(record.edges[FIRST], Kind::Instruction)
 				&& optional(record.edges[LAST], Kind::Instruction)
@@ -2411,6 +2471,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::EnterLoop) => {
 						optional(record.edges[2], Kind::Instruction)
 					}
+					Some(Op::PushFunction) => record.data[2] <= 1,
 					_ => true,
 				}
 				&& if matches!(

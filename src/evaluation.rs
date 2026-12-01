@@ -46,6 +46,7 @@ const BREAK_COMPLETION: u8 = 21;
 const CONTINUE_COMPLETION: u8 = 22;
 const EXPORT_PREPARE: u8 = 23;
 const EXCEPTION: usize = 3;
+const ASYNC_JOB: usize = 2;
 
 const CATCH_HANDLER: u8 = 0;
 const FINALLY_HANDLER: u8 = 1;
@@ -54,6 +55,7 @@ const LOOP_HANDLER: u8 = 3;
 const HANDLER_RESULT: usize = 1;
 const SCRIPT_ACTIVATION: u8 = 1;
 const PROMISE_ACTIVATION: u8 = 2;
+const ASYNC_ACTIVATION: u8 = 3;
 
 const NORMAL: u8 = 0;
 const FINISH_COLLECTION: u8 = 1;
@@ -179,14 +181,18 @@ impl Interpreter<'_> {
 					return Ok(1);
 				}
 				if terminal(job) || job.data[0] == LINKED {
-					task.edges[module::KEPT_OBJECTS] = Id::NONE;
+					if task.data[0] != module::ASYNC_TASK
+						|| task.edges[module::PARENTS] == Id::NONE
+					{
+						task.edges[module::KEPT_OBJECTS] = Id::NONE;
+					}
 					if !terminal(job)
 						|| task.data[0] != module::EVALUATION_TASK
 						|| !module::settle_one_subscriber(heap, job)
 					{
 						return_to_parent(
 							heap, &mut graph, &mut task, &mut job, task_id,
-						);
+						)?;
 					}
 					module::reset_scan(&mut graph);
 					return Ok(1);
@@ -362,8 +368,19 @@ fn return_to_parent(
 	task: &mut Record,
 	job: &mut Record,
 	task_id: Id,
-) {
-	if let Some(parent) = module::pop(heap, task) {
+) -> Result<(), MemoryError> {
+	if task.data[0] == module::ASYNC_TASK {
+		let promise = task.edges[module::TASK_IMPORT];
+		if completed(*job) {
+			let value = heap
+				.get(job.edges[NATIVE])
+				.unwrap_or_else(|| Record::new(Kind::Operand));
+			reaction::resolve(heap, promise, value)?;
+		} else {
+			reject_job_result(heap, promise, *job);
+		}
+		module::resume_async_caller(heap, graph, *task);
+	} else if let Some(parent) = module::pop(heap, task) {
 		if job.data[0] != LINKED && job.data[0] != COMPLETE {
 			let mut parent_state = heap.read(parent);
 			stop(&mut parent_state, job.data[0]);
@@ -384,6 +401,7 @@ fn return_to_parent(
 		}
 		graph.edges[module::ACTIVE_TASK] = Id::NONE;
 	}
+	Ok(())
 }
 
 pub(crate) fn terminal(job: Record) -> bool {
@@ -588,8 +606,9 @@ pub(crate) fn error_phase(class: error::Class) -> u8 {
 }
 
 fn called(heap: &Heap<'_>, job: &Record) -> bool {
-	heap.get(job.edges[ACTIVATION])
-		.is_some_and(|frame| frame.data[0] != 0)
+	heap.get(job.edges[ACTIVATION]).is_some_and(|frame| {
+		matches!(frame.data[0], SCRIPT_ACTIVATION | PROMISE_ACTIVATION)
+	})
 }
 
 fn raise_runtime(heap: &Heap<'_>, job: &mut Record, phase: u8) {
@@ -629,10 +648,15 @@ fn raise_operand(heap: &Heap<'_>, job: &mut Record, operand: Id, rest: Id) {
 fn begin_return(heap: &mut Heap<'_>, job: &mut Record, operand: Id, rest: Id) {
 	job.edges[STACK] = rest;
 	if rest == Id::NONE {
-		let value = heap
-			.get(operand)
-			.unwrap_or_else(|| Record::new(Kind::Operand));
-		return_from_call(heap, job, Ok(value));
+		if job.data[ASYNC_JOB] != 0 && !called(heap, job) {
+			stop(job, COMPLETE);
+			job.edges[NATIVE] = operand;
+		} else {
+			let value = heap
+				.get(operand)
+				.unwrap_or_else(|| Record::new(Kind::Operand));
+			return_from_call(heap, job, Ok(value));
+		}
 	} else {
 		job.data[0] = UNWIND;
 		job.data[EXCEPTION] = RETURN_COMPLETION;
@@ -832,7 +856,7 @@ fn advance<C>(
 					| Op::SetName
 					| Op::UpdateName
 			) {
-				return invoke(heap, job, task, host, instruction, op);
+				return invoke(heap, job, task, graph, host, instruction, op);
 			}
 			if matches!(
 				op,
@@ -857,7 +881,11 @@ fn advance<C>(
 			if op == Op::Await {
 				let awaited = heap.read(job.edges[STACK]);
 				reaction::wait(heap, task_id, awaited)?;
-				task.edges[module::KEPT_OBJECTS] = Id::NONE;
+				if task.data[0] != module::ASYNC_TASK
+					|| task.edges[module::PARENTS] == Id::NONE
+				{
+					task.edges[module::KEPT_OBJECTS] = Id::NONE;
+				}
 				job.data[0] = AWAIT;
 				job.data[EXCEPTION] = 0;
 				return Ok(1);
@@ -1413,6 +1441,7 @@ fn invoke<C>(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
 	task: &mut Record,
+	graph: &mut Record,
 	host: &mut HostTick<'_, C>,
 	instruction: Record,
 	op: Op,
@@ -1477,7 +1506,19 @@ fn invoke<C>(
 				}
 			}
 		}
-		Outcome::Call { code, scope } => {
+		Outcome::Call {
+			code,
+			scope,
+			asynchronous: true,
+		} => {
+			start_async_call(heap, job, graph, frame, code, scope)?;
+			return Ok(work);
+		}
+		Outcome::Call {
+			code,
+			scope,
+			asynchronous: false,
+		} => {
 			let mut activation = Record::new(Kind::Activation);
 			activation.data[0] = SCRIPT_ACTIVATION;
 			activation.edges[lexical::ACT_SCOPE] = scope;
@@ -1770,6 +1811,32 @@ pub(crate) fn module_scope(heap: &Heap<'_>, job: &Record) -> Id {
 		.map_or(Id::NONE, |instruction| instruction.edges[3])
 }
 
+fn start_async_call(
+	heap: &mut Heap<'_>,
+	caller: &Record,
+	graph: &mut Record,
+	frame: Id,
+	code: Id,
+	scope: Id,
+) -> Result<(), MemoryError> {
+	heap.require(4)?;
+	let promise = heap.allocate(Record::new(Kind::Promise))?;
+	let mut activation = Record::new(Kind::Activation);
+	activation.data[0] = ASYNC_ACTIVATION;
+	activation.edges[3] = native::js_arguments(heap, frame);
+	activation.edges[lexical::ACT_SCOPE] = scope;
+	let mut job = Record::new(Kind::Evaluation);
+	job.data[0] = RUN;
+	job.data[ASYNC_JOB] = 1;
+	job.edges[CODE] = caller.edges[CODE];
+	job.edges[ACTIVE] = code;
+	job.edges[ACTIVATION] = heap.allocate(activation)?;
+	let job = heap.allocate(job)?;
+	module::activate_async(heap, graph, job, promise)?;
+	native::deliver(heap, frame, Ok(promise::operand(promise)));
+	Ok(())
+}
+
 fn start_promise_executor(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
@@ -1827,10 +1894,16 @@ fn scope_step(
 		Op::OpenScope
 			if argument == Id::NONE && instruction.edges[2] == Id::NONE => {}
 		Op::OpenScope if setup == Id::NONE => {
-			let parent = heap
-				.get(job.edges[ACTIVATION])
-				.map_or(Id::NONE, |activation| activation.edges[3]);
-			let args = native::js_arguments(heap, parent);
+			let args = heap.get(job.edges[ACTIVATION]).map_or(
+				Id::NONE,
+				|activation| {
+					if activation.data[0] == ASYNC_ACTIVATION {
+						activation.edges[3]
+					} else {
+						native::js_arguments(heap, activation.edges[3])
+					}
+				},
+			);
 			job.edges[NATIVE] = lexical::prepare_scope(
 				heap,
 				argument,
@@ -2010,6 +2083,7 @@ fn execute(
 					heap,
 					instruction.edges[1],
 					current_scope(heap, job),
+					instruction.data[2] != 0,
 				)?
 			} else {
 				Record::new(Kind::Operand)
@@ -2385,6 +2459,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				_ => false,
 			};
 			correct_phase
+				&& record.data[ASYNC_JOB] <= 1
 				&& record.data[1] <= RETRY
 				&& (record.data[0] != THROW || Value::decode(&record).is_some())
 				&& is(record.edges[CODE], Kind::Code)
@@ -2397,6 +2472,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						}
 						EXPORT_PREPARE => {
 							is(record.edges[NATIVE], Kind::ExportValidation)
+						}
+						COMPLETE if record.data[ASYNC_JOB] != 0 => {
+							is(record.edges[NATIVE], Kind::Operand)
 						}
 						LINK => is(record.edges[NATIVE], Kind::ExportSearch),
 						UNWIND => is(record.edges[NATIVE], Kind::Operand),
@@ -2485,6 +2563,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				optional(record.edges[lexical::ACT_SCOPE], Kind::Environment)
 			}) && match record.data[0] {
 				0 => record.edges[..4].iter().all(|&edge| edge == Id::NONE),
+				ASYNC_ACTIVATION => {
+					record.edges[..3].iter().all(|&edge| edge == Id::NONE)
+						&& optional(record.edges[3], Kind::Operand)
+				}
 				SCRIPT_ACTIVATION | PROMISE_ACTIVATION => {
 					optional(record.edges[0], Kind::Activation)
 						&& stack(record.edges[1])
@@ -2501,7 +2583,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			}
 		}
 		Kind::Function => {
-			is(record.edges[0], Kind::Instruction)
+			record.data[0] <= 1
+				&& is(record.edges[0], Kind::Instruction)
 				&& optional(record.edges[1], Kind::Environment)
 				&& optional(record.edges[2], Kind::Code)
 				&& optional(

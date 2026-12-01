@@ -125,3 +125,60 @@ fn executor_frames_and_escaped_resolvers_survive_snapshots() {
 	}
 	panic!("evaluation did not finish");
 }
+
+#[test]
+fn async_functions_run_to_the_first_await_and_resume_in_fifo_order() {
+	let source = "
+		let order = 0;
+		async function inner(n) {
+			order = order * 10 + 1;
+			const value = await n;
+			order = order * 10 + 3;
+			return value;
+		}
+		async function outer(n) { return (await inner(n)) + 1; }
+		const result = outer(41);
+		order = order * 10 + 2;
+		const answer = await result;
+		if (order === 123) throw answer;
+	";
+	let mut bytes = [0; 64 * 1024];
+	let mut other = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter.start_module(source).unwrap();
+	for step in 0..2500 {
+		if step % 7 == 0 {
+			let mut image = vec![0; interpreter.snapshot_size()];
+			interpreter.capture(&mut image).unwrap();
+			let mut restored = Interpreter::restore(&mut other, &image)
+				.unwrap_or_else(|error| {
+					panic!("restore at work step {step}: {error:?}")
+				});
+			assert_eq!(drive(&mut restored), thrown(42.0), "work step {step}");
+		}
+		match interpreter.step(1) {
+			StepStatus::BudgetExhausted => {}
+			status => {
+				assert_eq!(status, thrown(42.0));
+				return;
+			}
+		}
+	}
+	panic!("evaluation did not finish");
+}
+
+#[test]
+fn async_call_promises_adopt_returns_and_preserve_rejections() {
+	for source in [
+		"async function value() { return Promise.resolve(42); } throw await value();",
+		"const twice = async function (n) { return (await n) * 2; }; throw await twice(21);",
+		"async function value() { await 0; throw 42; } try { await value(); } catch (reason) { throw reason; }",
+		"async function value() { try { return 800; } finally { await 0; return 42; } } throw await value();",
+		"const async = 42; throw async;",
+	] {
+		let mut bytes = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert_eq!(drive(&mut interpreter), thrown(42.0), "{source}");
+	}
+}

@@ -8,6 +8,7 @@ pub(crate) const PARAMETER: u8 = 8;
 pub(crate) const CATCH: u8 = 16;
 pub(crate) const HOISTED_FUNCTION: u8 = 32;
 pub(crate) const FUNCTION_VAR: u8 = 64;
+pub(crate) const ASYNC_FUNCTION: u8 = 128;
 pub(crate) const INITIALIZED: usize = 32;
 pub(crate) const HIDDEN_EXPORT: usize = 3;
 
@@ -32,8 +33,10 @@ pub(crate) fn closure(
 	heap: &mut Heap<'_>,
 	entry: Id,
 	scope: Id,
+	asynchronous: bool,
 ) -> Result<Record, MemoryError> {
 	let mut function = Record::new(Kind::Function);
+	function.data[0] = u8::from(asynchronous);
 	function.edges[0] = entry;
 	function.edges[1] = scope;
 	let mut operand = Record::new(Kind::Operand);
@@ -76,7 +79,12 @@ pub(crate) fn scope_step(
 	binding.edges[DEFINITION] = declaration;
 	if definition.data[0] & HOISTED_FUNCTION != 0 {
 		heap.require(2)?;
-		let value = closure(heap, definition.edges[2], scope)?;
+		let value = closure(
+			heap,
+			definition.edges[2],
+			scope,
+			definition.data[0] & ASYNC_FUNCTION != 0,
+		)?;
 		assign_value(&mut binding, value);
 	} else if definition.data[0] & PARAMETER != 0 {
 		if setup.data[LOOKUP_PARAMETER] == 0 {
@@ -231,15 +239,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	let optional = |id, kind| id == Id::NONE || is(id, kind);
 	match record.kind {
 		Kind::Declaration => {
-			record.data[0]
-				& !(CONSTANT
-					| EXPORTED
-					| IMPORTED
-					| PARAMETER
-					| CATCH
-					| HOISTED_FUNCTION
-					| FUNCTION_VAR)
-				== 0
+			(record.data[0] & ASYNC_FUNCTION == 0
+				|| record.data[0] & HOISTED_FUNCTION != 0)
 				&& record.data[HIDDEN_EXPORT] <= 1
 				&& (record.data[HIDDEN_EXPORT] == 0
 					|| record.data[0] & IMPORTED != 0)
