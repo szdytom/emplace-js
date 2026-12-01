@@ -119,9 +119,6 @@ fn read_options(
 		return Ok(Step::Invalid);
 	}
 	state.edges[CURSOR] = if namespace {
-		if name.length == 0 {
-			return Ok(Step::Done(false));
-		}
 		export_resolution::start(heap, target, name, Id::NONE)?
 	} else {
 		if heap.read(target).kind == Kind::Function

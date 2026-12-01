@@ -1605,6 +1605,100 @@ fn star_exports_are_live_through_cycles_namespaces_and_snapshots() {
 }
 
 #[test]
+fn quoted_module_names_link_empty_unicode_and_reexported_names_after_restore() {
+	let mut memory = [0; 256 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_named_module(ModuleId(1), r#"
+		import { "" as empty, "\uD83C\uDFAE" as emoji, "a space" as spaced } from './barrel.js';
+		import * as ns from './barrel.js';
+		const keys = Object.getOwnPropertyNames(ns);
+		if (empty === 42 && emoji === empty && spaced === empty && ns["z name"][""] === empty
+			&& ns["🎮"] === empty && Object.hasOwn(ns, "") && !Reflect.deleteProperty(ns, "")
+			&& Reflect.defineProperty(ns, "", {value: empty}) && keys.length === 5
+			&& keys[0] === "" && keys[1] === "a space" && keys[2] === "six points"
+			&& keys[3] === "z name" && keys[4] === "🎮") throw empty;
+	"#).unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	let capture = |interpreter: Interpreter<'_>| {
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		snapshot
+	};
+	for boundary in 0..3000 {
+		match interpreter.step(7) {
+			StepStatus::BudgetExhausted => {
+				let snapshot = capture(interpreter);
+				interpreter = Interpreter::restore(&mut memory, &snapshot)
+					.unwrap_or_else(|error| {
+						panic!("restore at boundary {boundary}: {error:?}")
+					});
+			}
+			StepStatus::WaitingForModule(request) => {
+				let specifier: Vec<_> = interpreter
+					.pending_module_load()
+					.unwrap()
+					.specifier_bytes()
+					.collect();
+				let (id, source) = match specifier.as_slice() {
+					b"./barrel.js" => (
+						2,
+						r#"export * from './leaf.js';
+						export { "six points" as "a space" } from './leaf.js';
+						export * as "z name" from './leaf.js';"#,
+					),
+					b"./leaf.js" => (
+						3,
+						r#"const v = 42;
+						export { v as "", v as "six points", v as "🎮" };"#,
+					),
+					_ => unreachable!(),
+				};
+				interpreter
+					.provide_module(request, ModuleId(id), source)
+					.unwrap();
+			}
+			outcome => {
+				assert_eq!(outcome, expected);
+				for id in [ModuleId(2), ModuleId(3)] {
+					for name in ["", "🎮"] {
+						assert_eq!(
+							interpreter.module_export(id, name).unwrap(),
+							Some(HostValue::Primitive(Value::Number(42.0)))
+						);
+					}
+				}
+				return;
+			}
+		}
+	}
+	panic!("quoted module names did not finish linking and evaluating");
+}
+
+#[test]
+fn quoted_module_names_reject_lone_surrogates_duplicate_names_and_local_references()
+ {
+	for source in [
+		r#"const a = 1; export { a as "\uD800" };"#,
+		r#"export * as "\uDFFF" from "./missing.js";"#,
+		r#"import { "\uD800a" as a } from "./missing.js";"#,
+		r#"const a = 1; export { a as "", a as "" };"#,
+		r#"const a = 1; export { "a" };"#,
+		r#"import { "a" } from "./missing.js";"#,
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert!(
+			matches!(
+				run(&mut interpreter, &mut Vec::new(), 1),
+				StepStatus::Failed(ScriptError::Syntax { .. })
+			),
+			"{source}"
+		);
+	}
+}
+
+#[test]
 fn star_export_ambiguity_uses_binding_identity_and_respects_explicit_exports() {
 	for (entry, barrel, success) in [
 		(

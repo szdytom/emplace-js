@@ -327,7 +327,8 @@ pub(crate) fn valid(heap: &Heap<'_>, entry: Record) -> bool {
 		}
 		Kind::NamespaceKey => {
 			let name = name(entry);
-			syntax::has_span(heap, name.cursor, name.offset, name.length)
+			syntax::valid_cursor(heap, name.cursor, name.offset)
+				&& syntax::has_span(heap, name.cursor, name.offset, name.length)
 				&& optional(entry.edges[NEXT_KEY], Kind::NamespaceKey)
 				&& optional(entry.edges[BEFORE], Kind::NamespaceKey)
 				&& optional(entry.edges[AFTER], Kind::NamespaceKey)

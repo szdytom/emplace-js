@@ -141,10 +141,11 @@ pub(crate) enum Token {
 	In,
 	Class,
 	Delete,
+	QuotedModuleName,
 }
 
 impl Token {
-	const ALL: [Self; 78] = [
+	const ALL: [Self; 79] = [
 		Self::End,
 		Self::Name,
 		Self::Number,
@@ -223,6 +224,7 @@ impl Token {
 		Self::In,
 		Self::Class,
 		Self::Delete,
+		Self::QuotedModuleName,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -1212,6 +1214,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					record.word(8) == 0 && record.edges[1] == Id::NONE
 				}
 				Some(Token::String) => record.word(8) >= 2,
+				Some(Token::QuotedModuleName) => {
+					record.edges[0] == Id::NONE && record.edges[1] != Id::NONE
+				}
 				Some(_) => record.word(8) != 0,
 				None => false,
 			};

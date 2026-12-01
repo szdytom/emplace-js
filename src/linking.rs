@@ -132,6 +132,9 @@ pub(crate) fn search_step(heap: &mut Heap<'_>, id: Id, env: Id) -> SearchStep {
 			binding_export_name(heap, candidate)
 		};
 		if let Some(name) = name.filter(|name| name.length == search.word(4)) {
+			if name.length == 0 {
+				return found(search, candidate);
+			}
 			search.edges[LEFT] = search.edges[SOURCE];
 			search.edges[RIGHT] = name.cursor;
 			search.data[2] = search.data[1];
@@ -152,13 +155,7 @@ pub(crate) fn search_step(heap: &mut Heap<'_>, id: Id, env: Id) -> SearchStep {
 			search.edges[RIGHT] = Id::NONE;
 			search.data[0] = SCANNING;
 		} else if search.word(8) == 1 {
-			return if search.data[USING_ALIASES] == 0 {
-				SearchStep::Found(search.edges[CANDIDATE])
-			} else if candidate.edges[3] == Id::NONE {
-				SearchStep::Missing
-			} else {
-				SearchStep::Found(candidate.edges[3])
-			};
+			return found(search, candidate);
 		} else {
 			search.edges[LEFT] = left_next;
 			search.edges[RIGHT] = right_next;
@@ -169,6 +166,19 @@ pub(crate) fn search_step(heap: &mut Heap<'_>, id: Id, env: Id) -> SearchStep {
 	}
 	heap.write(id, search);
 	SearchStep::Pending
+}
+
+fn found(search: Record, candidate: Record) -> SearchStep {
+	let binding = if search.data[USING_ALIASES] == 0 {
+		search.edges[CANDIDATE]
+	} else {
+		candidate.edges[3]
+	};
+	if binding == Id::NONE {
+		SearchStep::Missing
+	} else {
+		SearchStep::Found(binding)
+	}
 }
 
 pub(crate) enum LinkStep {
@@ -291,6 +301,9 @@ pub(crate) fn validate_alias(
 			if let Some(other) =
 				other.filter(|other| other.length == name.length)
 			{
+				if name.length == 0 {
+					return Ok(Validation::Syntax(token.word(4)));
+				}
 				record.edges[VALIDATION_LEFT] = name.cursor;
 				record.edges[VALIDATION_RIGHT] = other.cursor;
 				record.data[1] = 1;
@@ -408,7 +421,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					)));
 	}
 	record.data[0] <= COMPARING
-		&& record.word(4) != 0
+		&& syntax::valid_cursor(heap, record.edges[SOURCE], record.data[1])
 		&& syntax::has_span(
 			heap,
 			record.edges[SOURCE],

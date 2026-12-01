@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 39 |
+| 8 | 4 | Format version, currently 40 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -39,7 +39,7 @@ All payload integers are unsigned unless otherwise specified.
 | 5 | Weak edge | Target (weak) | |
 | 6 | Source | Next source chunk | Byte count at 0, UTF-8 bytes from 1 |
 | 7 | Lexer | Input cursor, first token, last token, token start cursor, first significant decimal digit cursor | Lexer state |
-| 8 | Token | Next token, source cursor | Token state |
+| 8 | Token | Next token, source cursor | Token state. A decoded module name has no next token and its source cursor points into the decoded WTF-8 name or at the opening quote for an empty name. |
 | 9 | Compiler | Current token, first instruction, last instruction, top task, compiler context | 32-bit function, finally, and loop nesting depths at 0, 4, and 8 |
 | 10 | Compiler task | Next task, pending branch, loop start | Task state |
 | 11 | Instruction | Next instruction, opcode-specific target, lexical code owner or export aliases, persistent module environment, compiler block metadata or cached import.meta object | Opcode at 0, value or call metadata |

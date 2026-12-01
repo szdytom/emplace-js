@@ -48,6 +48,13 @@ const CLASS_STATIC: usize = 3;
 const CLASS_CONSTRUCTOR_METHOD: usize = 4;
 const CLASS_STACK_KEY: usize = 5;
 const CLASS_METHOD_ASYNC: usize = 6;
+const QUOTED_IMPORT_NAME: u8 = 0;
+const QUOTED_EXPORT_SOURCE: u8 = 1;
+const QUOTED_EXPORT_NAME: u8 = 2;
+const QUOTED_EXPORT_NAMESPACE: u8 = 3;
+const MODULE_NAME_SCANNING: usize = 2;
+const MODULE_NAME_OFFSET: usize = 3;
+const MODULE_NAME_HIGH_SURROGATE: usize = 4;
 const PARAMETER_NAME: u8 = 0;
 const PARAMETER_SEPARATOR: u8 = 1;
 const REST_NAME: u8 = 2;
@@ -340,10 +347,11 @@ enum Task {
 	Delete,
 	ClassComputed,
 	ClassString,
+	QuotedModuleName,
 }
 
 impl Task {
-	const ALL: [Self; 96] = [
+	const ALL: [Self; 97] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -440,6 +448,7 @@ impl Task {
 		Self::Delete,
 		Self::ClassComputed,
 		Self::ClassString,
+		Self::QuotedModuleName,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -988,6 +997,119 @@ impl Compiler<'_, '_> {
 		declaration.edges[3] = remote;
 		declaration.edges[4] = import;
 		self.declare_name(id, declaration, local, flags)
+	}
+
+	fn start_quoted_module_name(
+		&mut self,
+		action: u8,
+		token: Record,
+	) -> Result<(), MemoryError> {
+		self.heap.require(3)?;
+		let builder = text::literal(self.heap, token)?;
+		self.push(Task::QuotedModuleName, action)?;
+		let id = self.state.edges[TOP];
+		let mut task = self.heap.read(id);
+		task.edges[1] = self.state.edges[TOKEN];
+		task.edges[2] = builder;
+		self.heap.write(id, task);
+		self.consume(token);
+		Ok(())
+	}
+
+	fn quoted_module_name(
+		&mut self,
+		id: Id,
+		mut task: Record,
+		action: u8,
+	) -> Result<(), CompileError> {
+		let token = self.heap.read(task.edges[1]);
+		if task.data[MODULE_NAME_SCANNING] == 0 {
+			if let Some(text) =
+				self.decode_text_step(task.edges[2], token.word(4))?
+			{
+				let string = self.heap.read(text);
+				task.data[MODULE_NAME_SCANNING] = 1;
+				task.edges[2] = text;
+				task.edges[3] = string.edges[0];
+				task.set_word(8, string.word(0));
+				self.heap.write(id, task);
+			}
+			return Ok(());
+		}
+		if task.word(8) != 0 {
+			// Module export names require well-formed UTF-16.
+			let (unit, next, offset) = text::read_unit(
+				self.heap,
+				task.edges[3],
+				task.data[MODULE_NAME_OFFSET],
+			);
+			let low = (0xdc00..=0xdfff).contains(&unit);
+			if low != (task.data[MODULE_NAME_HIGH_SURROGATE] != 0) {
+				return Err(CompileError::Syntax(token.word(4)));
+			}
+			task.data[MODULE_NAME_HIGH_SURROGATE] =
+				u8::from((0xd800..=0xdbff).contains(&unit));
+			task.edges[3] = next;
+			task.data[MODULE_NAME_OFFSET] = offset;
+			task.set_word(8, task.word(8) - 1);
+			self.heap.write(id, task);
+			return Ok(());
+		}
+		if task.data[MODULE_NAME_HIGH_SURROGATE] != 0 {
+			return Err(CompileError::Syntax(token.word(4)));
+		}
+		self.heap
+			.require(1 + u32::from(action >= QUOTED_EXPORT_NAME))?;
+		let text = self.heap.read(task.edges[2]);
+		let mut decoded = Record::new(Kind::Token);
+		decoded.data[0] = Token::QuotedModuleName as u8;
+		decoded.edges[1] = text.edges[0];
+		if decoded.edges[1] == Id::NONE {
+			// An empty named import still has a source cursor.
+			decoded.edges[1] = token.edges[1];
+			decoded.data[2] = token.data[2];
+		}
+		decoded.set_word(4, token.word(4));
+		decoded.set_word(8, text.word(4));
+		let name = self.heap.allocate(decoded)?;
+		let parent_id = task.edges[0];
+		let mut parent = self.heap.read(parent_id);
+		match action {
+			QUOTED_IMPORT_NAME => {
+				parent.edges[3] = name;
+				self.replace(parent_id, parent, Task::ImportList, 1);
+			}
+			QUOTED_EXPORT_SOURCE => {
+				parent.edges[3] = name;
+				self.replace(parent_id, parent, Task::ExportList, 1);
+			}
+			QUOTED_EXPORT_NAME => {
+				self.queue_export(&mut parent, name)?;
+				self.replace(parent_id, parent, Task::ExportList, 3);
+			}
+			QUOTED_EXPORT_NAMESPACE => {
+				self.export_namespace_alias(parent_id, parent, name)?;
+			}
+			_ => unreachable!(),
+		}
+		self.pop(task);
+		Ok(())
+	}
+
+	fn export_namespace_alias(
+		&mut self,
+		id: Id,
+		mut task: Record,
+		name: Id,
+	) -> Result<(), MemoryError> {
+		task.edges[3] = name;
+		self.queue_export(&mut task, name)?;
+		let id_alias = task.edges[2];
+		let mut alias = self.heap.read(id_alias);
+		alias.data[0] = 1;
+		self.heap.write(id_alias, alias);
+		self.replace(id, task, Task::ExportFinish, 1);
+		Ok(())
 	}
 
 	fn import_clause(
@@ -2205,6 +2327,9 @@ impl Compiler<'_, '_> {
 					self.consume(token);
 					self.replace(id, task, Task::ImportList, 1);
 				}
+				0 if symbol == Token::String => {
+					self.start_quoted_module_name(QUOTED_IMPORT_NAME, token)?;
+				}
 				1 if symbol == Token::Name
 					&& syntax::matches_text(self.heap, token, b"as") =>
 				{
@@ -2244,6 +2369,7 @@ impl Compiler<'_, '_> {
 				self.consume(token);
 				self.start_import_specifier(id, task)?;
 			}
+			Task::QuotedModuleName => self.quoted_module_name(id, task, arg)?,
 			Task::ImportSpecifier => {
 				if let Some(specifier) =
 					self.decode_text_step(task.edges[4], task.word(4))?
@@ -2390,17 +2516,20 @@ impl Compiler<'_, '_> {
 				}
 				self.consume(alias);
 				let name = self.token();
-				if !Token::decode(name.data[0]).unwrap().identifier_name() {
+				let symbol = Token::decode(name.data[0]).unwrap();
+				if symbol == Token::String {
+					self.start_quoted_module_name(
+						QUOTED_EXPORT_NAMESPACE,
+						name,
+					)?;
+					return Ok(());
+				}
+				if !symbol.identifier_name() {
 					return Err(CompileError::Syntax(name.word(4)));
 				}
 				let name_id = self.state.edges[TOKEN];
-				task.edges[3] = name_id;
-				self.queue_export(&mut task, name_id)?;
-				let mut pending = self.heap.read(task.edges[2]);
-				pending.data[0] = 1;
-				self.heap.write(task.edges[2], pending);
+				self.export_namespace_alias(id, task, name_id)?;
 				self.consume(name);
-				self.replace(id, task, Task::ExportFinish, 1);
 			}
 			Task::ModuleExport if symbol == Token::Class => {
 				self.consume(token);
@@ -2426,6 +2555,9 @@ impl Compiler<'_, '_> {
 					self.consume(token);
 					self.replace(id, task, Task::ExportList, 1);
 				}
+				(0, Token::String) => {
+					self.start_quoted_module_name(QUOTED_EXPORT_SOURCE, token)?;
+				}
 				(1, Token::Name)
 					if syntax::matches_text(self.heap, token, b"as") =>
 				{
@@ -2441,6 +2573,9 @@ impl Compiler<'_, '_> {
 					self.queue_export(&mut task, self.state.edges[TOKEN])?;
 					self.consume(token);
 					self.replace(id, task, Task::ExportList, 3);
+				}
+				(2, Token::String) => {
+					self.start_quoted_module_name(QUOTED_EXPORT_NAME, token)?;
 				}
 				(3, Token::Comma) => {
 					self.consume(token);
@@ -3597,6 +3732,29 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							is(record.edges[3], Kind::Token)
 						} else {
 							record.edges[3] == Id::NONE
+						}
+				}
+				Task::QuotedModuleName => {
+					record.data[1] <= QUOTED_EXPORT_NAMESPACE
+						&& is(record.edges[1], Kind::Token)
+						&& record.data[MODULE_NAME_HIGH_SURROGATE] <= 1
+						&& record.edges[4] == Id::NONE
+						&& match record.data[MODULE_NAME_SCANNING] {
+							0 => {
+								is(record.edges[2], Kind::TextBuilder)
+									&& record.edges[3] == Id::NONE
+							}
+							1 => {
+								is(record.edges[2], Kind::Text)
+									&& (record.word(8) == 0
+										|| record.edges[3] != Id::NONE)
+									&& syntax::valid_cursor(
+										heap,
+										record.edges[3],
+										record.data[MODULE_NAME_OFFSET],
+									)
+							}
+							_ => false,
 						}
 				}
 				Task::ImportList

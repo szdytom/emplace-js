@@ -305,7 +305,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					|| record.data[0] & !EXPORTED == 0)
 				&& (record.data[HIDDEN_EXPORT] == 0
 					|| record.data[0] & IMPORTED != 0)
-				&& record.word(4) != 0
+				&& (record.word(4) != 0 || record.data[HIDDEN_EXPORT] != 0)
+				&& syntax::valid_cursor(heap, record.edges[1], record.data[1])
 				&& syntax::has_span(
 					heap,
 					record.edges[1],
@@ -318,14 +319,16 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						&& if record.edges[3] == Id::NONE {
 							record.word(12) == 0 && record.edges[4] == Id::NONE
 						} else {
-							record.word(12) != 0
-								&& syntax::has_span(
-									heap,
-									record.edges[3],
-									record.data[2],
-									record.word(12),
-								)
-								&& optional(record.edges[4], Kind::Binding)
+							syntax::valid_cursor(
+								heap,
+								record.edges[3],
+								record.data[2],
+							) && syntax::has_span(
+								heap,
+								record.edges[3],
+								record.data[2],
+								record.word(12),
+							) && optional(record.edges[4], Kind::Binding)
 						}
 				} else {
 					record.edges[3..].iter().all(|&edge| edge == Id::NONE)

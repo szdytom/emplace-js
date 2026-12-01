@@ -1549,10 +1549,7 @@ fn index_property(
 				name,
 			);
 		}
-		if base.data[0] == intrinsic::MODULE_NAMESPACE
-			&& !write
-			&& name.length != 0
-		{
+		if base.data[0] == intrinsic::MODULE_NAMESPACE && !write {
 			return namespace_property(heap, job, base, instruction, name);
 		}
 		if !write
@@ -2079,7 +2076,7 @@ fn delete_own_property(
 				}
 			}
 		}
-		intrinsic::MODULE_NAMESPACE if name.length != 0 => {
+		intrinsic::MODULE_NAMESPACE => {
 			if *cursor == Id::NONE {
 				*cursor = export_resolution::start(heap, id, name, Id::NONE)?;
 				return Ok(None);
@@ -2304,7 +2301,7 @@ fn has_property(
 				object::Search::Missing => Absent,
 			}
 		}
-		intrinsic::MODULE_NAMESPACE if name.length != 0 => {
+		intrinsic::MODULE_NAMESPACE => {
 			if *cursor == Id::NONE {
 				*cursor =
 					export_resolution::start(heap, target, name, Id::NONE)?;

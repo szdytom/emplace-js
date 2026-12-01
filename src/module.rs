@@ -249,37 +249,54 @@ impl<'mem> Interpreter<'mem> {
 		};
 		let job = self.heap.read(job_id);
 		let scope = evaluation::module_scope(&self.heap, &job);
+		if name.chars().any(|character| character.len_utf16() == 2) {
+			return self.read_resolved_export(job_id, name);
+		}
 		if let Some(binding) = explicit_export(&self.heap, scope, name) {
 			return self.read_export(binding);
 		}
 		let code = self.heap.read(job.edges[evaluation::CODE]);
 		let mut next = code.edges[FIRST_IMPORT];
 		while let Some(import) = self.heap.get(next) {
-			if import.data[EXPORT_STAR] != 0
-				&& !name.is_empty()
-				&& name != "default"
-			{
-				return self.read_star_export(job_id, name);
+			if import.data[EXPORT_STAR] != 0 && name != "default" {
+				return self.read_resolved_export(job_id, name);
 			}
 			next = import.edges[NEXT_IMPORT];
 		}
 		Ok(None)
 	}
 
-	fn read_star_export(
+	fn read_resolved_export(
 		&mut self,
 		job: Id,
 		name: &str,
 	) -> Result<Option<HostValue>, ExportError> {
 		let cursor = syntax::store_source(&mut self.heap, name, 3)
 			.map_err(ExportError::Memory)?;
-		let name = crate::linking::Name {
+		let mut span = crate::linking::Name {
 			cursor,
 			offset: 0,
 			length: name.len() as u32,
 		};
+		if name.chars().any(|character| character.len_utf16() == 2) {
+			let builder = text::copy_name(&mut self.heap, span)
+				.map_err(ExportError::Memory)?;
+			loop {
+				if let text::Build::Done(text_id) =
+					text::step(&mut self.heap, builder)
+						.map_err(ExportError::Memory)?
+				{
+					span = crate::linking::Name::from_text(
+						&self.heap,
+						text::operand(text_id),
+					)
+					.unwrap();
+					break;
+				}
+			}
+		}
 		let resolution =
-			export_resolution::start(&mut self.heap, job, name, Id::NONE)
+			export_resolution::start(&mut self.heap, job, span, Id::NONE)
 				.map_err(ExportError::Memory)?;
 		loop {
 			match export_resolution::step(&mut self.heap, resolution)
