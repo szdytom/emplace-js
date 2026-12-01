@@ -284,7 +284,16 @@ fn append(
 			write_unit(&mut bytes[first..], 0xdc00 | (subtracted & 0x3ff));
 		(2, first + second)
 	};
+	append_encoded(heap, builder, &bytes[..length], units)
+}
 
+fn append_encoded(
+	heap: &mut Heap<'_>,
+	builder: &mut Record,
+	bytes: &[u8],
+	units: u32,
+) -> Result<(), MemoryError> {
+	let length = bytes.len();
 	let text_id = builder.edges[OUTPUT];
 	let mut text = heap.read(text_id);
 	let unit_count = text
@@ -302,13 +311,12 @@ fn append(
 		.unwrap_or_else(|| Record::new(Kind::Source));
 	let used = chunk.data[0] as usize;
 	if previous != Id::NONE && used + length <= syntax::CHUNK_BYTES {
-		chunk.data[1 + used..1 + used + length]
-			.copy_from_slice(&bytes[..length]);
+		chunk.data[1 + used..1 + used + length].copy_from_slice(bytes);
 		chunk.data[0] += length as u8;
 		heap.write(previous, chunk);
 	} else {
 		let mut next = Record::new(Kind::Source);
-		next.data[1..1 + length].copy_from_slice(&bytes[..length]);
+		next.data[1..1 + length].copy_from_slice(bytes);
 		next.data[0] = length as u8;
 		let next = heap.allocate(next)?;
 		if previous == Id::NONE {
@@ -323,6 +331,53 @@ fn append(
 	text.set_word(4, byte_count);
 	heap.write(text_id, text);
 	Ok(())
+}
+
+pub(crate) fn start_output(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
+	heap.require(2)?;
+	let mut builder = Record::new(Kind::TextBuilder);
+	builder.edges[OUTPUT] = heap.allocate(Record::new(Kind::Text))?;
+	heap.allocate(builder)
+}
+
+pub(crate) fn output(heap: &Heap<'_>, writer: Id) -> Record {
+	operand(heap.read(writer).edges[OUTPUT])
+}
+
+pub(crate) fn write_ascii(
+	heap: &mut Heap<'_>,
+	writer: Id,
+	value: &[u8],
+) -> Result<(), MemoryError> {
+	let mut builder = heap.read(writer);
+	append_encoded(heap, &mut builder, value, value.len() as u32)?;
+	heap.write(writer, builder);
+	Ok(())
+}
+
+pub(crate) fn write_point(
+	heap: &mut Heap<'_>,
+	writer: Id,
+	point: u32,
+) -> Result<(), MemoryError> {
+	let mut builder = heap.read(writer);
+	append(heap, &mut builder, point)?;
+	heap.write(writer, builder);
+	Ok(())
+}
+
+pub(crate) fn write_number(
+	heap: &mut Heap<'_>,
+	writer: Id,
+	number: f64,
+) -> Result<(), MemoryError> {
+	if number == 0.0 {
+		write_ascii(heap, writer, b"0")
+	} else if number.is_finite() {
+		write_ascii(heap, writer, number_ascii(number).as_str().as_bytes())
+	} else {
+		write_ascii(heap, writer, b"null")
+	}
 }
 
 pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Build, MemoryError> {
@@ -580,7 +635,7 @@ pub(crate) fn access(heap: &mut Heap<'_>, id: Id) -> Option<u16> {
 	None
 }
 
-fn read_unit(heap: &Heap<'_>, id: Id, offset: u8) -> (u16, Id, u8) {
+pub(crate) fn read_unit(heap: &Heap<'_>, id: Id, offset: u8) -> (u16, Id, u8) {
 	let (first, mut next, mut offset) = syntax::read_source(heap, id, offset);
 	let (mut unit, remaining) = match first {
 		0..=0x7f => (u16::from(first), 0),

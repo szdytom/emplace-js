@@ -320,6 +320,8 @@ pub(crate) enum Outcome {
 	},
 	StartPropertyKeys(Record),
 	StepPropertyKeys(Id),
+	StartStringify(Record),
+	StepStringify(Id),
 	StartNumberConversion(Id),
 	StartTextComparison {
 		left: Id,
@@ -1299,6 +1301,19 @@ pub(crate) fn step<C>(
 				);
 			}
 			Builtin::FunctionCall => unreachable!(),
+			Builtin::JsonStringify => {
+				let cursor = frame.edges[NAME_CURSOR];
+				if cursor != Id::NONE {
+					return (Outcome::StepStringify(cursor), 1);
+				}
+				let value = heap
+					.get(frame.edges[ARGUMENTS])
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				if crate::json_stringify::omitted(value) {
+					return (Outcome::Return(Value::Undefined), 1);
+				}
+				return (Outcome::StartStringify(value), 1);
+			}
 			Builtin::JsonParse => {
 				let argument = heap
 					.get(frame.edges[ARGUMENTS])
@@ -1882,6 +1897,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						if matches!(builtin, Some(Builtin::ObjectKeys)) =>
 					{
 						optional(record.edges[NAME_CURSOR], Kind::PropertyKeys)
+					}
+					INVOKE_BUILTIN
+						if matches!(builtin, Some(Builtin::JsonStringify)) =>
+					{
+						optional(record.edges[NAME_CURSOR], Kind::JsonStringify)
 					}
 					INVOKE_BUILTIN
 						if matches!(

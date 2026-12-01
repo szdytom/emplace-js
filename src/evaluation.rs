@@ -2415,6 +2415,28 @@ fn invoke<C>(
 				native::push_operand(heap, frame, job.edges[STACK], result);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
+		Outcome::StartStringify(value) => {
+			let cursor = crate::json_stringify::start(heap, value)?;
+			native::set_builtin_cursor(heap, frame, cursor);
+			return Ok(work);
+		}
+		Outcome::StepStringify(cursor) => {
+			match crate::json_stringify::step(heap, cursor)? {
+				crate::json_stringify::Step::Pending => return Ok(work),
+				crate::json_stringify::Step::Circular => {
+					raise_runtime(heap, job, TYPE)
+				}
+				crate::json_stringify::Step::Done(result) => {
+					job.edges[STACK] = native::push_operand(
+						heap,
+						frame,
+						job.edges[STACK],
+						result,
+					);
+					job.edges[ACTIVE] = instruction.edges[0];
+				}
+			}
+		}
 		Outcome::StartNumberConversion(text) => {
 			let conversion = syntax::start_numeric(heap, text)?;
 			native::set_builtin_cursor(heap, frame, conversion);

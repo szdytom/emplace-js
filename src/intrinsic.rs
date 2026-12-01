@@ -80,6 +80,7 @@ pub(crate) enum Builtin {
 	ObjectHasOwn,
 	ReflectHas,
 	ObjectKeys,
+	JsonStringify,
 }
 
 impl Builtin {
@@ -136,6 +137,7 @@ impl Builtin {
 			49 => Self::ObjectHasOwn,
 			50 => Self::ReflectHas,
 			51 => Self::ObjectKeys,
+			52 => Self::JsonStringify,
 			_ => return None,
 		})
 	}
@@ -325,6 +327,7 @@ fn property_method(
 		}
 		(PROMISE_CONSTRUCTOR, b"any") => Some(Builtin::PromiseAny),
 		(JSON, b"parse") => Some(Builtin::JsonParse),
+		(JSON, b"stringify") => Some(Builtin::JsonStringify),
 		(REFLECT, b"getPrototypeOf") => Some(Builtin::ObjectGetPrototypeOf),
 		(REFLECT, b"setPrototypeOf") => Some(Builtin::ReflectSetPrototypeOf),
 		(REFLECT, b"has") => Some(Builtin::ReflectHas),

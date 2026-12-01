@@ -199,3 +199,56 @@ fn json_parse_can_restore_each_lexer_compiler_and_execution_step() {
 	}
 	panic!("evaluation did not finish");
 }
+
+#[test]
+fn json_stringify_handles_order_escaping_omission_and_cycles() {
+	for source in [
+		r#"const value = JSON.parse('{"b":1,"9":2,"2":3,"a":4}');
+		value.skip = undefined; value.callable = () => 0;
+		if (JSON.stringify(value) === '{"2":3,"9":2,"b":1,"a":4}') throw 42;"#,
+		r#"if (JSON.stringify([, undefined, ()=>0, -0, NaN, Infinity, true, null]) === '[null,null,null,0,null,null,true,null]'
+		&& JSON.stringify() === undefined && JSON.stringify(()=>0) === undefined && JSON.stringify(new Number(42)) === '42') throw 42;"#,
+		r#"if (JSON.stringify('\uD800') === '"\\ud800"' && JSON.stringify('🎮') === '"🎮"'
+		&& JSON.stringify('\n\u0001') === '"\\n\\u0001"' && JSON.stringify('"') === '"\\\""'
+		&& JSON.stringify('\\') === '"\\\\"') throw 42;"#,
+		r#"const shared = {x: 1}; if (JSON.stringify([shared, shared]) === '[{"x":1},{"x":1}]') {
+		const cycle = []; cycle[0] = {self: cycle};
+		try { JSON.stringify(cycle); } catch (err) { if (err instanceof TypeError) throw 42; } }"#,
+	] {
+		let mut bytes = [0; 96 * 1024];
+		let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert_eq!(
+			drive(&mut interpreter),
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
+			"{source}"
+		);
+	}
+}
+
+#[test]
+fn json_stringify_restores_partial_keys_strings_and_nested_traversal() {
+	let mut memory = [0; 96 * 1024];
+	let mut destination = [0; 96 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(r#"const value = {'key with many characters across source records': ['🎮\n\uD800', {n:42}]};
+		const copy = JSON.parse(JSON.stringify(value));
+		if (copy['key with many characters across source records'][0] === '🎮\n\uD800')
+			throw copy['key with many characters across source records'][1].n;"#).unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in 0..1000 {
+		let status = interpreter.step(7);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		let mut restored = Interpreter::restore(&mut destination, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+		assert_eq!(drive(&mut restored), expected);
+	}
+	panic!("JSON serialization did not finish");
+}
