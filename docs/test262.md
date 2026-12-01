@@ -81,18 +81,18 @@ logical work units per case. The Python runner imposes a ten-second
 timeout.
 
 The diagnostic covers 658 module checks using interpreter commit
-`f0ba720` and runner commit `be97a16`.
+`03864e2` and runner commit `f5ff61c`.
 
 | Check | Passed | Failed |
 | --- | ---: | ---: |
 | Parse and resolution negatives with the sentinel | 224 | 7 |
-| Synchronous positives with basic assertions | 320 | 28 |
+| Synchronous positives with basic assertions | 321 | 27 |
 | Synchronous positives with the property helper | 3 | 0 |
 | Asynchronous positives with basic assertions | 64 | 3 |
 | Asynchronous positives with array comparison | 2 | 0 |
 | Synchronous raw positives | 1 | 0 |
 | Synchronous runtime negatives | 6 | 0 |
-| Total run | 620 | 38 |
+| Total run | 621 | 37 |
 
 The other 26 module candidates are awaiting more harness support or
 lack the early-error sentinel. The manifest records each result and the
@@ -128,7 +128,8 @@ cases. [Individual expression failures](test262-expression-failures.tsv)
 Add `--script-probes` to inventory all Script candidates with the same
 diagnostic entry point and harness rules. The manifest includes a
 `script_probe` result or an unrun reason for each candidate. The static
-source filter flags references to Script context for review. Reviewing
+source filter checks for references to Script context after leading comments
+and whitespace. The runner executes the original source. Reviewing
 whether conversion to a Module preserves each test's original behavior
 remains part of validating the release denominator.
 
@@ -137,13 +138,13 @@ interpreter and runner commits as the module checks.
 
 | Script probe outcome | Cases |
 | --- | ---: |
-| Passed | 20,440 |
-| Failed | 6,413 |
-| Unrun pending Script context review | 9,089 |
-| Unrun pending runtime harness support | 2,128 |
+| Passed | 20,865 |
+| Failed | 6,180 |
+| Unrun pending Script context review | 8,884 |
+| Unrun pending runtime harness support | 2,141 |
 | Unrun without the early-error sentinel | 20 |
 
-The pass count includes 3,076 early-error probes. The manifest retains
+The pass count includes 3,155 early-error probes. The manifest retains
 the harness and expected and actual outcomes for each case. [Individual
 Script probe failures](test262-script-probe-failures.tsv)
 
