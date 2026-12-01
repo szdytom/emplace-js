@@ -120,11 +120,6 @@ language/expressions/equals/coerce-symbol-to-prim-return-prim.js	assertions	comp
 language/expressions/equals/symbol-abstract-equality-comparison.js	assertions	complete	runtime:ReferenceError
 language/expressions/equals/symbol-strict-equality-comparison.js	assertions	complete	runtime:ReferenceError
 language/expressions/equals/to-prim-hint.js	assertions	complete	runtime:ReferenceError
-language/expressions/exponentiation/applying-the-exp-operator_A10.js	assertions	complete	runtime:TypeError
-language/expressions/exponentiation/applying-the-exp-operator_A14.js	assertions	complete	runtime:throw
-language/expressions/exponentiation/applying-the-exp-operator_A16.js	assertions	complete	runtime:throw
-language/expressions/exponentiation/applying-the-exp-operator_A20.js	assertions	complete	runtime:throw
-language/expressions/exponentiation/applying-the-exp-operator_A22.js	assertions	complete	runtime:throw
 language/expressions/exponentiation/bigint-and-number.js	assertions	complete	parse:SyntaxError
 language/expressions/exponentiation/bigint-arithmetic.js	assertions	complete	parse:SyntaxError
 language/expressions/exponentiation/bigint-errors.js	assertions	complete	parse:SyntaxError
@@ -133,7 +128,6 @@ language/expressions/exponentiation/bigint-toprimitive.js	assertions	complete	pa
 language/expressions/exponentiation/bigint-wrapped-values.js	assertions	complete	parse:SyntaxError
 language/expressions/exponentiation/bigint-zero-base-zero-exponent.js	assertions	complete	parse:SyntaxError
 language/expressions/exponentiation/exp-operator-evaluation-order.js	assertions	complete	parse:SyntaxError
-language/expressions/exponentiation/exp-operator-precedence-update-expression-semantics.js	assertions	complete	runtime:TypeError
 language/expressions/exponentiation/order-of-evaluation.js	assertions	complete	runtime:throw
 language/expressions/greater-than/11.8.2-1.js	assertions	complete	runtime:throw
 language/expressions/greater-than/11.8.2-2.js	assertions	complete	runtime:throw
@@ -237,7 +231,6 @@ language/expressions/modulus/S11.5.3_A4_T1.1.js	assertions	complete	runtime:Refe
 language/expressions/modulus/S11.5.3_A4_T1.2.js	assertions	complete	runtime:ReferenceError
 language/expressions/modulus/S11.5.3_A4_T3.js	assertions	complete	runtime:ReferenceError
 language/expressions/modulus/S11.5.3_A4_T4.js	assertions	complete	runtime:ReferenceError
-language/expressions/modulus/S11.5.3_A4_T7.js	assertions	complete	runtime:TypeError
 language/expressions/modulus/bigint-and-number.js	assertions	complete	parse:SyntaxError
 language/expressions/modulus/bigint-arithmetic.js	assertions	complete	parse:SyntaxError
 language/expressions/modulus/bigint-errors.js	assertions	complete	parse:SyntaxError
