@@ -322,7 +322,7 @@ pub(crate) enum Outcome {
 	PromiseReaction {
 		origin: Id,
 		arguments: Id,
-		catch: bool,
+		method: Builtin,
 	},
 	PromiseExecutor(Record),
 	PromiseSettlement {
@@ -457,6 +457,7 @@ pub(crate) fn step<C>(
 								| Builtin::ArrayPop
 								| Builtin::PromiseThen
 								| Builtin::PromiseCatch
+								| Builtin::PromiseFinally
 						)
 					) {
 						frame.edges[GLOBAL] = function.edges[2];
@@ -636,7 +637,9 @@ pub(crate) fn step<C>(
 				};
 				return (outcome, 1);
 			}
-			method @ (Builtin::PromiseThen | Builtin::PromiseCatch) => {
+			method @ (Builtin::PromiseThen
+			| Builtin::PromiseCatch
+			| Builtin::PromiseFinally) => {
 				let origin = frame.edges[GLOBAL];
 				if origin == Id::NONE {
 					return (Outcome::NotCallable, 1);
@@ -645,7 +648,7 @@ pub(crate) fn step<C>(
 					Outcome::PromiseReaction {
 						origin,
 						arguments: frame.edges[ARGUMENTS],
-						catch: matches!(method, Builtin::PromiseCatch),
+						method,
 					},
 					1,
 				);

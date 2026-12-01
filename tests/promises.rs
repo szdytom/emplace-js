@@ -186,3 +186,53 @@ fn async_call_promises_adopt_returns_and_preserve_rejections() {
 		assert_eq!(drive(&mut interpreter), thrown(42.0), "{source}");
 	}
 }
+
+#[test]
+fn finally_preserves_settlement_unless_its_callback_fails() {
+	for source in [
+		"throw await Promise.resolve(42).finally(value => { if (value !== undefined) throw 900; return 800; });",
+		"try { await Promise.reject(42).finally(() => Promise.resolve(800)); } catch (err) { throw err; }",
+		"try { await Promise.resolve(800).finally(() => Promise.reject(42)); } catch (err) { throw err; }",
+		"try { await Promise.reject(800).finally(() => { throw 42; }); } catch (err) { throw err; }",
+		"const item = { value: 42 }; if ((await Promise.resolve(item).finally(null)) === item) throw item.value;",
+	] {
+		let mut bytes = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert_eq!(drive(&mut interpreter), thrown(42.0), "{source}");
+	}
+}
+
+#[test]
+fn an_async_finally_reaction_survives_restoration() {
+	let source = "
+		let count = 40;
+		const result = Promise.resolve(1).finally(async () => {
+			count = count + await Promise.resolve(1);
+		});
+		throw await result + count;
+	";
+	let mut bytes = [0; 64 * 1024];
+	let mut other = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter.start_module(source).unwrap();
+	for step in 0..2000 {
+		if step % 7 == 0 {
+			let mut snapshot = vec![0; interpreter.snapshot_size()];
+			interpreter.capture(&mut snapshot).unwrap();
+			let mut restored = Interpreter::restore(&mut other, &snapshot)
+				.unwrap_or_else(|error| {
+					panic!("restore at work step {step}: {error:?}")
+				});
+			assert_eq!(drive(&mut restored), thrown(42.0), "work step {step}");
+		}
+		match interpreter.step(1) {
+			StepStatus::BudgetExhausted => {}
+			status => {
+				assert_eq!(status, thrown(42.0));
+				return;
+			}
+		}
+	}
+	panic!("evaluation did not finish");
+}

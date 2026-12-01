@@ -53,6 +53,7 @@ pub(crate) enum Builtin {
 	PromiseResolveFunction,
 	PromiseRejectFunction,
 	ErrorConstructor,
+	PromiseFinally,
 }
 
 impl Builtin {
@@ -86,6 +87,7 @@ impl Builtin {
 			26 => Self::PromiseResolveFunction,
 			27 => Self::PromiseRejectFunction,
 			28 => Self::ErrorConstructor,
+			29 => Self::PromiseFinally,
 			_ => return None,
 		})
 	}
@@ -344,7 +346,11 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 							array.kind == crate::heap::Kind::Array
 						})
 				}
-				Some(Builtin::PromiseThen | Builtin::PromiseCatch) => {
+				Some(
+					Builtin::PromiseThen
+					| Builtin::PromiseCatch
+					| Builtin::PromiseFinally,
+				) => {
 					operand.edges[2] == Id::NONE
 						|| heap.get(operand.edges[2]).is_some_and(|promise| {
 							promise.kind == crate::heap::Kind::Promise

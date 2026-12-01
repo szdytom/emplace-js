@@ -15,6 +15,8 @@ const THEN: u8 = 0;
 const AWAIT: u8 = 1;
 const FORWARD: u8 = 2;
 const ADOPT: u8 = 3;
+const FINALLY: u8 = 4;
+const AFTER_FINALLY: u8 = 5;
 
 fn reserve_queue(heap: &mut Heap<'_>, count: u32) -> Result<(), MemoryError> {
 	heap.require(count + u32::from(heap.reactions() == Id::NONE))?;
@@ -81,18 +83,27 @@ pub(crate) fn then(
 	heap: &mut Heap<'_>,
 	origin: Id,
 	args: Id,
-	catch: bool,
+	method: intrinsic::Builtin,
 ) -> Result<Id, MemoryError> {
 	let first = heap.get(args);
 	let second = first.and_then(|value| heap.get(value.edges[0]));
-	let fulfilled = if catch { None } else { callback(first) };
-	let rejected = callback(if catch { first } else { second });
+	let (fulfilled, rejected) = match method {
+		intrinsic::Builtin::PromiseThen => (callback(first), callback(second)),
+		intrinsic::Builtin::PromiseCatch => (None, callback(first)),
+		intrinsic::Builtin::PromiseFinally => (callback(first), None),
+		_ => unreachable!(),
+	};
 	reserve_queue(
 		heap,
 		2 + u32::from(fulfilled.is_some()) + u32::from(rejected.is_some()),
 	)?;
 	let child = heap.allocate(Record::new(Kind::Promise))?;
 	let mut reaction = Record::new(Kind::Reaction);
+	if matches!(method, intrinsic::Builtin::PromiseFinally)
+		&& fulfilled.is_some()
+	{
+		reaction.data[0] = FINALLY;
+	}
 	reaction.edges[ORIGIN] = origin;
 	reaction.edges[TARGET] = child;
 	if let Some(fulfilled) = fulfilled {
@@ -131,8 +142,28 @@ pub(crate) fn complete(
 	reaction: Id,
 	value: Record,
 ) -> Result<(), MemoryError> {
-	let target = heap.read(reaction).edges[TARGET];
-	resolve(heap, target, value)
+	let reaction = heap.read(reaction);
+	if reaction.data[0] != FINALLY {
+		return resolve(heap, reaction.edges[TARGET], value);
+	}
+	let is_promise = value.data[0] == intrinsic::PROMISE;
+	heap.require(3 + u32::from(!is_promise))?;
+	let origin = if is_promise {
+		value.edges[1]
+	} else {
+		let promise = heap.allocate(Record::new(Kind::Promise))?;
+		promise::settle_value(heap, promise, value, false);
+		promise
+	};
+	let intermediate = heap.allocate(Record::new(Kind::Promise))?;
+	let mut next = Record::new(Kind::Reaction);
+	next.data[0] = AFTER_FINALLY;
+	next.edges[ORIGIN] = origin;
+	next.edges[TARGET] = intermediate;
+	next.edges[ON_FULFILLED] = reaction.edges[ORIGIN];
+	let id = heap.allocate(next)?;
+	attach(heap, id, origin);
+	resolve(heap, reaction.edges[TARGET], promise::operand(intermediate))
 }
 
 pub(crate) fn resolve(
@@ -217,26 +248,39 @@ pub(crate) fn run_ready(
 			heap.write(head_id, reaction);
 			attach(heap, head_id, reaction.edges[ORIGIN]);
 		}
-		FORWARD => {
-			let origin = heap.read(reaction.edges[ORIGIN]);
+		FORWARD | AFTER_FINALLY => {
+			let mut origin = heap.read(reaction.edges[ORIGIN]);
+			if reaction.data[0] == AFTER_FINALLY
+				&& origin.data[0] == promise::FULFILLED
+			{
+				origin = heap.read(reaction.edges[ON_FULFILLED]);
+			}
 			pop(heap, queue, reaction);
 			promise::forward(heap, target, origin);
 		}
-		THEN => {
+		THEN | FINALLY => {
 			let origin = heap.read(reaction.edges[ORIGIN]);
-			let callback = if origin.data[0] == promise::FULFILLED {
+			let finally = reaction.data[0] == FINALLY;
+			let callback = if finally || origin.data[0] == promise::FULFILLED {
 				ON_FULFILLED
 			} else {
 				ON_REJECTED
 			};
 			if let Some(callable) = heap.get(reaction.edges[callback]) {
-				let error = origin.data[0] == promise::REJECTED
+				let error = !finally
+					&& origin.data[0] == promise::REJECTED
 					&& origin.data[1] != evaluation::THROW;
-				heap.require(6 + u32::from(error))?;
-				let argument = if error {
-					evaluation::error_argument(heap, origin.data[1], origin)?
+				heap.require(5 + u32::from(!finally) + u32::from(error))?;
+				let argument = if finally {
+					None
+				} else if error {
+					Some(evaluation::error_argument(
+						heap,
+						origin.data[1],
+						origin,
+					)?)
 				} else {
-					promise::result(origin)
+					Some(promise::result(origin))
 				};
 				let job = evaluation::allocate_reaction_job(
 					heap, code, callable, argument,
@@ -263,11 +307,17 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					optional(record.edges[ORIGIN], Kind::Promise)
 						&& is(record.edges[TARGET], Kind::ModuleTask)
 				} else {
-					matches!(record.data[0], THEN | FORWARD | ADOPT)
-						&& is(record.edges[ORIGIN], Kind::Promise)
+					matches!(
+						record.data[0],
+						THEN | FORWARD | ADOPT | FINALLY | AFTER_FINALLY
+					) && is(record.edges[ORIGIN], Kind::Promise)
 						&& is(record.edges[TARGET], Kind::Promise)
 				}
-				&& optional(record.edges[ON_FULFILLED], Kind::Operand)
+				&& if record.data[0] == AFTER_FINALLY {
+					is(record.edges[ON_FULFILLED], Kind::Promise)
+				} else {
+					optional(record.edges[ON_FULFILLED], Kind::Operand)
+				}
 				&& optional(record.edges[ON_REJECTED], Kind::Operand)
 		}
 		Kind::ReactionQueue => {

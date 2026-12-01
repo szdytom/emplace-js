@@ -89,7 +89,7 @@ All payload integers are unsigned unless otherwise specified.
 | 54 | Array index lookup | Next candidate and previous item | 32-bit target index at 0 |
 | 55 | Control-flow handler | Previous stack slot, handler instruction, saved lexical environment, pending abrupt operand or continue target | Handler type at 0, pending completion at 1, saved error payload at 4 |
 | 56 | Error object | Optional message string | Error phase at 0, explicit error class at 1, source offset at 4 when present |
-| 57 | Promise reaction | Next reaction, source promise, destination promise or awaiting task, fulfillment callback, rejection callback | Reaction type at 0, with callback (0), await (1), forwarding (2), and adoption (3) |
+| 57 | Promise reaction | Next reaction, source promise, destination promise or awaiting task, fulfillment callback or original promise, rejection callback | Reaction type at 0, with callback (0), await (1), forwarding (2), adoption (3), finally callback (4), and finally completion (5) |
 | 58 | Promise reaction queue | First ready reaction, last ready reaction, selected awaiting task | |
 | 59 | String index access | Current text chunk | Chunk offset at 0 and remaining UTF-16 units at 4 |
 | 60 | Export alias | Next alias, local or imported name token, exported name token, resolved local binding, hidden import declaration | Namespace re-export flag at 0 |
@@ -241,6 +241,9 @@ appends the entire list to the pinned ready queue. A callback runs as a
 task and forwards its return value or rejection to the destination
 promise. Await reactions mark their task eligible and make it the next
 task selected from the parked list.
+`Promise.prototype.finally` runs its callback without arguments and
+waits for its returned promise. Successful completion forwards the
+original fulfillment or rejection. Failure forwards the new rejection.
 
 An executor runs in the activation created by its constructor call.
 Its resolving functions both reference the new promise. Byte 4 of a

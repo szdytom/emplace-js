@@ -314,14 +314,14 @@ pub(crate) fn allocate_cleanup_job(
 	callback: Record,
 	held: Record,
 ) -> Result<Id, MemoryError> {
-	allocate_callback_job(heap, code, callback, held, Id::NONE)
+	allocate_callback_job(heap, code, callback, Some(held), Id::NONE)
 }
 
 pub(crate) fn allocate_reaction_job(
 	heap: &mut Heap<'_>,
 	code: Id,
 	callback: Record,
-	input: Record,
+	input: Option<Record>,
 ) -> Result<Id, MemoryError> {
 	let mut completion = Record::new(Kind::Instruction);
 	completion.data[0] = Op::ReactionResult as u8;
@@ -333,21 +333,26 @@ fn allocate_callback_job(
 	heap: &mut Heap<'_>,
 	code: Id,
 	mut callback: Record,
-	mut held: Record,
+	held: Option<Record>,
 	next: Id,
 ) -> Result<Id, MemoryError> {
 	let mut instruction = Record::new(Kind::Instruction);
 	instruction.edges[0] = next;
 	instruction.data[0] = Op::Call as u8;
-	instruction.set_word(20, 1);
+	instruction.set_word(20, u32::from(held.is_some()));
 
 	let mut job = Record::new(Kind::Evaluation);
 	job.data[0] = RUN;
 	job.edges[CODE] = code;
 	job.edges[ACTIVE] = heap.allocate(instruction)?;
 	callback.edges[0] = Id::NONE;
-	held.edges[0] = heap.allocate(callback)?;
-	job.edges[STACK] = heap.allocate(held)?;
+	let callback = heap.allocate(callback)?;
+	job.edges[STACK] = if let Some(mut held) = held {
+		held.edges[0] = callback;
+		heap.allocate(held)?
+	} else {
+		callback
+	};
 	heap.allocate(job)
 }
 
@@ -1547,9 +1552,9 @@ fn invoke<C>(
 		Outcome::PromiseReaction {
 			origin,
 			arguments,
-			catch,
+			method,
 		} => {
-			let target = reaction::then(heap, origin, arguments, catch)?;
+			let target = reaction::then(heap, origin, arguments, method)?;
 			job.edges[STACK] = native::push_operand(
 				heap,
 				frame,
@@ -2200,6 +2205,9 @@ fn execute(
 					}
 					(intrinsic::PROMISE, b"catch") => {
 						Some(intrinsic::Builtin::PromiseCatch)
+					}
+					(intrinsic::PROMISE, b"finally") => {
+						Some(intrinsic::Builtin::PromiseFinally)
 					}
 					_ => None,
 				};
