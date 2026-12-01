@@ -70,6 +70,7 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		 const functionPrototype = Object.getPrototypeOf(bridge);
 		 const arrayPrototype = Array.prototype;
 		 const ready = Symbol.for('ready');
+		 const marker = { [ready]: 42 };
 		 class Box {
 		   constructor(...values) { this.value = values[0]; }
 		   ['read'](value = this.current + arguments.length - 1) { return value; }
@@ -97,7 +98,7 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		     if (!(saved instanceof Box) || !('value' in object) || Object.getPrototypeOf(Box.prototype) !== root
 		         || functionPrototype !== Function.prototype || Object.getPrototypeOf([]) !== arrayPrototype
 		         || Object.getOwnPropertyNames(Box.prototype)[1] !== 'read' || value !== object
-		         || Symbol.for('ready') !== ready) throw 0;
+		         || marker[Symbol.for('ready')] !== 42) throw 0;
 		     return Math.imul({ valueOf() { return '0xffffffff'; } }, -read());
 		   }
 		 }) + Math.random();"

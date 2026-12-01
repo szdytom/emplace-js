@@ -5,7 +5,7 @@ use crate::lexical;
 use crate::linking::{self, LinkStep};
 use crate::module::{self, ModuleId};
 use crate::native::{self, HostTick, NativeBinding, Outcome};
-use crate::object;
+use crate::object::{self, PropertyKey};
 use crate::syntax::{self, LexStep};
 use crate::{
 	Interpreter, MemoryError, ScriptError, StartError, StepStatus, Value, error,
@@ -1566,7 +1566,7 @@ fn index_property(
 			instruction.edges[0],
 		);
 	}
-	if index.data[0] != intrinsic::TEXT
+	if !matches!(index.data[0], intrinsic::TEXT | intrinsic::SYMBOL)
 		&& (matches!(base.data[0], intrinsic::TEXT | intrinsic::SYMBOL)
 			&& !write
 			|| base.data[0] == intrinsic::MODULE_NAMESPACE
@@ -1575,16 +1575,11 @@ fn index_property(
 	{
 		return Ok(());
 	}
-	if let Some(name) = linking::Name::from_text(heap, index) {
+	if let Some(key) = PropertyKey::from_operand(heap, index) {
 		if base.data[0] == intrinsic::ARRAY
 			&& write
-			&& syntax::span_matches(
-				heap,
-				name.cursor,
-				name.offset,
-				name.length,
-				b"length",
-			) {
+			&& key.matches(heap, b"length")
+		{
 			assign_array_length(heap, job, instruction, base, value);
 			return Ok(());
 		}
@@ -1597,10 +1592,13 @@ fn index_property(
 				index.edges[0],
 				instruction,
 				op,
-				name,
+				key,
 			);
 		}
-		if base.data[0] == intrinsic::MODULE_NAMESPACE && !write {
+		if base.data[0] == intrinsic::MODULE_NAMESPACE
+			&& !write
+			&& let Some(name) = key.name()
+		{
 			return namespace_property(heap, job, base, instruction, name);
 		}
 		if !write
@@ -1609,7 +1607,9 @@ fn index_property(
 				intrinsic::BUILTIN_FUNCTION
 					| intrinsic::NAMESPACE
 					| intrinsic::NATIVE_FUNCTION
-			) {
+			)
+			&& let Some(name) = key.name()
+		{
 			let named = name_instruction(instruction, name);
 			if let Some(mut result) = intrinsic::property(heap, base, named)? {
 				result.edges[0] = base.edges[0];
@@ -1810,8 +1810,9 @@ fn object_property(
 	target_id: Id,
 	instruction: Record,
 	op: Op,
-	name: linking::Name,
+	key: impl Into<PropertyKey>,
 ) -> Result<(), MemoryError> {
+	let key = key.into();
 	let target = heap.read(target_id);
 	let frame = job.edges[NATIVE];
 	let read = matches!(op, Op::GetProperty | Op::GetIndex);
@@ -1825,7 +1826,7 @@ fn object_property(
 	};
 	if target.data[0] == intrinsic::ARRAY
 		&& read
-		&& named(heap, name_instruction(instruction, name), b"length")
+		&& key.matches(heap, b"length")
 	{
 		let mut value = array::length_operand(heap, target.edges[1]);
 		value.edges[0] = target.edges[0];
@@ -1834,6 +1835,7 @@ fn object_property(
 		return Ok(());
 	}
 	if let Some(string) = string
+		&& let Some(name) = key.name()
 		&& let Some(property) = text::own_property(heap, string, name)
 	{
 		if !read {
@@ -1862,13 +1864,7 @@ fn object_property(
 	}
 	let function_prototype = target.data[0] == intrinsic::SCRIPT_FUNCTION
 		&& lexical::is_constructor(heap.read(target.edges[1]))
-		&& syntax::span_matches(
-			heap,
-			name.cursor,
-			name.offset,
-			name.length,
-			b"prototype",
-		);
+		&& key.matches(heap, b"prototype");
 	if function_prototype
 		&& !read
 		&& heap.read(target.edges[1]).data[lexical::CLASS_CLOSURE] != 0
@@ -1888,7 +1884,7 @@ fn object_property(
 			object::prepare_search(heap, owner, read || assignment)?;
 		return Ok(());
 	} else {
-		match object::search(heap, frame, name)? {
+		match object::search(heap, frame, key)? {
 			object::Search::Pending => return Ok(()),
 			object::Search::Found(id) => id,
 			object::Search::Missing => Id::NONE,
@@ -1930,7 +1926,9 @@ fn object_property(
 			object::function_prototype(heap, target.edges[1])?
 		} else if let Some(property) = heap.get(property) {
 			object::operand(property)
-		} else if target.edges[1] == object::existing_global(heap) {
+		} else if target.edges[1] == object::existing_global(heap)
+			&& let Some(name) = key.name()
+		{
 			let mut result =
 				intrinsic::global(heap, name_instruction(instruction, name))
 					.unwrap_or_else(|| Record::new(Kind::Operand));
@@ -1970,7 +1968,7 @@ fn object_property(
 					heap,
 					target.edges[1],
 					property,
-					name,
+					key,
 					value,
 					accessor == compiler::SETTER,
 					object::CONFIGURABLE | object::ENUMERABLE,
@@ -1980,7 +1978,7 @@ fn object_property(
 					heap,
 					target.edges[1],
 					property,
-					name,
+					key,
 					value,
 				)?;
 			} else {
@@ -1988,7 +1986,7 @@ fn object_property(
 					heap,
 					target.edges[1],
 					property,
-					name,
+					key,
 					value,
 					object::DATA_ATTRIBUTES,
 				)?;
@@ -2129,22 +2127,20 @@ fn define_class_method(
 		method.edges[0]
 	};
 	let class = heap.read(class_id);
-	let name = if computed {
+	let property_key = if computed {
 		let key = heap.read(method.edges[0]);
-		let Some(name) = linking::Name::from_text(heap, key) else {
+		let Some(property_key) = PropertyKey::from_operand(heap, key) else {
 			if !rewrite_property_key(heap, method.edges[0], key)? {
 				raise_runtime(heap, job, TYPE);
 			}
 			return Ok(());
 		};
-		name
+		property_key
 	} else {
-		linking::Name::from_instruction(instruction)
+		PropertyKey::from(linking::Name::from_instruction(instruction))
 	};
 	let static_method = instruction.data[compiler::STATIC_METHOD] != 0;
-	if static_method
-		&& named(heap, name_instruction(instruction, name), b"prototype")
-	{
+	if static_method && property_key.matches(heap, b"prototype") {
 		raise_runtime(heap, job, TYPE);
 		return Ok(());
 	}
@@ -2158,20 +2154,26 @@ fn define_class_method(
 		job.edges[NATIVE] = object::prepare_search(heap, target, false)?;
 		return Ok(());
 	}
-	let property = match object::search(heap, search, name)? {
+	let property = match object::search(heap, search, property_key)? {
 		object::Search::Pending => return Ok(()),
 		object::Search::Found(property) => property,
 		object::Search::Missing => Id::NONE,
 	};
 	let accessor = instruction.data[compiler::ACCESSOR_MODE];
 	if accessor == 0 {
-		object::set_hidden_property(heap, target, property, name, method)?;
+		object::set_hidden_property(
+			heap,
+			target,
+			property,
+			property_key,
+			method,
+		)?;
 	} else {
 		object::define_accessor_method(
 			heap,
 			target,
 			property,
-			name,
+			property_key,
 			method,
 			accessor == compiler::SETTER,
 			object::CONFIGURABLE,
@@ -2202,22 +2204,23 @@ fn delete_property_operation(
 		raise_runtime(heap, job, TYPE);
 		return Ok(());
 	}
-	let name = if op == Op::DeleteIndex {
+	let property_key = if op == Op::DeleteIndex {
 		if coerce_object_operand(heap, job, top, operand, true)? {
 			return Ok(());
 		}
-		let Some(name) = linking::Name::from_text(heap, operand) else {
+		let Some(property_key) = PropertyKey::from_operand(heap, operand)
+		else {
 			if !rewrite_property_key(heap, top, operand)? {
 				raise_runtime(heap, job, TYPE);
 			}
 			return Ok(());
 		};
-		name
+		property_key
 	} else {
-		linking::Name::from_instruction(instruction)
+		PropertyKey::from(linking::Name::from_instruction(instruction))
 	};
 	let Some(deleted) =
-		delete_own_property(heap, owner, name, &mut job.edges[NATIVE])?
+		delete_own_property(heap, owner, property_key, &mut job.edges[NATIVE])?
 	else {
 		return Ok(());
 	};
@@ -2234,40 +2237,37 @@ fn delete_property_operation(
 fn delete_own_property(
 	heap: &mut Heap<'_>,
 	owner: Record,
-	name: linking::Name,
+	key: PropertyKey,
 	cursor: &mut Id,
 ) -> Result<Option<bool>, MemoryError> {
 	let id = owner.edges[1];
+	let name = key.name();
 	if owner.data[0] == intrinsic::TYPED_ARRAY
-		&& let Some(index) = text::index_name(heap, name)
+		&& let Some(index) = name.and_then(|name| text::index_name(heap, name))
 	{
 		return Ok(Some(index >= buffer::element_count(heap.read(id))));
 	}
-	if intrinsic::is_math_constant(
-		heap,
-		owner,
-		name_instruction(Record::new(Kind::Instruction), name),
-	) {
+	if let Some(name) = name
+		&& intrinsic::is_math_constant(
+			heap,
+			owner,
+			name_instruction(Record::new(Kind::Instruction), name),
+		) {
 		return Ok(Some(false));
 	}
-	let is_length = syntax::span_matches(
-		heap,
-		name.cursor,
-		name.offset,
-		name.length,
-		b"length",
-	);
 	let unboxed = object::boxed_value(heap, owner).unwrap_or(owner);
 	if unboxed.data[0] == intrinsic::TEXT
+		&& let Some(name) = name
 		&& text::own_property(heap, heap.read(unboxed.edges[1]), name).is_some()
 	{
 		return Ok(Some(false));
 	}
 	if owner.data[0] == intrinsic::ARRAY {
-		if is_length {
+		if key.matches(heap, b"length") {
 			return Ok(Some(false));
 		}
-		if let Some(index) = text::index_name(heap, name) {
+		if let Some(index) = name.and_then(|name| text::index_name(heap, name))
+		{
 			if *cursor == Id::NONE {
 				*cursor = array::start_search(heap, id, index)?;
 				return Ok(None);
@@ -2284,13 +2284,8 @@ fn delete_own_property(
 	}
 	if owner.data[0] == intrinsic::SCRIPT_FUNCTION
 		&& lexical::is_constructor(heap.read(id))
-		&& syntax::span_matches(
-			heap,
-			name.cursor,
-			name.offset,
-			name.length,
-			b"prototype",
-		) {
+		&& key.matches(heap, b"prototype")
+	{
 		return Ok(Some(false));
 	}
 	let deleted = match owner.data[0] {
@@ -2299,7 +2294,7 @@ fn delete_own_property(
 				*cursor = object::prepare_search(heap, id, false)?;
 				return Ok(None);
 			}
-			match object::search(heap, *cursor, name)? {
+			match object::search(heap, *cursor, key)? {
 				object::Search::Pending => None,
 				object::Search::Missing => Some(true),
 				object::Search::Found(property) => {
@@ -2313,7 +2308,7 @@ fn delete_own_property(
 				}
 			}
 		}
-		intrinsic::MODULE_NAMESPACE => {
+		intrinsic::MODULE_NAMESPACE if let Some(name) = name => {
 			if *cursor == Id::NONE {
 				*cursor = export_resolution::start(heap, id, name, Id::NONE)?;
 				return Ok(None);
@@ -2337,12 +2332,16 @@ fn rewrite_property_key(
 	key: Record,
 ) -> Result<bool, MemoryError> {
 	let primitive = object::boxed_value(heap, key).unwrap_or(key);
-	let Some(text) = text::primitive_text(heap, primitive)? else {
-		return Ok(false);
+	let mut value = if primitive.data[0] == intrinsic::SYMBOL {
+		primitive
+	} else {
+		let Some(text) = text::primitive_text(heap, primitive)? else {
+			return Ok(false);
+		};
+		text::operand(text)
 	};
-	let mut string = text::operand(text);
-	string.edges[0] = key.edges[0];
-	heap.write(id, string);
+	value.edges[0] = key.edges[0];
+	heap.write(id, value);
 	Ok(true)
 }
 
@@ -2400,7 +2399,7 @@ fn property_membership(
 		raise_runtime(heap, job, TYPE);
 		return Ok(());
 	}
-	if key.data[0] != intrinsic::TEXT {
+	if !matches!(key.data[0], intrinsic::TEXT | intrinsic::SYMBOL) {
 		if coerce_object_operand(heap, job, key_id, key, true)? {
 			return Ok(());
 		}
@@ -2444,7 +2443,8 @@ pub(crate) fn has_property(
 	describe: bool,
 ) -> Result<PropertyPresence, MemoryError> {
 	use PropertyPresence::{Absent, Pending, Present, Uninitialized};
-	let name = linking::Name::from_text(heap, key).unwrap();
+	let property_key = PropertyKey::from_operand(heap, key).unwrap();
+	let name = property_key.name();
 	let target = owner.edges[1];
 	let empty = Record::new(Kind::Operand);
 	let is_array = owner.data[0] == intrinsic::ARRAY;
@@ -2484,16 +2484,12 @@ pub(crate) fn has_property(
 		});
 	}
 	let name_is = |heap: &Heap<'_>, name_bytes: &[u8]| {
-		syntax::span_matches(
-			heap,
-			name.cursor,
-			name.offset,
-			name.length,
-			name_bytes,
-		)
+		property_key.matches(heap, name_bytes)
 	};
 	let unboxed = object::boxed_value(heap, owner).unwrap_or(owner);
-	if unboxed.data[0] == intrinsic::TEXT {
+	if unboxed.data[0] == intrinsic::TEXT
+		&& let Some(name) = name
+	{
 		let string = heap.read(unboxed.edges[1]);
 		match text::own_property(heap, string, name) {
 			Some(text::StringProperty::Length) => {
@@ -2550,7 +2546,7 @@ pub(crate) fn has_property(
 				*cursor = object::prepare_search(heap, target, !own)?;
 				return Ok(Pending);
 			}
-			match object::search(heap, *cursor, name)? {
+			match object::search(heap, *cursor, property_key)? {
 				object::Search::Pending => Pending,
 				object::Search::Found(id) => {
 					let property = heap.read(id);
@@ -2564,7 +2560,8 @@ pub(crate) fn has_property(
 					)
 				}
 				object::Search::Missing
-					if target == object::existing_global(heap) =>
+					if target == object::existing_global(heap)
+						&& let Some(name) = name =>
 				{
 					let flags = if name_is(heap, b"undefined")
 						|| name_is(heap, b"Infinity")
@@ -2586,7 +2583,7 @@ pub(crate) fn has_property(
 				object::Search::Missing => Absent,
 			}
 		}
-		intrinsic::MODULE_NAMESPACE => {
+		intrinsic::MODULE_NAMESPACE if let Some(name) = name => {
 			if *cursor == Id::NONE {
 				*cursor =
 					export_resolution::start(heap, target, name, Id::NONE)?;
@@ -2615,7 +2612,9 @@ pub(crate) fn has_property(
 				| export_resolution::Step::Ambiguous => Absent,
 			}
 		}
-		intrinsic::BUILTIN_FUNCTION | intrinsic::NAMESPACE => {
+		intrinsic::BUILTIN_FUNCTION | intrinsic::NAMESPACE
+			if let Some(name) = name =>
+		{
 			if (name_is(heap, b"call")
 				|| name_is(heap, b"apply")
 				|| name_is(heap, b"bind"))
@@ -2645,7 +2644,9 @@ pub(crate) fn has_property(
 			intrinsic::property(heap, owner, instruction)?
 				.map_or(Absent, |value| Present(value, flags))
 		}
-		intrinsic::TYPED_ARRAY | intrinsic::ARRAY_BUFFER if !own => {
+		intrinsic::TYPED_ARRAY | intrinsic::ARRAY_BUFFER
+			if !own && let Some(name) = name =>
+		{
 			let (name, length) = intrinsic::read_name(
 				heap,
 				name_instruction(Record::new(Kind::Instruction), name),
@@ -3259,7 +3260,7 @@ fn invoke<C>(
 				prepare_undefined_key(heap, frame)?;
 				return Ok(work);
 			};
-			if key.data[0] != intrinsic::TEXT {
+			if !matches!(key.data[0], intrinsic::TEXT | intrinsic::SYMBOL) {
 				convert_native_key(heap, job, frame, key_id, key, cursor)?;
 				return Ok(work);
 			}
@@ -3331,12 +3332,13 @@ fn invoke<C>(
 				prepare_undefined_key(heap, frame)?;
 				return Ok(work);
 			};
-			let Some(name) = linking::Name::from_text(heap, operand) else {
+			let Some(property_key) = PropertyKey::from_operand(heap, operand)
+			else {
 				convert_native_key(heap, job, frame, key, operand, cursor)?;
 				return Ok(work);
 			};
 			let Some(deleted) =
-				delete_own_property(heap, owner, name, &mut cursor)?
+				delete_own_property(heap, owner, property_key, &mut cursor)?
 			else {
 				native::set_builtin_cursor(heap, frame, cursor);
 				return Ok(work);
@@ -3352,8 +3354,7 @@ fn invoke<C>(
 		Outcome::StartPropertyDefinition { arguments, cursor } => {
 			let Some(owner) = heap.get(arguments).filter(|value| {
 				value.data[0] == intrinsic::MODULE_NAMESPACE
-					|| (value.data[0] != intrinsic::ARRAY
-						&& object::stores_properties(*value))
+					|| object::stores_properties(*value)
 			}) else {
 				raise_runtime(heap, job, TYPE);
 				return Ok(work);
@@ -3363,7 +3364,7 @@ fn invoke<C>(
 				raise_runtime(heap, job, TYPE);
 				return Ok(work);
 			};
-			if key.data[0] != intrinsic::TEXT {
+			if !matches!(key.data[0], intrinsic::TEXT | intrinsic::SYMBOL) {
 				convert_native_key(heap, job, frame, key_id, key, cursor)?;
 				return Ok(work);
 			}
@@ -4315,7 +4316,7 @@ fn execute(
 			if coerce_object_operand(heap, job, slot, key, true)? {
 				return Ok(());
 			}
-			if key.data[0] != intrinsic::TEXT
+			if !matches!(key.data[0], intrinsic::TEXT | intrinsic::SYMBOL)
 				&& !rewrite_property_key(heap, slot, key)?
 			{
 				raise_runtime(heap, job, TYPE);

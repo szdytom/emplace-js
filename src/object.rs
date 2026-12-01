@@ -19,6 +19,7 @@ const LENGTH: usize = 24;
 const OFFSET: usize = 28;
 const DISABLED_ATTRIBUTES: usize = 29;
 const ACCESSOR: usize = 30;
+const SYMBOL_KEY: usize = 31;
 const ARRAY_INDEX: usize = 32;
 
 const CANDIDATE: usize = 0;
@@ -46,6 +47,47 @@ pub(crate) enum Search {
 	Pending,
 	Found(Id),
 	Missing,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum PropertyKey {
+	Name(Name),
+	Symbol(Id),
+}
+
+impl From<Name> for PropertyKey {
+	fn from(name: Name) -> Self {
+		Self::Name(name)
+	}
+}
+
+impl PropertyKey {
+	pub(crate) fn from_operand(heap: &Heap<'_>, value: Record) -> Option<Self> {
+		if value.data[0] == intrinsic::SYMBOL {
+			Some(Self::Symbol(value.edges[1]))
+		} else {
+			Name::from_text(heap, value).map(Self::Name)
+		}
+	}
+
+	pub(crate) fn name(self) -> Option<Name> {
+		match self {
+			Self::Name(name) => Some(name),
+			Self::Symbol(_) => None,
+		}
+	}
+
+	pub(crate) fn matches(self, heap: &Heap<'_>, value: &[u8]) -> bool {
+		self.name().is_some_and(|name| {
+			syntax::span_matches(
+				heap,
+				name.cursor,
+				name.offset,
+				name.length,
+				value,
+			)
+		})
+	}
 }
 
 pub(crate) fn create(heap: &mut Heap<'_>, rest: Id) -> Result<Id, MemoryError> {
@@ -661,11 +703,15 @@ pub(crate) fn first_property(object: Record) -> Id {
 	property_slot(&object).map_or(Id::NONE, |slot| object.edges[slot])
 }
 
-pub(crate) fn property_name(property: Record) -> Name {
-	Name {
-		cursor: property.edges[KEY],
-		offset: property.data[OFFSET],
-		length: property.word(LENGTH),
+pub(crate) fn property_key(property: Record) -> PropertyKey {
+	if property.data[SYMBOL_KEY] == 0 {
+		PropertyKey::Name(Name {
+			cursor: property.edges[KEY],
+			offset: property.data[OFFSET],
+			length: property.word(LENGTH),
+		})
+	} else {
+		PropertyKey::Symbol(property.edges[KEY])
 	}
 }
 
@@ -756,14 +802,24 @@ pub(crate) fn prepare_search(
 pub(crate) fn search(
 	heap: &mut Heap<'_>,
 	id: Id,
-	name: Name,
+	key: impl Into<PropertyKey>,
 ) -> Result<Search, MemoryError> {
 	let mut search = heap.read(id);
 	let Some(property) = heap.get(search.edges[CANDIDATE]) else {
 		return search_prototype(heap, id, search);
 	};
 	if search.data[0] != COMPARING {
-		if property.word(LENGTH) == name.length {
+		let key = key.into();
+		if let (PropertyKey::Symbol(query), PropertyKey::Symbol(candidate)) =
+			(key, property_key(property))
+			&& query == candidate
+		{
+			return Ok(Search::Found(search.edges[CANDIDATE]));
+		}
+		if let Some(name) = key.name()
+			&& property.data[SYMBOL_KEY] == 0
+			&& property.word(LENGTH) == name.length
+		{
 			if name.length == 0 {
 				return Ok(Search::Found(search.edges[CANDIDATE]));
 			}
@@ -812,8 +868,7 @@ pub(crate) fn search_known_name(
 	let Some(property) = heap.get(current) else {
 		return search_prototype(heap, id, search);
 	};
-	let key = property_name(property);
-	if syntax::span_matches(heap, key.cursor, key.offset, key.length, name) {
+	if property_key(property).matches(heap, name) {
 		return Ok(Search::Found(current));
 	}
 	search.edges[PREVIOUS_PROPERTY] = current;
@@ -861,20 +916,27 @@ pub(crate) fn set_property(
 	heap: &mut Heap<'_>,
 	object: Id,
 	id: Id,
-	name: Name,
+	key: impl Into<PropertyKey>,
 	value: Record,
 ) -> Result<(), MemoryError> {
 	if id == Id::NONE {
 		let mut owner = heap.read(object);
 		let mut property = Record::new(Kind::Property);
 		let head = property_slot(&owner).unwrap();
-		property.edges[KEY] = name.cursor;
-		property.data[OFFSET] = name.offset;
-		property.set_word(LENGTH, name.length);
-		property.set_word(
-			ARRAY_INDEX,
-			crate::text::index_name(heap, name).unwrap_or(u32::MAX),
-		);
+		let index = match key.into() {
+			PropertyKey::Name(name) => {
+				property.edges[KEY] = name.cursor;
+				property.data[OFFSET] = name.offset;
+				property.set_word(LENGTH, name.length);
+				crate::text::index_name(heap, name).unwrap_or(u32::MAX)
+			}
+			PropertyKey::Symbol(symbol) => {
+				property.edges[KEY] = symbol;
+				property.data[SYMBOL_KEY] = 1;
+				u32::MAX
+			}
+		};
+		property.set_word(ARRAY_INDEX, index);
 		record_value(&mut property, value);
 		let property = heap.allocate(property)?;
 		let first = owner.edges[head];
@@ -904,14 +966,14 @@ pub(crate) fn set_hidden_property(
 	heap: &mut Heap<'_>,
 	owner: Id,
 	property: Id,
-	name: Name,
+	key: impl Into<PropertyKey>,
 	value: Record,
 ) -> Result<(), MemoryError> {
 	set_data_property(
 		heap,
 		owner,
 		property,
-		name,
+		key,
 		value,
 		WRITABLE | CONFIGURABLE,
 	)
@@ -921,11 +983,11 @@ pub(crate) fn set_data_property(
 	heap: &mut Heap<'_>,
 	owner: Id,
 	property: Id,
-	name: Name,
+	key: impl Into<PropertyKey>,
 	value: Record,
 	flags: u8,
 ) -> Result<(), MemoryError> {
-	set_property(heap, owner, property, name, value)?;
+	set_property(heap, owner, property, key, value)?;
 	let id = property_or_tail(heap, owner, property);
 	let mut entry = heap.read(id);
 	entry.data[DISABLED_ATTRIBUTES] = DATA_ATTRIBUTES ^ flags;
@@ -937,11 +999,11 @@ pub(crate) fn set_accessor_property(
 	heap: &mut Heap<'_>,
 	owner: Id,
 	property: Id,
-	name: Name,
+	key: impl Into<PropertyKey>,
 	accessor: Id,
 	flags: u8,
 ) -> Result<(), MemoryError> {
-	set_property(heap, owner, property, name, Record::new(Kind::Operand))?;
+	set_property(heap, owner, property, key, Record::new(Kind::Operand))?;
 	let id = property_or_tail(heap, owner, property);
 	let mut entry = heap.read(id);
 	entry.edges[VALUE] = accessor;
@@ -955,7 +1017,7 @@ pub(crate) fn define_accessor_method(
 	heap: &mut Heap<'_>,
 	owner: Id,
 	property: Id,
-	name: Name,
+	key: impl Into<PropertyKey>,
 	mut method: Record,
 	setter: bool,
 	flags: u8,
@@ -969,7 +1031,7 @@ pub(crate) fn define_accessor_method(
 	intrinsic::detach_receiver(&mut method);
 	pair.edges[usize::from(setter)] = heap.allocate(method)?;
 	let id = heap.allocate(pair)?;
-	set_accessor_property(heap, owner, property, name, id, flags)
+	set_accessor_property(heap, owner, property, key, id, flags)
 }
 
 fn property_or_tail(heap: &Heap<'_>, owner: Id, property: Id) -> Id {
@@ -1066,21 +1128,32 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& optional(record.edges[LAST_PROPERTY], Kind::Property)
 				&& record.data[DISABLED_ATTRIBUTES] & !DATA_ATTRIBUTES == 0
 				&& record.data[ACCESSOR] <= 1
-				&& (record.word(LENGTH) != 0 || record.edges[KEY] == Id::NONE)
-				&& syntax::has_span(
-					heap,
-					record.edges[KEY],
-					record.data[OFFSET],
-					record.word(LENGTH),
-				)
+				&& match property_key(record) {
+					PropertyKey::Name(name) => {
+						(name.length != 0 || name.cursor == Id::NONE)
+							&& syntax::has_span(
+								heap,
+								name.cursor,
+								name.offset,
+								name.length,
+							)
+							&& crate::text::index_name(heap, name)
+								.unwrap_or(u32::MAX)
+								== record.word(ARRAY_INDEX)
+					}
+					PropertyKey::Symbol(symbol) => {
+						record.data[SYMBOL_KEY] == 1
+							&& is(symbol, Kind::Symbol)
+							&& record.data[OFFSET] == 0
+							&& record.word(LENGTH) == 0
+							&& record.word(ARRAY_INDEX) == u32::MAX
+					}
+				}
 				&& Value::decode(&value).is_some()
 				&& intrinsic::valid_operand(heap, value)
 				&& accessor(record).is_none_or(|id| {
 					is(id, Kind::Accessor) && attributes(record) & WRITABLE == 0
 				})
-				&& crate::text::index_name(heap, property_name(record))
-					.unwrap_or(u32::MAX)
-					== record.word(ARRAY_INDEX)
 		}
 		Kind::Accessor => {
 			record.edges[..2].iter().all(|&id| {

@@ -181,6 +181,11 @@ pub(crate) fn step(
 			let Some(property) = heap.get(current) else {
 				return Ok(Some(object::from_id(heap, result).unwrap()));
 			};
+			let Some(name) = object::property_key(property).name() else {
+				state.edges[CURSOR] = object::next_property(property);
+				heap.write(id, state);
+				return Ok(None);
+			};
 			let builder = state.edges[BUILDER];
 			if (state.data[INCLUDE_HIDDEN] == 0
 				&& !object::enumerable(property))
@@ -188,8 +193,7 @@ pub(crate) fn step(
 			{
 				state.edges[CURSOR] = object::next_property(property);
 			} else if builder == Id::NONE {
-				state.edges[BUILDER] =
-					text::copy_name(heap, object::property_name(property))?;
+				state.edges[BUILDER] = text::copy_name(heap, name)?;
 			} else if let text::Build::Done(key) = text::step(heap, builder)? {
 				array::append(heap, result, Some(text::operand(key)))?;
 				state.edges[BUILDER] = Id::NONE;

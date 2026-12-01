@@ -1,7 +1,5 @@
 use crate::heap::{Heap, Id, Kind, Record};
-use crate::{
-	MemoryError, Value, array, intrinsic, module, object, syntax, text,
-};
+use crate::{MemoryError, Value, array, intrinsic, module, object, text};
 
 const REQUEST: usize = 0;
 const PROPERTY: usize = 1;
@@ -61,14 +59,7 @@ pub(crate) fn step(
 		let Some(property) = property else {
 			return Ok(Step::Ready(request));
 		};
-		let name = object::property_name(property);
-		if syntax::span_matches(
-			heap,
-			name.cursor,
-			name.offset,
-			name.length,
-			b"with",
-		) {
+		if object::property_key(property).matches(heap, b"with") {
 			let value = object::operand(property);
 			if is_undefined(value) {
 				return Ok(Step::Ready(request));
@@ -101,13 +92,17 @@ pub(crate) fn step(
 		append(heap, request, key, value.edges[1])?;
 		state.edges[ITEM] = next;
 	} else if let Some(property) = property {
+		let Some(name) = object::property_key(property).name() else {
+			state.edges[PROPERTY] = object::next_property(property);
+			heap.write(frame, state);
+			return Ok(Step::Pending);
+		};
 		let value = object::operand(property);
 		if value.data[0] != intrinsic::TEXT {
 			return Ok(Step::Invalid);
 		}
 		if state.edges[KEY] == Id::NONE {
-			state.edges[KEY] =
-				text::copy_name(heap, object::property_name(property))?;
+			state.edges[KEY] = text::copy_name(heap, name)?;
 		} else {
 			match text::step(heap, state.edges[KEY])? {
 				text::Build::Running => return Ok(Step::Pending),

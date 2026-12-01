@@ -81,14 +81,7 @@ pub(crate) fn step(
 		return Ok(Some(target));
 	}
 	if let Some(property) = heap.get(lookup.edges[PROPERTY]) {
-		let name = object::property_name(property);
-		if !syntax::span_matches(
-			heap,
-			name.cursor,
-			name.offset,
-			name.length,
-			b"then",
-		) {
+		if !object::property_key(property).matches(heap, b"then") {
 			lookup.edges[PROPERTY] = object::next_property(property);
 			heap.write(id, lookup);
 			return Ok(None);

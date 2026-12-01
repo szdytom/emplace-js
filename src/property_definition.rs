@@ -1,7 +1,8 @@
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::{
 	MemoryError, Value, evaluation, export_resolution, intrinsic, lexical,
-	linking, object, syntax, text,
+	object::{self, PropertyKey},
+	text,
 };
 
 const TARGET: usize = 0;
@@ -122,7 +123,7 @@ pub(crate) fn receive_field(
 fn read_options(
 	heap: &mut Heap<'_>,
 	state: &mut Record,
-	name: linking::Name,
+	key: PropertyKey,
 	namespace: bool,
 ) -> Result<Step, MemoryError> {
 	if let Some((field_name, _)) =
@@ -163,21 +164,27 @@ fn read_options(
 	}
 	let target = state.edges[TARGET];
 	if let Some(string) = object::boxed_string(heap, heap.read(target))
+		&& let Some(name) = key.name()
 		&& let Some(property) = text::own_property(heap, string, name)
 	{
 		return check_string_property(heap, state, string, property);
 	}
 	state.edges[CURSOR] = if namespace {
+		let Some(name) = key.name() else {
+			return Ok(Step::Done(false));
+		};
 		export_resolution::start(heap, target, name, Id::NONE)?
 	} else {
-		if heap.read(target).kind == Kind::Function
-			&& syntax::span_matches(
-				heap,
-				name.cursor,
-				name.offset,
-				name.length,
-				b"prototype",
-			) {
+		let kind = heap.read(target).kind;
+		if kind == Kind::Function && key.matches(heap, b"prototype") {
+			return Ok(Step::Invalid);
+		}
+		if kind == Kind::Array
+			&& (key.matches(heap, b"length")
+				|| key
+					.name()
+					.is_some_and(|name| text::index_name(heap, name).is_some()))
+		{
 			return Ok(Step::Invalid);
 		}
 		object::prepare_search(heap, target, false)?
@@ -229,7 +236,7 @@ fn check_string_property(
 fn write(
 	heap: &mut Heap<'_>,
 	state: Record,
-	name: linking::Name,
+	key: PropertyKey,
 	current: Id,
 ) -> Result<Step, MemoryError> {
 	let old = heap.get(current);
@@ -258,7 +265,7 @@ fn write(
 			heap,
 			state.edges[TARGET],
 			current,
-			name,
+			key,
 			accessor,
 			attributes,
 		)?;
@@ -272,7 +279,7 @@ fn write(
 		heap,
 		state.edges[TARGET],
 		current,
-		name,
+		key,
 		value,
 		attributes,
 	)?;
@@ -307,17 +314,17 @@ fn compare(
 fn check_ordinary(
 	heap: &mut Heap<'_>,
 	state: &mut Record,
-	name: linking::Name,
+	key: PropertyKey,
 ) -> Result<Step, MemoryError> {
 	let cursor = state.edges[CURSOR];
-	let property = match object::search(heap, cursor, name)? {
+	let property = match object::search(heap, cursor, key)? {
 		object::Search::Pending => return Ok(Step::Pending),
 		object::Search::Missing
 			if !object::is_extensible(heap.read(state.edges[TARGET])) =>
 		{
 			return Ok(Step::Done(false));
 		}
-		object::Search::Missing => return write(heap, *state, name, Id::NONE),
+		object::Search::Missing => return write(heap, *state, key, Id::NONE),
 		object::Search::Found(property) => property,
 	};
 	let old = heap.read(property);
@@ -369,7 +376,7 @@ fn check_ordinary(
 			}
 		}
 	}
-	write(heap, *state, name, property)
+	write(heap, *state, key, property)
 }
 
 fn check_namespace(
@@ -411,12 +418,17 @@ fn check_namespace(
 pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 	let mut state = heap.read(id);
 	let namespace = heap.read(state.edges[TARGET]).kind == Kind::Evaluation;
-	let name = linking::Name::from_text(heap, text::operand(state.edges[KEY]))
-		.unwrap();
+	let key_id = state.edges[KEY];
+	let operand = if heap.read(key_id).kind == Kind::Symbol {
+		crate::symbol::operand(key_id)
+	} else {
+		text::operand(key_id)
+	};
+	let key = PropertyKey::from_operand(heap, operand).unwrap();
 	let outcome = match state.data[0] {
-		READ => read_options(heap, &mut state, name, namespace)?,
+		READ => read_options(heap, &mut state, key, namespace)?,
 		LOOKUP if namespace => check_namespace(heap, &mut state)?,
-		LOOKUP => check_ordinary(heap, &mut state, name)?,
+		LOOKUP => check_ordinary(heap, &mut state, key)?,
 		STRING_INDEX => {
 			if let Some(unit) = text::access(heap, state.edges[CURSOR]) {
 				let value = heap.read(state.edges[NEW_VALUE]);
@@ -429,7 +441,7 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 		COMPARE => match text::compare_step(heap, state.edges[CURSOR]) {
 			Some(core::cmp::Ordering::Equal) if namespace => Step::Done(true),
 			Some(core::cmp::Ordering::Equal) => {
-				write(heap, state, name, state.edges[OWNER])?
+				write(heap, state, key, state.edges[OWNER])?
 			}
 			Some(_) => Step::Done(false),
 			None => Step::Pending,
@@ -449,9 +461,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	let index = usize::from(record.data[FIELD]);
 	(namespace
 		|| is(target, Kind::Object)
+		|| is(target, Kind::Array)
 		|| is(target, Kind::Function)
 		|| is(target, Kind::BoundFunction))
-		&& is(record.edges[KEY], Kind::Text)
+		&& (is(record.edges[KEY], Kind::Text)
+			|| is(record.edges[KEY], Kind::Symbol))
 		&& index <= DESCRIPTOR_FIELDS.len()
 		&& fields & !(object::DATA_ATTRIBUTES | HAS_VALUE | HAS_GET | HAS_SET)
 			== 0
