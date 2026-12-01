@@ -370,3 +370,40 @@ fn date_setters_resume_coercion_and_commit_against_the_original_time() {
 	"#;
 	check_date_snapshots(source);
 }
+
+#[test]
+fn date_to_json_resumes_conversion_and_invokes_the_current_iso_method() {
+	let source = r#"
+		const toJSON = Date.prototype.toJSON;
+		if (toJSON.name !== 'toJSON' || toJSON.length !== 1 ||
+		    new Date(0).toJSON() !== '1970-01-01T00:00:00.000Z' ||
+		    new Date(NaN).toJSON() !== null ||
+		    toJSON.call(Infinity) !== null) throw 1;
+		let calls = '';
+		const value = {
+			[Symbol.toPrimitive](hint) { calls += hint; return 'text'; },
+			get toISOString() {
+				calls += 'get';
+				return function () {
+					calls += 'call';
+					return this === value && arguments.length === 0 ? value : null;
+				};
+			}
+		};
+		if (toJSON.call(value, 'unused') !== value || calls !== 'numbergetcall') throw 2;
+		const infinite = {
+			valueOf() { calls += 'v'; return -Infinity; },
+			get toISOString() { throw 3; }
+		};
+		if (toJSON.call(infinite) !== null || calls !== 'numbergetcallv') throw 4;
+		for (const invalid of [null, undefined, {}, {toISOString: 1}]) {
+			try { toJSON.call(invalid); throw 5; }
+			catch (error) { if (!(error instanceof TypeError)) throw error; }
+		}
+		const error = {};
+		try { toJSON.call({toISOString() { throw error; }}); throw 6; }
+		catch (thrown) { if (thrown !== error) throw thrown; }
+		throw 42;
+	"#;
+	check_date_snapshots(source);
+}

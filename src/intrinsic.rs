@@ -205,6 +205,7 @@ pub(crate) enum Builtin {
 	DateParse,
 	DatePrimitive,
 	DateSetter,
+	DateToJson,
 }
 
 impl Builtin {
@@ -387,6 +388,7 @@ impl Builtin {
 			175 => Self::DateParse,
 			176 => Self::DatePrimitive,
 			177 => Self::DateSetter,
+			178 => Self::DateToJson,
 			_ => return None,
 		})
 	}
@@ -435,6 +437,7 @@ impl Builtin {
 				| Self::DateMethod
 				| Self::DatePrimitive
 				| Self::DateSetter
+				| Self::DateToJson
 				| Self::ArrayValues
 				| Self::ArrayKeys
 				| Self::ArrayEntries
@@ -573,6 +576,7 @@ impl Builtin {
 			Self::DateMethod => crate::date::signature(method)?,
 			Self::DatePrimitive => ("[Symbol.toPrimitive]", 1.0),
 			Self::DateSetter => crate::date::setter::signature(method)?,
+			Self::DateToJson => ("toJSON", 1.0),
 			Self::DateUtc => ("UTC", 7.0),
 			Self::DateParse => ("parse", 1.0),
 			Self::CollectionNext => {

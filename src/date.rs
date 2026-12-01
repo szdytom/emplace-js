@@ -85,7 +85,7 @@ pub(crate) fn constructor(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 	let parent = object::object_prototype(heap)?;
 	heap.require(
 		object::builtin_slots(heap)
-			+ 18
+			+ 20
 			+ 2 * (METHODS.len() as u32 + setter::COUNT)
 			+ symbol::well_known_slots(heap, symbol::TO_PRIMITIVE),
 	)?;
@@ -147,6 +147,13 @@ pub(crate) fn constructor(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 			object::WRITABLE | object::CONFIGURABLE,
 		)?;
 	}
+	object::add_intrinsic_property(
+		heap,
+		prototype,
+		"toJSON",
+		intrinsic::callable_value(Builtin::DateToJson),
+		object::WRITABLE | object::CONFIGURABLE,
+	)?;
 	let primitive = symbol::well_known(heap, symbol::TO_PRIMITIVE)?;
 	object::set_data_property(
 		heap,

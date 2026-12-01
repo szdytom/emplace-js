@@ -80,6 +80,10 @@ pub(crate) fn to_index(number: f64) -> Option<u64> {
 		.then_some(integer as u64)
 }
 
+pub(crate) fn receiver(heap: &Heap<'_>, id: Id) -> Record {
+	heap.read(heap.read(id).edges[INPUT])
+}
+
 pub(crate) fn result(heap: &Heap<'_>, state: Record) -> Option<Record> {
 	(state.data[0] == PRIMITIVE).then(|| heap.read(state.edges[VALUE]))
 }

@@ -356,6 +356,10 @@ pub(crate) enum Outcome {
 		arguments: Id,
 	},
 	StepDateSetter(Id),
+	DateToJson {
+		receiver: Record,
+		cursor: Id,
+	},
 	StartDateCalendar(Id),
 	StepDateCalendar {
 		state: Id,
@@ -2665,6 +2669,18 @@ pub(crate) fn step<C>(
 					1,
 				);
 			}
+			Builtin::DateToJson => {
+				let receiver = heap
+					.get(frame.edges[GLOBAL])
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				return (
+					Outcome::DateToJson {
+						receiver,
+						cursor: frame.edges[NAME_CURSOR],
+					},
+					1,
+				);
+			}
 			Builtin::DatePrimitive => {
 				let cursor = frame.edges[NAME_CURSOR];
 				if cursor != Id::NONE {
@@ -4074,7 +4090,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						date::setter::signature(record.data[BUILTIN_DIRECT]).is_some()
 							&& optional(record.edges[NAME_CURSOR], Kind::DateSetter)
 					}
-					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::DatePrimitive)) => {
+					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::DatePrimitive | Builtin::DateToJson)) => {
 						optional(record.edges[NAME_CURSOR], Kind::Coercion)
 					}
 					INVOKE_BUILTIN

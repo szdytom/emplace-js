@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 172 |
+| 8 | 4 | Format version, currently 173 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -179,7 +179,9 @@ All payload integers are unsigned unless otherwise specified.
 
 A Date parser or single-value constructor retains its converted operand in
 the native frame. Calendar construction uses the Date calendar record for
-its numeric conversions.
+its numeric conversions. Date serialization uses the primitive coercion
+record while converting the receiver and ordinary property and call
+instructions to invoke its `toISOString` method.
 
 `StartIteration` stores the key enumeration flag at payload byte 1 and
 the asynchronous iteration flag at byte 2. The asynchronous protocol

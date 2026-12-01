@@ -6388,6 +6388,56 @@ fn invoke<C>(
 				native::push_operand(heap, frame, job.edges[STACK], value);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
+		Outcome::DateToJson {
+			mut receiver,
+			cursor,
+		} => {
+			if cursor == Id::NONE {
+				if object::is_nullish(receiver) {
+					raise_runtime(heap, job, TYPE);
+					return Ok(work);
+				}
+				let wrapper_slots = object::wrapper_slots(heap, receiver);
+				if wrapper_slots != 0 || object::stores_properties(receiver) {
+					heap.require(2 + wrapper_slots)?;
+					if wrapper_slots != 0 {
+						receiver = object::wrap(heap, Some(receiver))?;
+					}
+					let cursor =
+						crate::coercion::start(heap, receiver, Hint::Number)?;
+					native::set_builtin_cursor(heap, frame, cursor);
+					return Ok(work);
+				}
+			} else {
+				let Some(value) = continue_coercion(heap, job, frame, cursor)?
+				else {
+					return Ok(work);
+				};
+				if value.data[0] == intrinsic::PRIMITIVE
+					&& let Some(Value::Number(number)) = Value::decode(&value)
+					&& !number.is_finite()
+				{
+					job.edges[STACK] = native::push_result(
+						heap,
+						frame,
+						job.edges[STACK],
+						Value::Null,
+					);
+					job.edges[ACTIVE] = instruction.edges[0];
+					job.edges[NATIVE] = Id::NONE;
+					return Ok(work);
+				}
+				receiver = crate::coercion::receiver(heap, cursor);
+			}
+			heap.require(4)?;
+			let mut call = Record::new(Kind::Instruction);
+			call.data[0] = Op::Call as u8;
+			call.edges[0] = instruction.edges[0];
+			call.edges[2] = job.edges[CODE];
+			let call = heap.allocate(call)?;
+			schedule_named_read(heap, job, call, receiver, "toISOString")?;
+			return Ok(work);
+		}
 		Outcome::StartDateSetter {
 			backing,
 			method,
