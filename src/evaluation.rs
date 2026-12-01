@@ -1904,7 +1904,8 @@ fn property_membership(
 		}
 		return Ok(());
 	}
-	let Some(found) = has_property(heap, owner, key, &mut job.edges[NATIVE])?
+	let PropertyPresence::Found(found) =
+		has_property(heap, owner, key, &mut job.edges[NATIVE], false)?
 	else {
 		return Ok(());
 	};
@@ -1914,24 +1915,32 @@ fn property_membership(
 	Ok(())
 }
 
+enum PropertyPresence {
+	Pending,
+	Found(bool),
+	Uninitialized,
+}
+
 fn has_property(
 	heap: &mut Heap<'_>,
 	owner: Record,
 	key: Record,
 	cursor: &mut Id,
-) -> Result<Option<bool>, MemoryError> {
+	own: bool,
+) -> Result<PropertyPresence, MemoryError> {
+	use PropertyPresence::{Found, Pending};
 	let name = linking::Name::from_text(heap, key).unwrap();
 	let target = owner.edges[1];
 	let is_array = owner.data[0] == intrinsic::ARRAY;
 	if is_array && let Some(index) = text::index_key(heap, key) {
 		if *cursor == Id::NONE {
 			*cursor = array::start_search(heap, target, index)?;
-			return Ok(None);
+			return Ok(Pending);
 		}
 		return Ok(match array::search(heap, *cursor) {
-			array::Search::Pending => None,
-			array::Search::Found(_) => Some(true),
-			array::Search::Missing { .. } => Some(false),
+			array::Search::Pending => Pending,
+			array::Search::Found(_) => Found(true),
+			array::Search::Missing { .. } => Found(false),
 		});
 	}
 	let name_is = |name_bytes: &[u8]| {
@@ -1943,25 +1952,36 @@ fn has_property(
 			name_bytes,
 		)
 	};
+	if own {
+		let unboxed = object::boxed_value(heap, owner).unwrap_or(owner);
+		if unboxed.data[0] == intrinsic::TEXT
+			&& (name_is(b"length")
+				|| text::index_key(heap, key).is_some_and(|index| {
+					index < heap.read(unboxed.edges[1]).word(0)
+				})) {
+			return Ok(Found(true));
+		}
+	}
 	let found = match owner.data[0] {
 		intrinsic::ORDINARY_OBJECT
 		| intrinsic::ARRAY
 		| intrinsic::SCRIPT_FUNCTION => {
 			if is_array
-				&& (name_is(b"length") || name_is(b"push") || name_is(b"pop"))
+				&& (name_is(b"length")
+					|| !own && (name_is(b"push") || name_is(b"pop")))
 				|| owner.data[0] == intrinsic::SCRIPT_FUNCTION
-					&& (name_is(b"call")
+					&& (!own && name_is(b"call")
 						|| name_is(b"prototype")
 							&& lexical::is_constructor(heap.read(target)))
 			{
-				return Ok(Some(true));
+				return Ok(Found(true));
 			}
 			if *cursor == Id::NONE {
-				*cursor = object::prepare_search(heap, target, true)?;
-				return Ok(None);
+				*cursor = object::prepare_search(heap, target, !own)?;
+				return Ok(Pending);
 			}
 			match object::search(heap, *cursor, name)? {
-				object::Search::Pending => return Ok(None),
+				object::Search::Pending => return Ok(Pending),
 				object::Search::Found(_) => true,
 				object::Search::Missing => false,
 			}
@@ -1970,11 +1990,25 @@ fn has_property(
 			if *cursor == Id::NONE {
 				*cursor =
 					export_resolution::start(heap, target, name, Id::NONE)?;
-				return Ok(None);
+				return Ok(Pending);
 			}
 			match export_resolution::step(heap, *cursor)? {
 				export_resolution::Step::Pending
-				| export_resolution::Step::Waiting => return Ok(None),
+				| export_resolution::Step::Waiting => return Ok(Pending),
+				export_resolution::Step::Found(binding) if own => {
+					match lexical::read_binding(heap, binding) {
+						lexical::BindingRead::Value(_) => true,
+						lexical::BindingRead::Uninitialized => {
+							return Ok(PropertyPresence::Uninitialized);
+						}
+						lexical::BindingRead::Indirect(binding) => {
+							export_resolution::follow_binding(
+								heap, *cursor, binding,
+							);
+							return Ok(Pending);
+						}
+					}
+				}
 				export_resolution::Step::Found(_) => true,
 				export_resolution::Step::Missing
 				| export_resolution::Step::Ambiguous => false,
@@ -1990,7 +2024,16 @@ fn has_property(
 		}
 		_ => false,
 	};
-	Ok(Some(found))
+	Ok(Found(found))
+}
+
+pub(crate) fn valid_property_cursor(heap: &Heap<'_>, id: Id) -> bool {
+	heap.get(id).is_some_and(|cursor| {
+		matches!(
+			cursor.kind,
+			Kind::ArraySearch | Kind::PropertySearch | Kind::ExportResolution
+		)
+	})
 }
 
 fn instance_of(
@@ -2302,6 +2345,62 @@ fn invoke<C>(
 				)
 			};
 			job.edges[ACTIVE] = instruction.edges[0];
+		}
+		Outcome::HasProperty {
+			owner: owner_id,
+			mut cursor,
+			own,
+		} => {
+			let Some(mut owner) = heap.get(owner_id) else {
+				raise_runtime(heap, job, TYPE);
+				return Ok(work);
+			};
+			let invalid = match owner.data[0] {
+				intrinsic::PRIMITIVE => {
+					!own || matches!(
+						Value::decode(&owner),
+						Some(Value::Undefined | Value::Null)
+					)
+				}
+				intrinsic::TEXT => !own,
+				_ => false,
+			};
+			if invalid {
+				raise_runtime(heap, job, TYPE);
+				return Ok(work);
+			}
+			let key_id = owner.edges[0];
+			let Some(key) = heap.get(key_id) else {
+				heap.require(3)?;
+				let key = text::operand(text::ascii(heap, "undefined")?);
+				owner.edges[0] = heap.allocate(key)?;
+				heap.write(owner_id, owner);
+				return Ok(work);
+			};
+			if key.data[0] != intrinsic::TEXT {
+				if !rewrite_property_key(heap, key_id, key)? {
+					raise_runtime(heap, job, TYPE);
+				}
+				return Ok(work);
+			}
+			match has_property(heap, owner, key, &mut cursor, own)? {
+				PropertyPresence::Pending => {
+					native::set_builtin_cursor(heap, frame, cursor);
+					return Ok(work);
+				}
+				PropertyPresence::Found(found) => {
+					job.edges[STACK] = native::push_result(
+						heap,
+						frame,
+						job.edges[STACK],
+						Value::Boolean(found),
+					);
+					job.edges[ACTIVE] = instruction.edges[0];
+				}
+				PropertyPresence::Uninitialized => {
+					raise_runtime(heap, job, REFERENCE)
+				}
+			}
 		}
 		Outcome::StartNumberConversion(text) => {
 			let conversion = syntax::start_numeric(heap, text)?;
@@ -3517,16 +3616,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								Some(Op::SpreadArray | Op::SpreadArgument) => {
 									is(record.edges[NATIVE], Kind::ArraySpread)
 								}
-								Some(Op::HasProperty) => heap
-									.get(record.edges[NATIVE])
-									.is_some_and(|cursor| {
-										matches!(
-											cursor.kind,
-											Kind::ArraySearch
-												| Kind::PropertySearch
-												| Kind::ExportResolution
-										)
-									}),
+								Some(Op::HasProperty) => valid_property_cursor(
+									heap,
+									record.edges[NATIVE],
+								),
 								Some(Op::InstanceOf) => {
 									is(record.edges[NATIVE], Kind::Object)
 								}

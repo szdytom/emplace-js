@@ -155,6 +155,29 @@ fn in_distinguishes_missing_properties_from_undefined_values_and_holes() {
 }
 
 #[test]
+fn own_property_queries_and_reflect_has_use_the_correct_lookup_scope() {
+	let source = "
+		const parent = { shared: undefined };
+		const child = Object.create(parent);
+		child.local = undefined;
+		child.undefined = 0;
+		const array = [undefined, , 0];
+		if (Object.hasOwn(child, 'shared') || !Reflect.has(child, 'shared') || !Object.hasOwn(child, 'local')
+			|| !Object.hasOwn(child) || !Object.hasOwn(array, 'length') || Object.hasOwn(array, 'push')
+			|| !Object.hasOwn(array, 0) || Object.hasOwn(array, 1) || !Object.hasOwn('🎮', 1)
+			|| Object.hasOwn('🎮', 2) || !Object.hasOwn('🎮', 'length') || Object.hasOwn(3, 'value')) throw 0;
+		try { Reflect.has('text', 'length'); } catch (err) { if (err instanceof TypeError) throw 42; }
+	";
+	let mut memory = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	assert_eq!(
+		drive(&mut interpreter),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
 fn prototype_mutation_rejects_cycles_and_restores_during_the_check() {
 	let source = "
 		const target = {};

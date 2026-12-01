@@ -313,6 +313,11 @@ pub(crate) enum Outcome {
 	WrapObject(Option<Record>),
 	CreateWithPrototype(Id),
 	GetObjectPrototype(Record),
+	HasProperty {
+		owner: Id,
+		cursor: Id,
+		own: bool,
+	},
 	StartNumberConversion(Id),
 	StartTextComparison {
 		left: Id,
@@ -885,6 +890,16 @@ pub(crate) fn step<C>(
 			}
 			Builtin::ObjectSetPrototypeOf | Builtin::ReflectSetPrototypeOf => {
 				return (set_prototype_step(heap, frame_id, frame), 1);
+			}
+			Builtin::ObjectHasOwn | Builtin::ReflectHas => {
+				return (
+					Outcome::HasProperty {
+						owner: frame.edges[ARGUMENTS],
+						cursor: frame.edges[NAME_CURSOR],
+						own: frame.data[BUILTIN] == Builtin::ObjectHasOwn as u8,
+					},
+					1,
+				);
 			}
 			Builtin::ObjectIs => {
 				let left = heap
@@ -1843,6 +1858,18 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						if matches!(builtin, Some(Builtin::ObjectIs)) =>
 					{
 						optional(record.edges[NAME_CURSOR], Kind::TextCompare)
+					}
+					INVOKE_BUILTIN
+						if matches!(
+							builtin,
+							Some(Builtin::ObjectHasOwn | Builtin::ReflectHas)
+						) =>
+					{
+						record.edges[NAME_CURSOR] == Id::NONE
+							|| evaluation::valid_property_cursor(
+								heap,
+								record.edges[NAME_CURSOR],
+							)
 					}
 					INVOKE_BUILTIN
 						if matches!(

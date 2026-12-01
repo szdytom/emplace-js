@@ -77,6 +77,8 @@ pub(crate) enum Builtin {
 	ObjectSetPrototypeOf,
 	ReflectSetPrototypeOf,
 	FunctionCall,
+	ObjectHasOwn,
+	ReflectHas,
 }
 
 impl Builtin {
@@ -130,6 +132,8 @@ impl Builtin {
 			46 => Self::ObjectSetPrototypeOf,
 			47 => Self::ReflectSetPrototypeOf,
 			48 => Self::FunctionCall,
+			49 => Self::ObjectHasOwn,
+			50 => Self::ReflectHas,
 			_ => return None,
 		})
 	}
@@ -268,6 +272,7 @@ fn property_method(
 			b"create" => Some(Builtin::ObjectCreate),
 			b"getPrototypeOf" => Some(Builtin::ObjectGetPrototypeOf),
 			b"setPrototypeOf" => Some(Builtin::ObjectSetPrototypeOf),
+			b"hasOwn" => Some(Builtin::ObjectHasOwn),
 			_ => None,
 		};
 	}
@@ -319,6 +324,7 @@ fn property_method(
 		(JSON, b"parse") => Some(Builtin::JsonParse),
 		(REFLECT, b"getPrototypeOf") => Some(Builtin::ObjectGetPrototypeOf),
 		(REFLECT, b"setPrototypeOf") => Some(Builtin::ReflectSetPrototypeOf),
+		(REFLECT, b"has") => Some(Builtin::ReflectHas),
 		_ => None,
 	}
 }

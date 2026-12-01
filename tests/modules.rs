@@ -106,6 +106,24 @@ fn namespace_and_import_meta_report_null_prototypes() {
 }
 
 #[test]
+fn namespace_own_property_queries_check_uninitialized_exports() {
+	let mut memory = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_named_module(ModuleId(1), "import * as ns from './self.js';
+		if (!Reflect.has(ns, 'x') || !('x' in ns) || Object.hasOwn(ns, 'missing')) throw 0;
+		try { Object.hasOwn(ns, 'x'); } catch (err) { if (err instanceof ReferenceError) throw 42; }
+		export const x = 0;").unwrap();
+	let request = waiting(run(&mut interpreter, &mut Vec::new(), 1));
+	interpreter
+		.provide_module(request, ModuleId(1), "")
+		.unwrap();
+	assert_eq!(
+		run(&mut interpreter, &mut Vec::new(), 1),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
 fn dynamic_import_resolves_a_callable_namespace_export_across_snapshots() {
 	struct ThenLoader;
 	impl ModuleLoader for ThenLoader {
