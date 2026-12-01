@@ -509,6 +509,7 @@ impl<'mem> Interpreter<'mem> {
 					Kind::ModuleGraph
 					| Kind::Module
 					| Kind::ModuleParent
+					| Kind::ModuleTask
 					| Kind::Import
 					| Kind::LoadQueue
 					| Kind::LoadNode

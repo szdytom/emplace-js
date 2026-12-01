@@ -14,6 +14,10 @@ impl Id {
 		Self(index)
 	}
 
+	pub(crate) fn get(self) -> u32 {
+		self.0
+	}
+
 	fn offset(self) -> usize {
 		(self.0 as usize - 1) * SLOT_BYTES
 	}
@@ -46,6 +50,7 @@ pub(crate) enum Kind {
 	LoadQueue = 22,
 	LoadNode = 23,
 	Promise = 24,
+	ModuleTask = 25,
 }
 
 impl Kind {
@@ -75,6 +80,7 @@ impl Kind {
 			22 => Self::LoadQueue,
 			23 => Self::LoadNode,
 			24 => Self::Promise,
+			25 => Self::ModuleTask,
 			_ => return None,
 		})
 	}

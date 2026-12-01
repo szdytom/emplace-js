@@ -85,96 +85,113 @@ impl Interpreter<'_> {
 		}
 		loop {
 			let mut graph = self.heap.read(graph_id);
-			let id = graph.edges[module::CURRENT];
-			let mut job = self.heap.read(id);
-			let terminal = status(&job);
-			let entry_finished =
-				terminal.is_some() && graph.edges[module::PARENTS] == Id::NONE;
-			let blocked = waiting_import(job)
-				.and_then(|id| self.heap.get(id))
-				.and_then(|import| module::waiting(&import));
-			let awaiting = job.data[0] == AWAIT;
-			let dependency_blocked = await_dependency(&self.heap, job);
-			let schedule = (entry_finished
-				|| awaiting
-				|| dependency_blocked
-				|| blocked.is_some())
-				&& module::ready(&self.heap, graph);
-			let settle =
-				terminal.is_some() && module::has_subscribers(&self.heap, job);
-
-			if !schedule && !settle {
-				if let Some(blocked) = blocked {
-					return blocked;
-				}
-				if dependency_blocked
-					|| (awaiting && await_pending(&self.heap, job))
-				{
+			let task_id = graph.edges[module::ACTIVE_TASK];
+			if task_id == Id::NONE {
+				let ready = module::ready(&self.heap, graph);
+				let scan = module::scan_needed(&graph);
+				if !ready && !scan {
 					return module::oldest_pending(&self.heap, graph)
-						.unwrap_or(StepStatus::WaitingForHost);
+						.unwrap_or_else(|| {
+							if module::has_parked(&graph) {
+								StepStatus::WaitingForHost
+							} else {
+								status(&self.heap.read(root.edges[JOB]))
+									.unwrap()
+							}
+						});
 				}
-				if entry_finished {
-					return module::oldest_pending(&self.heap, graph)
-						.unwrap_or_else(|| terminal.unwrap());
+				if budget == 0 {
+					return StepStatus::BudgetExhausted;
 				}
+				let phase = graph.data[module::RECOVERY];
+				let result = with_recovery(&mut self.heap, phase, |heap| {
+					if ready {
+						module::run_ready(heap, &mut graph)?;
+						module::reset_scan(&mut graph);
+					} else {
+						module::scan_task(heap, &mut graph);
+					}
+					Ok(1)
+				});
+				let (phase, work) = match result {
+					Ok(progress) => progress,
+					Err(status) => return status,
+				};
+				graph.data[module::RECOVERY] = phase;
+				self.heap.write(graph_id, graph);
+				budget = budget.saturating_sub(work);
+				continue;
 			}
+
 			if budget == 0 {
 				return StepStatus::BudgetExhausted;
 			}
-			if settle {
-				module::settle_one_subscriber(&mut self.heap, job);
-				budget -= 1;
-				continue;
-			}
-			if !schedule && (terminal.is_some() || job.data[0] == LINKED) {
-				return_to_parent(&mut self.heap, &mut graph, &mut job);
-				self.heap.write(id, job);
-				self.heap.write(graph_id, graph);
-				budget -= 1;
-				continue;
-			}
-			let work = match job.data[1] {
-				FINISH_COLLECTION | COLLECT => {
-					if self.heap.collect_step() {
-						job.data[1] += 1;
-					}
-					1
+			let mut task = self.heap.read(task_id);
+			let id = task.edges[module::CURRENT];
+			let mut job = self.heap.read(id);
+			let result = with_recovery(&mut self.heap, job.data[1], |heap| {
+				if blocked(heap, job) {
+					module::park(heap, &mut graph);
+					return Ok(1);
 				}
-				recovery => {
-					match if schedule {
-						module::run_ready(&mut self.heap, &mut graph)
-							.map(|()| 1)
-					} else {
-						advance(
-							&mut self.heap,
-							&mut job,
-							&mut graph,
-							globals,
-							&mut host,
-						)
-					} {
-						Ok(work) => {
-							job.data[1] = NORMAL;
-							work
-						}
-						Err(_) if recovery == RETRY => {
-							return StepStatus::MemoryExhausted;
-						}
-						Err(_) => {
-							job.data[1] = if self.heap.is_collecting() {
-								FINISH_COLLECTION
-							} else {
-								COLLECT
-							};
-							1
-						}
-					}
+				if module::ready(heap, graph) && job.data[0] == AWAIT {
+					module::park(heap, &mut graph);
+					return Ok(1);
 				}
+				if terminal(job) || job.data[0] == LINKED {
+					if !terminal(job)
+						|| !module::settle_one_subscriber(heap, job)
+					{
+						return_to_parent(
+							heap, &mut graph, &mut task, &mut job, task_id,
+						);
+					}
+					module::reset_scan(&mut graph);
+					return Ok(1);
+				}
+				advance(
+					heap, &mut job, &mut task, &mut graph, task_id, globals,
+					&mut host,
+				)
+			});
+			let (phase, work) = match result {
+				Ok(progress) => progress,
+				Err(status) => return status,
 			};
+			job.data[1] = phase;
 			self.heap.write(id, job);
+			// `park` enqueues the task and owns its next-link update.
+			if graph.edges[module::ACTIVE_TASK] == task_id {
+				self.heap.write(task_id, task);
+			}
 			self.heap.write(graph_id, graph);
 			budget = budget.saturating_sub(work);
 		}
+	}
+}
+
+fn with_recovery(
+	heap: &mut Heap<'_>,
+	phase: u8,
+	step: impl FnOnce(&mut Heap<'_>) -> Result<u64, MemoryError>,
+) -> Result<(u8, u64), StepStatus> {
+	match phase {
+		FINISH_COLLECTION | COLLECT => {
+			let advanced = u8::from(heap.collect_step());
+			Ok((phase + advanced, 1))
+		}
+		_ => match step(heap) {
+			Ok(work) => Ok((NORMAL, work)),
+			Err(_) if phase == RETRY => Err(StepStatus::MemoryExhausted),
+			Err(_) => Ok((
+				if heap.is_collecting() {
+					FINISH_COLLECTION
+				} else {
+					COLLECT
+				},
+				1,
+			)),
+		},
 	}
 }
 
@@ -196,7 +213,9 @@ pub(crate) fn start(
 	let mut graph = heap
 		.get(graph_id)
 		.unwrap_or_else(|| Record::new(Kind::ModuleGraph));
-	if graph.edges[module::PARENTS] != Id::NONE {
+	if graph.edges[module::ACTIVE_TASK] != Id::NONE
+		|| module::has_parked(&graph)
+	{
 		return Err(StartError::Busy);
 	}
 	let job = if let Some(existing) =
@@ -213,7 +232,7 @@ pub(crate) fn start(
 		}
 		job
 	};
-	graph.edges[module::CURRENT] = job;
+	module::activate(heap, &mut graph, job, Id::NONE)?;
 	if graph_id == Id::NONE {
 		root.edges[module::GRAPH] = heap.allocate(graph)?;
 	} else {
@@ -241,29 +260,39 @@ pub(crate) fn allocate_job(
 	heap.allocate(job)
 }
 
-pub(crate) fn waiting_import(job: Record) -> Option<Id> {
-	(job.data[0] == LINK && job.edges[ACTIVE] != Id::NONE)
-		.then_some(job.edges[ACTIVE])
+pub(crate) fn blocked(heap: &Heap<'_>, job: Record) -> bool {
+	match job.data[0] {
+		LINK => heap
+			.get(job.edges[ACTIVE])
+			.is_some_and(|import| module::state(&import) == module::WAITING),
+		DEPENDENCIES => await_dependency(heap, job),
+		AWAIT => await_pending(heap, job),
+		_ => false,
+	}
 }
 
-fn return_to_parent(heap: &mut Heap<'_>, graph: &mut Record, job: &mut Record) {
-	let request = module::current_request(heap, graph);
-	if request != Id::NONE {
-		if job.data[0] == LINKED {
-			start_dependencies(heap, job);
-		} else {
-			module::settle_import(heap, request, *job);
-			module::pop(heap, graph);
-		}
-	} else if let Some(parent) = module::pop(heap, graph) {
+fn return_to_parent(
+	heap: &mut Heap<'_>,
+	graph: &mut Record,
+	task: &mut Record,
+	job: &mut Record,
+	task_id: Id,
+) {
+	if let Some(parent) = module::pop(heap, task) {
 		if job.data[0] != LINKED && job.data[0] != COMPLETE {
 			let mut parent_state = heap.read(parent);
 			stop(&mut parent_state, job.data[0]);
 			parent_state.data[4..16].copy_from_slice(&job.data[4..16]);
 			heap.write(parent, parent_state);
 		}
+	} else if job.data[0] == LINKED {
+		start_dependencies(heap, job, task_id);
 	} else {
-		start_dependencies(heap, job);
+		let request = task.edges[module::TASK_IMPORT];
+		if request != Id::NONE {
+			module::settle_import(heap, request, *job);
+		}
+		graph.edges[module::ACTIVE_TASK] = Id::NONE;
 	}
 }
 
@@ -292,14 +321,16 @@ pub(crate) fn is_error(phase: u8) -> bool {
 	)
 }
 
-fn start_dependencies(heap: &Heap<'_>, job: &mut Record) {
+fn start_dependencies(heap: &Heap<'_>, job: &mut Record, task_id: Id) {
 	job.data[0] = DEPENDENCIES;
+	job.set_word(16, task_id.get());
 	job.edges[ACTIVE] = heap.read(job.edges[CODE]).edges[module::FIRST_IMPORT];
 }
 
 fn link_step(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
+	task: &mut Record,
 	graph: &mut Record,
 ) -> Result<(), MemoryError> {
 	let id = job.edges[ACTIVE];
@@ -313,7 +344,7 @@ fn link_step(
 			let target = import.edges[module::TARGET];
 			let dependency = heap.read(target);
 			match dependency.data[0] {
-				LEX | COMPILE => module::push(heap, graph, target, Id::NONE)?,
+				LEX | COMPILE => module::push(heap, task, target)?,
 				LINK | LINKED | DEPENDENCIES | RUN | AWAIT | COMPLETE => {
 					job.edges[ACTIVE] = import.edges[module::NEXT_IMPORT]
 				}
@@ -335,7 +366,8 @@ fn link_step(
 fn evaluate_dependencies(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
-	graph: &mut Record,
+	task: &mut Record,
+	task_id: Id,
 ) -> Result<(), MemoryError> {
 	let Some(import) = heap.get(job.edges[ACTIVE]) else {
 		job.data[0] = RUN;
@@ -346,8 +378,8 @@ fn evaluate_dependencies(
 	let mut dependency = heap.read(target);
 	match dependency.data[0] {
 		LINKED => {
-			module::push(heap, graph, target, Id::NONE)?;
-			start_dependencies(heap, &mut dependency);
+			module::push(heap, task, target)?;
+			start_dependencies(heap, &mut dependency, task_id);
 			heap.write(target, dependency);
 		}
 		DEPENDENCIES | COMPLETE => {
@@ -390,7 +422,9 @@ fn status(job: &Record) -> Option<StepStatus> {
 fn advance<C>(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
+	task: &mut Record,
 	graph: &mut Record,
+	task_id: Id,
 	globals: Id,
 	host: &mut HostTick<'_, C>,
 ) -> Result<u64, MemoryError> {
@@ -416,8 +450,8 @@ fn advance<C>(
 			}
 			CompileStep::Syntax(offset) => syntax_error(job, offset),
 		},
-		LINK => link_step(heap, job, graph)?,
-		DEPENDENCIES => evaluate_dependencies(heap, job, graph)?,
+		LINK => link_step(heap, job, task, graph)?,
+		DEPENDENCIES => evaluate_dependencies(heap, job, task, task_id)?,
 		AWAIT => resume_await(heap, job),
 		RUN => {
 			if job.edges[ACTIVE] == Id::NONE {
@@ -465,7 +499,11 @@ fn await_dependency(heap: &Heap<'_>, job: Record) -> bool {
 		return false;
 	};
 	let dependency = heap.read(import.edges[module::TARGET]);
-	matches!(dependency.data[0], RUN | AWAIT)
+	match dependency.data[0] {
+		LEX | COMPILE | LINK | RUN | AWAIT => true,
+		DEPENDENCIES => job.word(16) != dependency.word(16),
+		_ => false,
+	}
 }
 
 fn await_pending(heap: &Heap<'_>, job: Record) -> bool {

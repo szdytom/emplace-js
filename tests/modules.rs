@@ -388,3 +388,60 @@ fn typescript_emitted_modules_run_with_a_small_shared_budget() {
 		]
 	);
 }
+
+#[test]
+fn a_blocked_background_module_does_not_hold_up_a_ready_await_continuation() {
+	let mut memory = [0; 64 * 1024];
+	let mut other = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.define_native("mark", BindingId(1)).unwrap();
+	interpreter
+		.start_named_module(
+			ModuleId(1),
+			"import('background'); await import('fast'); mark(4);",
+		)
+		.unwrap();
+
+	let mut effects = Vec::new();
+	let background = waiting(run(&mut interpreter, &mut effects, 1));
+	let fast = ModuleRequestId(background.0 + 1);
+	interpreter
+		.provide_module(
+			background,
+			ModuleId(2),
+			"mark(1); await import('slow'); mark(5);",
+		)
+		.unwrap();
+	assert_eq!(waiting(run(&mut interpreter, &mut effects, 1)), fast);
+	assert_eq!(effects, [Value::Number(1.0)]);
+
+	interpreter
+		.provide_module(fast, ModuleId(3), "mark(2);")
+		.unwrap();
+	let slow = waiting(run(&mut interpreter, &mut effects, 1));
+	assert_eq!(
+		effects,
+		[Value::Number(1.0), Value::Number(2.0), Value::Number(4.0)]
+	);
+
+	let mut snapshot = vec![0; interpreter.snapshot_size()];
+	interpreter.capture(&mut snapshot).unwrap();
+	let mut restored = Interpreter::restore(&mut other, &snapshot).unwrap();
+	let request = restored.pending_module_load().unwrap();
+	assert_eq!(request.id, slow);
+	assert_eq!(request.mode, ModuleLoadMode::Restore);
+	restored
+		.provide_module(slow, ModuleId(4), "mark(3);")
+		.unwrap();
+	assert_eq!(run(&mut restored, &mut effects, 1), StepStatus::Complete);
+	assert_eq!(
+		effects,
+		[
+			Value::Number(1.0),
+			Value::Number(2.0),
+			Value::Number(4.0),
+			Value::Number(3.0),
+			Value::Number(5.0),
+		]
+	);
+}

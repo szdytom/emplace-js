@@ -50,13 +50,14 @@ All payload integers are unsigned unless otherwise specified.
 | 15 | Native frame | Argument list, candidate name, source or argument cursor, candidate cursor, reserved result operand | Native frame state |
 | 16 | Code instance | Full source, entry instruction, module subscribers, first import, last import | Identity-present flag at 0, 64-bit module identity at 8 |
 | 17 | JavaScript activation | Previous activation, saved operand stack, saved instruction, suspended native frame | |
-| 18 | Module graph | Current evaluation, parent stack, identity cache, load queues | Last issued 64-bit request ID at 0 |
+| 18 | Module graph | Active task, first parked task, identity cache, load queues, last parked task | 64-bit request ID counter at 0, 32-bit parked and checked counts at 8 and 12, memory recovery phase at 16 |
 | 19 | Cached module | Next module, evaluation | 64-bit module identity at 0 |
-| 20 | Parent module frame | Previous parent frame, parent evaluation, dynamic import awaiting completion | |
+| 20 | Parent module frame | Previous parent frame, parent evaluation | |
 | 21 | Import | Next static import, specifier source cursor, resolved evaluation, referring code, dynamic import promise | Import state |
 | 22 | Load queues | First pending node, last pending node, first ready node, last ready node | |
 | 23 | Load node | Next node, import | |
 | 24 | Promise | Fulfilled module code | State at 0, rejection phase at 1, rejection payload from 4 |
+| 25 | Module task | Current evaluation, static dependency stack, dynamic import awaiting completion, next parked task | |
 
 ## Evaluation state
 
@@ -82,7 +83,9 @@ reference, an incompatible native continuation, a native work limit
 violation, and a type error, respectively. Phases 10 through 13 represent
 linking, linked, evaluating dependencies, and a module load error.
 The active reference holds the import cursor while linking or
-evaluating dependencies. Phase 14 is an await continuation. Its active
+evaluating dependencies. Payload byte 16 contains the 32-bit task
+index used to distinguish dependencies in the same traversal from
+dependencies in other tasks. Phase 14 is an await continuation. Its active
 reference points to the await instruction and the operand stack holds
 the awaited value. A reference error records the 32-bit source
 position at byte 4. Native errors store the 64-bit binding ID at byte 8.

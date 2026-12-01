@@ -583,7 +583,7 @@ mod tests {
 					Interpreter::restore(&mut restored_memory, &image).unwrap();
 				assert_eq!(restored.step(1), StepStatus::BudgetExhausted);
 				assert_eq!(
-					restored.step(1),
+					restored.step(2),
 					StepStatus::Failed(ScriptError::Thrown(Value::Number(
 						(count - 1) as f64
 					)))

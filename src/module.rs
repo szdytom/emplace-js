@@ -5,8 +5,18 @@ use crate::{
 };
 
 pub(crate) const GRAPH: usize = 3;
+pub(crate) const ACTIVE_TASK: usize = 0;
+const PARKED_HEAD: usize = 1;
+const PARKED_TAIL: usize = 4;
+
 pub(crate) const CURRENT: usize = 0;
 pub(crate) const PARENTS: usize = 1;
+pub(crate) const TASK_IMPORT: usize = 2;
+const NEXT_TASK: usize = 3;
+
+const PARKED_COUNT: usize = 8;
+const CHECKED: usize = 12;
+pub(crate) const RECOVERY: usize = 16;
 pub(crate) const CACHE: usize = 2;
 const QUEUES: usize = 3;
 const PENDING: usize = 0;
@@ -200,11 +210,12 @@ impl<'mem> Interpreter<'mem> {
 			let job =
 				evaluation::allocate_job(&mut self.heap, source, Some(module))?;
 			cache(&mut self.heap, &mut graph, module, job)?;
-			self.heap.write(graph_id, graph);
 			job
 		};
 		import.edges[TARGET] = job;
 		import.data[IMPORT_STATE] = LOADED;
+		reset_scan(&mut graph);
+		self.heap.write(graph_id, graph);
 		accept_response(&mut self.heap, graph, node, import);
 		Ok(())
 	}
@@ -218,7 +229,10 @@ impl<'mem> Interpreter<'mem> {
 			.pending_nodes()
 			.find(|(_, _, import)| request_id(import) == request)
 			.ok_or(ModuleLoadError::UnknownRequest)?;
-		let graph = self.heap.read(self.heap.read(self.root).edges[GRAPH]);
+		let graph_id = self.heap.read(self.root).edges[GRAPH];
+		let mut graph = self.heap.read(graph_id);
+		reset_scan(&mut graph);
+		self.heap.write(graph_id, graph);
 		import.data[IMPORT_STATE] = FAILED;
 		accept_response(&mut self.heap, graph, node, import);
 		Ok(())
@@ -411,31 +425,93 @@ pub(crate) fn cache(
 	Ok(())
 }
 
-pub(crate) fn push(
+pub(crate) fn activate(
 	heap: &mut Heap<'_>,
 	graph: &mut Record,
-	child: Id,
+	job: Id,
 	request: Id,
 ) -> Result<(), MemoryError> {
-	let mut frame = Record::new(Kind::ModuleParent);
-	frame.edges[0] = graph.edges[PARENTS];
-	frame.edges[1] = graph.edges[CURRENT];
-	frame.edges[2] = request;
-	graph.edges[PARENTS] = heap.allocate(frame)?;
-	graph.edges[CURRENT] = child;
+	let mut task = Record::new(Kind::ModuleTask);
+	task.edges[CURRENT] = job;
+	task.edges[TASK_IMPORT] = request;
+	graph.edges[ACTIVE_TASK] = heap.allocate(task)?;
+	reset_scan(graph);
 	Ok(())
 }
 
-pub(crate) fn current_request(heap: &Heap<'_>, graph: &Record) -> Id {
-	heap.get(graph.edges[PARENTS])
-		.map_or(Id::NONE, |frame| frame.edges[2])
+pub(crate) fn push(
+	heap: &mut Heap<'_>,
+	task: &mut Record,
+	child: Id,
+) -> Result<(), MemoryError> {
+	let mut frame = Record::new(Kind::ModuleParent);
+	frame.edges[0] = task.edges[PARENTS];
+	frame.edges[1] = task.edges[CURRENT];
+	task.edges[PARENTS] = heap.allocate(frame)?;
+	task.edges[CURRENT] = child;
+	Ok(())
 }
 
-pub(crate) fn pop(heap: &Heap<'_>, graph: &mut Record) -> Option<Id> {
-	let frame = heap.get(graph.edges[PARENTS])?;
-	graph.edges[PARENTS] = frame.edges[0];
-	graph.edges[CURRENT] = frame.edges[1];
+pub(crate) fn pop(heap: &Heap<'_>, task: &mut Record) -> Option<Id> {
+	let frame = heap.get(task.edges[PARENTS])?;
+	task.edges[PARENTS] = frame.edges[0];
+	task.edges[CURRENT] = frame.edges[1];
 	Some(frame.edges[1])
+}
+
+fn enqueue_task(heap: &mut Heap<'_>, graph: &mut Record, id: Id) {
+	let tail = graph.edges[PARKED_TAIL];
+	let mut task = heap.read(id);
+	task.edges[NEXT_TASK] = Id::NONE;
+	heap.write(id, task);
+	if tail == Id::NONE {
+		graph.edges[PARKED_HEAD] = id;
+	} else {
+		let mut previous = heap.read(tail);
+		previous.edges[NEXT_TASK] = id;
+		heap.write(tail, previous);
+	}
+	graph.edges[PARKED_TAIL] = id;
+}
+
+pub(crate) fn park(heap: &mut Heap<'_>, graph: &mut Record) {
+	let id = graph.edges[ACTIVE_TASK];
+	graph.edges[ACTIVE_TASK] = Id::NONE;
+	enqueue_task(heap, graph, id);
+	graph.set_word(PARKED_COUNT, graph.word(PARKED_COUNT) + 1);
+	reset_scan(graph);
+}
+
+pub(crate) fn reset_scan(graph: &mut Record) {
+	graph.set_word(CHECKED, 0);
+}
+
+pub(crate) fn has_parked(graph: &Record) -> bool {
+	graph.word(PARKED_COUNT) != 0
+}
+
+pub(crate) fn scan_needed(graph: &Record) -> bool {
+	graph.word(CHECKED) < graph.word(PARKED_COUNT)
+}
+
+pub(crate) fn scan_task(heap: &mut Heap<'_>, graph: &mut Record) {
+	let id = graph.edges[PARKED_HEAD];
+	let mut task = heap.read(id);
+	graph.edges[PARKED_HEAD] = task.edges[NEXT_TASK];
+	if task.edges[NEXT_TASK] == Id::NONE {
+		graph.edges[PARKED_TAIL] = Id::NONE;
+	}
+	let job = heap.read(task.edges[CURRENT]);
+	if evaluation::blocked(heap, job) {
+		enqueue_task(heap, graph, id);
+		graph.set_word(CHECKED, graph.word(CHECKED) + 1);
+	} else {
+		task.edges[NEXT_TASK] = Id::NONE;
+		heap.write(id, task);
+		graph.edges[ACTIVE_TASK] = id;
+		graph.set_word(PARKED_COUNT, graph.word(PARKED_COUNT) - 1);
+		reset_scan(graph);
+	}
 }
 
 fn issue_slots(graph: &Record) -> u32 {
@@ -508,7 +584,7 @@ pub(crate) fn run_ready(
 			code.edges[SUBSCRIBERS] = node_id;
 			heap.write(code_id, code);
 		} else {
-			push(heap, graph, target, request)?;
+			activate(heap, graph, target, request)?;
 		}
 	}
 	queues.edges[READY] = next;
@@ -546,10 +622,6 @@ fn reject_import(
 		promise.set_word(4, failure_offset(&import));
 	}
 	heap.write(import.edges[PROMISE], promise);
-}
-
-pub(crate) fn has_subscribers(heap: &Heap<'_>, job: Record) -> bool {
-	heap.read(job.edges[evaluation::CODE]).edges[SUBSCRIBERS] != Id::NONE
 }
 
 pub(crate) fn settle_one_subscriber(heap: &mut Heap<'_>, job: Record) -> bool {
@@ -605,20 +677,57 @@ pub(crate) fn valid_graph(heap: &Heap<'_>, graph: Record, entry: Id) -> bool {
 		return false;
 	}
 
-	let mut job = graph.edges[CURRENT];
-	next = graph.edges[PARENTS];
+	let active = graph.edges[ACTIVE_TASK];
+	let mut found_entry = false;
+	if let Some(task) = heap.get(active) {
+		if task.kind != Kind::ModuleTask || task.edges[NEXT_TASK] != Id::NONE {
+			return false;
+		}
+		found_entry = task_root(heap, task) == Some(entry)
+			&& task.edges[TASK_IMPORT] == Id::NONE;
+	}
+	let mut parked = graph.edges[PARKED_HEAD];
+	let mut last = Id::NONE;
+	let count = graph.word(PARKED_COUNT);
+	if count > heap.end() || graph.word(CHECKED) > count {
+		return false;
+	}
+	for _ in 0..count {
+		let Some(task) = heap.get(parked) else {
+			return false;
+		};
+		if task.kind != Kind::ModuleTask || parked == active {
+			return false;
+		}
+		if task.edges[TASK_IMPORT] == Id::NONE {
+			if found_entry || task_root(heap, task) != Some(entry) {
+				return false;
+			}
+			found_entry = true;
+		}
+		last = parked;
+		parked = task.edges[NEXT_TASK];
+	}
+	parked == Id::NONE
+		&& last == graph.edges[PARKED_TAIL]
+		&& (found_entry || heap.get(entry).is_some_and(evaluation::terminal))
+}
+
+fn task_root(heap: &Heap<'_>, task: Record) -> Option<Id> {
+	let mut next = task.edges[PARENTS];
+	let mut job = task.edges[CURRENT];
 	for _ in 0..heap.end() {
 		if next == Id::NONE {
-			return job == entry;
+			return Some(job);
 		}
 		let parent = heap.read(next);
 		if parent.kind != Kind::ModuleParent {
-			return false;
+			return None;
 		}
 		next = parent.edges[0];
 		job = parent.edges[1];
 	}
-	false
+	None
 }
 
 pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
@@ -626,10 +735,19 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	let optional = |id, kind| id == Id::NONE || is(id, kind);
 	match record.kind {
 		Kind::ModuleGraph => {
-			is(record.edges[CURRENT], Kind::Evaluation)
-				&& optional(record.edges[PARENTS], Kind::ModuleParent)
+			optional(record.edges[ACTIVE_TASK], Kind::ModuleTask)
+				&& optional(record.edges[PARKED_HEAD], Kind::ModuleTask)
+				&& optional(record.edges[PARKED_TAIL], Kind::ModuleTask)
 				&& optional(record.edges[CACHE], Kind::Module)
 				&& optional(record.edges[QUEUES], Kind::LoadQueue)
+				&& record.data[RECOVERY] <= 3
+		}
+		Kind::ModuleTask => {
+			is(record.edges[CURRENT], Kind::Evaluation)
+				&& optional(record.edges[PARENTS], Kind::ModuleParent)
+				&& optional(record.edges[TASK_IMPORT], Kind::Import)
+				&& optional(record.edges[NEXT_TASK], Kind::ModuleTask)
+				&& task_root(heap, record).is_some()
 		}
 		Kind::Module => {
 			optional(record.edges[0], Kind::Module)
@@ -638,7 +756,6 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		Kind::ModuleParent => {
 			optional(record.edges[0], Kind::ModuleParent)
 				&& is(record.edges[1], Kind::Evaluation)
-				&& optional(record.edges[2], Kind::Import)
 		}
 		Kind::Import => {
 			state(&record) <= FAILED

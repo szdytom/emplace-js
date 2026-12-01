@@ -77,7 +77,7 @@ fn native_steps_overshoot_and_resume_with_a_rebound_implementation() {
 	);
 	assert_eq!(context.get(), 2);
 	assert_eq!(
-		interpreter.step(1),
+		interpreter.step(2),
 		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
 	);
 
@@ -85,6 +85,10 @@ fn native_steps_overshoot_and_resume_with_a_rebound_implementation() {
 		Interpreter::restore(&mut restored_memory, &image).unwrap();
 	assert_eq!(
 		restored.step_with(1000, &mut context, &updated),
+		StepStatus::BudgetExhausted,
+	);
+	assert_eq!(
+		restored.step(1),
 		StepStatus::Failed(ScriptError::Thrown(Value::Number(43.0)))
 	);
 	assert_eq!(context.get(), 3);
@@ -202,7 +206,7 @@ fn committed_native_effect_survives_later_exhaustion() {
 		StepStatus::BudgetExhausted
 	);
 	assert_eq!(
-		interpreter.step(1),
+		interpreter.step(2),
 		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
 	);
 	assert_eq!(effects, [Value::Number(1.0), Value::Number(2.0)]);
