@@ -79,7 +79,7 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		     checkpoint();
 		     if (!(saved instanceof Box) || !('value' in object) || Object.getPrototypeOf(Box.prototype) !== root
 		         || Object.getOwnPropertyNames(Box.prototype)[1] !== 'read' || value !== object) throw 0;
-		     return value.read();
+		     return value?.['read']?.();
 		   }
 		 }) + Math.random();"
 	};

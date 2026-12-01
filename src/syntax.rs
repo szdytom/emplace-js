@@ -157,10 +157,11 @@ pub(crate) enum Token {
 	LogicalAndAssign,
 	LogicalOrAssign,
 	CoalesceAssign,
+	OptionalChain,
 }
 
 impl Token {
-	const ALL: [Self; 94] = [
+	const ALL: [Self; 95] = [
 		Self::End,
 		Self::Name,
 		Self::Number,
@@ -255,6 +256,7 @@ impl Token {
 		Self::LogicalAndAssign,
 		Self::LogicalOrAssign,
 		Self::CoalesceAssign,
+		Self::OptionalChain,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -1080,6 +1082,19 @@ pub(crate) fn step(
 				return Ok(LexStep::Running);
 			}
 			match (first, size, input) {
+				(b'?', 1, Some(b'.')) => {
+					let mut lookahead = state;
+					advance(heap, &mut lookahead);
+					let token = if peek(heap, &lookahead)
+						.is_some_and(|byte| byte.is_ascii_digit())
+					{
+						Token::Question
+					} else {
+						state = lookahead;
+						Token::OptionalChain
+					};
+					finish_token(heap, &mut state, token)?;
+				}
 				(b'/', _, Some(b'/')) => {
 					advance(heap, &mut state);
 					state.data[MODE] = LINE_COMMENT;

@@ -157,10 +157,12 @@ pub(crate) enum Op {
 	DuplicatePair,
 	StartIteration,
 	NextIteration,
+	OptionalGate,
+	OptionalEnd,
 }
 
 impl Op {
-	const ALL: [Self; 90] = [
+	const ALL: [Self; 92] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -251,6 +253,8 @@ impl Op {
 		Self::DuplicatePair,
 		Self::StartIteration,
 		Self::NextIteration,
+		Self::OptionalGate,
+		Self::OptionalEnd,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -361,10 +365,11 @@ enum Task {
 	ForOfHead,
 	ForOfIterable,
 	ForOfBody,
+	OptionalFinish,
 }
 
 impl Task {
-	const ALL: [Self; 100] = [
+	const ALL: [Self; 101] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -465,6 +470,7 @@ impl Task {
 		Self::ForOfHead,
 		Self::ForOfIterable,
 		Self::ForOfBody,
+		Self::OptionalFinish,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -1940,6 +1946,39 @@ impl Compiler<'_, '_> {
 		instruction.set_word(20, count);
 		self.heap.write(call, instruction);
 		task.data[3] = 0;
+		self.replace(id, task, Task::Infix, arg);
+		Ok(())
+	}
+
+	fn start_optional_chain(
+		&mut self,
+		id: Id,
+		mut task: Record,
+		arg: u8,
+		token: Record,
+	) -> Result<(), CompileError> {
+		if arg >= CONSTRUCTOR_HEAD {
+			return Err(CompileError::Syntax(token.word(4)));
+		}
+		let suffix = self.heap.read(token.edges[0]);
+		let symbol = Token::decode(suffix.data[0]).unwrap();
+		let property = symbol.identifier_name();
+		if !property && !matches!(symbol, Token::LeftBracket | Token::LeftParen)
+		{
+			return Err(CompileError::Syntax(suffix.word(4)));
+		}
+		self.heap.require(1 + u32::from(property))?;
+		let gate = self.append(Op::OptionalGate)?;
+		let mut instruction = self.heap.read(gate);
+		instruction.data[1] = u8::from(symbol == Token::LeftParen);
+		instruction.edges[1] = task.edges[4];
+		self.heap.write(gate, instruction);
+		task.edges[4] = gate;
+		self.consume(token);
+		if property {
+			self.emit_name(Op::GetProperty, suffix)?;
+			self.consume(suffix);
+		}
 		self.replace(id, task, Task::Infix, arg);
 		Ok(())
 	}
@@ -3563,6 +3602,9 @@ impl Compiler<'_, '_> {
 					&& assignment(Token::decode(operator.data[0]).unwrap())
 						.is_some()
 				{
+					if task.edges[4] != Id::NONE {
+						return Err(CompileError::Syntax(operator.word(4)));
+					}
 					task.edges[3] = name;
 					self.start_assignment(
 						id,
@@ -3599,6 +3641,37 @@ impl Compiler<'_, '_> {
 				self.expect(Token::RightParen)?;
 				self.replace(id, task, Task::Infix, arg);
 			}
+			Task::Infix if symbol == Token::OptionalChain => {
+				self.start_optional_chain(id, task, arg, token)?;
+			}
+			Task::Infix
+				if task.edges[4] != Id::NONE
+					&& !matches!(
+						symbol,
+						Token::Dot | Token::LeftBracket | Token::LeftParen
+					) =>
+			{
+				if assignment(symbol).is_some() {
+					return Err(CompileError::Syntax(token.word(4)));
+				}
+				task.edges[1] = self.emit(
+					Op::OptionalEnd,
+					self.state.edges[LAST],
+					Value::Undefined,
+				)?;
+				self.replace(id, task, Task::OptionalFinish, arg);
+			}
+			Task::OptionalFinish => {
+				let gate = task.edges[4];
+				task.edges[4] = self.heap.read(gate).edges[1];
+				self.patch(gate, task.edges[1]);
+				if task.edges[4] == Id::NONE {
+					task.edges[1] = Id::NONE;
+					self.replace(id, task, Task::Infix, arg);
+				} else {
+					self.heap.write(id, task);
+				}
+			}
 			Task::Infix if symbol == Token::LeftBracket => {
 				self.push(Task::Expression, 0)?;
 				self.consume(token);
@@ -3611,6 +3684,9 @@ impl Compiler<'_, '_> {
 					&& assignment(Token::decode(operator.data[0]).unwrap())
 						.is_some()
 				{
+					if task.edges[4] != Id::NONE {
+						return Err(CompileError::Syntax(operator.word(4)));
+					}
 					self.start_assignment(
 						id,
 						task,
@@ -3745,8 +3821,14 @@ impl Compiler<'_, '_> {
 				if symbol == Token::Exponent {
 					return Err(CompileError::Syntax(token.word(4)));
 				}
-				let last = self.state.edges[LAST];
+				let mut last = self.state.edges[LAST];
 				let mut operand = self.heap.read(last);
+				let optional = operand.data[0] == Op::OptionalEnd as u8;
+				if optional {
+					self.heap.require(1)?;
+					last = operand.edges[1];
+					operand = self.heap.read(last);
+				}
 				let op = Op::decode(operand.data[0]).unwrap();
 				match op {
 					Op::ResolveName => {
@@ -3760,9 +3842,10 @@ impl Compiler<'_, '_> {
 						} as u8;
 						self.heap.write(last, operand);
 					}
-					_ => {
-						self.append(Op::DeleteValue)?;
-					}
+					_ => {}
+				}
+				if optional || !matches!(op, Op::GetIndex | Op::GetProperty) {
+					self.append(Op::DeleteValue)?;
 				}
 				self.replace(id, task, Task::Infix, arg);
 			}
@@ -4081,6 +4164,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						&& is(record.edges[3], Kind::Instruction)
 						&& optional(record.edges[4], Kind::Instruction)
 				}
+				Task::OptionalFinish => {
+					is(record.edges[1], Kind::Instruction)
+						&& is(record.edges[4], Kind::Instruction)
+				}
 				Task::ImportList
 				| Task::ImportFrom
 				| Task::ImportNamespace
@@ -4120,6 +4207,13 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					}
 					Some(Op::NextIteration) => {
 						optional(record.edges[1], Kind::Instruction)
+					}
+					Some(Op::OptionalGate) => {
+						record.data[1] <= 1
+							&& optional(record.edges[1], Kind::Instruction)
+					}
+					Some(Op::OptionalEnd) => {
+						is(record.edges[1], Kind::Instruction)
 					}
 					Some(Op::PushFunction) => {
 						record.data[2] <= 1

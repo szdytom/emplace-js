@@ -3691,7 +3691,7 @@ fn execute(
 	let mut next = instruction.edges[0];
 
 	match op {
-		Op::Nop => {}
+		Op::Nop | Op::OptionalEnd => {}
 		Op::EnterHandler | Op::EnterFinally | Op::EnterLoop => {
 			let mut handler = Record::new(Kind::Handler);
 			handler.data[0] = match op {
@@ -3842,6 +3842,24 @@ fn execute(
 				next = instruction.edges[1];
 			} else {
 				job.edges[STACK] = left.edges[0];
+			}
+		}
+		Op::OptionalGate => {
+			let top = job.edges[STACK];
+			let mut value = heap.read(top);
+			if value.data[0] == intrinsic::PRIMITIVE
+				&& matches!(
+					Value::decode(&value),
+					Some(Value::Undefined | Value::Null)
+				) {
+				write_scalar(heap, top, value.edges[0], Value::Undefined);
+				next = instruction.edges[1];
+			} else if instruction.data[1] != 0
+				&& value.data[0] == intrinsic::BUILTIN_FUNCTION
+				&& value.data[1] == intrinsic::Builtin::Eval as u8
+			{
+				value.data[2] = 0;
+				heap.write(top, value);
 			}
 		}
 		Op::Jump => next = instruction.edges[1],

@@ -280,6 +280,65 @@ fn for_of_visits_live_array_items_unicode_code_points_and_typed_elements() {
 }
 
 #[test]
+fn optional_chains_skip_keys_and_arguments_keep_receivers_and_support_delete() {
+	let source = "
+		let touches = 0;
+		function unexpected() { touches++; return 0; }
+		const object = { n: 40, removable: true, add(n) { return this.n + n; } };
+		if (null?.x.y !== undefined || null?.[unexpected()] !== undefined
+			|| object.missing?.(unexpected()) !== undefined
+			|| undefined?.x[unexpected()]?.y !== undefined || touches !== 0) throw 1;
+		if (object?.add?.(2) !== 42 || (object?.add)(2) !== 42
+			|| (true?.3:0) !== .3 || (null?.n ?? 42) !== 42) throw 2;
+		if (!delete object?.removable || 'removable' in object || !delete null?.[unexpected()]
+			|| touches !== 0) throw 3;
+		const hidden = 42;
+		if (eval?.('\"use strict\"; typeof hidden;') !== 'undefined') throw 4;
+		try { (null?.missing).n; } catch (error) {
+			if (error instanceof TypeError) throw hidden;
+		}
+	";
+	let mut memory = [0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	let capture = |interpreter: Interpreter<'_>| {
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		snapshot
+	};
+	let mut outcome = StepStatus::BudgetExhausted;
+	for boundary in 0..2500 {
+		outcome = interpreter.step(5);
+		if outcome != StepStatus::BudgetExhausted {
+			break;
+		}
+		let snapshot = capture(interpreter);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	assert_eq!(outcome, expected);
+	for invalid in [
+		"const o = {}; o?.a = 1;",
+		"const o = {}; o?.a.b += 1;",
+		"const o = {}; o?.['a'] ||= 1;",
+		"new Object?.();",
+		"const o = {}; o?.;",
+	] {
+		interpreter.start_module(invalid).unwrap();
+		assert!(
+			matches!(
+				run(&mut interpreter, 1),
+				StepStatus::Failed(ScriptError::Syntax { .. })
+			),
+			"{invalid}"
+		);
+	}
+}
+
+#[test]
 fn numeric_operators_convert_strings_with_ecmascript_number_syntax() {
 	for (expression, expected) in [
 		(r#"+"\u00a0+42\u2029""#, 42.0),
