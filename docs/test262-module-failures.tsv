@@ -1,7 +1,5 @@
 file	harness	expected	actual
 built-ins/Proxy/preventExtensions/trap-is-undefined-target-is-proxy.js	assertions	complete	runtime:ReferenceError
-language/eval-code/indirect/export.js	assertions	complete	parse:SyntaxError
-language/eval-code/indirect/import.js	assertions	complete	parse:SyntaxError
 language/expressions/class/cpn-class-expr-fields-computed-property-name-from-await-expression.js	assertions-async	complete	parse:SyntaxError
 language/expressions/class/cpn-class-expr-fields-methods-computed-property-name-from-await-expression.js	assertions-async	complete	parse:SyntaxError
 language/expressions/class/elements/class-name-static-initializer-default-export.js	assertions	complete	parse:SyntaxError

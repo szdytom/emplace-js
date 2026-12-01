@@ -111,7 +111,6 @@ language/expressions/exponentiation/bigint-negative-exponent-throws.js	assertion
 language/expressions/exponentiation/bigint-toprimitive.js	assertions	complete	parse:SyntaxError
 language/expressions/exponentiation/bigint-wrapped-values.js	assertions	complete	parse:SyntaxError
 language/expressions/exponentiation/bigint-zero-base-zero-exponent.js	assertions	complete	parse:SyntaxError
-language/expressions/exponentiation/exp-operator-evaluation-order.js	assertions	complete	parse:SyntaxError
 language/expressions/greater-than/S11.8.2_A3.1_T1.1.js	assertions	complete	runtime:ReferenceError
 language/expressions/greater-than/S11.8.2_A3.1_T2.1.js	assertions	complete	runtime:ReferenceError
 language/expressions/greater-than/S11.8.2_A3.1_T2.5.js	assertions	complete	runtime:ReferenceError
