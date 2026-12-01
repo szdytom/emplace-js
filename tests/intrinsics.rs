@@ -173,3 +173,56 @@ fn a_sampled_clock_value_is_preserved_at_a_budget_pause() {
 	}
 	panic!("the clock was never sampled");
 }
+
+#[test]
+fn date_calendar_converts_components_in_order_across_snapshots() {
+	let source = r#"
+		let trace = '';
+		function field(marker, number) {
+			return { valueOf() { trace += marker; return number; } };
+		}
+		const value = new Date(
+			field('y', '2000'), field('m', 13), field('d', 29.9),
+			field('h', 24), field('i', -1), field('s', 59), field('t', 1001),
+			{ valueOf() { throw 1; } }
+		);
+		if (trace !== 'ymdhist' || value.toISOString() !== '2001-03-02T00:00:00.001Z' ||
+		    value.getTimezoneOffset() !== 0) throw 2;
+		if (Date.UTC(70) !== 0 || new Date(70, 0).getTime() !== 0 ||
+		    new Date(-1, 12).getUTCFullYear() !== 0 ||
+		    Date.UTC(2000, 1, 29) !== 951782400000 ||
+		    Date.UTC(275760, 8, 13) !== 8640000000000000 ||
+		    Date.UTC(-271821, 3, 20) !== -8640000000000000 ||
+		    Date.UTC(275760, 8, 14) === Date.UTC(275760, 8, 14) ||
+		    Date.UTC() === Date.UTC() || Date.UTC(2000, undefined) === Date.UTC(2000, undefined))
+			throw 3;
+		const invalid = Date.UTC(field('a', Infinity), field('b', 0), field('c', 1));
+		if (invalid === invalid || trace !== 'ymdhistabc') throw 4;
+		try { Date.UTC(field('f', 2000), Symbol(), field('g', 1)); throw 5; }
+		catch (error) { if (error.constructor !== TypeError || trace !== 'ymdhistabcf') throw error; }
+		if (Date.UTC.name !== 'UTC' || Date.UTC.length !== 7 || Date.length !== 7) throw 6;
+		throw 42;
+	"#;
+	let mut memory = vec![0; 192 * 1024];
+	let mut destination = vec![0; 192 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..2000 {
+		let status = interpreter.step(17);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("date calendar did not finish");
+}

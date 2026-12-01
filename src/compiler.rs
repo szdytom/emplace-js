@@ -301,10 +301,11 @@ pub(crate) enum Op {
 	StringSplitValue,
 	CollectionInputValue,
 	CollectionForEachValue,
+	DateCalendarValue,
 }
 
 impl Op {
-	const ALL: [Self; 177] = [
+	const ALL: [Self; 178] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -482,6 +483,7 @@ impl Op {
 		Self::StringSplitValue,
 		Self::CollectionInputValue,
 		Self::CollectionForEachValue,
+		Self::DateCalendarValue,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -6659,6 +6661,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::StringIndexValue) => {
 						is(record.edges[2], Kind::StringIndex)
 					}
+					Some(Op::DateCalendarValue) => {
+						is(record.edges[2], Kind::DateCalendar)
+					}
 					Some(Op::CollectionInputValue) => {
 						is(record.edges[2], Kind::CollectionInput)
 					}
@@ -6946,6 +6951,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							| Op::StringSplitValue
 							| Op::CollectionInputValue
 							| Op::CollectionForEachValue
+							| Op::DateCalendarValue
 							| Op::StringRawValue
 							| Op::StringAssemblyValue
 							| Op::DataViewValue

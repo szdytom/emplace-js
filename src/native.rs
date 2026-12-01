@@ -337,6 +337,11 @@ pub(crate) enum Outcome {
 		time: f64,
 		method: Option<date::Method>,
 	},
+	StartDateCalendar(Id),
+	StepDateCalendar {
+		state: Id,
+		utc: bool,
+	},
 	Weak {
 		target: Id,
 		keep: bool,
@@ -2551,8 +2556,16 @@ pub(crate) fn step<C>(
 					);
 				}
 			}
+			Builtin::DateUtc => return (date_calendar(frame, true), 1),
 			Builtin::Date => {
 				let constructor = frame.data[CONSTRUCT] != 0;
+				if constructor
+					&& heap
+						.get(frame.edges[ARGUMENTS])
+						.is_some_and(|input| input.edges[0] != Id::NONE)
+				{
+					return (date_calendar(frame, false), 1);
+				}
 				if frame.data[LOOKUP_GLOBALS] == 0 {
 					let time = if constructor {
 						match heap.get(frame.edges[ARGUMENTS]) {
@@ -2562,6 +2575,9 @@ pub(crate) fn step<C>(
 								f64::from_bits(
 									heap.read(arg.edges[1]).number(0),
 								)
+							}
+							Some(arg) if arg.data[0] == intrinsic::SYMBOL => {
+								return (Outcome::NotCallable, 1);
 							}
 							Some(arg) => Value::decode(&arg).unwrap().numeric(),
 							None => (host.clock)() as f64,
@@ -2888,6 +2904,15 @@ fn math_arguments(
 fn store_math_state(frame: &mut Record, [first, second]: [f64; 2]) {
 	frame.set_number(STATE, first.to_bits());
 	frame.set_number(STATE + 8, second.to_bits());
+}
+
+fn date_calendar(frame: Record, utc: bool) -> Outcome {
+	let state = frame.edges[NAME_CURSOR];
+	if state == Id::NONE {
+		Outcome::StartDateCalendar(frame.edges[ARGUMENTS])
+	} else {
+		Outcome::StepDateCalendar { state, utc }
+	}
 }
 
 fn to_number(
@@ -3967,6 +3992,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						) =>
 					{
 						optional(record.edges[NAME_CURSOR], Kind::ArrayJoin)
+					}
+					INVOKE_BUILTIN
+						if matches!(builtin, Some(Builtin::Date | Builtin::DateUtc)) =>
+					{
+						optional(record.edges[NAME_CURSOR], Kind::DateCalendar)
 					}
 					INVOKE_BUILTIN
 						if matches!(

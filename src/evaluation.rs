@@ -6330,6 +6330,42 @@ fn invoke<C>(
 				native::push_operand(heap, frame, job.edges[STACK], operand);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
+		Outcome::StartDateCalendar(arguments) => {
+			let state = date::start_calendar(heap, arguments)?;
+			native::set_builtin_cursor(heap, frame, state);
+			return Ok(work);
+		}
+		Outcome::StepDateCalendar { state, utc } => {
+			match date::calendar(heap, state) {
+				date::CalendarStep::Number(value) => {
+					let mut resume = Record::new(Kind::Instruction);
+					resume.data[0] = Op::DateCalendarValue as u8;
+					resume.edges[1] = frame;
+					resume.edges[2] = state;
+					request_conversion(heap, job, resume, Op::Positive, value)?;
+					return Ok(work);
+				}
+				date::CalendarStep::Done(time) => {
+					job.edges[STACK] = if utc {
+						native::push_result(
+							heap,
+							frame,
+							job.edges[STACK],
+							Value::Number(time),
+						)
+					} else {
+						let value = date::operand(date::object(heap, time)?);
+						native::push_operand(
+							heap,
+							frame,
+							job.edges[STACK],
+							value,
+						)
+					};
+					job.edges[ACTIVE] = instruction.edges[0];
+				}
+			}
+		}
 		Outcome::Date { time, method } => {
 			let operand = if let Some(method) = method {
 				match date::evaluate(heap, time, method)? {
@@ -7619,6 +7655,16 @@ fn execute(
 			let result = heap.read(job.edges[STACK]);
 			crate::string_index::receive(heap, instruction.edges[2], result);
 			job.edges[STACK] = result.edges[0];
+			job.edges[NATIVE] = instruction.edges[1];
+		}
+		Op::DateCalendarValue => {
+			let number = heap.read(job.edges[STACK]);
+			date::calendar_value(
+				heap,
+				instruction.edges[2],
+				Value::decode(&number).unwrap().numeric(),
+			);
+			job.edges[STACK] = number.edges[0];
 			job.edges[NATIVE] = instruction.edges[1];
 		}
 		Op::CollectionForEachValue => {

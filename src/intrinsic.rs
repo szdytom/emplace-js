@@ -203,6 +203,7 @@ pub(crate) enum Builtin {
 	Set,
 	CollectionMethod,
 	CollectionNext,
+	DateUtc,
 }
 
 impl Builtin {
@@ -381,6 +382,7 @@ impl Builtin {
 			171 => Self::Set,
 			172 => Self::CollectionMethod,
 			173 => Self::CollectionNext,
+			174 => Self::DateUtc,
 			_ => return None,
 		})
 	}
@@ -558,6 +560,7 @@ impl Builtin {
 			Self::CollectionMethod => {
 				crate::collection::Method::decode(method)?.signature()
 			}
+			Self::DateUtc => ("UTC", 7.0),
 			Self::CollectionNext => {
 				crate::collection::Flavor::decode(method)?;
 				("next", 0.0)
@@ -797,6 +800,15 @@ pub(crate) fn property(
 ) -> Result<Option<Record>, MemoryError> {
 	let (name, length) = read_name(heap, instruction);
 	let name = &name[..length];
+	if owner.data[0] == NAMESPACE && owner.data[1] == DATE {
+		match name {
+			b"length" => return Ok(Some(number_operand(7.0))),
+			b"name" => {
+				return Ok(Some(text::operand(text::ascii(heap, "Date")?)));
+			}
+			_ => {}
+		}
+	}
 	if is_promise_constructor(owner) {
 		match name {
 			b"prototype" => {
@@ -1041,6 +1053,7 @@ fn property_method(
 		(MATH, b"min") => Some(Builtin::Min),
 		(MATH, b"hypot") => Some(Builtin::Hypot),
 		(DATE, b"now") => Some(Builtin::Now),
+		(DATE, b"UTC") => Some(Builtin::DateUtc),
 		(PROMISE_CONSTRUCTOR, b"resolve") => Some(Builtin::PromiseResolve),
 		(PROMISE_CONSTRUCTOR, b"reject") => Some(Builtin::PromiseReject),
 		(PROMISE_CONSTRUCTOR, b"withResolvers") => {

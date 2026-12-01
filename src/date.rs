@@ -240,3 +240,113 @@ pub(crate) fn operand(object: Id) -> Record {
 	value.edges[1] = object;
 	value
 }
+
+const CALENDAR_ARGUMENT: usize = 0;
+const CALENDAR_INDEX: usize = 0;
+const CALENDAR_YEAR_OR_DAY: usize = 8;
+const CALENDAR_MONTH_OR_TIME: usize = 16;
+
+pub(crate) fn start_calendar(
+	heap: &mut Heap<'_>,
+	arguments: Id,
+) -> Result<Id, MemoryError> {
+	let mut calendar = Record::new(Kind::DateCalendar);
+	calendar.edges[CALENDAR_ARGUMENT] = arguments;
+	calendar.set_number(CALENDAR_YEAR_OR_DAY, f64::NAN.to_bits());
+	heap.allocate(calendar)
+}
+
+pub(crate) enum CalendarStep {
+	Number(Record),
+	Done(f64),
+}
+
+pub(crate) fn calendar(heap: &Heap<'_>, id: Id) -> CalendarStep {
+	let state = heap.read(id);
+	let index = state.data[CALENDAR_INDEX];
+	if index < 7
+		&& let Some(value) = heap.get(state.edges[CALENDAR_ARGUMENT])
+	{
+		return CalendarStep::Number(value);
+	}
+	let first = f64::from_bits(state.number(CALENDAR_YEAR_OR_DAY));
+	let second = f64::from_bits(state.number(CALENDAR_MONTH_OR_TIME));
+	let (day, time) = if index < 3 {
+		(make_day(first, second, 1.0), 0.0)
+	} else {
+		(first, second)
+	};
+	CalendarStep::Done(clip(day * DAY as f64 + time))
+}
+
+pub(crate) fn calendar_value(heap: &mut Heap<'_>, id: Id, number: f64) {
+	let mut state = heap.read(id);
+	let index = state.data[CALENDAR_INDEX];
+	let first = f64::from_bits(state.number(CALENDAR_YEAR_OR_DAY));
+	let second = f64::from_bits(state.number(CALENDAR_MONTH_OR_TIME));
+	let value = libm::trunc(number);
+	match index {
+		0 => {
+			let year = if (0.0..=99.0).contains(&value) {
+				value + 1900.0
+			} else {
+				value
+			};
+			state.set_number(CALENDAR_YEAR_OR_DAY, year.to_bits());
+		}
+		1 => state.set_number(CALENDAR_MONTH_OR_TIME, value.to_bits()),
+		2 => {
+			state.set_number(
+				CALENDAR_YEAR_OR_DAY,
+				make_day(first, second, value).to_bits(),
+			);
+			state.set_number(CALENDAR_MONTH_OR_TIME, 0);
+		}
+		3..=6 => {
+			let unit =
+				[3_600_000.0, 60_000.0, 1_000.0, 1.0][(index - 3) as usize];
+			state.set_number(
+				CALENDAR_MONTH_OR_TIME,
+				(second + value * unit).to_bits(),
+			);
+		}
+		_ => unreachable!(),
+	}
+	state.data[CALENDAR_INDEX] = index + 1;
+	state.edges[CALENDAR_ARGUMENT] =
+		heap.read(state.edges[CALENDAR_ARGUMENT]).edges[0];
+	heap.write(id, state);
+}
+
+fn make_day(year: f64, month: f64, date: f64) -> f64 {
+	if !year.is_finite() || !month.is_finite() || !date.is_finite() {
+		return f64::NAN;
+	}
+	let year = year + libm::floor(month / 12.0);
+	let within_year = month % 12.0;
+	let month = if within_year < 0.0 {
+		within_year + 12.0
+	} else {
+		within_year
+	};
+	let late_year = month >= 2.0;
+	let calendar_year = year - f64::from(!late_year);
+	let calendar_month = if late_year { month - 2.0 } else { month + 10.0 };
+	let era = libm::floor(calendar_year / 400.0);
+	let year_in_era = calendar_year - era * 400.0;
+	let day_in_year = libm::floor((153.0 * calendar_month + 2.0) / 5.0);
+	let day_in_era = year_in_era * 365.0 + libm::floor(year_in_era / 4.0)
+		- libm::floor(year_in_era / 100.0)
+		+ day_in_year;
+	let first = era * 146_097.0 + day_in_era - 719_468.0;
+	first + date - 1.0
+}
+
+pub(crate) fn valid_calendar(heap: &Heap<'_>, state: Record) -> bool {
+	state.data[CALENDAR_INDEX] <= 7
+		&& state.edges[1..].iter().all(|&id| id == Id::NONE)
+		&& (state.edges[CALENDAR_ARGUMENT] == Id::NONE
+			|| heap
+				.get(state.edges[CALENDAR_ARGUMENT])
+				.is_some_and(|entry| entry.kind == Kind::Operand))
+}
