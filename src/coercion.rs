@@ -62,10 +62,14 @@ pub(crate) fn integer_or_infinity(number: f64) -> f64 {
 }
 
 pub(crate) fn relative_index(number: f64, length: u32) -> u32 {
+	relative_index_wide(number, u64::from(length)) as u32
+}
+
+pub(crate) fn relative_index_wide(number: f64, length: u64) -> u64 {
 	let index = integer_or_infinity(number);
-	let length = f64::from(length);
+	let length = length as f64;
 	let adjusted = if index < 0.0 { length + index } else { index };
-	adjusted.clamp(0.0, length) as u32
+	adjusted.clamp(0.0, length) as u64
 }
 
 pub(crate) fn to_index(number: f64) -> Option<u64> {

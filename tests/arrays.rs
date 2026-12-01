@@ -1182,3 +1182,66 @@ fn array_append_and_shrink_resume_at_snapshot_boundaries() {
 	}
 	panic!("evaluation did not finish");
 }
+
+#[test]
+fn array_slice_captures_length_and_defines_properties_on_species_results() {
+	let source = r#"
+		const slice = Array.prototype.slice;
+		let effects = '';
+		const inherited = {get '2'() { effects += 'g'; return this.value; }};
+		const like = Object.create(inherited);
+		like.value = 40;
+		like[3] = 2;
+		Object.defineProperty(like, 'length', {
+			configurable: true,
+			get() { effects += 'l'; return {valueOf() { effects += 'n'; return 5; }}; }
+		});
+		const start = {valueOf() {
+			Object.defineProperty(like, 'length', {value: 0});
+			effects += 's';
+			return -4;
+		}};
+		const end = {valueOf() { effects += 'e'; return Infinity; }};
+		const copied = slice.call(like, start, end);
+		if (effects !== 'lnseg' || copied.length !== 4 || copied[1] !== 40 || copied[2] !== 2 ||
+		    Object.hasOwn(copied, 0) || Object.hasOwn(copied, 3)) throw 1;
+		const wide = slice.call({length: Infinity, 9007199254740990: 42}, -1);
+		if (wide.length !== 1 || wide[0] !== 42 || slice.call('a😀', 1, 2)[0] !== '\ud83d') throw 2;
+
+		const array = [0, , 22, 24];
+		let finalLength;
+		const target = Object.create({
+			set 0(value) { throw 3; },
+			set length(value) { effects += 'w'; finalLength = value; }
+		});
+		function Result(count) {
+			if (count !== 3) throw 4;
+			effects += 'C';
+			return target;
+		}
+		Object.defineProperty(array, 'constructor', {configurable: true, get() {
+			effects += 'c';
+			return {get [Symbol.species]() { effects += 'p'; return Result; }};
+		}});
+		Object.defineProperty(array, 1, {get() {
+			effects += 'a';
+			delete array[3];
+			return 20;
+		}});
+		const result = array.slice(
+			{valueOf() { effects += 'S'; return 1.8; }},
+			{valueOf() { effects += 'E'; return 4; }}
+		);
+		if (effects !== 'lnsegSEcpCaw' || result !== target || finalLength !== 3 ||
+		    result[0] !== 20 || result[1] !== 22 || Object.hasOwn(result, 2) ||
+		    Object.hasOwn(result, 'length')) throw 5;
+		const desc = Object.getOwnPropertyDescriptor(result, '0');
+		if (!desc.writable || !desc.enumerable || !desc.configurable || slice.length !== 2) throw 6;
+		Object.defineProperty(array, 'constructor', {value: {[Symbol.species]: null}});
+		if (!Array.isArray(array.slice(3, 1)) || array.slice(3, 1).length !== 0) throw 7;
+		try { slice.call({length: 4294967296}); throw 8; }
+		catch (error) { if (!(error instanceof RangeError)) throw error; }
+		throw result[0] + result[1];
+	"#;
+	check_traversal_snapshots(source, "array slice");
+}

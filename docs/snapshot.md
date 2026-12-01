@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 161 |
+| 8 | 4 | Format version, currently 162 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -133,7 +133,7 @@ All payload integers are unsigned unless otherwise specified.
 | 99 | Object binding pattern | Previous stack slot, source operand, excluded-property object | |
 | 100 | Parameter access | Current argument operand, optional array under construction for a rest pattern | Remaining positional offset at 0 |
 | 101 | Array length change | Array, optional original length operand | Conversion or application phase at 0, requested attribute flags at 1, converted 32-bit length at 4 |
-| 102 | Array traversal | Receiver operand, optional argument list, optional pending length, constructor, or element operand, optional reduction accumulator, string comparison, or array output, optional own array item cursor | Built-in at 0, phase at 1, typed-array flag at 2, 64-bit offset from the start of traversal at 8, captured length at 16, observed array revision at 24. The built-in selects the direction of traversal. |
+| 102 | Array traversal | Receiver operand, optional argument list, optional pending length, constructor, or element operand, optional reduction accumulator, string comparison, or array output, optional own array item cursor | Built-in at 0, phase at 1, typed-array flag at 2, 64-bit offset from the start of traversal at 8, captured length at 16, observed array revision at 24. The built-in selects the direction of traversal. For `slice`, traversal starts at the converted start bound and the captured length is replaced by the clamped end after conversion. |
 | 103 | Additional realm intrinsics | Optional `Array.prototype`, optional `Promise.prototype`, optional `DataView.prototype`, optional `ArrayBuffer.prototype`, optional builtin object list | |
 | 104 | Class metadata | Instance prototype operand, optional superclass constructor or null operand, pending static elements, instance fields | Explicit derived constructor flag at 0 |
 | 105 | Lexical receiver | Optional receiver operand, optional original construction target, optional class whose derived constructor owns the binding, optional home object | |
@@ -141,7 +141,7 @@ All payload integers are unsigned unless otherwise specified.
 | 107 | Class element | Next element, optional literal name instruction or computed key operand, optional initializer function, last entry on the list head | A block has no key and always has an initializer. |
 | 108 | Class element initialization | Current element, optional completed initializer value, optional property definition | |
 | 109 | String indexing | Original receiver operand or converted string, optional position operand, optional UTF-16 access cursor or output writer, optional range source chunk | Built-in at 0, phase at 1, range chunk offset at 2, binary64 converted positions or 32-bit trimming scan position and end at 8 and 16, 32-bit units to skip and copy at 24 and 28 |
-| 110 | Array output | Optional result operand, optional pending data property value, optional property definition, optional typed-array filter list head and tail | Default allocation flag at 0, 64-bit next output index for `filter` or `concat` at 8 and selected typed-array element count at 16 |
+| 110 | Array output | Optional result operand, optional pending data property value, optional property definition, optional typed-array filter list head and tail | Default allocation flag at 0, 64-bit next output index for `filter` or `concat` at 8 and selected typed-array element count at 16, and the source start bound for `slice` at 24. |
 | 111 | Template frame | Previous stack slot, text builder | Active fragment copy flag at 0 |
 | 112 | Tagged template site | First fragment, last fragment, cooked array, raw array under construction, current fragment | Cached-object flag at 0 |
 | 113 | Tagged template fragment | Next fragment, optional cooked string, raw string | |

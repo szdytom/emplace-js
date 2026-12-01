@@ -1807,6 +1807,7 @@ pub(crate) fn step<C>(
 			| Builtin::ArrayFindLast
 			| Builtin::ArrayFindLastIndex
 			| Builtin::ArrayAt
+			| Builtin::ArraySlice
 			| Builtin::ArrayMap
 			| Builtin::ArrayFilter
 			| Builtin::TypedArrayTraversal) => {

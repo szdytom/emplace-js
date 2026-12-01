@@ -10,6 +10,7 @@ const KEPT_TAIL: usize = 4;
 const DEFAULT: usize = 0;
 pub(crate) const NEXT: usize = 8;
 pub(crate) const KEPT_COUNT: usize = 16;
+pub(crate) const START: usize = 24;
 pub(crate) const MAX_LENGTH: u64 = 9_007_199_254_740_991;
 
 pub(crate) fn initialize(
@@ -100,6 +101,7 @@ pub(crate) fn valid(heap: &Heap<'_>, output: Record) -> bool {
 	let kept = output.number(KEPT_COUNT);
 	output.data[DEFAULT] <= 1
 		&& output.number(NEXT) <= MAX_LENGTH
+		&& output.number(START) <= MAX_LENGTH
 		&& (output.edges[RECEIVER] == Id::NONE
 			|| receiver.is_some_and(|entry| {
 				entry.kind == Kind::Operand && !coercion::is_primitive(entry)

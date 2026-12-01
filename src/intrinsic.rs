@@ -198,6 +198,7 @@ pub(crate) enum Builtin {
 	StringIndexOf,
 	StringLastIndexOf,
 	StringSplit,
+	ArraySlice,
 }
 
 impl Builtin {
@@ -371,6 +372,7 @@ impl Builtin {
 			166 => Self::StringIndexOf,
 			167 => Self::StringLastIndexOf,
 			168 => Self::StringSplit,
+			169 => Self::ArraySlice,
 			_ => return None,
 		})
 	}
@@ -484,6 +486,7 @@ impl Builtin {
 				| Self::ArrayFindLast
 				| Self::ArrayFindLastIndex
 				| Self::ArrayAt
+				| Self::ArraySlice
 				| Self::ArrayMap
 				| Self::ArrayFilter
 		)
@@ -528,6 +531,7 @@ impl Builtin {
 			Self::ArrayFindLast => ("findLast", 1.0),
 			Self::ArrayFindLastIndex => ("findLastIndex", 1.0),
 			Self::ArrayAt => ("at", 1.0),
+			Self::ArraySlice => ("slice", 2.0),
 			Self::ArrayMap => ("map", 1.0),
 			Self::ArrayFilter => ("filter", 1.0),
 			Self::PromiseThen => ("then", 2.0),

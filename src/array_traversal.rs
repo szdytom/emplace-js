@@ -3,7 +3,7 @@ use core::cmp::Ordering;
 use crate::apply_arguments::{Request, to_length};
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::intrinsic::{self, Builtin};
-use crate::{MemoryError, Value, array, evaluation, object, text};
+use crate::{MemoryError, Value, array, coercion, evaluation, object, text};
 
 const SOURCE: usize = 0;
 const ARGUMENTS: usize = 1;
@@ -37,6 +37,10 @@ const DEFAULT_OUTPUT: u8 = 14;
 const WRITE_OUTPUT: u8 = 15;
 const INVALID_OUTPUT: u8 = 16;
 const WRITE_FILTER: u8 = 17;
+const SLICE_START: u8 = 18;
+const SLICE_END: u8 = 19;
+const SLICE_LENGTH: u8 = 20;
+const SLICE_DONE: u8 = 21;
 
 use crate::array_output::{
 	self, NEXT as OUTPUT_NEXT, RECEIVER as OUTPUT_RECEIVER,
@@ -44,7 +48,13 @@ use crate::array_output::{
 };
 
 fn creates_array_output(method: u8) -> bool {
-	method == Builtin::ArrayMap as u8 || method == Builtin::ArrayFilter as u8
+	method == Builtin::ArrayMap as u8
+		|| method == Builtin::ArrayFilter as u8
+		|| method == Builtin::ArraySlice as u8
+}
+
+fn slicing(state: Record) -> bool {
+	state.data[0] == Builtin::ArraySlice as u8
 }
 
 fn typed_filter(state: Record) -> bool {
@@ -110,6 +120,8 @@ fn finish_length(state: &mut Record, length: u64) {
 	state.set_number(LENGTH, length);
 	state.data[PHASE] = if state.data[0] == Builtin::ArrayAt as u8 {
 		AT_INDEX
+	} else if slicing(*state) {
+		SLICE_START
 	} else if creates_array_output(state.data[0]) && !typed_filter(*state) {
 		START_OUTPUT
 	} else if is_search(state.data[0]) {
@@ -188,6 +200,7 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 		}
 		PRESENT => {
 			if !searching
+				&& !slicing(state)
 				&& !heap
 					.get(state.edges[ARGUMENTS])
 					.is_some_and(intrinsic::callable)
@@ -208,6 +221,10 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 					.map_or(Step::TypeError, Step::Done)
 			} else if typed_filter(state) {
 				state.data[PHASE] = GET_CONSTRUCTOR;
+				heap.write(id, state);
+				Step::Pending
+			} else if slicing(state) {
+				state.data[PHASE] = SLICE_LENGTH;
 				heap.write(id, state);
 				Step::Pending
 			} else if creates_array_output(state.data[0]) {
@@ -237,6 +254,26 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 				Step::Pending
 			}
 		}
+		SLICE_START => Step::Request(Request::Number(
+			heap.get(state.edges[ARGUMENTS])
+				.unwrap_or_else(|| Record::new(Kind::Operand)),
+		)),
+		SLICE_END => {
+			let end = heap.get(second_argument(heap, state));
+			if let Some(end) = end.filter(|value| !undefined(*value)) {
+				Step::Request(Request::Number(end))
+			} else {
+				let length = state.number(LENGTH);
+				finish_slice(heap, &mut state, length);
+				heap.write(id, state);
+				Step::Pending
+			}
+		}
+		SLICE_LENGTH => Step::Request(Request::SetLength {
+			receiver: output_receiver(heap, state),
+			length: output_length(heap, state),
+		}),
+		SLICE_DONE => Step::Done(output_receiver(heap, state)),
 		COMPARE => compare_element(heap, id, &mut state)?,
 		AT_INDEX => Step::Request(Request::Number(
 			heap.get(state.edges[ARGUMENTS])
@@ -247,9 +284,10 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 				.unwrap_or_else(|| Record::new(Kind::Operand)),
 		),
 		START_OUTPUT => {
-			if !heap
-				.get(state.edges[ARGUMENTS])
-				.is_some_and(intrinsic::callable)
+			if !slicing(state)
+				&& !heap
+					.get(state.edges[ARGUMENTS])
+					.is_some_and(intrinsic::callable)
 			{
 				Step::TypeError
 			} else {
@@ -338,9 +376,30 @@ fn second_argument(heap: &Heap<'_>, state: Record) -> Id {
 		.map_or(Id::NONE, |value| value.edges[0])
 }
 
+fn undefined(value: Record) -> bool {
+	value.data[0] == intrinsic::PRIMITIVE
+		&& Value::decode(&value) == Some(Value::Undefined)
+}
+
+fn output_receiver(heap: &Heap<'_>, state: Record) -> Record {
+	let output = heap.read(state.edges[OUTPUT]);
+	heap.read(output.edges[OUTPUT_RECEIVER])
+}
+
+fn finish_slice(heap: &mut Heap<'_>, state: &mut Record, end: u64) {
+	let start = state.number(VISITED);
+	let output = state.edges[OUTPUT];
+	let mut result = heap.read(output);
+	result.set_number(array_output::START, start);
+	heap.write(output, result);
+	state.set_number(LENGTH, end.max(start));
+	state.data[PHASE] = START_OUTPUT;
+}
+
 fn output_length(heap: &Heap<'_>, state: Record) -> u64 {
-	if state.data[0] == Builtin::ArrayMap as u8 {
+	if state.data[0] == Builtin::ArrayMap as u8 || slicing(state) {
 		state.number(LENGTH)
+			- heap.read(state.edges[OUTPUT]).number(array_output::START)
 	} else if typed_filter(state) {
 		heap.read(state.edges[OUTPUT])
 			.number(array_output::KEPT_COUNT)
@@ -375,7 +434,7 @@ fn write_output(
 	let position = if filtering {
 		output.number(OUTPUT_NEXT)
 	} else {
-		index(*state)
+		index(*state) - output.number(array_output::START)
 	};
 	if state.data[TYPED] != 0 {
 		return Ok(Step::Request(Request::SetElement {
@@ -461,7 +520,7 @@ fn present_array(
 					state.data[PHASE] = ELEMENT;
 				} else {
 					let value = heap.allocate(value)?;
-					receive_element(state, value);
+					receive_element(heap, state, value);
 				}
 			}
 			state.edges[CURSOR] = next;
@@ -541,8 +600,12 @@ fn compare_element(
 	Ok(Step::Pending)
 }
 
-fn receive_element(state: &mut Record, slot: Id) {
-	if is_reduction(state.data[0]) && state.edges[ACCUMULATOR] == Id::NONE {
+fn receive_element(heap: &mut Heap<'_>, state: &mut Record, slot: Id) {
+	if slicing(*state) {
+		queue_output(heap, state, slot);
+	} else if is_reduction(state.data[0])
+		&& state.edges[ACCUMULATOR] == Id::NONE
+	{
 		state.edges[ACCUMULATOR] = slot;
 		advance(state);
 	} else {
@@ -555,6 +618,14 @@ fn receive_element(state: &mut Record, slot: Id) {
 			CALLBACK
 		};
 	}
+}
+
+fn queue_output(heap: &mut Heap<'_>, state: &mut Record, value: Id) {
+	let output = state.edges[OUTPUT];
+	let mut result = heap.read(output);
+	result.edges[OUTPUT_VALUE] = value;
+	heap.write(output, result);
+	state.data[PHASE] = WRITE_OUTPUT;
 }
 
 pub(crate) struct Callback {
@@ -650,10 +721,21 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
 				state.data[PHASE] = AT_RESULT;
 			}
 		}
+		SLICE_START | SLICE_END => {
+			let offset = coercion::relative_index_wide(
+				Value::decode(&value).unwrap().numeric(),
+				state.number(LENGTH),
+			);
+			if phase == SLICE_START {
+				state.set_number(VISITED, offset);
+				state.data[PHASE] = SLICE_END;
+			} else {
+				finish_slice(heap, &mut state, offset);
+			}
+		}
+		SLICE_LENGTH => state.data[PHASE] = SLICE_DONE,
 		GET_CONSTRUCTOR => {
-			if value.data[0] == intrinsic::PRIMITIVE
-				&& Value::decode(&value) == Some(Value::Undefined)
-			{
+			if undefined(value) {
 				state.data[PHASE] = DEFAULT_OUTPUT;
 			} else {
 				state.edges[VALUE] = slot;
@@ -695,7 +777,7 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
 			heap.write(output, result);
 			advance(&mut state);
 		}
-		PRESENT if reads_holes => receive_element(&mut state, slot),
+		PRESENT if reads_holes => receive_element(heap, &mut state, slot),
 		PRESENT => {
 			if evaluation::truthy(heap, &value) {
 				state.data[PHASE] = ELEMENT;
@@ -703,7 +785,7 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
 				advance(&mut state);
 			}
 		}
-		ELEMENT => receive_element(&mut state, slot),
+		ELEMENT => receive_element(heap, &mut state, slot),
 		CALLBACK if reducing => {
 			state.edges[VALUE] = Id::NONE;
 			state.edges[ACCUMULATOR] = slot;
@@ -724,12 +806,11 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
 			let element = state.edges[VALUE];
 			state.edges[VALUE] = Id::NONE;
 			if mapping || evaluation::truthy(heap, &value) {
-				let output = state.edges[OUTPUT];
-				let mut result = heap.read(output);
-				result.edges[OUTPUT_VALUE] =
-					if mapping { slot } else { element };
-				heap.write(output, result);
-				state.data[PHASE] = WRITE_OUTPUT;
+				queue_output(
+					heap,
+					&mut state,
+					if mapping { slot } else { element },
+				);
 			} else {
 				advance(&mut state);
 			}
@@ -765,15 +846,23 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 	let indexing = state.data[0] == Builtin::ArrayAt as u8;
 	let transforming = creates_array_output(state.data[0]);
 	let filtering_typed = typed_filter(state);
-	let species_visit = if filtering_typed { length } else { 0 };
+	let slicing = slicing(state);
+	let first = if slicing {
+		heap.get(state.edges[OUTPUT])
+			.map_or(0, |output| output.number(array_output::START))
+	} else {
+		0
+	};
+	let species_visit = if filtering_typed { length } else { first };
 	let accumulator = state.edges[ACCUMULATOR];
 	let comparison = state.edges[COMPARISON];
 	Builtin::decode(state.data[0]).is_some_and(Builtin::array_traversal)
-		&& phase <= WRITE_FILTER
+		&& phase <= SLICE_DONE
 		&& state.data[TYPED] <= 1
 		&& (state.data[TYPED] == 0
 			|| crate::typed_array::traversal(state.data[0]).is_some()
 				&& phase >= PRESENT)
+		&& first <= visited
 		&& visited <= length
 		&& length <= MAX_LENGTH
 		&& match phase {
@@ -781,7 +870,12 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 			FROM_INDEX => searching && visited == 0,
 			AT_INDEX => indexing && visited == 0,
 			AT_RESULT => indexing,
-			START_OUTPUT => transforming && !filtering_typed && visited == 0,
+			SLICE_START => slicing && visited == 0,
+			SLICE_END => slicing && first == 0,
+			SLICE_LENGTH | SLICE_DONE => slicing && visited == length,
+			START_OUTPUT => {
+				transforming && !filtering_typed && visited == first
+			}
 			GET_CONSTRUCTOR | GET_SPECIES | CONSTRUCT_OUTPUT
 			| DEFAULT_OUTPUT => transforming && visited == species_visit,
 			INVALID_OUTPUT => {
@@ -796,7 +890,7 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 			COMPARE => searching && visited < length,
 			ELEMENT | CALLBACK | SHORT_CIRCUIT => {
 				visited < length
-					&& if indexing {
+					&& if indexing || slicing {
 						phase == ELEMENT
 					} else if searching {
 						phase != CALLBACK
@@ -840,9 +934,18 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 				let has_receiver = if filtering_typed {
 					phase == WRITE_FILTER
 				} else {
-					matches!(phase, PRESENT | ELEMENT | CALLBACK | WRITE_OUTPUT)
+					matches!(
+						phase,
+						PRESENT
+							| ELEMENT
+							| CALLBACK
+							| WRITE_OUTPUT
+							| SLICE_LENGTH
+							| SLICE_DONE
+					)
 				};
 				out.kind == Kind::ArrayOutput
+					&& (slicing || out.number(array_output::START) == 0)
 					&& (out.edges[OUTPUT_RECEIVER] != Id::NONE) == has_receiver
 					&& (out.edges[OUTPUT_VALUE] != Id::NONE)
 						== (phase == WRITE_OUTPUT)
