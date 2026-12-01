@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 118 |
+| 8 | 4 | Format version, currently 119 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -137,7 +137,7 @@ All payload integers are unsigned unless otherwise specified.
 | 103 | Additional intrinsic prototypes | Optional `Array.prototype`, optional `Promise.prototype` | |
 | 104 | Class heritage | Derived instance prototype operand, superclass constructor or null operand | Explicit constructor flag at 0 |
 | 105 | Lexical receiver | Optional receiver operand, optional original construction target, optional class whose derived constructor owns the binding, optional home object | |
-| 106 | Super property reference | Previous stack slot, method home object pending a computed key or resolved prototype, optional actual receiver operand | |
+| 106 | Super property reference | Previous stack slot, method home object pending a computed key or resolved prototype, optional actual receiver operand, original key operand for a computed compound assignment | Lookup phase at 0, with base lookup (0) and own receiver lookup (1) |
 
 ## Evaluation state
 
@@ -171,7 +171,9 @@ derived constructor's receiver after the superclass returns. The constructor,
 its arrows, and strict direct eval calls share that receiver binding. Function
 context flags allow `new.target` (bit 0), `super()` (bit 1), and super property
 references (bit 2). A computed reference checks the receiver before evaluating
-the key and resolves the home object's prototype afterward.
+the key and resolves the home object's prototype afterward. A compound
+assignment stores the coerced key in the original operand before reading the
+base property.
 
 `ArrayPopContinue` keeps the native call frame and the source span for
 `length`. Payload byte 1 selects the next phase and the retained index

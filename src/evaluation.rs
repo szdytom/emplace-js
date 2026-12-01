@@ -1322,7 +1322,15 @@ fn advance<C>(
 			if matches!(op, Op::DefineProperty | Op::SetProperty) {
 				let rhs = heap.read(job.edges[STACK]);
 				let target = heap.read(rhs.edges[0]);
-				if target.data[0] == intrinsic::ARRAY
+				if target.kind == Kind::SuperReference {
+					set_super_property(
+						heap,
+						job,
+						instruction,
+						rhs.edges[0],
+						linking::Name::from_instruction(instruction).into(),
+					)?;
+				} else if target.data[0] == intrinsic::ARRAY
 					&& named(heap, instruction, b"length")
 				{
 					assign_array_length(heap, job, instruction, target, rhs)?;
@@ -1783,7 +1791,7 @@ fn index_property(
 	let index = heap.read(index_id);
 	let base = heap.read(index.edges[0]);
 	if base.kind == Kind::SuperReference {
-		if write || base.edges[1] == Id::NONE {
+		if base.edges[1] == Id::NONE {
 			raise_runtime(heap, job, TYPE);
 		} else if !coerce_object_operand(
 			heap,
@@ -1793,6 +1801,21 @@ fn index_property(
 			Hint::String,
 		)? {
 			if let Some(key) = PropertyKey::from_operand(heap, index) {
+				if write {
+					return set_super_property(
+						heap,
+						job,
+						instruction,
+						index.edges[0],
+						key,
+					);
+				}
+				if base.edges[3] != Id::NONE {
+					let mut key_value = index;
+					key_value.edges[0] = heap.read(base.edges[3]).edges[0];
+					intrinsic::detach_receiver(&mut key_value);
+					heap.write(base.edges[3], key_value);
+				}
 				return object_property(
 					heap,
 					job,
@@ -2286,11 +2309,7 @@ fn object_property(
 			return Ok(());
 		};
 		target.edges[0] = input.edges[0];
-		let mut receiver = heap
-			.get(input.edges[2])
-			.unwrap_or_else(|| Record::new(Kind::Operand));
-		receiver.edges[0] = input.edges[0];
-		(target, receiver)
+		(target, super_receiver(heap, input))
 	} else {
 		(input, input)
 	};
@@ -2484,6 +2503,167 @@ fn object_property(
 	job.edges[ACTIVE] = instruction.edges[0];
 	job.edges[NATIVE] = Id::NONE;
 	Ok(())
+}
+
+fn super_receiver(heap: &Heap<'_>, reference: Record) -> Record {
+	let mut receiver = heap
+		.get(reference.edges[2])
+		.unwrap_or_else(|| Record::new(Kind::Operand));
+	receiver.edges[0] = reference.edges[0];
+	receiver
+}
+
+fn virtual_property_writable(
+	heap: &Heap<'_>,
+	target: Record,
+	key: PropertyKey,
+) -> Option<bool> {
+	match target.kind {
+		Kind::Array if key.matches(heap, b"length") => {
+			Some(array::length_writable(target))
+		}
+		Kind::Function
+			if lexical::is_constructor(target)
+				&& key.matches(heap, b"prototype") =>
+		{
+			Some(target.data[lexical::CLASS_CLOSURE] == 0)
+		}
+		_ => {
+			let string = object::boxed_string(heap, target)?;
+			text::own_property(heap, string, key.name()?).map(|_| false)
+		}
+	}
+}
+
+fn set_super_property(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	instruction: Record,
+	reference_id: Id,
+	key: PropertyKey,
+) -> Result<(), MemoryError> {
+	let mut reference = heap.read(reference_id);
+	let receiver = super_receiver(heap, reference);
+	let frame = job.edges[NATIVE];
+	let value_id = job.edges[STACK];
+	let mut value = heap.read(value_id);
+	if reference.data[0] == 0 {
+		let base = reference.edges[1];
+		let Some(target) = heap.get(base) else {
+			raise_runtime(heap, job, TYPE);
+			return Ok(());
+		};
+		let writable = if let Some(writable) =
+			virtual_property_writable(heap, target, key)
+		{
+			writable
+		} else if frame == Id::NONE {
+			job.edges[NATIVE] = object::prepare_search(heap, base, true)?;
+			return Ok(());
+		} else {
+			match object::search(heap, frame, key)? {
+				object::Search::Pending => return Ok(()),
+				object::Search::Missing => true,
+				object::Search::Found(id) => {
+					let property = heap.read(id);
+					if let Some(accessor) = object::accessor(property) {
+						if let Some(setter) =
+							object::accessor_method(heap, accessor, true)
+						{
+							return call_setter(
+								heap,
+								job,
+								setter,
+								receiver,
+								value,
+								instruction.edges[0],
+							);
+						}
+						false
+					} else {
+						object::attributes(property) & object::WRITABLE != 0
+					}
+				}
+			}
+		};
+		if !writable || !object::stores_properties(receiver) {
+			raise_runtime(heap, job, TYPE);
+			return Ok(());
+		}
+		reference.data[0] = 1;
+		heap.write(reference_id, reference);
+		job.edges[NATIVE] = Id::NONE;
+		return Ok(());
+	}
+	let owner = receiver.edges[1];
+	let target = heap.read(owner);
+	if let Some(writable) = virtual_property_writable(heap, target, key) {
+		if !writable {
+			raise_runtime(heap, job, TYPE);
+			return Ok(());
+		}
+		if target.kind == Kind::Array {
+			return assign_array_length(
+				heap,
+				job,
+				instruction,
+				receiver,
+				value,
+			);
+		}
+		object::assign_function_prototype(heap, owner, value)?;
+	} else if target.kind == Kind::Array
+		&& let Some(index) =
+			key.name().and_then(|name| text::index_name(heap, name))
+	{
+		if frame == Id::NONE {
+			job.edges[NATIVE] = array::start_search(heap, owner, index)?;
+			return Ok(());
+		}
+		let result = array::search(heap, frame);
+		let writable = match result {
+			array::Search::Pending => return Ok(()),
+			array::Search::Found(id) => writable_own_data(heap.read(id)),
+			array::Search::Missing { .. } => {
+				object::is_extensible(target)
+					&& (array::length_writable(target)
+						|| index < array::length(heap, owner))
+			}
+		};
+		if !writable {
+			raise_runtime(heap, job, TYPE);
+			return Ok(());
+		}
+		array::put(heap, owner, frame, result, value)?;
+	} else {
+		if frame == Id::NONE {
+			job.edges[NATIVE] = object::prepare_search(heap, owner, false)?;
+			return Ok(());
+		}
+		let property = match object::search(heap, frame, key)? {
+			object::Search::Pending => return Ok(()),
+			object::Search::Found(id) if writable_own_data(heap.read(id)) => id,
+			object::Search::Missing if object::is_extensible(target) => {
+				Id::NONE
+			}
+			_ => {
+				raise_runtime(heap, job, TYPE);
+				return Ok(());
+			}
+		};
+		object::set_property(heap, owner, property, key, value)?;
+	}
+	intrinsic::detach_receiver(&mut value);
+	value.edges[0] = reference.edges[0];
+	heap.write(value_id, value);
+	job.edges[ACTIVE] = instruction.edges[0];
+	job.edges[NATIVE] = Id::NONE;
+	Ok(())
+}
+
+fn writable_own_data(property: Record) -> bool {
+	object::accessor(property).is_none()
+		&& object::attributes(property) & object::WRITABLE != 0
 }
 
 fn call_getter(
@@ -5957,6 +6137,9 @@ fn execute(
 			let input = job.edges[STACK];
 			let mut key = heap.read(input);
 			let mut base = heap.read(key.edges[0]);
+			if base.kind == Kind::SuperReference {
+				base.edges[3] = input;
+			}
 			base.edges[0] = input;
 			key.edges[0] = heap.allocate(base)?;
 			job.edges[STACK] = heap.allocate(key)?;
@@ -6622,7 +6805,14 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& (record.edges[1] == Id::NONE
 					|| object::from_id(heap, record.edges[1]).is_some())
 				&& optional(record.edges[2], Kind::Operand)
-				&& record.edges[3..].iter().all(|&edge| edge == Id::NONE)
+				&& optional(record.edges[3], Kind::Operand)
+				&& record.edges[4] == Id::NONE
+				&& record.data[0] <= 1
+				&& (record.data[0] == 0
+					|| record.edges[1] != Id::NONE
+						&& heap
+							.get(record.edges[2])
+							.is_some_and(object::stores_properties))
 		}
 		Kind::Evaluation => {
 			let active = record.edges[ACTIVE];

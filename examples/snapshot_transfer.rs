@@ -93,7 +93,10 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		     initialize();
 		     read().isBox = () => new.target === Box;
 		   }
-		   ['read'](value = this.current + arguments.length - 1) { return super.readValue(value); }
+		   ['read'](value = this.current + arguments.length - 1) {
+		     super.value = this.value;
+		     return super.readValue(value);
+		   }
 		 }
 		 const object = new Box(...[JSON.parse('1')]);
 		 globalThis.saved = object;

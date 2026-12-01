@@ -956,6 +956,75 @@ fn super_property_reads_preserve_the_home_object_and_actual_receiver() {
 }
 
 #[test]
+fn super_property_writes_use_base_descriptors_and_the_actual_receiver() {
+	let source = r#"
+		let effects = '';
+		const base = {
+			value: 40,
+			set status(n) { effects += 's'; this.value = n; },
+			get readonly() { return 0; }
+		};
+		Object.defineProperty(base, 'constant', {value: 1});
+		const home = {
+			named(n) { return super.status = n; },
+			write(key, n) { return super[key] = (effects += 'r', n); },
+			update(key, n) { return super[key] += (effects += 'r', n); },
+			resize(n) { super.length = n; },
+		};
+		Object.setPrototypeOf(home, base);
+		const receiver = {value: 1};
+		if (home.named.call(receiver, 42) !== 42 || receiver.value !== 42 || effects !== 's') throw 1;
+		const key = { [Symbol.toPrimitive](hint) { effects += 'k'; return 'value'; } };
+		effects = '';
+		if (home.write.call(receiver, key, 3) !== 3 || effects !== 'rk' || base.value !== 40 || receiver.value !== 3) throw 2;
+		effects = '';
+		if (home.update.call(receiver, key, 2) !== 42 || effects !== 'kr' || base.value !== 40 || receiver.value !== 42) throw 3;
+		for (const property of ['constant', 'readonly']) {
+			try { home.write.call(receiver, property, 2); throw 4; }
+			catch (error) { if (!(error instanceof TypeError)) throw error; }
+		}
+		const accessor = { set value(n) { throw 5; } };
+		try { home.write.call(accessor, 'value', 2); throw 6; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		Object.preventExtensions(receiver);
+		try { home.write.call(receiver, 'unknown', 2); throw 7; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		const values = [1];
+		home.write.call(values, 2, 42);
+		if (values.length !== 3 || values[2] !== 42 || 1 in values) throw 8;
+		home.resize.call(values, 1);
+		if (values.length !== 1 || 2 in values) throw 9;
+		Object.setPrototypeOf(home, null);
+		effects = '';
+		try { home.write.call(receiver, key, 2); throw 10; }
+		catch (error) { if (!(error instanceof TypeError) || effects !== 'r') throw error; }
+		throw receiver.value;
+	"#;
+	let mut memory = vec![0; 256 * 1024];
+	let mut destination = vec![0; 256 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1500 {
+		let status = interpreter.step(23);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter =
+			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}");
+			});
+	}
+	panic!("super property assignment did not finish");
+}
+
+#[test]
 fn new_target_requires_a_function_context_and_the_literal_property_name() {
 	for source in [
 		"new.target;",
