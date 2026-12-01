@@ -46,7 +46,7 @@ const CLASS_DECLARATION: usize = 33;
 const CLASS_HAS_CONSTRUCTOR: usize = 2;
 const CLASS_STATIC: usize = 3;
 const CLASS_CONSTRUCTOR_METHOD: usize = 4;
-const CLASS_COMPUTED: usize = 5;
+const CLASS_STACK_KEY: usize = 5;
 const CLASS_METHOD_ASYNC: usize = 6;
 const PARAMETER_NAME: u8 = 0;
 const PARAMETER_SEPARATOR: u8 = 1;
@@ -339,10 +339,11 @@ enum Task {
 	ClassMethod,
 	Delete,
 	ClassComputed,
+	ClassString,
 }
 
 impl Task {
-	const ALL: [Self; 95] = [
+	const ALL: [Self; 96] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -438,6 +439,7 @@ impl Task {
 		Self::ClassMethod,
 		Self::Delete,
 		Self::ClassComputed,
+		Self::ClassString,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -850,30 +852,70 @@ impl Compiler<'_, '_> {
 		task.data[CLASS_STATIC] = u8::from(static_method);
 		task.data[CLASS_METHOD_ASYNC] = u8::from(asynchronous);
 		task.data[CLASS_CONSTRUCTOR_METHOD] = 0;
-		task.data[CLASS_COMPUTED] = u8::from(symbol == Token::LeftBracket);
-		if symbol == Token::LeftBracket {
-			self.push(Task::Expression, 0)?;
-			self.consume(name);
-			self.replace(id, task, Task::ClassComputed, arg);
-			return Ok(());
+		task.data[CLASS_STACK_KEY] = 1;
+		match symbol {
+			Token::LeftBracket => {
+				self.push(Task::Expression, 0)?;
+				self.replace(id, task, Task::ClassComputed, arg);
+			}
+			Token::String => {
+				task.edges[3] = text::literal(self.heap, name)?;
+				task.set_word(8, name.word(4));
+				self.replace(id, task, Task::ClassString, arg);
+			}
+			Token::Number => {
+				self.heap.require(2)?;
+				let number = Value::Number(f64::from_bits(name.number(16)));
+				self.emit(Op::Push, Id::NONE, number)?;
+				self.start_class_method(id, task, arg)?;
+			}
+			symbol if symbol.identifier_name() => {
+				self.class_literal_name(
+					&mut task,
+					crate::linking::Name::from_token(name),
+					name.word(4),
+				)?;
+				task.data[CLASS_STACK_KEY] = 0;
+				if task.data[CLASS_CONSTRUCTOR_METHOD] == 0 {
+					task.edges[3] = name_id;
+				}
+				self.start_class_method(id, task, arg)?;
+			}
+			_ => return Err(CompileError::Syntax(name.word(4))),
 		}
-		if !symbol.identifier_name() {
-			return Err(CompileError::Syntax(name.word(4)));
-		}
-		let constructor = !static_method
-			&& syntax::matches_text(self.heap, name, b"constructor");
-		if constructor
-			&& (asynchronous || task.data[CLASS_HAS_CONSTRUCTOR] != 0)
-			|| static_method
-				&& syntax::matches_text(self.heap, name, b"prototype")
-		{
-			return Err(CompileError::Syntax(name.word(4)));
-		}
-		task.edges[3] = name_id;
-		task.data[CLASS_CONSTRUCTOR_METHOD] = u8::from(constructor);
-		task.data[CLASS_HAS_CONSTRUCTOR] |= u8::from(constructor);
-		self.start_class_method(id, task, arg)?;
 		self.consume(name);
+		Ok(())
+	}
+
+	fn class_literal_name(
+		&self,
+		task: &mut Record,
+		name: crate::linking::Name,
+		offset: u32,
+	) -> Result<(), CompileError> {
+		let matches = |expected: &[u8]| {
+			syntax::span_matches(
+				self.heap,
+				name.cursor,
+				name.offset,
+				name.length,
+				expected,
+			)
+		};
+		if task.data[CLASS_STATIC] != 0 {
+			if matches(b"prototype") {
+				return Err(CompileError::Syntax(offset));
+			}
+		} else if matches(b"constructor") {
+			if task.data[CLASS_METHOD_ASYNC] != 0
+				|| task.data[CLASS_HAS_CONSTRUCTOR] != 0
+			{
+				return Err(CompileError::Syntax(offset));
+			}
+			task.data[CLASS_HAS_CONSTRUCTOR] = 1;
+			task.data[CLASS_CONSTRUCTOR_METHOD] = 1;
+			task.data[CLASS_STACK_KEY] = 0;
+		}
 		Ok(())
 	}
 
@@ -2940,7 +2982,10 @@ impl Compiler<'_, '_> {
 				Token::Semicolon => self.consume(token),
 				symbol
 					if symbol.identifier_name()
-						|| symbol == Token::LeftBracket =>
+						|| matches!(
+							symbol,
+							Token::LeftBracket | Token::String | Token::Number
+						) =>
 				{
 					self.class_method(id, task, arg, token)?
 				}
@@ -2950,11 +2995,32 @@ impl Compiler<'_, '_> {
 				self.expect(Token::RightBracket)?;
 				self.start_class_method(id, task, arg)?;
 			}
+			Task::ClassString => {
+				let Some(text) =
+					self.decode_text_step(task.edges[3], task.word(8))?
+				else {
+					return Ok(());
+				};
+				let name = crate::linking::Name::from_text(
+					self.heap,
+					text::operand(text),
+				)
+				.unwrap();
+				let offset = task.word(8);
+				self.class_literal_name(&mut task, name, offset)?;
+				self.heap
+					.require(1 + u32::from(task.data[CLASS_STACK_KEY] != 0))?;
+				if task.data[CLASS_STACK_KEY] != 0 {
+					self.emit(Op::PushText, text, Value::Undefined)?;
+				}
+				task.edges[3] = Id::NONE;
+				self.start_class_method(id, task, arg)?;
+			}
 			Task::ClassMethod => {
 				if task.data[CLASS_CONSTRUCTOR_METHOD] != 0 {
 					self.append(Op::SetClassConstructor)?;
 				} else {
-					if task.data[CLASS_COMPUTED] != 0 {
+					if task.data[CLASS_STACK_KEY] != 0 {
 						self.append(Op::DefineClassIndex)?;
 					} else {
 						self.emit_name(
@@ -3513,14 +3579,20 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						&& optional(record.edges[2], Kind::Instruction)
 						&& optional(record.edges[4], Kind::Declaration)
 				}
-				Task::ClassBody | Task::ClassMethod | Task::ClassComputed => {
+				Task::ClassBody
+				| Task::ClassMethod
+				| Task::ClassComputed
+				| Task::ClassString => {
 					optional(record.edges[1], Kind::Declaration)
 						&& is(record.edges[2], Kind::Instruction)
 						&& optional(record.edges[4], Kind::Declaration)
-						&& record.data[CLASS_COMPUTED] <= 1
+						&& record.data[CLASS_STACK_KEY] <= 1
 						&& record.data[CLASS_METHOD_ASYNC] <= 1
-						&& if task == Task::ClassMethod
-							&& record.data[CLASS_COMPUTED] == 0
+						&& if task == Task::ClassString {
+							is(record.edges[3], Kind::TextBuilder)
+						} else if task == Task::ClassMethod
+							&& record.data[CLASS_STACK_KEY] == 0
+							&& record.data[CLASS_CONSTRUCTOR_METHOD] == 0
 						{
 							is(record.edges[3], Kind::Token)
 						} else {

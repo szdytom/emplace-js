@@ -119,6 +119,7 @@ fn base_classes_construct_instances_with_hidden_methods_and_private_name_binding
 		"class Base { async [await Promise.resolve('read')]() { return 42; } } throw await (new Base()).read();",
 		"let order = 0; function key(index) { order = order * 10 + index; return index; } class C { [key(1)]() { return this[2](); } [key(2)]() { return 42; } static [key(3)]() {} } if (order === 123 && typeof C[3] === 'function') throw (new C())[1]();",
 		"class C { ['constructor']() { return 42; } } const obj = new C(); if (obj instanceof C) throw obj.constructor();",
+		"class C { 'construc\\u0074or'(n) { this.n = n; } 'some key'() { return this[1](); } 0x1() { return this.n; } static async 'read'() { return new C(42); } } throw (await C.read())['some key']();",
 		"try { const C = class Inner { [Inner]() {} }; } catch (err) { if (err instanceof ReferenceError) throw 42; }",
 		"try { class C { static ['prototype']() {} } } catch (err) { if (err instanceof TypeError) throw 42; }",
 		"class C {} try { C(); } catch (first) { try { C.call(null); } catch (second) { if (first instanceof TypeError && second instanceof TypeError) throw 42; } }",
@@ -136,7 +137,10 @@ fn base_classes_construct_instances_with_hidden_methods_and_private_name_binding
 	for invalid in [
 		"class C { constructor() {} constructor() {} }",
 		"class C { async constructor() {} }",
+		"class C { constructor() {} 'construc\\u0074or'() {} }",
+		"class C { async 'constructor'() {} }",
 		"class C { static prototype() {} }",
+		"class C { static 'proto\\u0074ype'() {} }",
 		"class C {",
 		"if (true) class C {}",
 	] {
