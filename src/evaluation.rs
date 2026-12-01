@@ -1116,6 +1116,10 @@ fn advance<C>(
 				instance_of(heap, job, instruction)?;
 				return Ok(1);
 			}
+			if op == Op::HasProperty {
+				property_membership(heap, job, instruction)?;
+				return Ok(1);
+			}
 			if matches!(
 				op,
 				Op::CreateArray | Op::ArrayInsert | Op::ArrayElision
@@ -1518,14 +1522,10 @@ fn index_property(
 				| intrinsic::SCRIPT_FUNCTION
 				| intrinsic::ARRAY
 				| intrinsic::MODULE_NAMESPACE
-		) {
-		let key = object::boxed_value(heap, index).unwrap_or(index);
-		if let Some(string) = text::primitive_text(heap, key)? {
-			let mut operand = text::operand(string);
-			operand.edges[0] = index.edges[0];
-			heap.write(index_id, operand);
-			return Ok(());
-		}
+		)
+		&& rewrite_property_key(heap, index_id, index)?
+	{
+		return Ok(());
 	}
 	if let Some(name) = linking::Name::from_text(heap, index) {
 		if base.data[0] == intrinsic::ARRAY
@@ -1868,6 +1868,129 @@ fn object_property(
 	job.edges[ACTIVE] = instruction.edges[0];
 	job.edges[NATIVE] = Id::NONE;
 	Ok(())
+}
+
+fn rewrite_property_key(
+	heap: &mut Heap<'_>,
+	id: Id,
+	key: Record,
+) -> Result<bool, MemoryError> {
+	let primitive = object::boxed_value(heap, key).unwrap_or(key);
+	let Some(text) = text::primitive_text(heap, primitive)? else {
+		return Ok(false);
+	};
+	let mut string = text::operand(text);
+	string.edges[0] = key.edges[0];
+	heap.write(id, string);
+	Ok(true)
+}
+
+fn property_membership(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	instruction: Record,
+) -> Result<(), MemoryError> {
+	let top = job.edges[STACK];
+	let owner = heap.read(top);
+	let key_id = owner.edges[0];
+	let key = heap.read(key_id);
+	if matches!(owner.data[0], intrinsic::PRIMITIVE | intrinsic::TEXT) {
+		raise_runtime(heap, job, TYPE);
+		return Ok(());
+	}
+	if key.data[0] != intrinsic::TEXT {
+		if !rewrite_property_key(heap, key_id, key)? {
+			raise_runtime(heap, job, TYPE);
+		}
+		return Ok(());
+	}
+	let Some(found) = has_property(heap, owner, key, &mut job.edges[NATIVE])?
+	else {
+		return Ok(());
+	};
+	write_scalar(heap, top, key.edges[0], Value::Boolean(found));
+	job.edges[ACTIVE] = instruction.edges[0];
+	job.edges[NATIVE] = Id::NONE;
+	Ok(())
+}
+
+fn has_property(
+	heap: &mut Heap<'_>,
+	owner: Record,
+	key: Record,
+	cursor: &mut Id,
+) -> Result<Option<bool>, MemoryError> {
+	let name = linking::Name::from_text(heap, key).unwrap();
+	let target = owner.edges[1];
+	let is_array = owner.data[0] == intrinsic::ARRAY;
+	if is_array && let Some(index) = text::index_key(heap, key) {
+		if *cursor == Id::NONE {
+			*cursor = array::start_search(heap, target, index)?;
+			return Ok(None);
+		}
+		return Ok(match array::search(heap, *cursor) {
+			array::Search::Pending => None,
+			array::Search::Found(_) => Some(true),
+			array::Search::Missing { .. } => Some(false),
+		});
+	}
+	let name_is = |name_bytes: &[u8]| {
+		syntax::span_matches(
+			heap,
+			name.cursor,
+			name.offset,
+			name.length,
+			name_bytes,
+		)
+	};
+	let found = match owner.data[0] {
+		intrinsic::ORDINARY_OBJECT
+		| intrinsic::ARRAY
+		| intrinsic::SCRIPT_FUNCTION => {
+			if is_array
+				&& (name_is(b"length") || name_is(b"push") || name_is(b"pop"))
+				|| owner.data[0] == intrinsic::SCRIPT_FUNCTION
+					&& (name_is(b"call")
+						|| name_is(b"prototype")
+							&& lexical::is_constructor(heap.read(target)))
+			{
+				return Ok(Some(true));
+			}
+			if *cursor == Id::NONE {
+				*cursor = object::prepare_search(heap, target, true)?;
+				return Ok(None);
+			}
+			match object::search(heap, *cursor, name)? {
+				object::Search::Pending => return Ok(None),
+				object::Search::Found(_) => true,
+				object::Search::Missing => false,
+			}
+		}
+		intrinsic::MODULE_NAMESPACE if name.length != 0 => {
+			if *cursor == Id::NONE {
+				*cursor =
+					export_resolution::start(heap, target, name, Id::NONE)?;
+				return Ok(None);
+			}
+			match export_resolution::step(heap, *cursor)? {
+				export_resolution::Step::Pending
+				| export_resolution::Step::Waiting => return Ok(None),
+				export_resolution::Step::Found(_) => true,
+				export_resolution::Step::Missing
+				| export_resolution::Step::Ambiguous => false,
+			}
+		}
+		intrinsic::BUILTIN_FUNCTION | intrinsic::NAMESPACE => {
+			intrinsic::property(
+				heap,
+				owner,
+				name_instruction(Record::new(Kind::Instruction), name),
+			)?
+			.is_some()
+		}
+		_ => false,
+	};
+	Ok(Some(found))
 }
 
 fn instance_of(
@@ -3394,6 +3517,16 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								Some(Op::SpreadArray | Op::SpreadArgument) => {
 									is(record.edges[NATIVE], Kind::ArraySpread)
 								}
+								Some(Op::HasProperty) => heap
+									.get(record.edges[NATIVE])
+									.is_some_and(|cursor| {
+										matches!(
+											cursor.kind,
+											Kind::ArraySearch
+												| Kind::PropertySearch
+												| Kind::ExportResolution
+										)
+									}),
 								Some(Op::InstanceOf) => {
 									is(record.edges[NATIVE], Kind::Object)
 								}

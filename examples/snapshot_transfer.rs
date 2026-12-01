@@ -73,7 +73,7 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		 Math.random();
 		 throw 100 + bridge(function () {
 		   checkpoint();
-		   if (!(object instanceof Box) || Object.getPrototypeOf(Box.prototype) !== root) throw 0;
+		   if (!(object instanceof Box) || !('value' in object) || Object.getPrototypeOf(Box.prototype) !== root) throw 0;
 		   return object.read();
 		 }) + Math.random();"
 	};

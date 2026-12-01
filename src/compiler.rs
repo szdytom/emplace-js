@@ -127,10 +127,11 @@ pub(crate) enum Op {
 	InstanceOf,
 	SpreadArray,
 	SpreadArgument,
+	HasProperty,
 }
 
 impl Op {
-	const ALL: [Self; 78] = [
+	const ALL: [Self; 79] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -209,6 +210,7 @@ impl Op {
 		Self::InstanceOf,
 		Self::SpreadArray,
 		Self::SpreadArgument,
+		Self::HasProperty,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -3038,6 +3040,7 @@ fn infix(token: Token) -> Option<(Op, u8)> {
 		Token::Greater => (Op::Greater, 13),
 		Token::GreaterEqual => (Op::GreaterEqual, 13),
 		Token::InstanceOf => (Op::InstanceOf, 13),
+		Token::In => (Op::HasProperty, 13),
 		Token::LeftShift => (Op::LeftShift, 15),
 		Token::RightShift => (Op::RightShift, 15),
 		Token::UnsignedRightShift => (Op::UnsignedRightShift, 15),

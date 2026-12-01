@@ -133,6 +133,28 @@ fn instanceof_uses_the_live_constructor_prototype_and_handles_primitives() {
 }
 
 #[test]
+fn in_distinguishes_missing_properties_from_undefined_values_and_holes() {
+	let source = "
+		const base = { inherited: undefined };
+		const child = Object.create(base);
+		const sparse = [10, , 30];
+		const dense = [...sparse];
+		if (!('inherited' in child) || ('missing' in child) || !(0 in sparse)
+			|| 1 in sparse || !('1' in dense) || !('push' in sparse) || !('length' in sparse)) throw 0;
+		child.false = undefined;
+		if (!(false in child) || 'constructor' in Object.create(null)) throw 0;
+		try { 'length' in 'text'; } catch (err) { if (err instanceof TypeError) throw 42; }
+	";
+	let mut memory = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	assert_eq!(
+		drive(&mut interpreter),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
 fn prototype_mutation_rejects_cycles_and_restores_during_the_check() {
 	let source = "
 		const target = {};
