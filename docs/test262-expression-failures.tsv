@@ -1,5 +1,4 @@
 file	harness	expected	actual
-language/expressions/addition/S11.6.1_A2.2_T2.js	assertions	complete	runtime:throw
 language/expressions/addition/S11.6.1_A3.1_T1.1.js	assertions	complete	runtime:ReferenceError
 language/expressions/addition/S11.6.1_A3.1_T1.3.js	assertions	complete	runtime:ReferenceError
 language/expressions/addition/S11.6.1_A3.1_T2.1.js	assertions	complete	runtime:ReferenceError
