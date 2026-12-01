@@ -770,8 +770,11 @@ fn destructured_parameters_share_the_parameter_scope_across_restores() {
 			return x + read();
 		}
 		const g = async ([{n, ...properties}], offset = n) => await (offset + properties.m);
-		const h = ({value}) => value;
-		throw f(10) + await g([{n: 9, m: 11}]) + h({value: 1});
+		const h = ({value}, ...[first, ...tail]) => first + tail.length + value;
+		function tail(...{length}) { return length; }
+		const empty = async (...[value = 1]) => await value;
+		throw f(10) + await g([{n: 9, m: 5}])
+			+ h({value: 1}, 1, 0, 0, 0, 0) + tail() + await empty();
 	"#;
 	let mut memory = vec![0; 256 * 1024];
 	let mut destination = vec![0; 256 * 1024];
@@ -806,6 +809,9 @@ fn destructured_parameters_observe_strict_names_and_initialization_order() {
 		"const f = ([x]) => { let x; };",
 		"const f = async ({x = await 1}) => x;",
 		"Function('{x}', '\"use strict\"; return x;');",
+		"function f(...[x],) {}",
+		"const f = (...[x] = []) => x;",
+		"function f(x, ...{x}) {}",
 	] {
 		let mut memory = [0; 64 * 1024];
 		let mut interpreter = Interpreter::new(&mut memory).unwrap();

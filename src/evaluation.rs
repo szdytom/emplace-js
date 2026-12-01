@@ -5167,10 +5167,11 @@ fn execute(
 					heap,
 					args,
 					instruction.word(20),
+					instruction.data[compiler::PARAMETER_REST] != 0,
 				)?;
 				return Ok(());
 			}
-			let Some(mut value) = lexical::parameter_step(heap, cursor) else {
+			let Some(mut value) = lexical::parameter_step(heap, cursor)? else {
 				return Ok(());
 			};
 			intrinsic::detach_receiver(&mut value);
@@ -5710,10 +5711,15 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 									record.edges[NATIVE],
 									Kind::IteratorProtocol,
 								),
-								Some(Op::ReadParameter) => is(
-									record.edges[NATIVE],
-									Kind::ParameterAccess,
-								),
+								Some(Op::ReadParameter) => {
+									heap.get(record.edges[NATIVE]).is_some_and(
+										|access| {
+											access.kind == Kind::ParameterAccess
+											&& (access.edges[1] != Id::NONE)
+												== (entry.data[compiler::PARAMETER_REST] != 0)
+										},
+									)
+								}
 								Some(
 									Op::HasProperty
 									| Op::DeleteProperty

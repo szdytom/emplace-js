@@ -218,26 +218,42 @@ pub(crate) fn start_parameter_access(
 	heap: &mut Heap<'_>,
 	arguments: Id,
 	index: u32,
+	rest: bool,
 ) -> Result<Id, MemoryError> {
+	heap.require(1 + u32::from(rest))?;
 	let mut access = Record::new(Kind::ParameterAccess);
 	access.edges[0] = arguments;
+	if rest {
+		access.edges[1] = array::allocate(heap, 0)?;
+	}
 	access.set_word(0, index);
 	heap.allocate(access)
 }
 
-pub(crate) fn parameter_step(heap: &mut Heap<'_>, id: Id) -> Option<Record> {
+pub(crate) fn parameter_step(
+	heap: &mut Heap<'_>,
+	id: Id,
+) -> Result<Option<Record>, MemoryError> {
 	let mut access = heap.read(id);
+	let rest = access.edges[1];
 	let Some(argument) = heap.get(access.edges[0]) else {
-		return Some(Record::new(Kind::Operand));
+		return Ok(Some(
+			object::from_id(heap, rest)
+				.unwrap_or_else(|| Record::new(Kind::Operand)),
+		));
 	};
 	let remaining = access.word(0);
 	if remaining == 0 {
-		return Some(argument);
+		if rest == Id::NONE {
+			return Ok(Some(argument));
+		}
+		array::append(heap, rest, Some(argument))?;
+	} else {
+		access.set_word(0, remaining - 1);
 	}
 	access.edges[0] = argument.edges[0];
-	access.set_word(0, remaining - 1);
 	heap.write(id, access);
-	None
+	Ok(None)
 }
 
 pub(crate) fn prepare_clone(
@@ -496,7 +512,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		}
 		Kind::ParameterAccess => {
 			optional(record.edges[0], Kind::Operand)
-				&& record.edges[1..].iter().all(|&edge| edge == Id::NONE)
+				&& optional(record.edges[1], Kind::Array)
+				&& record.edges[2..].iter().all(|&edge| edge == Id::NONE)
 		}
 		Kind::Binding => {
 			let value = operand(record);

@@ -36,6 +36,7 @@ pub(crate) const STATIC_METHOD: usize = 2;
 pub(crate) const ACCESSOR_MODE: usize = 3;
 pub(crate) const SETTER: u8 = 2;
 pub(crate) const ENUMERATE_KEYS: usize = 1;
+pub(crate) const PARAMETER_REST: usize = 1;
 const GETTER: u8 = 1;
 const ACCESSOR_METHOD: usize = 22;
 const ARROW_FUNCTION: usize = 24;
@@ -1852,7 +1853,10 @@ impl Compiler<'_, '_> {
 				task.edges[3] = token.edges[0];
 				self.heap.write(id, task);
 			}
-			(PARAMETER_NAME, Token::LeftBrace | Token::LeftBracket) => {
+			(
+				PARAMETER_NAME | REST_NAME,
+				Token::LeftBrace | Token::LeftBracket,
+			) => {
 				task.data[3] = ARROW_DEFAULT_SCAN;
 				task.set_word(8, 1);
 				task.edges[3] = token.edges[0];
@@ -3867,6 +3871,41 @@ impl Compiler<'_, '_> {
 					self.add_parameter(&mut task, token)?;
 					self.heap.write(id, task);
 				}
+				(
+					PARAMETER_NAME | REST_NAME,
+					Token::LeftBrace | Token::LeftBracket,
+				) if task.edges[1] != Id::NONE => {
+					let rest = task.data[3] == REST_NAME;
+					self.heap.require(2 + u32::from(rest))?;
+					let index = task.word(8);
+					let read = self.append(Op::ReadParameter)?;
+					let mut instruction = self.heap.read(read);
+					instruction.data[PARAMETER_REST] = u8::from(rest);
+					instruction.set_word(20, index);
+					self.heap.write(read, instruction);
+					task.set_word(8, index + 1);
+					task.data[PARAMETER_DEFAULTS] = 1;
+					task.data[3] =
+						if rest { REST_END } else { PARAMETER_SEPARATOR };
+					if rest {
+						let (operation, pattern) = if symbol == Token::LeftBrace
+						{
+							(Op::RequireBindingObject, Task::ObjectBindingKey)
+						} else {
+							(Op::StartBindingIteration, Task::ArrayBindingValue)
+						};
+						let entry = self.append(operation)?;
+						self.consume(token);
+						self.push(pattern, lexical::PARAMETER)?;
+						let child = self.state.edges[TOP];
+						let mut binding = self.heap.read(child);
+						binding.edges[2] = entry;
+						self.heap.write(child, binding);
+					} else {
+						self.push(Task::ParameterBinding, lexical::PARAMETER)?;
+					}
+					self.heap.write(id, task);
+				}
 				(REST_NAME, _) => {
 					return Err(CompileError::Syntax(token.word(4)));
 				}
@@ -3904,21 +3943,6 @@ impl Compiler<'_, '_> {
 				}
 				(PARAMETER_NAME, Token::Name) => {
 					self.add_parameter(&mut task, token)?;
-					self.heap.write(id, task);
-				}
-				(PARAMETER_NAME, Token::LeftBrace | Token::LeftBracket)
-					if task.edges[1] != Id::NONE =>
-				{
-					self.heap.require(2)?;
-					let index = task.word(8);
-					let read = self.append(Op::ReadParameter)?;
-					let mut instruction = self.heap.read(read);
-					instruction.set_word(20, index);
-					self.heap.write(read, instruction);
-					task.set_word(8, index + 1);
-					task.data[PARAMETER_DEFAULTS] = 1;
-					task.data[3] = PARAMETER_SEPARATOR;
-					self.push(Task::ParameterBinding, lexical::PARAMETER)?;
 					self.heap.write(id, task);
 				}
 				_ => return Err(CompileError::Syntax(token.word(4))),
@@ -4985,6 +5009,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::StartBindingIteration) => {
 						record.data[ENUMERATE_KEYS] == 0
 					}
+					Some(Op::ReadParameter) => record.data[PARAMETER_REST] <= 1,
 					Some(Op::OptionalGate) => {
 						record.data[1] <= 1
 							&& optional(record.edges[1], Kind::Instruction)
