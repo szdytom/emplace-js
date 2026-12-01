@@ -121,7 +121,7 @@ fn snapshot_rejects_truncation_unknown_version_and_dangling_references() {
 		Interpreter::restore(&mut other, &snapshot),
 		Err(SnapshotError::UnsupportedVersion(9))
 	));
-	snapshot[8..12].copy_from_slice(&3u32.to_le_bytes());
+	snapshot[8..12].copy_from_slice(&4u32.to_le_bytes());
 	snapshot[24..28].copy_from_slice(&100u32.to_le_bytes());
 	assert!(matches!(
 		Interpreter::restore(&mut other, &snapshot),

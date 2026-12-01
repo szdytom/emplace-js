@@ -290,6 +290,81 @@ fn anonymous_default_function_exports_are_hoisted_in_cycles() {
 }
 
 #[test]
+fn decoded_import_specifiers_preserve_exact_code_units_on_restore() {
+	let mut bytes = [0; 64 * 1024];
+	let mut other = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	let mut effects = Vec::new();
+	interpreter.start_named_module(
+		ModuleId(1),
+		r#"import './st\u0061tic.js'; const emoji = "😀"; const dep = await import("./" + emoji + "\uD800.js",); throw dep.answer;"#,
+	).unwrap();
+	let request = waiting(run(&mut interpreter, &mut effects, 1));
+	let static_load = interpreter.pending_module_load().unwrap();
+	assert_eq!(
+		static_load.specifier_bytes().collect::<Vec<_>>(),
+		b"./static.js"
+	);
+	interpreter
+		.provide_module(request, ModuleId(2), "")
+		.unwrap();
+	let request = waiting(run(&mut interpreter, &mut effects, 1));
+	let mut image = vec![0; interpreter.snapshot_size()];
+	interpreter.capture(&mut image).unwrap();
+	let mut restored = Interpreter::restore(&mut other, &image).unwrap();
+	let dynamic_load = restored.pending_module_load().unwrap();
+	assert_eq!(dynamic_load.id, request);
+	assert_eq!(dynamic_load.mode, ModuleLoadMode::Restore);
+	assert_eq!(
+		dynamic_load.specifier_bytes().collect::<Vec<_>>(),
+		"./😀�.js".as_bytes()
+	);
+	assert_eq!(
+		dynamic_load.specifier_utf16().collect::<Vec<_>>(),
+		[0x2e, 0x2f, 0xd83d, 0xde00, 0xd800, 0x2e, 0x6a, 0x73],
+	);
+	restored
+		.provide_module(request, ModuleId(3), "export const answer = 42;")
+		.unwrap();
+	assert_eq!(
+		run(&mut restored, &mut effects, 1),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
+fn dynamic_import_coerces_primitive_specifier_values() {
+	let mut bytes = [0; 64 * 1024];
+	for (source, expected) in [
+		("false", "false"),
+		("undefined", "undefined"),
+		("null", "null"),
+		("-0", "0"),
+		("1e21", "1e+21"),
+		("1.25e20", "125000000000000000000"),
+		("1.5e-6", "0.0000015"),
+		("-1e-7", "-1e-7"),
+		("Infinity", "Infinity"),
+		("NaN", "NaN"),
+	] {
+		let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+		interpreter
+			.start_module(&format!("await import({source});"))
+			.unwrap();
+		waiting(run(&mut interpreter, &mut Vec::new(), 1));
+		assert_eq!(
+			interpreter
+				.pending_module_load()
+				.unwrap()
+				.specifier_bytes()
+				.collect::<Vec<_>>(),
+			expected.as_bytes(),
+			"{source}",
+		);
+	}
+}
+
+#[test]
 fn linking_loads_the_graph_before_running_any_module_body() {
 	let mut memory = [0; 32 * 1024];
 	let mut other = [0; 32 * 1024];

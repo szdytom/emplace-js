@@ -2,7 +2,7 @@ use crate::heap::{Heap, Id, Kind, Record};
 use crate::{
 	HostValue, Interpreter, MemoryError, ObjectError, SnapshotError,
 	StartError, StepStatus, Value, evaluation, intrinsic, lexical, object,
-	promise, syntax,
+	promise, syntax, text,
 };
 
 pub(crate) const GRAPH: usize = 3;
@@ -39,10 +39,8 @@ pub(crate) const IMPORT_NAMES: usize = 4;
 const DYNAMIC: usize = 24;
 
 const IMPORT_STATE: usize = 0;
-const SPEC_OFFSET: usize = 1;
 const LOAD_MODE: usize = 2;
 const DISPATCHED: usize = 3;
-const SPEC_LENGTH: usize = 4;
 const SOURCE_POSITION: usize = 8;
 const REQUEST_ID: usize = 16;
 
@@ -77,22 +75,21 @@ pub struct ModuleRequest<'view, 'mem> {
 }
 
 impl ModuleRequest<'_, '_> {
-	/// Iterates the UTF-8 contents of the quoted source span.
+	/// Iterates the decoded specifier as UTF-8, replacing lone surrogates.
 	pub fn specifier_bytes(&self) -> impl Iterator<Item = u8> + '_ {
-		let mut cursor = self.record.edges[SPECIFIER];
-		let mut offset = self.record.data[SPEC_OFFSET];
-		let mut left = self.record.word(SPEC_LENGTH);
-		core::iter::from_fn(move || {
-			if left == 0 {
-				return None;
-			}
-			let (byte, next, next_offset) =
-				syntax::read_source(self.heap, cursor, offset);
-			cursor = next;
-			offset = next_offset;
-			left -= 1;
-			Some(byte)
+		core::char::decode_utf16(self.specifier_utf16()).flat_map(|character| {
+			let mut bytes = [0; 4];
+			let width = character
+				.unwrap_or(core::char::REPLACEMENT_CHARACTER)
+				.encode_utf8(&mut bytes)
+				.len();
+			bytes.into_iter().take(width)
 		})
+	}
+
+	/// Iterates the exact ECMAScript UTF-16 code units of the specifier.
+	pub fn specifier_utf16(&self) -> impl Iterator<Item = u16> + '_ {
+		text::units(self.heap, self.heap.read(self.record.edges[SPECIFIER]))
 	}
 }
 
@@ -390,20 +387,10 @@ fn accept_response(heap: &mut Heap<'_>, graph: Record, id: Id, import: Record) {
 	heap.write(queue_id, queues);
 }
 
-fn import_span(
-	heap: &Heap<'_>,
-	owner: Id,
-	source: Id,
-	offset: u8,
-	length: u32,
-	position: u32,
-) -> Record {
+fn import_record(owner: Id, specifier: Id, position: u32) -> Record {
 	let mut import = Record::new(Kind::Import);
-	let (_, cursor, offset) = syntax::read_source(heap, source, offset);
-	import.edges[SPECIFIER] = cursor;
+	import.edges[SPECIFIER] = specifier;
 	import.edges[REFERRER] = owner;
-	import.data[SPEC_OFFSET] = offset;
-	import.set_word(SPEC_LENGTH, length - 2);
 	import.set_word(SOURCE_POSITION, position);
 	import
 }
@@ -412,36 +399,44 @@ pub(crate) fn dynamic_import(
 	heap: &mut Heap<'_>,
 	graph: &mut Record,
 	instruction: Record,
-	rest: Id,
-) -> Result<Id, MemoryError> {
-	heap.require(3 + issue_slots(graph))?;
-	let promise = heap.allocate(Record::new(Kind::Promise))?;
-	let mut import = import_span(
-		heap,
-		instruction.edges[2],
-		instruction.edges[1],
-		instruction.data[1],
-		instruction.word(16),
-		instruction.word(24),
-	);
-	import.edges[PROMISE] = promise;
-	import.data[DYNAMIC] = 1;
-	let request = heap.allocate(import)?;
-	issue(heap, graph, request, import)?;
-	let mut result = Record::new(Kind::Operand);
-	result.edges[0] = rest;
-	result.edges[1] = promise;
-	result.data[0] = crate::intrinsic::PROMISE;
-	heap.allocate(result)
-}
-
-pub(crate) fn add_import(
-	heap: &mut Heap<'_>,
-	owner: Id,
-	token: Record,
+	slot: Id,
 ) -> Result<(), MemoryError> {
-	let id = prepare_import(heap, owner)?;
-	finish_import(heap, owner, id, token);
+	let input = heap.read(slot);
+	let supported =
+		matches!(input.data[0], intrinsic::PRIMITIVE | intrinsic::TEXT);
+	let reserve = if supported {
+		2 + issue_slots(graph)
+			+ if input.data[0] == intrinsic::TEXT {
+				0
+			} else {
+				2
+			}
+	} else {
+		1
+	};
+	heap.require(reserve)?;
+	let promise = heap.allocate(Record::new(Kind::Promise))?;
+	if let Some(specifier) = text::primitive_text(heap, input)? {
+		let mut import = import_record(
+			instruction.edges[2],
+			specifier,
+			instruction.word(24),
+		);
+		import.edges[PROMISE] = promise;
+		import.data[DYNAMIC] = 1;
+		let request = heap.allocate(import)?;
+		issue(heap, graph, request, import)?;
+	} else {
+		promise::reject_phase(
+			heap,
+			promise,
+			evaluation::TYPE,
+			Record::new(Kind::Evaluation),
+		);
+	}
+	let mut result = promise::operand(promise);
+	result.edges[0] = input.edges[0];
+	heap.write(slot, result);
 	Ok(())
 }
 
@@ -471,20 +466,15 @@ pub(crate) fn add_binding(
 
 pub(crate) fn finish_import(
 	heap: &mut Heap<'_>,
-	owner: Id,
 	id: Id,
-	token: Record,
+	specifier: Id,
+	position: u32,
 ) {
+	let pending = heap.read(id);
+	let owner = pending.edges[REFERRER];
 	let mut code = heap.read(owner);
-	let mut import = import_span(
-		heap,
-		owner,
-		token.edges[1],
-		token.data[2],
-		token.word(8),
-		token.word(4),
-	);
-	import.edges[IMPORT_NAMES] = heap.read(id).edges[IMPORT_NAMES];
+	let mut import = import_record(owner, specifier, position);
+	import.edges[IMPORT_NAMES] = pending.edges[IMPORT_NAMES];
 	heap.write(id, import);
 	if code.edges[LAST_IMPORT] == Id::NONE {
 		code.edges[FIRST_IMPORT] = id;
@@ -942,18 +932,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					1 => is(record.edges[PROMISE], Kind::Promise),
 					_ => false,
 				}
-				&& record.edges[SPECIFIER] != Id::NONE
-				&& syntax::valid_cursor(
-					heap,
-					record.edges[SPECIFIER],
-					record.data[SPEC_OFFSET],
-				)
-				&& syntax::has_span(
-					heap,
-					record.edges[SPECIFIER],
-					record.data[SPEC_OFFSET],
-					record.word(SPEC_LENGTH),
-				)
+				&& is(record.edges[SPECIFIER], Kind::Text)
 				&& if state(&record) == LOADED {
 					is(record.edges[TARGET], Kind::Evaluation)
 				} else {

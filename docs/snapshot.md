@@ -1,6 +1,6 @@
 # Snapshot format
 
-Version 3 is an implementation format for this development version of Emplace
+Version 4 is an implementation format for this development version of Emplace
 JS. A snapshot contains an explicit little-endian encoding of state. All
 offsets below are byte offsets. Reserved bytes must be zero.
 
@@ -9,7 +9,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 3 |
+| 8 | 4 | Format version, currently 4 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -53,7 +53,7 @@ All payload integers are unsigned unless otherwise specified.
 | 18 | Module graph | Active task, first parked task, identity cache, load queues, last parked task | 64-bit request ID counter at 0, 32-bit parked and checked counts at 8 and 12, memory recovery phase at 16 |
 | 19 | Cached module | Next module, evaluation | 64-bit module identity at 0 |
 | 20 | Parent module frame | Previous parent frame, parent evaluation | |
-| 21 | Import | Next static import, specifier source cursor, resolved evaluation, referring code, import names or dynamic promise | Import state |
+| 21 | Import | Next static import, decoded specifier string, resolved evaluation, referring code, import names or dynamic promise | Import state |
 | 22 | Load queues | First pending node, last pending node, first ready node, last ready node | |
 | 23 | Load node | Next node, import | |
 | 24 | Promise | Settled value reference, first pending reaction, last pending reaction | State at 0, rejection phase at 1, encoded value or error payload |
@@ -206,10 +206,9 @@ An import holds a state label at payload byte 0. Tags 0 through 3
 represent unrequested, waiting for the host, loaded, and failed. Tag 4
 is a named import under construction in the compiler. Byte 24 distinguishes
 a static import (0) from a dynamic import (1).
-Byte 1 stores the cursor's offset in its source chunk. Byte 2 records
-normal loading (0) or a load reissued after restoring a snapshot (1).
+Byte 2 records normal loading (0) or a load reissued after restoring a snapshot (1).
 Byte 3 records whether a request has been dispatched to an adapter.
-The quoted span length and source position are 32-bit words at 4 and 8.
+The 32-bit source position is at byte 8.
 The 64-bit request ID starts at byte 16. Restoration makes outstanding
 requests eligible for dispatch in restore mode. Requests in the ready
 queue already have a host result and keep that result across restoration.
@@ -222,8 +221,8 @@ rejections carry the evaluation error phase at byte 1 and the error
 payload at bytes 4 through 15. Pending host completions remain linked
 from the root across restoration. The host controls if or when to
 repeat the associated operation.
-The dynamic import opcode uses the same span fields as name resolution
-with the span pointing to the quoted module specifier. The lexical code
+The dynamic import opcode consumes an evaluated operand from the stack
+and replaces it with the import promise. The lexical code
 owner supplies the referrer identity even inside a function invoked
 from another module. Generated code inherits this identity at creation.
 

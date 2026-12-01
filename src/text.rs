@@ -1,5 +1,6 @@
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::{MemoryError, Value, intrinsic, syntax};
+use core::fmt::{self, Write};
 
 const INPUT: usize = 0;
 const OUTPUT: usize = 1;
@@ -50,6 +51,107 @@ pub(crate) fn ascii(
 	record.set_word(0, text.len() as u32);
 	record.set_word(4, text.len() as u32);
 	heap.allocate(record)
+}
+
+struct Ascii {
+	bytes: [u8; 32],
+	length: usize,
+}
+
+impl Ascii {
+	fn new() -> Self {
+		Self {
+			bytes: [0; 32],
+			length: 0,
+		}
+	}
+
+	fn as_str(&self) -> &str {
+		core::str::from_utf8(&self.bytes[..self.length]).unwrap()
+	}
+}
+
+impl Write for Ascii {
+	fn write_str(&mut self, value: &str) -> fmt::Result {
+		let end = self.length + value.len();
+		self.bytes
+			.get_mut(self.length..end)
+			.ok_or(fmt::Error)?
+			.copy_from_slice(value.as_bytes());
+		self.length = end;
+		Ok(())
+	}
+}
+
+fn number_ascii(number: f64) -> Ascii {
+	let mut scientific = Ascii::new();
+	write!(scientific, "{:e}", number.abs()).unwrap();
+	let (mantissa, exponent) = scientific.as_str().split_once('e').unwrap();
+	let power = exponent.parse::<i32>().unwrap();
+	let mut value = Ascii::new();
+	if number.is_sign_negative() {
+		value.write_char('-').unwrap();
+	}
+	if !(-6..21).contains(&power) {
+		value.write_str(mantissa).unwrap();
+		value.write_char('e').unwrap();
+		if power >= 0 {
+			value.write_char('+').unwrap();
+		}
+		value.write_str(exponent).unwrap();
+		return value;
+	}
+	let mut digits = Ascii::new();
+	for digit in mantissa.chars().filter(|&digit| digit != '.') {
+		digits.write_char(digit).unwrap();
+	}
+	let digits = digits.as_str();
+	let point = (power + 1).max(0) as usize;
+	if point == 0 {
+		value.write_str("0.").unwrap();
+		for _ in 0..(-power - 1) {
+			value.write_char('0').unwrap();
+		}
+		value.write_str(digits).unwrap();
+	} else if point < digits.len() {
+		value.write_str(&digits[..point]).unwrap();
+		value.write_char('.').unwrap();
+		value.write_str(&digits[point..]).unwrap();
+	} else {
+		value.write_str(digits).unwrap();
+		for _ in digits.len()..point {
+			value.write_char('0').unwrap();
+		}
+	}
+	value
+}
+
+pub(crate) fn primitive_text(
+	heap: &mut Heap<'_>,
+	operand: Record,
+) -> Result<Option<Id>, MemoryError> {
+	if operand.data[0] == intrinsic::TEXT {
+		return Ok(Some(operand.edges[1]));
+	}
+	if operand.data[0] != intrinsic::PRIMITIVE {
+		return Ok(None);
+	}
+	let number_text;
+	let value = match Value::decode(&operand).unwrap() {
+		Value::Undefined => "undefined",
+		Value::Null => "null",
+		Value::Boolean(true) => "true",
+		Value::Boolean(false) => "false",
+		Value::Number(number) if number.is_nan() => "NaN",
+		Value::Number(f64::INFINITY) => "Infinity",
+		Value::Number(f64::NEG_INFINITY) => "-Infinity",
+		Value::Number(0.0) => "0",
+		Value::Number(number) => {
+			number_text = number_ascii(number);
+			number_text.as_str()
+		}
+	};
+	ascii(heap, value).map(Some)
 }
 
 pub(crate) fn concat(
@@ -374,8 +476,19 @@ pub(crate) fn start_access(
 
 pub(crate) fn access(heap: &mut Heap<'_>, id: Id) -> Option<u16> {
 	let mut access = heap.read(id);
-	let (first, mut next, mut offset) =
-		syntax::read_source(heap, access.edges[0], access.data[0]);
+	let (unit, next, offset) = read_unit(heap, access.edges[0], access.data[0]);
+	if access.word(4) == 0 {
+		return Some(unit);
+	}
+	access.edges[0] = next;
+	access.data[0] = offset;
+	access.set_word(4, access.word(4) - 1);
+	heap.write(id, access);
+	None
+}
+
+fn read_unit(heap: &Heap<'_>, id: Id, offset: u8) -> (u16, Id, u8) {
+	let (first, mut next, mut offset) = syntax::read_source(heap, id, offset);
 	let (mut unit, remaining) = match first {
 		0..=0x7f => (u16::from(first), 0),
 		0xc2..=0xdf => (u16::from(first & 0x1f), 1),
@@ -388,14 +501,21 @@ pub(crate) fn access(heap: &mut Heap<'_>, id: Id) -> Option<u16> {
 		next = after;
 		offset = after_offset;
 	}
-	if access.word(4) == 0 {
-		return Some(unit);
-	}
-	access.edges[0] = next;
-	access.data[0] = offset;
-	access.set_word(4, access.word(4) - 1);
-	heap.write(id, access);
-	None
+	(unit, next, offset)
+}
+
+pub(crate) fn units<'view>(
+	heap: &'view Heap<'_>,
+	text: Record,
+) -> impl Iterator<Item = u16> + 'view {
+	let mut cursor = text.edges[0];
+	let mut offset = 0;
+	(0..text.word(0)).map(move |_| {
+		let (unit, next, next_offset) = read_unit(heap, cursor, offset);
+		cursor = next;
+		offset = next_offset;
+		unit
+	})
 }
 
 pub(crate) fn single_unit(

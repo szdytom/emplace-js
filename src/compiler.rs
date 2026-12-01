@@ -204,10 +204,12 @@ enum Task {
 	ImportAfterDefault,
 	ObjectComputedKey,
 	ObjectComputedValue,
+	ImportSpecifier,
+	DynamicImportEnd,
 }
 
 impl Task {
-	const ALL: [Self; 53] = [
+	const ALL: [Self; 55] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -261,6 +263,8 @@ impl Task {
 		Self::ImportAfterDefault,
 		Self::ObjectComputedKey,
 		Self::ObjectComputedValue,
+		Self::ImportSpecifier,
+		Self::DynamicImportEnd,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -591,6 +595,20 @@ impl Compiler<'_, '_> {
 		Ok(())
 	}
 
+	fn start_import_specifier(
+		&mut self,
+		id: Id,
+		mut task: Record,
+	) -> Result<(), CompileError> {
+		let token = self.token();
+		self.expect(Token::String)?;
+		self.module_terminator()?;
+		task.edges[4] = crate::text::literal(self.heap, token)?;
+		task.set_word(4, token.word(4));
+		self.replace(id, task, Task::ImportSpecifier, 0);
+		Ok(())
+	}
+
 	fn next_function_depth(&mut self, increase: bool) {
 		let depth = self.state.word(FUNCTION_DEPTH);
 		self.state.set_word(
@@ -823,9 +841,6 @@ impl Compiler<'_, '_> {
 	fn emit_name(&mut self, op: Op, token: Record) -> Result<(), MemoryError> {
 		let id = self.emit(op, token.edges[1], Value::Undefined)?;
 		let mut instruction = self.heap.read(id);
-		if op == Op::DynamicImport {
-			instruction.edges[2] = self.scope_context().edges[OWNER];
-		}
 		instruction.data[1] = token.data[2];
 		instruction.set_word(16, token.word(8));
 		instruction.set_word(24, token.word(4));
@@ -1137,14 +1152,12 @@ impl Compiler<'_, '_> {
 				self.replace(id, task, Task::ImportFrom, 0);
 			}
 			Task::ModuleImport => {
-				self.expect(Token::String)?;
-				self.module_terminator()?;
-				crate::module::add_import(
+				self.heap.require(3)?;
+				task.edges[2] = crate::module::prepare_import(
 					self.heap,
 					self.scope_context().edges[OWNER],
-					token,
 				)?;
-				self.pop(task);
+				self.start_import_specifier(id, task)?;
 			}
 			Task::ImportList => match arg {
 				0 if symbol == Token::RightBrace => {
@@ -1193,16 +1206,24 @@ impl Compiler<'_, '_> {
 					return Err(CompileError::Syntax(token.word(4)));
 				}
 				self.consume(token);
-				let specifier = self.token();
-				self.expect(Token::String)?;
-				self.module_terminator()?;
-				crate::module::finish_import(
-					self.heap,
-					self.scope_context().edges[OWNER],
-					task.edges[2],
-					specifier,
-				);
-				self.pop(task);
+				self.start_import_specifier(id, task)?;
+			}
+			Task::ImportSpecifier => {
+				match crate::text::step(self.heap, task.edges[4])? {
+					crate::text::Build::Running => {}
+					crate::text::Build::Invalid => {
+						return Err(CompileError::Syntax(task.word(4)));
+					}
+					crate::text::Build::Done(text) => {
+						crate::module::finish_import(
+							self.heap,
+							task.edges[2],
+							text,
+							task.word(4),
+						);
+						self.pop(task);
+					}
+				}
 			}
 			Task::ModuleExport
 				if matches!(
@@ -1422,10 +1443,20 @@ impl Compiler<'_, '_> {
 			}
 			Task::DynamicImport => {
 				self.expect(Token::LeftParen)?;
-				let specifier = self.token();
-				self.expect(Token::String)?;
+				task.set_word(4, self.token().word(4));
+				self.push(Task::Expression, 0)?;
+				self.replace(id, task, Task::DynamicImportEnd, arg);
+			}
+			Task::DynamicImportEnd => {
+				if symbol == Token::Comma {
+					self.consume(token);
+				}
 				self.expect(Token::RightParen)?;
-				self.emit_name(Op::DynamicImport, specifier)?;
+				let call = self.append(Op::DynamicImport)?;
+				let mut instruction = self.heap.read(call);
+				instruction.edges[2] = self.scope_context().edges[OWNER];
+				instruction.set_word(24, task.word(4));
+				self.heap.write(call, instruction);
 				self.replace(id, task, Task::Infix, arg);
 			}
 			Task::FunctionStart => {
@@ -1856,6 +1887,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				| Task::ObjectValue
 				| Task::PropertyAssignment => is(record.edges[3], Kind::Token),
 				Task::StringLiteral => is(record.edges[4], Kind::TextBuilder),
+				Task::ImportSpecifier => {
+					is(record.edges[2], Kind::Import)
+						&& is(record.edges[4], Kind::TextBuilder)
+				}
 				Task::FunctionStart
 				| Task::FunctionParameters
 				| Task::FunctionBody => {
@@ -1896,18 +1931,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(
 						Op::ResolveName
 							| Op::GetProperty
-							| Op::DynamicImport
 							| Op::SetName
 							| Op::DefineProperty
 							| Op::SetProperty
 					)
 				) {
-					record.word(16)
-						>= if record.data[0] == Op::DynamicImport as u8 {
-							2
-						} else {
-							1
-						}
+					record.word(16) != 0
 						&& record.edges[1] != Id::NONE
 						&& crate::syntax::has_span(
 							heap,

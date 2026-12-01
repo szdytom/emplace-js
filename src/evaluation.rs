@@ -766,7 +766,7 @@ fn advance<C>(
 				return Ok(1);
 			}
 			if op == Op::DynamicImport {
-				job.edges[STACK] = module::dynamic_import(
+				module::dynamic_import(
 					heap,
 					graph,
 					instruction,
