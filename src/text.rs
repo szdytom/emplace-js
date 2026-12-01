@@ -1,0 +1,367 @@
+use crate::heap::{Heap, Id, Kind, Record};
+use crate::{MemoryError, intrinsic, syntax};
+
+const INPUT: usize = 0;
+const OUTPUT: usize = 1;
+const TAIL: usize = 2;
+const SECOND: usize = 3;
+
+const MODE: usize = 0;
+const OFFSET: usize = 1;
+const DIGITS: usize = 2;
+const RAW: usize = 3;
+const REMAINING: usize = 4;
+const POINT: usize = 8;
+
+const NORMAL: u8 = 0;
+const ESCAPE: u8 = 1;
+const UNICODE: u8 = 2;
+const HEX: u8 = 3;
+const CODE_POINT: u8 = 4;
+
+pub(crate) enum Build {
+	Running,
+	Invalid,
+	Done(Id),
+}
+
+pub(crate) fn literal(
+	heap: &mut Heap<'_>,
+	token: Record,
+) -> Result<Id, MemoryError> {
+	heap.require(2)?;
+	let (_, cursor, offset) =
+		syntax::read_source(heap, token.edges[1], token.data[2]);
+	let mut builder = Record::new(Kind::TextBuilder);
+	builder.edges[INPUT] = cursor;
+	builder.edges[OUTPUT] = heap.allocate(Record::new(Kind::Text))?;
+	builder.data[OFFSET] = offset;
+	builder.set_word(REMAINING, token.word(8) - 2);
+	heap.allocate(builder)
+}
+
+pub(crate) fn concat(
+	heap: &mut Heap<'_>,
+	first: Id,
+	second: Id,
+) -> Result<Id, MemoryError> {
+	heap.require(2)?;
+	let mut builder = Record::new(Kind::TextBuilder);
+	builder.edges[OUTPUT] = heap.allocate(Record::new(Kind::Text))?;
+	builder.edges[SECOND] = second;
+	builder.data[RAW] = 1;
+	let first = heap.read(first);
+	builder.edges[INPUT] = first.edges[0];
+	builder.set_word(REMAINING, first.word(4));
+	heap.allocate(builder)
+}
+
+fn read(heap: &Heap<'_>, builder: &mut Record) -> Option<u8> {
+	let remaining = builder.word(REMAINING);
+	if remaining == 0 {
+		return None;
+	}
+	let (byte, next, offset) =
+		syntax::read_source(heap, builder.edges[INPUT], builder.data[OFFSET]);
+	builder.edges[INPUT] = next;
+	builder.data[OFFSET] = offset;
+	builder.set_word(REMAINING, remaining - 1);
+	Some(byte)
+}
+
+fn peek(heap: &Heap<'_>, builder: &Record) -> Option<u8> {
+	(builder.word(REMAINING) != 0).then(|| {
+		syntax::read_source(heap, builder.edges[INPUT], builder.data[OFFSET]).0
+	})
+}
+
+fn raw_point(heap: &Heap<'_>, builder: &mut Record, first: u8) -> Option<u32> {
+	if first < 0x80 {
+		return Some(u32::from(first));
+	}
+	let (width, mask, minimum) = match first {
+		0xc2..=0xdf => (2, 0x1f, 0x80),
+		0xe0..=0xef => (3, 0x0f, 0x800),
+		0xf0..=0xf4 => (4, 0x07, 0x10000),
+		_ => return None,
+	};
+	let mut point = u32::from(first & mask);
+	for _ in 1..width {
+		let byte = read(heap, builder)?;
+		if byte & 0xc0 != 0x80 {
+			return None;
+		}
+		point = (point << 6) | u32::from(byte & 0x3f);
+	}
+	(minimum..=0x10ffff).contains(&point).then_some(point)
+}
+
+fn write_unit(output: &mut [u8], unit: u32) -> usize {
+	match unit {
+		0..=0x7f => {
+			output[0] = unit as u8;
+			1
+		}
+		0x80..=0x7ff => {
+			output[0] = 0xc0 | (unit >> 6) as u8;
+			output[1] = 0x80 | (unit & 0x3f) as u8;
+			2
+		}
+		_ => {
+			output[0] = 0xe0 | (unit >> 12) as u8;
+			output[1] = 0x80 | ((unit >> 6) & 0x3f) as u8;
+			output[2] = 0x80 | (unit & 0x3f) as u8;
+			3
+		}
+	}
+}
+
+fn append(
+	heap: &mut Heap<'_>,
+	builder: &mut Record,
+	point: u32,
+) -> Result<(), MemoryError> {
+	let mut bytes = [0; 6];
+	let (units, length) = if point <= 0xffff {
+		(1, write_unit(&mut bytes, point))
+	} else {
+		let subtracted = point - 0x10000;
+		let first = write_unit(&mut bytes, 0xd800 | (subtracted >> 10));
+		let second =
+			write_unit(&mut bytes[first..], 0xdc00 | (subtracted & 0x3ff));
+		(2, first + second)
+	};
+
+	let text_id = builder.edges[OUTPUT];
+	let mut text = heap.read(text_id);
+	let unit_count = text
+		.word(0)
+		.checked_add(units)
+		.ok_or(MemoryError::UnsupportedCapacity)?;
+	let byte_count = text
+		.word(4)
+		.checked_add(length as u32)
+		.ok_or(MemoryError::UnsupportedCapacity)?;
+
+	let previous = builder.edges[TAIL];
+	let mut chunk = heap
+		.get(previous)
+		.unwrap_or_else(|| Record::new(Kind::Source));
+	let used = chunk.data[0] as usize;
+	if previous != Id::NONE && used + length <= syntax::CHUNK_BYTES {
+		chunk.data[1 + used..1 + used + length]
+			.copy_from_slice(&bytes[..length]);
+		chunk.data[0] += length as u8;
+		heap.write(previous, chunk);
+	} else {
+		let mut next = Record::new(Kind::Source);
+		next.data[1..1 + length].copy_from_slice(&bytes[..length]);
+		next.data[0] = length as u8;
+		let next = heap.allocate(next)?;
+		if previous == Id::NONE {
+			text.edges[0] = next;
+		} else {
+			chunk.edges[0] = next;
+			heap.write(previous, chunk);
+		}
+		builder.edges[TAIL] = next;
+	}
+	text.set_word(0, unit_count);
+	text.set_word(4, byte_count);
+	heap.write(text_id, text);
+	Ok(())
+}
+
+pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Build, MemoryError> {
+	let mut builder = heap.read(id);
+	let mode = builder.data[MODE];
+	let Some(byte) = read(heap, &mut builder) else {
+		if let Some(second) = heap.get(builder.edges[SECOND]) {
+			builder.edges[SECOND] = Id::NONE;
+			builder.edges[INPUT] = second.edges[0];
+			builder.data[OFFSET] = 0;
+			builder.set_word(REMAINING, second.word(4));
+			heap.write(id, builder);
+			return Ok(Build::Running);
+		}
+		return Ok(if mode == NORMAL {
+			Build::Done(builder.edges[OUTPUT])
+		} else {
+			Build::Invalid
+		});
+	};
+	let mut point = None;
+	match mode {
+		NORMAL if builder.data[RAW] == 0 && byte == b'\\' => {
+			builder.data[MODE] = ESCAPE
+		}
+		NORMAL => {
+			point = raw_point(heap, &mut builder, byte);
+			if point.is_none() {
+				return Ok(Build::Invalid);
+			}
+		}
+		ESCAPE => {
+			builder.data[MODE] = NORMAL;
+			match byte {
+				b'x' | b'u' => {
+					builder.data[MODE] =
+						if byte == b'x' { HEX } else { UNICODE };
+					builder.data[DIGITS] = if byte == b'x' { 2 } else { 4 };
+					builder.set_word(POINT, 0);
+				}
+				b'\r' => {
+					if peek(heap, &builder) == Some(b'\n') {
+						read(heap, &mut builder);
+					}
+				}
+				b'\n' => {}
+				b'0' if !peek(heap, &builder)
+					.is_some_and(|next| next.is_ascii_digit()) =>
+				{
+					point = Some(0)
+				}
+				b'0'..=b'9' => return Ok(Build::Invalid),
+				_ => {
+					point = match byte {
+						b'b' => Some(8),
+						b't' => Some(9),
+						b'n' => Some(10),
+						b'v' => Some(11),
+						b'f' => Some(12),
+						b'r' => Some(13),
+						_ => raw_point(heap, &mut builder, byte),
+					};
+					if matches!(point, Some(0x2028 | 0x2029)) {
+						point = None;
+					}
+				}
+			}
+		}
+		UNICODE if byte == b'{' => {
+			builder.data[MODE] = CODE_POINT;
+			builder.data[DIGITS] = 0;
+		}
+		CODE_POINT if byte == b'}' => {
+			if builder.data[DIGITS] == 0 {
+				return Ok(Build::Invalid);
+			}
+			builder.data[MODE] = NORMAL;
+			point = Some(builder.word(POINT));
+		}
+		UNICODE | HEX | CODE_POINT => {
+			let Some(digit) = char::from(byte).to_digit(16) else {
+				return Ok(Build::Invalid);
+			};
+			let value = (builder.word(POINT) << 4) | digit;
+			if value > 0x10ffff {
+				return Ok(Build::Invalid);
+			}
+			builder.set_word(POINT, value);
+			if mode == CODE_POINT {
+				builder.data[DIGITS] = 1;
+			} else {
+				builder.data[MODE] = HEX;
+				builder.data[DIGITS] -= 1;
+				if builder.data[DIGITS] == 0 {
+					point = Some(value);
+					builder.data[MODE] = NORMAL;
+				}
+			}
+		}
+		_ => unreachable!(),
+	}
+	if let Some(point) = point {
+		append(heap, &mut builder, point)?;
+	}
+	heap.write(id, builder);
+	Ok(Build::Running)
+}
+
+pub(crate) fn operand(id: Id) -> Record {
+	let mut operand = Record::new(Kind::Operand);
+	operand.data[0] = intrinsic::TEXT;
+	operand.edges[1] = id;
+	operand
+}
+
+pub(crate) fn compare_start(
+	heap: &mut Heap<'_>,
+	left: Record,
+	right: Record,
+) -> Result<Id, MemoryError> {
+	let mut record = Record::new(Kind::TextCompare);
+	record.edges[0] = left.edges[0];
+	record.edges[1] = right.edges[0];
+	record.set_word(4, left.word(4));
+	heap.allocate(record)
+}
+
+pub(crate) fn compare_step(heap: &mut Heap<'_>, id: Id) -> Option<bool> {
+	let mut state = heap.read(id);
+	let left = state.word(4);
+	if left == 0 {
+		return Some(true);
+	}
+	let (a, a_next, a_offset) =
+		syntax::read_source(heap, state.edges[0], state.data[0]);
+	let (b, b_next, b_offset) =
+		syntax::read_source(heap, state.edges[1], state.data[1]);
+	if a != b {
+		return Some(false);
+	}
+	state.edges[0] = a_next;
+	state.edges[1] = b_next;
+	state.data[0] = a_offset;
+	state.data[1] = b_offset;
+	state.set_word(4, left - 1);
+	heap.write(id, state);
+	None
+}
+
+pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
+	let is = |id, kind| heap.get(id).is_some_and(|entry| entry.kind == kind);
+	let optional = |id, kind| id == Id::NONE || is(id, kind);
+	match record.kind {
+		Kind::Text => {
+			record.word(0) <= record.word(4)
+				&& (record.word(4) == 0) == (record.edges[0] == Id::NONE)
+				&& syntax::has_span(heap, record.edges[0], 0, record.word(4))
+		}
+		Kind::TextBuilder => {
+			record.data[MODE] <= CODE_POINT
+				&& syntax::valid_cursor(
+					heap,
+					record.edges[INPUT],
+					record.data[OFFSET],
+				)
+				&& syntax::has_span(
+					heap,
+					record.edges[INPUT],
+					record.data[OFFSET],
+					record.word(REMAINING),
+				)
+				&& is(record.edges[OUTPUT], Kind::Text)
+				&& optional(record.edges[TAIL], Kind::Source)
+				&& optional(record.edges[SECOND], Kind::Text)
+				&& record.data[RAW] <= 1
+		}
+		Kind::TextCompare => {
+			syntax::valid_cursor(heap, record.edges[0], record.data[0])
+				&& syntax::valid_cursor(heap, record.edges[1], record.data[1])
+				&& syntax::has_span(
+					heap,
+					record.edges[0],
+					record.data[0],
+					record.word(4),
+				)
+				&& syntax::has_span(
+					heap,
+					record.edges[1],
+					record.data[1],
+					record.word(4),
+				)
+		}
+		_ => unreachable!(),
+	}
+}

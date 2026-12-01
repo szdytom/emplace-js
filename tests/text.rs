@@ -1,0 +1,83 @@
+use emplace_js::{Interpreter, ScriptError, StepStatus, Value};
+
+fn drive(interpreter: &mut Interpreter<'_>) -> StepStatus {
+	for _ in 0..20_000 {
+		match interpreter.step(1) {
+			StepStatus::BudgetExhausted => {}
+			result => return result,
+		}
+	}
+	panic!("evaluation did not finish");
+}
+
+#[test]
+fn quoted_strings_preserve_ecmascript_utf16_code_units() {
+	let cases = [
+		(
+			r#"if ("😀" === "\uD83D\uDE00") throw "\u{1f600}".length;"#,
+			2.0,
+		),
+		(r#"if ("\uD800" !== "\uFFFD") throw "\uD800".length;"#, 1.0),
+		(r#"if (!'') throw "\x61\t\0".length;"#, 3.0),
+		(r#"throw ("😀" + "\\x").length;"#, 4.0),
+		("throw 'line\\\r\ncontinuation'.length;", 16.0),
+	];
+
+	for (source, expected) in cases {
+		let mut memory = [0; 32 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert_eq!(
+			drive(&mut interpreter),
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(expected))),
+			"{source}"
+		);
+	}
+}
+
+#[test]
+fn strict_string_escape_errors_are_detected_before_evaluation() {
+	for escape in [r"\01", r"\8", r"\u{110000}", r"\u{}", r"\x1", r"\u123z"] {
+		let mut memory = [0; 32 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter
+			.start_module(&format!("throw 1; '{escape}';"))
+			.unwrap();
+		assert_eq!(
+			drive(&mut interpreter),
+			StepStatus::Failed(ScriptError::Syntax { offset: 9 }),
+			"{escape}"
+		);
+	}
+}
+
+#[test]
+fn string_decoding_and_comparison_resume_from_snapshots() {
+	let prefix = "😀αxyz".repeat(20);
+	let source = format!("throw '{prefix}\\x61' === '{prefix}a';");
+	let mut memory = [0; 64 * 1024];
+	let mut other = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(&source).unwrap();
+	let expected =
+		StepStatus::Failed(ScriptError::Thrown(Value::Boolean(true)));
+	for step in 0..4000 {
+		if step % 43 == 0 {
+			let mut snapshot = vec![0; interpreter.snapshot_size()];
+			interpreter.capture(&mut snapshot).unwrap();
+			let mut restored = Interpreter::restore(&mut other, &snapshot)
+				.unwrap_or_else(|err| {
+					panic!("restore at step {step}: {err:?}")
+				});
+			assert_eq!(drive(&mut restored), expected, "step {step}");
+		}
+		match interpreter.step(1) {
+			StepStatus::BudgetExhausted => {}
+			result => {
+				assert_eq!(result, expected);
+				return;
+			}
+		}
+	}
+	panic!("evaluation did not finish");
+}

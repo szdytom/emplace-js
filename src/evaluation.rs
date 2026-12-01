@@ -8,6 +8,7 @@ use crate::native::{self, HostTick, NativeBinding, Outcome};
 use crate::object;
 use crate::promise;
 use crate::syntax::{self, LexStep};
+use crate::text;
 use crate::{
 	Interpreter, MemoryError, ScriptError, StartError, StepStatus, Value,
 };
@@ -556,11 +557,97 @@ fn advance<C>(
 					_ => {}
 				}
 			}
+			if op == Op::Add {
+				let right = heap.read(job.edges[STACK]);
+				let left = heap.read(right.edges[0]);
+				if left.data[0] == intrinsic::TEXT
+					&& right.data[0] == intrinsic::TEXT
+				{
+					concat_text(heap, job, instruction, left, right)?;
+					return Ok(1);
+				}
+			}
+			if matches!(op, Op::StrictEqual | Op::StrictNotEqual) {
+				let right = heap.read(job.edges[STACK]);
+				let left = heap.read(right.edges[0]);
+				if left.data[0] == intrinsic::TEXT
+					&& right.data[0] == intrinsic::TEXT
+				{
+					compare_text(heap, job, instruction, op, left, right)?;
+					return Ok(1);
+				}
+			}
 			execute(heap, job, instruction, op)?;
 		}
 		_ => unreachable!(),
 	}
 	Ok(1)
+}
+
+fn concat_text(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	instruction: Record,
+	left: Record,
+	right: Record,
+) -> Result<(), MemoryError> {
+	let frame = job.edges[NATIVE];
+	if frame == Id::NONE {
+		job.edges[NATIVE] = text::concat(heap, left.edges[1], right.edges[1])?;
+		return Ok(());
+	}
+	match text::step(heap, frame)? {
+		text::Build::Running => {}
+		text::Build::Done(text) => {
+			let id = right.edges[0];
+			let mut operand = text::operand(text);
+			operand.edges[0] = left.edges[0];
+			heap.write(id, operand);
+			job.edges[STACK] = id;
+			job.edges[ACTIVE] = instruction.edges[0];
+			job.edges[NATIVE] = Id::NONE;
+		}
+		text::Build::Invalid => unreachable!(),
+	}
+	Ok(())
+}
+
+fn compare_text(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	instruction: Record,
+	op: Op,
+	left: Record,
+	right: Record,
+) -> Result<(), MemoryError> {
+	let frame = job.edges[NATIVE];
+	let a = heap.read(left.edges[1]);
+	let b = heap.read(right.edges[1]);
+	let equal = if left.edges[1] == right.edges[1]
+		|| a.word(4) == 0 && b.word(4) == 0
+	{
+		true
+	} else if a.word(4) != b.word(4) {
+		false
+	} else if frame == Id::NONE {
+		job.edges[NATIVE] = text::compare_start(heap, a, b)?;
+		return Ok(());
+	} else if let Some(equal) = text::compare_step(heap, frame) {
+		equal
+	} else {
+		return Ok(());
+	};
+	let id = right.edges[0];
+	write_scalar(
+		heap,
+		id,
+		left.edges[0],
+		Value::Boolean(equal == (op == Op::StrictEqual)),
+	);
+	job.edges[STACK] = id;
+	job.edges[ACTIVE] = instruction.edges[0];
+	job.edges[NATIVE] = Id::NONE;
+	Ok(())
 }
 
 fn object_property(
@@ -911,6 +998,11 @@ fn execute(
 
 	match op {
 		Op::Nop => {}
+		Op::PushText => {
+			let mut operand = text::operand(instruction.edges[1]);
+			operand.edges[0] = job.edges[STACK];
+			job.edges[STACK] = heap.allocate(operand)?;
+		}
 		Op::Push | Op::PushFunction => {
 			let mut operand = Record::new(Kind::Operand);
 			operand.edges[0] = job.edges[STACK];
@@ -939,7 +1031,17 @@ fn execute(
 			}
 			let mut property = Record::new(Kind::Operand);
 			property.edges[0] = operand.edges[0];
-			if let Some(method) =
+			if operand.data[0] == intrinsic::TEXT
+				&& syntax::span_matches(
+					heap,
+					instruction.edges[1],
+					instruction.data[1],
+					instruction.word(16),
+					b"length",
+				) {
+				let value = heap.read(operand.edges[1]);
+				Value::Number(f64::from(value.word(0))).encode(&mut property);
+			} else if let Some(method) =
 				intrinsic::property(heap, operand, instruction)
 			{
 				property.data[0] = intrinsic::BUILTIN_FUNCTION;
@@ -968,7 +1070,7 @@ fn execute(
 				}
 				Op::JumpFalse => {
 					job.edges[STACK] = operand.edges[0];
-					if !truthy(&operand) {
+					if !truthy(heap, &operand) {
 						next = instruction.edges[1];
 					}
 				}
@@ -976,7 +1078,7 @@ fn execute(
 					let result = match op {
 						Op::Positive => Value::Number(value.numeric()),
 						Op::Negative => Value::Number(-value.numeric()),
-						_ => Value::Boolean(!truthy(&operand)),
+						_ => Value::Boolean(!truthy(heap, &operand)),
 					};
 					write_scalar(heap, top, operand.edges[0], result);
 				}
@@ -1007,9 +1109,12 @@ fn write_scalar(heap: &mut Heap<'_>, id: Id, rest: Id, value: Value) {
 	heap.write(id, operand);
 }
 
-fn truthy(operand: &Record) -> bool {
-	operand.data[0] != intrinsic::PRIMITIVE
-		|| Value::decode(operand).unwrap().truthy()
+fn truthy(heap: &Heap<'_>, operand: &Record) -> bool {
+	match operand.data[0] {
+		intrinsic::PRIMITIVE => Value::decode(operand).unwrap().truthy(),
+		intrinsic::TEXT => heap.read(operand.edges[1]).word(0) != 0,
+		_ => true,
+	}
 }
 
 fn equal(left: &Record, right: &Record) -> bool {
@@ -1023,6 +1128,7 @@ fn equal(left: &Record, right: &Record) -> bool {
 			left.data[1] == right.data[1]
 		}
 		intrinsic::SCRIPT_FUNCTION
+		| intrinsic::TEXT
 		| intrinsic::PROMISE
 		| intrinsic::MODULE_NAMESPACE
 		| intrinsic::ORDINARY_OBJECT => left.edges[1] == right.edges[1],
@@ -1109,6 +1215,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 										record.edges[NATIVE],
 										Kind::PropertySearch,
 									)
+								}
+								Some(Op::StrictEqual | Op::StrictNotEqual) => {
+									is(record.edges[NATIVE], Kind::TextCompare)
+								}
+								Some(Op::Add) => {
+									is(record.edges[NATIVE], Kind::TextBuilder)
 								}
 								_ => false,
 							}

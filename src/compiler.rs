@@ -49,10 +49,11 @@ pub(crate) enum Op {
 	CreateObject,
 	DefineProperty,
 	SetProperty,
+	PushText,
 }
 
 impl Op {
-	const ALL: [Self; 35] = [
+	const ALL: [Self; 36] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -88,6 +89,7 @@ impl Op {
 		Self::CreateObject,
 		Self::DefineProperty,
 		Self::SetProperty,
+		Self::PushText,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -128,10 +130,11 @@ enum Task {
 	ObjectKey,
 	ObjectValue,
 	PropertyAssignment,
+	StringLiteral,
 }
 
 impl Task {
-	const ALL: [Self; 30] = [
+	const ALL: [Self; 31] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -162,6 +165,7 @@ impl Task {
 		Self::ObjectKey,
 		Self::ObjectValue,
 		Self::PropertyAssignment,
+		Self::StringLiteral,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -791,6 +795,11 @@ impl Compiler<'_, '_> {
 						self.push(Task::Expression, 0)?;
 						self.replace(id, task, Task::Group, arg);
 					}
+					Token::String => {
+						task.edges[4] = crate::text::literal(self.heap, token)?;
+						task.set_word(4, token.word(4));
+						self.replace(id, task, Task::StringLiteral, arg);
+					}
 					Token::LeftBrace => {
 						self.append(Op::CreateObject)?;
 						self.replace(id, task, Task::ObjectKey, arg);
@@ -839,6 +848,19 @@ impl Compiler<'_, '_> {
 					}
 				}
 				self.consume(token);
+			}
+			Task::StringLiteral => {
+				match crate::text::step(self.heap, task.edges[4])? {
+					crate::text::Build::Running => {}
+					crate::text::Build::Invalid => {
+						return Err(CompileError::Syntax(task.word(4)));
+					}
+					crate::text::Build::Done(text) => {
+						self.emit(Op::PushText, text, Value::Undefined)?;
+						task.edges[4] = Id::NONE;
+						self.replace(id, task, Task::Infix, arg);
+					}
+				}
 			}
 			Task::Name => {
 				let name = self.heap.read(task.edges[3]);
@@ -1091,6 +1113,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				| Task::Assignment
 				| Task::ObjectValue
 				| Task::PropertyAssignment => is(record.edges[3], Kind::Token),
+				Task::StringLiteral => is(record.edges[4], Kind::TextBuilder),
 				Task::ImportList | Task::ImportFrom => {
 					is(record.edges[2], Kind::Import)
 						&& optional(record.edges[3], Kind::Token)
@@ -1134,6 +1157,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					optional(record.edges[1], Kind::Declaration)
 				} else if record.data[0] == Op::Initialize as u8 {
 					is(record.edges[1], Kind::Declaration)
+				} else if record.data[0] == Op::PushText as u8 {
+					is(record.edges[1], Kind::Text)
 				} else {
 					optional(record.edges[1], Kind::Instruction)
 				}

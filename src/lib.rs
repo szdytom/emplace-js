@@ -15,6 +15,7 @@ mod native;
 mod object;
 mod promise;
 mod syntax;
+mod text;
 
 use heap::{Heap, Id, Kind, Record, SLOT_BYTES};
 
@@ -548,6 +549,9 @@ impl<'mem> Interpreter<'mem> {
 					Kind::ExportSearch => linking::valid(&heap, record),
 					Kind::Object | Kind::Property | Kind::PropertySearch => {
 						object::valid(&heap, record)
+					}
+					Kind::Text | Kind::TextBuilder | Kind::TextCompare => {
+						text::valid(&heap, record)
 					}
 					Kind::Evaluation
 					| Kind::Operand

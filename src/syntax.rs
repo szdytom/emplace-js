@@ -1,7 +1,7 @@
 use crate::MemoryError;
 use crate::heap::{DATA_BYTES, Heap, Id, Kind, Record};
 
-const CHUNK_BYTES: usize = DATA_BYTES - 1;
+pub(crate) const CHUNK_BYTES: usize = DATA_BYTES - 1;
 
 // The lexer stores its cursor and the current token's starting location.
 const INPUT: usize = 0;
@@ -485,8 +485,11 @@ pub(crate) fn step(
 					if single { SINGLE_ESCAPE } else { DOUBLE_ESCAPE };
 			}
 		}
-		(SINGLE_ESCAPE | DOUBLE_ESCAPE, Some(_)) => {
+		(SINGLE_ESCAPE | DOUBLE_ESCAPE, Some(byte)) => {
 			advance(heap, &mut state);
+			if byte == b'\r' && peek(heap, &state) == Some(b'\n') {
+				advance(heap, &mut state);
+			}
 			state.data[MODE] = if state.data[MODE] == SINGLE_ESCAPE {
 				SINGLE_QUOTE
 			} else {

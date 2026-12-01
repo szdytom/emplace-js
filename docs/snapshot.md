@@ -69,6 +69,9 @@ All payload integers are unsigned unless otherwise specified.
 | 34 | Export lookup | Candidate binding, original name source, two comparison cursors, optional import name | Lookup state |
 | 35 | Own property | Next property, name source, referenced value | Value payload, 32-bit name length at 24, chunk offset at 28 |
 | 36 | Property lookup | Candidate property, two comparison cursors | Phase at 0, comparison offsets at 1 and 2, 32-bit remaining length at 4 |
+| 37 | String | First text chunk | 32-bit UTF-16 unit count at 0 and encoded byte count at 4 |
+| 38 | String builder | Input cursor, output string, last output chunk, second string for concatenation | String builder state |
+| 39 | String comparison | Left and right input cursors | Chunk offsets at 0 and 1, 32-bit remaining byte count at 4 |
 
 ## Evaluation state
 
@@ -131,7 +134,7 @@ The name resolution, assignment, and property lookup opcodes store a chunk offse
 byte 1, a 32-bit name length at byte 16 and a 32-bit source position at
 byte 24. Operand byte 0 identifies a scalar, native function, built-in
 namespace, built-in function, JavaScript function, promise, or module
-namespace, or ordinary object with tags 0 through 7. A native function stores its 64-bit binding ID at byte 16. A built-in
+namespace, ordinary object, or string with tags 0 through 8. A native function stores its 64-bit binding ID at byte 16. A built-in
 namespace or function uses byte 1 for its discriminant, defined in
 `src/intrinsic.rs`. The call opcode stores a 32-bit argument count at
 byte 20.
@@ -189,6 +192,18 @@ An export lookup stores its phase at byte 0 (selecting a candidate or
 comparing bytes), the original chunk offset at byte 1, the comparison
 offsets at bytes 2 and 3, and the 32-bit total and remaining lengths
 at bytes 4 and 8.
+
+## Strings
+
+Strings encode each UTF-16 code unit independently using its one-, two-,
+or three-byte UTF-8 form. A surrogate code unit uses its three-byte form.
+A supplementary character uses the independent encodings of its two
+surrogates. The representation preserves lone surrogates.
+
+The string builder stores its scanner phase at byte 0, the input chunk
+offset at 1, the hex digit state at 2, and a raw-copy flag at 3. The
+remaining byte count and partial code point are 32-bit words at 4 and 8.
+The output is a string and a chain of ordinary source chunks.
 
 ## Restoration
 

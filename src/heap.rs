@@ -62,6 +62,9 @@ pub(crate) enum Kind {
 	ExportSearch = 34,
 	Property = 35,
 	PropertySearch = 36,
+	Text = 37,
+	TextBuilder = 38,
+	TextCompare = 39,
 }
 
 impl Kind {
@@ -103,6 +106,9 @@ impl Kind {
 			34 => Self::ExportSearch,
 			35 => Self::Property,
 			36 => Self::PropertySearch,
+			37 => Self::Text,
+			38 => Self::TextBuilder,
+			39 => Self::TextCompare,
 			_ => return None,
 		})
 	}
