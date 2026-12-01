@@ -141,7 +141,7 @@ fn drive(
 		.start_named_module(ENTRY, &source)
 		.map_err(|error| format!("start evaluation: {error:?}"))?;
 	let directory = entry.parent().expect("canonical path has a parent");
-	let mut identities = HashMap::from([(entry.to_owned(), ENTRY)]);
+	let mut identities = HashMap::from([((entry.to_owned(), false), ENTRY)]);
 	let mut requested = false;
 	let mut signals = Signals::default();
 
@@ -159,15 +159,32 @@ fn drive(
 				requested = true;
 				let request = interpreter.pending_module_load().unwrap();
 				assert_eq!(request.id, id);
+				let mut json = false;
+				let unsupported_attribute =
+					request.attributes().any(|attribute| {
+						let key =
+							attribute.key_utf16().eq("type".encode_utf16());
+						let value =
+							attribute.value_utf16().eq("json".encode_utf16());
+						json |= key && value;
+						!key || !value
+					});
 				let specifier = request.specifier_bytes().collect::<Vec<_>>();
 				let path = std::str::from_utf8(&specifier)
 					.ok()
 					.and_then(|value| fixture(directory, value));
-				let result = if let Some(path) = path {
+				let result = if unsupported_attribute {
+					interpreter.reject_module_attributes(id)
+				} else if let Some(path) = path {
 					let source = std::fs::read_to_string(&path)?;
 					let next = ModuleId(identities.len() as u64 + 1);
-					let identity = *identities.entry(path).or_insert(next);
-					interpreter.provide_module(id, identity, &source)
+					let identity =
+						*identities.entry((path, json)).or_insert(next);
+					if json {
+						interpreter.provide_json_module(id, identity, &source)
+					} else {
+						interpreter.provide_module(id, identity, &source)
+					}
 				} else {
 					interpreter.reject_module(id)
 				};
@@ -231,6 +248,7 @@ mod tests {
 		let entry = directory.join("index.js");
 		std::fs::write(directory.join("dep.js"), "export const n = 1;")
 			.unwrap();
+		std::fs::write(directory.join("data.json"), r#"{"n":42}"#).unwrap();
 
 		for (source, harness, expected) in [
 			(
@@ -249,6 +267,16 @@ mod tests {
 				"evaluated-sentinel",
 			),
 			("import { n } from './dep.js';", Harness::Bare, "complete"),
+			(
+				"import data from './data.json' with { type: 'json' }; assert.sameValue(data.n, 42);",
+				Harness::Assertions,
+				"complete",
+			),
+			(
+				"import './dep.js' with { unsupported: 'yes' }; $DONOTEVALUATE();",
+				Harness::EarlyError,
+				"resolution:SyntaxError",
+			),
 			(
 				"import './missing.js';",
 				Harness::Bare,
