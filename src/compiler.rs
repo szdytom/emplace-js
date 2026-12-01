@@ -174,10 +174,11 @@ pub(crate) enum Op {
 	BindParameter,
 	AccessorResult,
 	DescriptorField,
+	CoercionResult,
 }
 
 impl Op {
-	const ALL: [Self; 95] = [
+	const ALL: [Self; 96] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -273,6 +274,7 @@ impl Op {
 		Self::BindParameter,
 		Self::AccessorResult,
 		Self::DescriptorField,
+		Self::CoercionResult,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -4509,6 +4511,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::DescriptorField) => {
 						is(record.edges[2], Kind::PropertyDefinition)
 					}
+					Some(Op::CoercionResult) => {
+						record.data[1] <= 1
+							&& is(record.edges[2], Kind::Coercion)
+					}
 					Some(Op::DefineProperty | Op::DefineIndex) => {
 						record.data[ACCESSOR_MODE] <= SETTER
 					}
@@ -4568,7 +4574,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					is(record.edges[1], Kind::Declaration)
 				} else if record.data[0] == Op::AccessorResult as u8 {
 					is(record.edges[1], Kind::Operand)
-				} else if record.data[0] == Op::DescriptorField as u8 {
+				} else if matches!(
+					Op::decode(record.data[0]),
+					Some(Op::DescriptorField | Op::CoercionResult)
+				) {
 					is(record.edges[1], Kind::Native)
 				} else if record.data[0] == Op::PushText as u8 {
 					is(record.edges[1], Kind::Text)

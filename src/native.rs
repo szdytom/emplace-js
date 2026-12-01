@@ -336,6 +336,7 @@ pub(crate) enum Outcome {
 	ConvertString {
 		input: Option<Record>,
 		boxed: bool,
+		coercion: Id,
 	},
 	CreateWithPrototype(Id),
 	GetPrototypeOf {
@@ -975,12 +976,17 @@ pub(crate) fn step<C>(
 			}
 			Builtin::String => {
 				let input = heap.get(frame.edges[ARGUMENTS]).map(|value| {
-					object::boxed_value(heap, value).unwrap_or(value)
+					object::boxed_value(heap, value)
+						.filter(|primitive| {
+							primitive.data[0] == intrinsic::PRIMITIVE
+						})
+						.unwrap_or(value)
 				});
 				return (
 					Outcome::ConvertString {
 						input,
 						boxed: frame.data[CONSTRUCT] != 0,
+						coercion: frame.edges[NAME_CURSOR],
 					},
 					1,
 				);
@@ -2415,6 +2421,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						if matches!(builtin, Some(Builtin::ArrayJoin)) =>
 					{
 						optional(record.edges[NAME_CURSOR], Kind::ArrayJoin)
+					}
+					INVOKE_BUILTIN
+						if matches!(builtin, Some(Builtin::String)) =>
+					{
+						optional(record.edges[NAME_CURSOR], Kind::Coercion)
 					}
 					INVOKE_BUILTIN
 						if matches!(builtin, Some(Builtin::Number)) =>

@@ -11,6 +11,71 @@ fn drive(interpreter: &mut Interpreter<'_>) -> StepStatus {
 }
 
 #[test]
+fn string_conversion_uses_live_methods_and_the_original_receiver() {
+	let source = r#"
+		let order = '';
+		const base = { get toString() {
+			order += 'g';
+			return function () { order += 't'; return this; };
+		} };
+		const object = Object.create(base);
+		object.value = 42;
+		object.valueOf = function () { order += 'v'; return this.value; };
+		const boxed = new String(object);
+		if (boxed.valueOf() !== '42' || order !== 'gtv' || String({}) !== '[object Object]') throw 1;
+		if (String({ toString: 5, valueOf() { return null; } }) !== 'null') throw 2;
+		boxed.toString = function () { return 'override'; };
+		if (String(boxed) !== 'override') throw 3;
+		try { String(Object.create(null)); throw 4; } catch (error) { if (!(error instanceof TypeError)) throw error; }
+		try { String({ get toString() { throw 8; } }); throw 5; } catch (error) { if (error !== 8) throw error; }
+		throw 42;
+	"#;
+	let mut memory = [0; 96 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	assert_eq!(
+		drive(&mut interpreter),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
+fn suspended_string_conversion_preserves_lookup_order_and_callback_results() {
+	let source = r#"
+		let count = 0;
+		const object = {
+			get toString() { count++; return () => { count++; return object; }; },
+			valueOf() { return 40 + count; },
+		};
+		throw Number(String(object));
+	"#;
+	let mut memory = [0; 96 * 1024];
+	let mut destination = [0; 96 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in (0..2500).step_by(5) {
+		let status = interpreter.step(5);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		let mut restored = Interpreter::restore(&mut destination, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+		assert_eq!(
+			drive(&mut restored),
+			expected,
+			"restore at boundary {boundary}"
+		);
+	}
+	panic!("string conversion did not finish");
+}
+
+#[test]
 fn quoted_strings_preserve_ecmascript_utf16_code_units() {
 	let cases = [
 		(

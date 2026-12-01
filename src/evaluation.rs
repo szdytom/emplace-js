@@ -2006,6 +2006,37 @@ fn install_accessor_call(
 	Ok(())
 }
 
+fn continue_coercion(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	frame: Id,
+	state: Id,
+) -> Result<Option<Record>, MemoryError> {
+	use crate::coercion::Step;
+	match crate::coercion::step(heap, state)? {
+		Step::Pending => {}
+		Step::Done(value) => return Ok(Some(value)),
+		Step::Invalid => raise_runtime(heap, job, TYPE),
+		Step::Call {
+			callable,
+			mut receiver,
+			getter,
+		} => {
+			heap.require(4)?;
+			let mut resume = Record::new(Kind::Instruction);
+			resume.data[0] = Op::CoercionResult as u8;
+			resume.data[1] = u8::from(getter);
+			resume.edges[0] = job.edges[ACTIVE];
+			resume.edges[1] = frame;
+			resume.edges[2] = state;
+			let resume = heap.allocate(resume)?;
+			receiver.edges[0] = job.edges[STACK];
+			call_getter(heap, job, callable, receiver, resume, false)?;
+		}
+	}
+	Ok(None)
+}
+
 fn define_class_method(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
@@ -2998,12 +3029,29 @@ fn invoke<C>(
 			);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
-		Outcome::ConvertString { input, boxed } => {
-			if input.is_some_and(|value| {
-				!matches!(value.data[0], intrinsic::PRIMITIVE | intrinsic::TEXT)
-			}) {
-				raise_runtime(heap, job, TYPE);
-				return Ok(work);
+		Outcome::ConvertString {
+			mut input,
+			boxed,
+			coercion,
+		} => {
+			if let Some(object) =
+				input.filter(|value| !crate::coercion::is_primitive(*value))
+			{
+				if !object::stores_properties(object) {
+					raise_runtime(heap, job, TYPE);
+					return Ok(work);
+				}
+				if coercion == Id::NONE {
+					let state = crate::coercion::start(heap, object, true)?;
+					native::set_builtin_cursor(heap, frame, state);
+					return Ok(work);
+				}
+				let Some(primitive) =
+					continue_coercion(heap, job, frame, coercion)?
+				else {
+					return Ok(work);
+				};
+				input = Some(primitive);
 			}
 			if boxed {
 				let text_slots = input.map_or(1, |value| {
@@ -4071,6 +4119,15 @@ fn execute(
 				return Ok(());
 			}
 			job.edges[STACK] = value.edges[0];
+			job.edges[NATIVE] = instruction.edges[1];
+		}
+		Op::CoercionResult => {
+			job.edges[STACK] = crate::coercion::receive(
+				heap,
+				instruction.edges[2],
+				job.edges[STACK],
+				instruction.data[1] != 0,
+			);
 			job.edges[NATIVE] = instruction.edges[1];
 		}
 		Op::EnterHandler | Op::EnterFinally | Op::EnterLoop => {
