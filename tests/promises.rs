@@ -15,6 +15,60 @@ fn drive(interpreter: &mut Interpreter<'_>) -> StepStatus {
 }
 
 #[test]
+fn promise_prototype_is_shared_and_methods_use_the_actual_receiver() {
+	let source = r#"
+		const promise = Promise.resolve(40);
+		const prototype = Promise.prototype;
+		if (Object.getPrototypeOf(promise) !== prototype ||
+				Reflect.getPrototypeOf(promise) !== prototype ||
+				Object.getPrototypeOf(prototype) !== Object.prototype ||
+				promise.constructor !== Promise || !(promise instanceof Promise) ||
+				!prototype.isPrototypeOf(promise)) throw 1;
+		const fake = Object.create(prototype);
+		if (!(fake instanceof Promise) || prototype instanceof Promise ||
+				!('then' in promise) || Object.hasOwn(promise, 'then')) throw 2;
+		const then = promise['then'];
+		if (then !== prototype.then || then.name !== 'then' || then.length !== 2) throw 3;
+		try { then(() => {}); throw 4; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		try { then.call(fake, () => {}); throw 5; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		if (Object.prototype.toString.call(promise) !== '[object Promise]') throw 6;
+		delete prototype[Symbol.toStringTag];
+		if (Object.prototype.toString.call(promise) !== '[object Object]') throw 7;
+
+		let reads = 0;
+		Object.defineProperty(prototype, 'then', {configurable: true, get() {
+			if (this !== promise) throw 8;
+			reads++;
+			return then;
+		}});
+		const value = await promise.then(n => n + 2);
+		if (reads !== 1) throw 9;
+		throw value;
+	"#;
+	let mut memory = [0; 128 * 1024];
+	let mut destination = [0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..900 {
+		let status = interpreter.step(11);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, thrown(42.0));
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter =
+			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}");
+			});
+	}
+	panic!("Promise prototype test did not finish");
+}
+
+#[test]
 fn all_settled_and_any_keep_input_order_for_results_and_rejections() {
 	for source in [
 		"const a = Promise.withResolvers(); const b = Promise.withResolvers(); const p = Promise.allSettled([a.promise, , b.promise]); b.reject(22); a.resolve(20); const result = await p; if (result[0].status === 'fulfilled' && result[1].value === undefined && result[2].status === 'rejected') throw result[0].value + result[2].reason;",

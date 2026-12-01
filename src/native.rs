@@ -650,9 +650,6 @@ pub(crate) fn step<C>(
 									| Builtin::Register
 									| Builtin::Unregister
 									| Builtin::ArrayPush
-									| Builtin::PromiseThen
-									| Builtin::PromiseCatch
-									| Builtin::PromiseFinally
 							)
 						) {
 						frame.edges[GLOBAL] = function.edges[2];
@@ -930,13 +927,15 @@ pub(crate) fn step<C>(
 			method @ (Builtin::PromiseThen
 			| Builtin::PromiseCatch
 			| Builtin::PromiseFinally) => {
-				let origin = frame.edges[GLOBAL];
-				if origin == Id::NONE {
+				let Some(receiver) = heap
+					.get(frame.edges[GLOBAL])
+					.filter(|receiver| receiver.data[0] == intrinsic::PROMISE)
+				else {
 					return (Outcome::NotCallable, 1);
-				}
+				};
 				return (
 					Outcome::PromiseReaction {
-						origin,
+						origin: receiver.edges[1],
 						arguments: frame.edges[ARGUMENTS],
 						method,
 					},

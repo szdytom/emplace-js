@@ -20,6 +20,9 @@ pub(crate) enum Step {
 }
 
 pub(crate) fn probe(heap: &Heap<'_>, value: Record) -> Option<(Id, Id)> {
+	if value.data[0] == intrinsic::PROMISE {
+		return None;
+	}
 	let receiver = object::operand_id(value)?;
 	if value.data[0] == intrinsic::MODULE_NAMESPACE {
 		return Some((receiver, Id::NONE));

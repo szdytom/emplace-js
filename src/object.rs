@@ -32,11 +32,14 @@ const ARRAY_ELEMENTS: u8 = 2;
 const GLOBAL_OBJECT: usize = 1;
 const STRING_PROTOTYPE: usize = 2;
 const FUNCTION_PROTOTYPE_INTRINSIC: usize = 3;
-const ARRAY_PROTOTYPE: usize = 4;
+const REALM_EXTRAS: usize = 4;
+const ARRAY_PROTOTYPE: usize = 0;
+const PROMISE_PROTOTYPE: usize = 1;
 const OBJECT_PROTOTYPE_SLOTS: u32 = 14;
 const STRING_PROTOTYPE_SLOTS: u32 = 9;
 const FUNCTION_PROTOTYPE_SLOTS: u32 = 15;
 const ARRAY_PROTOTYPE_SLOTS: u32 = 42;
+const PROMISE_PROTOTYPE_SLOTS: u32 = 12;
 pub(crate) const NON_EXTENSIBLE: usize = 31;
 
 pub(crate) const WRITABLE: u8 = 1;
@@ -387,15 +390,15 @@ pub(crate) fn function_prototype_intrinsic(
 }
 
 pub(crate) fn array_prototype(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
-	if let Some(realm) = heap.get(heap.realm())
-		&& realm.edges[ARRAY_PROTOTYPE] != Id::NONE
-	{
-		return Ok(realm.edges[ARRAY_PROTOTYPE]);
+	let existing = extra_intrinsic(heap, ARRAY_PROTOTYPE);
+	if existing != Id::NONE {
+		return Ok(existing);
 	}
 	heap.require(
 		ARRAY_PROTOTYPE_SLOTS
 			+ crate::symbol::well_known_slots(heap, crate::symbol::ITERATOR)
-			+ OBJECT_PROTOTYPE_SLOTS * u32::from(heap.realm() == Id::NONE),
+			+ OBJECT_PROTOTYPE_SLOTS * u32::from(heap.realm() == Id::NONE)
+			+ u32::from(realm_extras(heap) == Id::NONE),
 	)?;
 	object_prototype(heap)?;
 	let prototype = crate::array::allocate(heap, 0)?;
@@ -441,11 +444,94 @@ pub(crate) fn array_prototype(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 		intrinsic::callable_value(intrinsic::Builtin::ArrayValues),
 		WRITABLE | CONFIGURABLE,
 	)?;
-	let realm_id = heap.realm();
-	let mut realm = heap.read(realm_id);
-	realm.edges[ARRAY_PROTOTYPE] = prototype;
-	heap.write(realm_id, realm);
+	set_extra_intrinsic(heap, ARRAY_PROTOTYPE, prototype)?;
 	Ok(prototype)
+}
+
+pub(crate) fn promise_prototype(
+	heap: &mut Heap<'_>,
+) -> Result<Id, MemoryError> {
+	let existing = extra_intrinsic(heap, PROMISE_PROTOTYPE);
+	if existing != Id::NONE {
+		return Ok(existing);
+	}
+	heap.require(
+		PROMISE_PROTOTYPE_SLOTS
+			+ crate::symbol::well_known_slots(
+				heap,
+				crate::symbol::TO_STRING_TAG,
+			)
+			+ OBJECT_PROTOTYPE_SLOTS * u32::from(heap.realm() == Id::NONE)
+			+ u32::from(realm_extras(heap) == Id::NONE),
+	)?;
+	let parent = object_prototype(heap)?;
+	let prototype = with_prototype(heap, parent)?;
+	for (name, value) in [
+		("constructor", intrinsic::promise_constructor()),
+		(
+			"then",
+			intrinsic::callable_value(intrinsic::Builtin::PromiseThen),
+		),
+		(
+			"catch",
+			intrinsic::callable_value(intrinsic::Builtin::PromiseCatch),
+		),
+		(
+			"finally",
+			intrinsic::callable_value(intrinsic::Builtin::PromiseFinally),
+		),
+	] {
+		add_intrinsic_property(
+			heap,
+			prototype,
+			name,
+			value,
+			WRITABLE | CONFIGURABLE,
+		)?;
+	}
+	let symbol = crate::symbol::well_known(heap, crate::symbol::TO_STRING_TAG)?;
+	let tag = crate::text::operand(crate::text::ascii(heap, "Promise")?);
+	set_data_property(
+		heap,
+		prototype,
+		Id::NONE,
+		PropertyKey::Symbol(symbol),
+		tag,
+		CONFIGURABLE,
+	)?;
+	set_extra_intrinsic(heap, PROMISE_PROTOTYPE, prototype)?;
+	Ok(prototype)
+}
+
+fn realm_extras(heap: &Heap<'_>) -> Id {
+	heap.get(heap.realm())
+		.map_or(Id::NONE, |realm| realm.edges[REALM_EXTRAS])
+}
+
+fn extra_intrinsic(heap: &Heap<'_>, index: usize) -> Id {
+	heap.get(realm_extras(heap))
+		.map_or(Id::NONE, |extras| extras.edges[index])
+}
+
+fn set_extra_intrinsic(
+	heap: &mut Heap<'_>,
+	index: usize,
+	prototype: Id,
+) -> Result<(), MemoryError> {
+	let extras = realm_extras(heap);
+	if extras == Id::NONE {
+		let mut record = Record::new(Kind::RealmExtras);
+		record.edges[index] = prototype;
+		let id = heap.allocate(record)?;
+		let mut realm = heap.read(heap.realm());
+		realm.edges[REALM_EXTRAS] = id;
+		heap.write(heap.realm(), realm);
+	} else {
+		let mut record = heap.read(extras);
+		record.edges[index] = prototype;
+		heap.write(extras, record);
+	}
+	Ok(())
 }
 
 pub(crate) fn add_intrinsic_property(
@@ -543,6 +629,9 @@ pub(crate) fn prototype(
 	heap: &mut Heap<'_>,
 	object: Record,
 ) -> Result<Id, MemoryError> {
+	if object.kind == Kind::Promise {
+		return promise_prototype(heap);
+	}
 	if object.kind == Kind::Array {
 		return if object.data[crate::array::ARRAY_INTRINSIC] == 0 {
 			array_prototype(heap)
@@ -576,6 +665,7 @@ pub(crate) fn operand_prototype(
 		match value.data[0] {
 			intrinsic::MODULE_NAMESPACE => Id::NONE,
 			intrinsic::NAMESPACE => object_prototype(heap)?,
+			intrinsic::PROMISE => promise_prototype(heap)?,
 			intrinsic::TEXT if box_strings => string_prototype(heap)?,
 			intrinsic::SYMBOL if box_strings => crate::symbol::prototype(heap)?,
 			_ => return Ok(None),
@@ -586,13 +676,15 @@ pub(crate) fn operand_prototype(
 
 pub(crate) fn known_prototype(heap: &Heap<'_>, object: Record) -> Id {
 	if object.kind == Kind::Array {
-		return heap.get(heap.realm()).map_or(Id::NONE, |realm| {
-			if object.data[crate::array::ARRAY_INTRINSIC] == 0 {
-				realm.edges[ARRAY_PROTOTYPE]
-			} else {
-				realm.edges[0]
-			}
-		});
+		return if object.data[crate::array::ARRAY_INTRINSIC] == 0 {
+			extra_intrinsic(heap, ARRAY_PROTOTYPE)
+		} else {
+			heap.get(heap.realm())
+				.map_or(Id::NONE, |realm| realm.edges[0])
+		};
+	}
+	if object.kind == Kind::Promise {
+		return extra_intrinsic(heap, PROMISE_PROTOTYPE);
 	}
 	if matches!(object.kind, Kind::Function | Kind::BoundFunction) {
 		return heap.get(heap.realm()).map_or(Id::NONE, |realm| {
@@ -675,7 +767,7 @@ pub(crate) fn valid_realm(heap: &Heap<'_>, realm: Record) -> bool {
 	let global = realm.edges[GLOBAL_OBJECT];
 	let string = realm.edges[STRING_PROTOTYPE];
 	let function = realm.edges[FUNCTION_PROTOTYPE_INTRINSIC];
-	let array = realm.edges[ARRAY_PROTOTYPE];
+	let extras = realm.edges[REALM_EXTRAS];
 	(global == Id::NONE
 		|| global != realm.edges[0]
 			&& heap
@@ -693,16 +785,31 @@ pub(crate) fn valid_realm(heap: &Heap<'_>, realm: Record) -> bool {
 				value.kind == Kind::Function
 					&& value.data[lexical::FUNCTION_INTRINSIC] == 1
 			}))
-		&& (array == Id::NONE
-			|| heap.get(array).is_some_and(|value| {
-				value.kind == Kind::Array
-					&& value.data[crate::array::ARRAY_INTRINSIC] == 1
-			}))
+		&& (extras == Id::NONE
+			|| heap
+				.get(extras)
+				.is_some_and(|record| record.kind == Kind::RealmExtras))
 		&& heap.get(realm.edges[0]).is_some_and(|prototype| {
 			prototype.kind == Kind::Object
 				&& prototype.data[NULL_PROTOTYPE] == 1
 				&& prototype.edges[PROTOTYPE] == Id::NONE
 		})
+}
+
+pub(crate) fn valid_realm_extras(heap: &Heap<'_>, extras: Record) -> bool {
+	let array = extras.edges[ARRAY_PROTOTYPE];
+	let promise = extras.edges[PROMISE_PROTOTYPE];
+	(array == Id::NONE
+		|| heap.get(array).is_some_and(|value| {
+			value.kind == Kind::Array
+				&& value.data[crate::array::ARRAY_INTRINSIC] == 1
+		}))
+		&& (promise == Id::NONE
+			|| heap
+				.get(promise)
+				.is_some_and(|value| value.kind == Kind::Object))
+		&& (array != Id::NONE || promise != Id::NONE)
+		&& extras.edges[2..].iter().all(|&edge| edge == Id::NONE)
 }
 
 pub(crate) fn from_id(heap: &Heap<'_>, object: Id) -> Option<Record> {

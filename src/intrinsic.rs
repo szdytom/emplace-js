@@ -276,6 +276,9 @@ impl Builtin {
 				| Self::ObjectToString
 				| Self::ObjectValueOf
 				| Self::ObjectIsPrototypeOf
+				| Self::PromiseThen
+				| Self::PromiseCatch
+				| Self::PromiseFinally
 				| Self::ArrayJoin
 				| Self::ArrayToString
 				| Self::SymbolToString
@@ -352,6 +355,9 @@ impl Builtin {
 			Self::ArrayFindIndex => ("findIndex", 1.0),
 			Self::ArrayFindLast => ("findLast", 1.0),
 			Self::ArrayFindLastIndex => ("findLastIndex", 1.0),
+			Self::PromiseThen => ("then", 2.0),
+			Self::PromiseCatch => ("catch", 1.0),
+			Self::PromiseFinally => ("finally", 1.0),
 			Self::ObjectValues => ("values", 1.0),
 			Self::ObjectEntries => ("entries", 1.0),
 			Self::ObjectDefineProperties => ("defineProperties", 2.0),
@@ -411,10 +417,7 @@ pub(crate) fn global(heap: &Heap<'_>, instruction: Record) -> Option<Record> {
 			operand.data[0] = NAMESPACE;
 			operand.data[1] = DATE;
 		}
-		b"Promise" => {
-			operand.data[0] = NAMESPACE;
-			operand.data[1] = PROMISE_CONSTRUCTOR;
-		}
+		b"Promise" => return Some(promise_constructor()),
 		b"JSON" => {
 			operand.data[0] = NAMESPACE;
 			operand.data[1] = JSON;
@@ -488,6 +491,20 @@ pub(crate) fn property(
 ) -> Result<Option<Record>, MemoryError> {
 	let (name, length) = read_name(heap, instruction);
 	let name = &name[..length];
+	if is_promise_constructor(owner) {
+		match name {
+			b"prototype" => {
+				return Ok(Some(object::ordinary(object::promise_prototype(
+					heap,
+				)?)));
+			}
+			b"name" => {
+				return Ok(Some(text::operand(text::ascii(heap, "Promise")?)));
+			}
+			b"length" => return Ok(Some(number_operand(1.0))),
+			_ => {}
+		}
+	}
 	if callable(owner) {
 		let method = match name {
 			b"call" => Some(Builtin::FunctionCall),
@@ -554,6 +571,17 @@ pub(crate) fn property(
 		}
 	}
 	Ok(property_method(heap, owner, instruction).map(callable_value))
+}
+
+pub(crate) fn promise_constructor() -> Record {
+	let mut value = Record::new(crate::heap::Kind::Operand);
+	value.data[0] = NAMESPACE;
+	value.data[1] = PROMISE_CONSTRUCTOR;
+	value
+}
+
+pub(crate) fn is_promise_constructor(value: Record) -> bool {
+	value.data[0] == NAMESPACE && value.data[1] == PROMISE_CONSTRUCTOR
 }
 
 fn is_math(owner: Record) -> bool {
@@ -774,7 +802,6 @@ pub(crate) fn object_tag(heap: &Heap<'_>, value: Record) -> &'static str {
 		ERROR_OBJECT => "[object Error]",
 		ARRAY_BUFFER => "[object ArrayBuffer]",
 		TYPED_ARRAY => crate::buffer::object_tag(heap, value.edges[1]),
-		PROMISE => "[object Promise]",
 		WEAK_REFERENCE => "[object WeakRef]",
 		REGISTRY => "[object FinalizationRegistry]",
 		MODULE_NAMESPACE => "[object Module]",
@@ -795,7 +822,6 @@ pub(crate) fn builtin_instance(
 	if constructor.data[0] == NAMESPACE {
 		return Some(match constructor.data[1] {
 			DATE => matches_tag(DATE_OBJECT),
-			PROMISE_CONSTRUCTOR => matches_tag(PROMISE),
 			_ => return None,
 		});
 	}
@@ -915,9 +941,6 @@ pub(crate) fn bind_explicit_receiver(
 		Builtin::WeakDeref => WEAK_REFERENCE,
 		Builtin::Register | Builtin::Unregister => REGISTRY,
 		Builtin::ArrayPush => ARRAY,
-		Builtin::PromiseThen
-		| Builtin::PromiseCatch
-		| Builtin::PromiseFinally => PROMISE,
 		Builtin::Eval => {
 			target.data[2] = 0;
 			return;
@@ -1093,16 +1116,6 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 					operand.edges[2] == Id::NONE
 						|| heap.get(operand.edges[2]).is_some_and(|array| {
 							array.kind == crate::heap::Kind::Array
-						})
-				}
-				Some(
-					Builtin::PromiseThen
-					| Builtin::PromiseCatch
-					| Builtin::PromiseFinally,
-				) => {
-					operand.edges[2] == Id::NONE
-						|| heap.get(operand.edges[2]).is_some_and(|promise| {
-							promise.kind == crate::heap::Kind::Promise
 						})
 				}
 				Some(_) => operand.edges[2] == Id::NONE,

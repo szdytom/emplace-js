@@ -24,7 +24,10 @@ pub(crate) enum Step {
 pub(crate) fn can_lookup(input: Record) -> bool {
 	object::stores_properties(input)
 		|| intrinsic::callable(input)
-		|| matches!(input.data[0], intrinsic::TEXT | intrinsic::SYMBOL)
+		|| matches!(
+			input.data[0],
+			intrinsic::TEXT | intrinsic::SYMBOL | intrinsic::PROMISE
+		)
 		|| input.data[0] == intrinsic::PRIMITIVE
 			&& matches!(
 				Value::decode(&input),
@@ -51,6 +54,8 @@ pub(crate) fn start(
 	};
 	let owner = if object::stores_properties(receiver) {
 		receiver.edges[1]
+	} else if receiver.data[0] == intrinsic::PROMISE {
+		object::promise_prototype(heap)?
 	} else {
 		object::function_prototype_intrinsic(heap)?
 	};

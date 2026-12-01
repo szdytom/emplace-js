@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 110 |
+| 8 | 4 | Format version, currently 111 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -104,7 +104,7 @@ All payload integers are unsigned unless otherwise specified.
 | 70 | Visited export pair | Next visit, frame with module and requested name | |
 | 71 | Promise resolving-function cell | Target promise | Shared claimed flag at 0 |
 | 72 | Thenable lookup | Target promise, receiver object, current property or namespace export resolution, current property owner, optional getter result operand | Search, completion, or getter result phase at 0 |
-| 73 | Realm | Shared `Object.prototype`, optional global object, optional `String.prototype`, optional `Function.prototype`, optional `Array.prototype` | |
+| 73 | Realm | Shared `Object.prototype`, optional global object, optional `String.prototype`, optional `Function.prototype`, optional additional intrinsic prototypes | |
 | 74 | Iterable collection | Iterator protocol state, destination array | Iterator acquired flag at 0 |
 | 75 | Own-key enumeration | Optional owner, result array, current array item or property, lowest remaining index property, optional key builder | Phase at 0, key mode at 1 (enumerable names, all names, symbols, or all keys), virtual name kind at 2, next index at 4, UTF-16 length of a string input or element count of a typed array at 8 |
 | 76 | JSON serialization | Output text builder, top traversal frame | |
@@ -134,6 +134,7 @@ All payload integers are unsigned unless otherwise specified.
 | 100 | Parameter access | Current argument operand, optional array under construction for a rest pattern | Remaining positional offset at 0 |
 | 101 | Array length change | Array, optional original length operand | Conversion or application phase at 0, requested attribute flags at 1, converted 32-bit length at 4 |
 | 102 | Array traversal | Receiver operand, optional argument list, optional pending length or element operand, optional reduction accumulator or string comparison, optional own array item cursor | Built-in at 0, phase at 1, 64-bit offset from the start of traversal at 8, captured length at 16, observed array revision at 24. The built-in selects the direction of traversal. |
+| 103 | Additional intrinsic prototypes | Optional `Array.prototype`, optional `Promise.prototype` | |
 
 ## Evaluation state
 

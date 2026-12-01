@@ -128,6 +128,7 @@ pub(crate) enum Kind {
 	ParameterAccess = 100,
 	ArrayLengthChange = 101,
 	ArrayTraversal = 102,
+	RealmExtras = 103,
 }
 
 impl Kind {
@@ -235,6 +236,7 @@ impl Kind {
 			100 => Self::ParameterAccess,
 			101 => Self::ArrayLengthChange,
 			102 => Self::ArrayTraversal,
+			103 => Self::RealmExtras,
 			_ => return None,
 		})
 	}

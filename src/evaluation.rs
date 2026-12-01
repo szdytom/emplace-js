@@ -1355,7 +1355,9 @@ fn advance<C>(
 					}
 					tag if matches!(
 						tag,
-						intrinsic::TEXT | intrinsic::SYMBOL
+						intrinsic::TEXT
+							| intrinsic::SYMBOL
+							| intrinsic::PROMISE
 					) || object::stores_properties(target) =>
 					{
 						object_property(
@@ -1800,8 +1802,10 @@ fn index_property(
 		);
 	}
 	if !matches!(index.data[0], intrinsic::TEXT | intrinsic::SYMBOL)
-		&& (matches!(base.data[0], intrinsic::TEXT | intrinsic::SYMBOL)
-			&& !write
+		&& (matches!(
+			base.data[0],
+			intrinsic::TEXT | intrinsic::SYMBOL | intrinsic::PROMISE
+		) && !write
 			|| base.data[0] == intrinsic::MODULE_NAMESPACE
 			|| object::stores_properties(base))
 		&& rewrite_property_key(heap, index_id, index)?
@@ -1816,7 +1820,10 @@ fn index_property(
 			assign_array_length(heap, job, instruction, base, value)?;
 			return Ok(());
 		}
-		if matches!(base.data[0], intrinsic::TEXT | intrinsic::SYMBOL) && !write
+		if matches!(
+			base.data[0],
+			intrinsic::TEXT | intrinsic::SYMBOL | intrinsic::PROMISE
+		) && !write
 			|| object::stores_properties(base)
 		{
 			return object_property(
@@ -2298,6 +2305,7 @@ fn object_property(
 		let owner = match target.data[0] {
 			intrinsic::TEXT => object::string_prototype(heap)?,
 			intrinsic::SYMBOL => crate::symbol::prototype(heap)?,
+			intrinsic::PROMISE => object::promise_prototype(heap)?,
 			_ => target.edges[1],
 		};
 		job.edges[NATIVE] =
@@ -3130,7 +3138,9 @@ pub(crate) fn has_property(
 		}
 	}
 	let found = match owner.data[0] {
-		_ if object::stores_properties(owner) => {
+		_ if object::stores_properties(owner)
+			|| owner.data[0] == intrinsic::PROMISE && !own =>
+		{
 			if is_array && name_is(heap, b"length") {
 				return Ok(Present(
 					array::length_operand(heap, target),
@@ -3158,7 +3168,12 @@ pub(crate) fn has_property(
 				}
 			}
 			if *cursor == Id::NONE {
-				*cursor = object::prepare_search(heap, target, !own)?;
+				let owner = if owner.data[0] == intrinsic::PROMISE {
+					object::promise_prototype(heap)?
+				} else {
+					target
+				};
+				*cursor = object::prepare_search(heap, owner, !own)?;
 				return Ok(Pending);
 			}
 			match object::search(heap, *cursor, property_key)? {
@@ -3355,6 +3370,8 @@ fn instance_of(
 			&& right.data[1] == intrinsic::Builtin::Array as u8
 		{
 			object::array_prototype(heap)?
+		} else if intrinsic::is_promise_constructor(right) {
+			object::promise_prototype(heap)?
 		} else if right.data[0] == intrinsic::SCRIPT_FUNCTION
 			&& lexical::is_constructor(heap.read(right.edges[1]))
 		{
@@ -3368,7 +3385,10 @@ fn instance_of(
 			raise_runtime(heap, job, TYPE);
 			return Ok(());
 		};
-		if object::stores_properties(left) && requested != Id::NONE {
+		if (object::stores_properties(left)
+			|| left.data[0] == intrinsic::PROMISE)
+			&& requested != Id::NONE
+		{
 			let cursor = job.edges[NATIVE];
 			let owner = heap.read(if cursor == Id::NONE {
 				left.edges[1]
@@ -4231,6 +4251,9 @@ fn invoke<C>(
 		Outcome::ObjectTag { input, cursor } => {
 			use crate::object_tag::{self, Step};
 			let result = if cursor == Id::NONE {
+				if input.data[0] == intrinsic::PROMISE {
+					object::promise_prototype(heap)?;
+				}
 				let key = crate::symbol::existing_well_known(
 					heap,
 					crate::symbol::TO_STRING_TAG,
@@ -6103,27 +6126,11 @@ fn execute(
 				property = buffer::property(heap, operand, &name[..length]);
 				attach_receiver(heap, &mut property, operand)?;
 				property.edges[0] = operand.edges[0];
-			} else if matches!(
-				operand.data[0],
-				intrinsic::REGISTRY | intrinsic::PROMISE
-			) {
+			} else if operand.data[0] == intrinsic::REGISTRY {
 				let (name, length) = intrinsic::read_name(heap, instruction);
-				let method = match (operand.data[0], &name[..length]) {
-					(intrinsic::REGISTRY, b"register") => {
-						Some(intrinsic::Builtin::Register)
-					}
-					(intrinsic::REGISTRY, b"unregister") => {
-						Some(intrinsic::Builtin::Unregister)
-					}
-					(intrinsic::PROMISE, b"then") => {
-						Some(intrinsic::Builtin::PromiseThen)
-					}
-					(intrinsic::PROMISE, b"catch") => {
-						Some(intrinsic::Builtin::PromiseCatch)
-					}
-					(intrinsic::PROMISE, b"finally") => {
-						Some(intrinsic::Builtin::PromiseFinally)
-					}
+				let method = match &name[..length] {
+					b"register" => Some(intrinsic::Builtin::Register),
+					b"unregister" => Some(intrinsic::Builtin::Unregister),
 					_ => None,
 				};
 				if let Some(method) = method {
