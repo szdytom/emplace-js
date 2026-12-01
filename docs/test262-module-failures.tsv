@@ -50,14 +50,9 @@ language/module-code/instn-resolve-order-depth.js	early-error	resolution:SyntaxE
 language/module-code/instn-resolve-order-src.js	early-error	resolution:SyntaxError	dependency-parse:SyntaxError
 language/module-code/instn-star-props-nrml.js	assertions	complete	dependency-parse:SyntaxError
 language/module-code/instn-uniq-env-rec.js	assertions	complete	parse:SyntaxError
-language/module-code/namespace/Symbol.toStringTag.js	assertions	complete	runtime:throw
 language/module-code/namespace/internals/define-own-property.js	assertions	complete	runtime:TypeError
-language/module-code/namespace/internals/delete-non-exported.js	assertions	complete	runtime:throw
 language/module-code/namespace/internals/get-nested-namespace-props-nrml.js	assertions	complete	dependency-parse:SyntaxError
-language/module-code/namespace/internals/get-own-property-sym.js	assertions	complete	runtime:throw
-language/module-code/namespace/internals/get-sym-found.js	assertions	complete	runtime:throw
-language/module-code/namespace/internals/has-property-sym-found.js	assertions	complete	runtime:throw
-language/module-code/namespace/internals/own-property-keys-binding-types.js	assertions	complete	runtime:throw
+language/module-code/namespace/internals/own-property-keys-binding-types.js	assertions	complete	runtime:TypeError
 language/module-code/namespace/internals/own-property-keys-sort.js	assertions	complete	parse:SyntaxError
 language/module-code/namespace/internals/set.js	assertions	complete	runtime:TypeError
 language/module-code/privatename-valid-no-earlyerr.js	assertions	complete	parse:SyntaxError
