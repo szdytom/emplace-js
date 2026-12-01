@@ -37,7 +37,15 @@ DETACH_HOOK = re.compile(r"\$262\s*\.\s*detachArrayBuffer\b")
 ASYNC_DONE = re.compile(r"\$DONE\b")
 ASYNC_TEST = re.compile(r"\basyncTest\s*\(")
 BASIC_ASSERTIONS = {"_formatIdentityFreeValue", "_isSameValue", "_toString", "sameValue", "notSameValue", "throws"}
-SUPPORTED_INCLUDES = {"asyncHelpers.js", "compareArray.js", "detachArrayBuffer.js", "propertyHelper.js"}
+HARNESS_OPTIONS = {
+    "compareArray.js": "compare-array",
+    "propertyHelper.js": "property-helper",
+    "asyncHelpers.js": "async-helpers",
+    "detachArrayBuffer.js": "detach-buffer",
+    "testTypedArray.js": "typed-arrays",
+    "byteConversionValues.js": "byte-conversions",
+    "nans.js": "nans",
+}
 RUNTIME_ERROR_TYPES = {"RangeError", "ReferenceError", "TypeError"}
 EXPRESSION_GROUPS = frozenset({
     "addition",
@@ -118,20 +126,17 @@ def check_source(engine, file, content, metadata, harness_directory):
         harness = "bare"
     elif phase in {"parse", "resolution"}:
         return {"result": "unrun", "reason": "missing-early-error-sentinel"}
-    elif ("raw" not in flags and (not negative or runtime_negative) and includes <= SUPPORTED_INCLUDES
+    elif ("raw" not in flags and (not negative or runtime_negative) and includes <= HARNESS_OPTIONS.keys()
           and not ADDITIONAL_HARNESS.search(DETACH_HOOK.sub("", source))
           and ("async" in flags) == async_completion
           and set(ASSERTION_PROPERTIES.findall(source)) <= assertion_methods):
         expected = f"runtime:{negative['type']}" if runtime_negative else "complete"
         harness = "assertions-async" if "async" in flags else "assertions"
-        if "compareArray.js" in includes:
-            harness += "+compare-array"
-        if "propertyHelper.js" in includes:
-            harness += "+property-helper"
-        if "asyncHelpers.js" in includes:
-            harness += "+async-helpers"
         if detach:
-            harness += "+detach-buffer"
+            includes.add("detachArrayBuffer.js")
+        for filename, option in HARNESS_OPTIONS.items():
+            if filename in includes:
+                harness += f"+{option}"
     else:
         return {"result": "unrun", "reason": "requires-runtime-harness"}
 

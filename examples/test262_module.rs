@@ -26,6 +26,20 @@ const PROPERTY_HELPERS: &[&str] = &[
 	"isSameValue",
 	"isWritable",
 ];
+const TYPED_ARRAY_HELPERS: &[&str] = &[
+	"floatArrayConstructors",
+	"nonClampedIntArrayConstructors",
+	"intArrayConstructors",
+	"typedArrayConstructors",
+	"TypedArray",
+	"testWithTypedArrayConstructors",
+	"nonAtomicsFriendlyTypedArrayConstructors",
+	"testWithAtomicsFriendlyTypedArrayConstructors",
+	"testWithNonAtomicsFriendlyTypedArrayConstructors",
+	"testTypedArrayConversions",
+	"isFloatTypedArrayConstructor",
+	"floatTypedArrayConstructorPrecision",
+];
 const DETACH_HOST: &str = r#"
 	const detachApply = Reflect.apply;
 	const isDetached = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "detached").get;
@@ -101,6 +115,9 @@ struct Includes {
 	property_helper: bool,
 	async_helpers: bool,
 	detach_buffer: bool,
+	typed_arrays: bool,
+	byte_conversions: bool,
+	nans: bool,
 }
 
 fn install_assertions(
@@ -118,6 +135,13 @@ fn install_assertions(
 		.chain(asynchronous.then_some("doneprintHandle.js"))
 		.chain(includes.async_helpers.then_some("asyncHelpers.js"))
 		.chain(includes.detach_buffer.then_some("detachArrayBuffer.js"))
+		.chain(includes.typed_arrays.then_some("testTypedArray.js"))
+		.chain(
+			includes
+				.byte_conversions
+				.then_some("byteConversionValues.js"),
+		)
+		.chain(includes.nans.then_some("nans.js"))
 	{
 		let script = std::fs::read_to_string(harness_directory.join(filename))
 			.map_err(|error| format!("read harness {filename}: {error}"))?;
@@ -144,6 +168,15 @@ fn install_assertions(
 	if includes.detach_buffer {
 		source.push_str(DETACH_HOST);
 		names.extend_from_slice(&["$262", "$DETACHBUFFER"]);
+	}
+	if includes.typed_arrays {
+		names.extend_from_slice(TYPED_ARRAY_HELPERS);
+	}
+	if includes.byte_conversions {
+		names.push("byteConversionValues");
+	}
+	if includes.nans {
+		names.push("NaNs");
 	}
 	source.push_str("export {");
 	source.push_str(&names.join(", "));
@@ -293,30 +326,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 				.into(),
 		);
 	};
-	let mode = harness.to_str().ok_or("unknown harness mode")?;
-	let (mode, detach_buffer) = mode
-		.strip_suffix("+detach-buffer")
-		.map_or((mode, false), |base| (base, true));
-	let (mode, async_helpers) = mode
-		.strip_suffix("+async-helpers")
-		.map_or((mode, false), |base| (base, true));
-	let (mode, property_helper) = mode
-		.strip_suffix("+property-helper")
-		.map_or((mode, false), |base| (base, true));
-	let includes = Includes {
-		property_helper,
-		async_helpers,
-		detach_buffer,
-	};
-	let harness = match mode {
-		"bare" if includes == Includes::default() => Harness::Bare,
-		"early-error" if includes == Includes::default() => Harness::EarlyError,
-		"assertions" => Harness::Assertions,
-		"assertions-async" => Harness::AssertionsAsync,
-		"assertions+compare-array" => Harness::AssertionsCompareArray,
-		"assertions-async+compare-array" => {
-			Harness::AssertionsAsyncCompareArray
+	let mut mode = harness.to_str().ok_or("unknown harness mode")?.split('+');
+	let main = mode.next().unwrap();
+	let mut includes = Includes::default();
+	let mut compare_array = false;
+	for option in mode {
+		let enabled = match option {
+			"compare-array" => &mut compare_array,
+			"detach-buffer" => &mut includes.detach_buffer,
+			"async-helpers" => &mut includes.async_helpers,
+			"property-helper" => &mut includes.property_helper,
+			"typed-arrays" => &mut includes.typed_arrays,
+			"byte-conversions" => &mut includes.byte_conversions,
+			"nans" => &mut includes.nans,
+			_ => return Err("unknown harness mode".into()),
+		};
+		if core::mem::replace(enabled, true) {
+			return Err("duplicate harness option".into());
 		}
+	}
+	let harness = match (main, compare_array) {
+		("bare", false) if includes == Includes::default() => Harness::Bare,
+		("early-error", false) if includes == Includes::default() => {
+			Harness::EarlyError
+		}
+		("assertions", false) => Harness::Assertions,
+		("assertions-async", false) => Harness::AssertionsAsync,
+		("assertions", true) => Harness::AssertionsCompareArray,
+		("assertions-async", true) => Harness::AssertionsAsyncCompareArray,
 		_ => return Err("unknown harness mode".into()),
 	};
 	println!(

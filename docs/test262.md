@@ -68,6 +68,11 @@ request `asyncHelpers.js` can call `asyncTest` and
 The runner provides `$262.detachArrayBuffer` through the interpreter's
 buffer transfer operation and loads the pinned detachment helper for
 cases that request it. [Pinned detachment helper](https://github.com/tc39/test262/blob/6a73fa8f114611269ce4442e8f19a31239cb3827/harness/detachArrayBuffer.js)
+The runner loads the pinned helpers for numeric typed-array
+constructors, byte conversion cases, and NaN samples when requested.
+[Typed-array helper](https://github.com/tc39/test262/blob/6a73fa8f114611269ce4442e8f19a31239cb3827/harness/testTypedArray.js),
+[byte conversion values](https://github.com/tc39/test262/blob/6a73fa8f114611269ce4442e8f19a31239cb3827/harness/byteConversionValues.js),
+[NaN samples](https://github.com/tc39/test262/blob/6a73fa8f114611269ce4442e8f19a31239cb3827/harness/nans.js)
 The runner also checks synchronous runtime negatives for `RangeError`,
 `ReferenceError`, and `TypeError`. It compares the uncaught error class
 against the test metadata.
