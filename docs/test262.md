@@ -60,9 +60,10 @@ Cases requesting `propertyHelper.js` use the source from the pinned
 suite. The driver exposes its bindings in the test realm, so checks of
 assignments, enumeration, and deletion exercise the interpreter.
 [Pinned property helper](https://github.com/tc39/test262/blob/6a73fa8f114611269ce4442e8f19a31239cb3827/harness/propertyHelper.js)
-The runner treats a terminal `throw new Test262Error(...)` as a failure
-signal. Tests using that constructor as a value or catching exceptions
-require more harness support. Supported asynchronous
+The runner loads `Test262Error` from the pinned `sta.js`, so tests can
+construct, catch, and compare instances of the same error type that the
+assertion helpers use. [Pinned startup harness](https://github.com/tc39/test262/blob/6a73fa8f114611269ce4442e8f19a31239cb3827/harness/sta.js)
+Supported asynchronous
 cases must also complete successfully through `$DONE()`.
 The example uses 2 MiB of interpreter memory and up to two million
 logical work units per case. The Python runner imposes a ten-second

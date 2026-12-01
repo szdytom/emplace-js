@@ -33,9 +33,6 @@ ANNEX_B_FEATURES = frozenset({"IsHTMLDDA", "__getter__", "__setter__"})
 DO_NOT_EVALUATE = re.compile(r"(?m)^\s*\$DONOTEVALUATE\s*\(\s*\)")
 ASSERTION_PROPERTIES = re.compile(r"\bassert\s*\.\s*([A-Za-z_$][\w$]*)")
 ADDITIONAL_HARNESS = re.compile(r"\$262\b|\$DONOTEVALUATE\b|\bprint\b")
-TEST_ERROR = re.compile(r"\bTest262Error\b")
-TEST_ERROR_THROW = re.compile(r"\bthrow[^\S\r\n]+new[^\S\r\n]+Test262Error(?=\s*\()")
-CATCH = re.compile(r"\bcatch\b")
 ASYNC_DONE = re.compile(r"\$DONE\b")
 BASIC_ASSERTIONS = {"_isSameValue", "sameValue", "notSameValue", "throws"}
 SUPPORTED_INCLUDES = {"compareArray.js", "propertyHelper.js"}
@@ -103,7 +100,6 @@ def check_source(engine, file, content, metadata, harness_directory):
     assertion_methods = BASIC_ASSERTIONS | ({"compareArray"} if "compareArray.js" in includes else set())
     phase = negative.get("phase")
     source = FRONTMATTER.sub("", content, count=1)
-    extra_args = []
     if phase in {"parse", "resolution"} and DO_NOT_EVALUATE.search(source):
         expected = f"{phase}:{negative['type']}"
         harness = "early-error"
@@ -114,7 +110,6 @@ def check_source(engine, file, content, metadata, harness_directory):
         return {"result": "unrun", "reason": "missing-early-error-sentinel"}
     elif ("raw" not in flags and not negative and includes <= SUPPORTED_INCLUDES
           and not ADDITIONAL_HARNESS.search(source)
-          and supports_error_signal(source)
           and ("async" in flags) == bool(ASYNC_DONE.search(source))
           and set(ASSERTION_PROPERTIES.findall(source)) <= assertion_methods):
         expected = "complete"
@@ -123,12 +118,11 @@ def check_source(engine, file, content, metadata, harness_directory):
             harness += "+compare-array"
         if "propertyHelper.js" in includes:
             harness += "+property-helper"
-            extra_args.append(harness_directory / "propertyHelper.js")
     else:
         return {"result": "unrun", "reason": "requires-runtime-harness"}
 
     try:
-        completed = subprocess.run([engine, harness, file, *extra_args], check=False, capture_output=True, text=True, timeout=10)
+        completed = subprocess.run([engine, harness, file, harness_directory], check=False, capture_output=True, text=True, timeout=10)
     except subprocess.TimeoutExpired:
         actual = "runner-timeout"
     else:
@@ -140,12 +134,6 @@ def check_source(engine, file, content, metadata, harness_directory):
     if actual == "runner-error":
         check["diagnostic"] = completed.stderr.strip()
     return check
-
-
-def supports_error_signal(source):
-    if not TEST_ERROR.search(source):
-        return True
-    return not CATCH.search(source) and not TEST_ERROR.search(TEST_ERROR_THROW.sub("", source))
 
 
 def check_script_probe(engine, file, content, metadata, harness_directory):
@@ -177,7 +165,7 @@ def main():
     if revision != PIN:
         parser.error(f"expected Test262 {PIN}, got {revision}")
     changes = subprocess.check_output(
-        ["git", "-C", args.checkout, "status", "--porcelain", "--untracked-files=all", "--", "test"],
+        ["git", "-C", args.checkout, "status", "--porcelain", "--untracked-files=all", "--", "test", "harness"],
         text=True,
     )
     if changes:
