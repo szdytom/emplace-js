@@ -118,6 +118,11 @@ pub(crate) enum Request {
 		receiver: Record,
 		index: u64,
 	},
+	SetElement {
+		receiver: Record,
+		index: u64,
+		value: Record,
+	},
 	Present {
 		receiver: Record,
 		index: u64,

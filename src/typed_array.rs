@@ -23,6 +23,7 @@ const TRAVERSALS: &[(&str, Builtin)] = &[
 	("includes", Builtin::ArrayIncludes),
 	("indexOf", Builtin::ArrayIndexOf),
 	("lastIndexOf", Builtin::ArrayLastIndexOf),
+	("map", Builtin::ArrayMap),
 	("reduce", Builtin::ArrayReduce),
 	("reduceRight", Builtin::ArrayReduceRight),
 	("some", Builtin::ArraySome),

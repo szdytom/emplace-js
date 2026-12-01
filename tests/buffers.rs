@@ -589,6 +589,80 @@ fn typed_array_traversal_captures_length_and_keeps_iterators_live() {
 }
 
 #[test]
+fn typed_array_map_constructs_and_validates_species_before_visiting_elements() {
+	let mut bytes = [0; 128 * 1024];
+	let mut destination = [0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter.start_module("
+		class Samples extends Uint8Array {}
+		const sample = new Samples([40, 2]);
+		const doubled = sample.map(value => value * 2);
+		if (!(doubled instanceof Samples) || doubled[0] !== 80 ||
+		    doubled[1] !== 4 || doubled === sample) throw 1;
+		let trace = '';
+		const output = new Float32Array(3);
+		const thisArg = {};
+		Object.defineProperty(sample, 'constructor', {
+			configurable: true,
+			get() {
+				trace += 'c';
+				return {get [Symbol.species]() {
+					trace += 's';
+					return function Species(length) {
+						trace += 'a';
+						if (length !== 2) throw 2;
+						return output;
+					};
+				}};
+			}
+		});
+		const mapped = sample.map(function(value, index, receiver) {
+			if (this !== thisArg || receiver !== sample) throw 3;
+			trace += index;
+			return {valueOf() { trace += 'v'; return value + 0.5; }};
+		}, thisArg);
+		if (mapped !== output || trace !== 'csa0v1v' || mapped[0] !== 40.5 ||
+		    mapped[1] !== 2.5 || mapped[2] !== 0) throw 4;
+		for (const bad of [{}, new Int8Array(1), new ArrayBuffer(2)]) {
+			Object.defineProperty(sample, 'constructor', {value: {
+				[Symbol.species]: function() { return bad; }
+			}});
+			try { sample.map(() => { throw 5; }); throw 6; }
+			catch (e) { if (e.constructor !== TypeError) throw e; }
+		}
+		const detached = new Uint8Array(2);
+		Object.defineProperty(sample, 'constructor', {value: {
+			[Symbol.species]: function() { return detached; }
+		}});
+		let conversions = 0;
+		if (sample.map((value, index) => {
+			if (index === 0) detached.buffer.transfer();
+			return {valueOf() { conversions++; return value; }};
+		}) !== detached || detached.length !== 0 || conversions !== 2) throw 7;
+		Object.defineProperty(sample, 'constructor', {value: {[Symbol.species]: null}});
+		const fallback = sample.map(value => value);
+		if (Object.getPrototypeOf(fallback) !== Uint8Array.prototype) throw 8;
+		throw fallback[0] + fallback[1];
+	").unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in 0..1200 {
+		let status = interpreter.step(67);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		let mut restored = Interpreter::restore(&mut destination, &image)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+		assert_eq!(drive(&mut restored, 5), expected);
+	}
+	panic!("typed array map did not finish");
+}
+
+#[test]
 fn a_buffer_builder_can_be_moved_and_restored_mid_allocation() {
 	let mut small = [0; 64 * 220];
 	let mut medium = [0; 64 * 244];

@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 143 |
+| 8 | 4 | Format version, currently 144 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -367,6 +367,10 @@ are checked after the conversion.
 An indexed property definition checks the initial bounds and
 descriptor attributes before starting conversion. Its byte access
 cursor uses the view bounds after conversion.
+Typed-array mapping constructs and checks the species result before
+the first callback. Each mapped value is passed through an indexed
+assignment, which preserves conversion progress even if the result
+buffer changes during the callback.
 
 A DataView constructor or numeric method retains pending arguments and
 the converted position during coercion. A derived DataView construction

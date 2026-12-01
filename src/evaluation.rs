@@ -2149,7 +2149,8 @@ fn request_array_like(
 		crate::apply_arguments::Request::Symbol { index, .. } => {
 			crate::symbol::well_known_slots(heap, index)
 		}
-		crate::apply_arguments::Request::SetLength { .. } => 1,
+		crate::apply_arguments::Request::SetLength { .. }
+		| crate::apply_arguments::Request::SetElement { .. } => 1,
 		_ => 0,
 	};
 	heap.require(4 + key_slots)?;
@@ -2208,6 +2209,23 @@ fn schedule_array_like_request(
 		}
 		Request::Element { receiver, index } => {
 			(receiver, Op::GetIndex, Some(index_key(index)))
+		}
+		Request::SetElement {
+			mut receiver,
+			index,
+			mut value,
+		} => {
+			read.data[0] = Op::SetIndex as u8;
+			let next = heap.allocate(read)?;
+			let mut key = index_key(index);
+			intrinsic::detach_receiver(&mut value);
+			receiver.edges[0] = job.edges[STACK];
+			key.edges[0] = heap.allocate(receiver)?;
+			value.edges[0] = heap.allocate(key)?;
+			job.edges[STACK] = heap.allocate(value)?;
+			job.edges[ACTIVE] = next;
+			job.edges[NATIVE] = Id::NONE;
+			return Ok(());
 		}
 		Request::Present { receiver, index } => {
 			(receiver, Op::HasProperty, Some(index_key(index)))

@@ -35,6 +35,7 @@ const GET_SPECIES: u8 = 12;
 const CONSTRUCT_OUTPUT: u8 = 13;
 const DEFAULT_OUTPUT: u8 = 14;
 const WRITE_OUTPUT: u8 = 15;
+const INVALID_OUTPUT: u8 = 16;
 
 use crate::array_output::{
 	self, NEXT as OUTPUT_NEXT, RECEIVER as OUTPUT_RECEIVER,
@@ -243,7 +244,9 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			{
 				Step::TypeError
 			} else {
-				state.data[PHASE] = if source.data[0] == intrinsic::ARRAY {
+				state.data[PHASE] = if state.data[TYPED] != 0
+					|| source.data[0] == intrinsic::ARRAY
+				{
 					GET_CONSTRUCTOR
 				} else {
 					DEFAULT_OUTPUT
@@ -271,6 +274,17 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 				Step::TypeError
 			}
 		}
+		DEFAULT_OUTPUT if state.data[TYPED] != 0 => {
+			let element =
+				crate::buffer::element_type(heap.read(source.edges[1]));
+			let constructor =
+				crate::typed_array::constructor(heap, Some(element))?;
+			state.edges[VALUE] =
+				heap.allocate(object::from_id(heap, constructor).unwrap())?;
+			state.data[PHASE] = CONSTRUCT_OUTPUT;
+			heap.write(id, state);
+			Step::Pending
+		}
 		DEFAULT_OUTPUT => {
 			let Ok(length) = u32::try_from(output_length(state)) else {
 				return Ok(Step::RangeError);
@@ -284,6 +298,7 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			Step::Pending
 		}
 		WRITE_OUTPUT => write_output(heap, id, &mut state)?,
+		INVALID_OUTPUT => Step::TypeError,
 		SHORT_CIRCUIT if searching => Step::Done(search_result(state, true)),
 		SHORT_CIRCUIT if is_find(state.data[0]) => {
 			Step::Done(find_result(heap, state, true))
@@ -332,6 +347,13 @@ fn write_output(
 	} else {
 		index(*state)
 	};
+	if state.data[TYPED] != 0 {
+		return Ok(Step::Request(Request::SetElement {
+			receiver: heap.read(output.edges[OUTPUT_RECEIVER]),
+			index: position,
+			value: heap.read(output.edges[OUTPUT_VALUE]),
+		}));
+	}
 	match array_output::write(heap, &mut output, position)? {
 		array_output::Write::ConvertNumber { cursor, value } => {
 			return Ok(Step::ConvertNumber { cursor, value });
@@ -621,7 +643,25 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
 				state.data[PHASE] = CONSTRUCT_OUTPUT;
 			}
 		}
+		CONSTRUCT_OUTPUT
+			if state.data[TYPED] != 0
+				&& (!crate::typed_array::in_bounds_receiver(heap, value)
+					|| u64::from(crate::buffer::element_count(
+						heap,
+						heap.read(value.edges[1]),
+					)) < output_length(state)) =>
+		{
+			state.edges[VALUE] = Id::NONE;
+			state.data[PHASE] = INVALID_OUTPUT;
+		}
 		CONSTRUCT_OUTPUT => store_output(heap, &mut state, slot, false),
+		WRITE_OUTPUT if state.data[TYPED] != 0 => {
+			let output = state.edges[OUTPUT];
+			let mut result = heap.read(output);
+			result.edges[OUTPUT_VALUE] = Id::NONE;
+			heap.write(output, result);
+			advance(&mut state);
+		}
 		PRESENT if reads_holes => receive_element(&mut state, slot),
 		PRESENT => {
 			if evaluation::truthy(heap, &value) {
@@ -683,7 +723,7 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 	let accumulator = state.edges[ACCUMULATOR];
 	let comparison = state.edges[COMPARISON];
 	Builtin::decode(state.data[0]).is_some_and(Builtin::array_traversal)
-		&& phase <= WRITE_OUTPUT
+		&& phase <= INVALID_OUTPUT
 		&& state.data[TYPED] <= 1
 		&& (state.data[TYPED] == 0
 			|| crate::typed_array::traversal(state.data[0]).is_some()
@@ -697,6 +737,9 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 			AT_RESULT => indexing,
 			START_OUTPUT | GET_CONSTRUCTOR | GET_SPECIES | CONSTRUCT_OUTPUT
 			| DEFAULT_OUTPUT => transforming && visited == 0,
+			INVALID_OUTPUT => {
+				transforming && state.data[TYPED] != 0 && visited == 0
+			}
 			WRITE_OUTPUT => transforming && visited < length,
 			COMPARE => searching && visited < length,
 			ELEMENT | CALLBACK | SHORT_CIRCUIT => {
