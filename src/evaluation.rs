@@ -1830,6 +1830,36 @@ fn object_property(
 		}
 	};
 	let id = job.edges[STACK];
+	if let Some(accessor) = heap.get(property).and_then(object::accessor) {
+		if read
+			&& let Some(getter) = object::accessor_method(heap, accessor, false)
+		{
+			return call_getter(
+				heap,
+				job,
+				getter,
+				target,
+				instruction.edges[0],
+				true,
+			);
+		}
+		if assignment {
+			if let Some(setter) = object::accessor_method(heap, accessor, true)
+			{
+				let value = heap.read(id);
+				return call_setter(
+					heap,
+					job,
+					setter,
+					target,
+					value,
+					instruction.edges[0],
+				);
+			}
+			raise_runtime(heap, job, TYPE);
+			return Ok(());
+		}
+	}
 	if read {
 		let mut value = if function_prototype {
 			object::function_prototype(heap, target.edges[1])?
@@ -1869,7 +1899,24 @@ fn object_property(
 				raise_runtime(heap, job, TYPE);
 				return Ok(());
 			}
-			object::set_property(heap, target.edges[1], property, name, value)?;
+			if assignment {
+				object::set_property(
+					heap,
+					target.edges[1],
+					property,
+					name,
+					value,
+				)?;
+			} else {
+				object::set_data_property(
+					heap,
+					target.edges[1],
+					property,
+					name,
+					value,
+					object::DATA_ATTRIBUTES,
+				)?;
+			}
 		}
 		if matches!(op, Op::DefineProperty | Op::DefineIndex) {
 			job.edges[STACK] = target_id;
@@ -1880,6 +1927,70 @@ fn object_property(
 		}
 	}
 	job.edges[ACTIVE] = instruction.edges[0];
+	job.edges[NATIVE] = Id::NONE;
+	Ok(())
+}
+
+fn call_getter(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	mut getter: Record,
+	mut receiver: Record,
+	mut next: Id,
+	method: bool,
+) -> Result<(), MemoryError> {
+	heap.require(3 + 2 * u32::from(method))?;
+	attach_receiver(heap, &mut getter, receiver)?;
+	getter.edges[0] = receiver.edges[0];
+	if method {
+		receiver.edges[0] = Id::NONE;
+		intrinsic::detach_receiver(&mut receiver);
+		let mut resume = Record::new(Kind::Instruction);
+		resume.data[0] = Op::AccessorResult as u8;
+		resume.edges[0] = next;
+		resume.edges[1] = heap.allocate(receiver)?;
+		next = heap.allocate(resume)?;
+	}
+	let stack = heap.allocate(getter)?;
+	install_accessor_call(heap, job, stack, next, 0)
+}
+
+fn call_setter(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	mut setter: Record,
+	receiver: Record,
+	mut value: Record,
+	next: Id,
+) -> Result<(), MemoryError> {
+	heap.require(6)?;
+	attach_receiver(heap, &mut setter, receiver)?;
+	intrinsic::detach_receiver(&mut value);
+	value.edges[0] = receiver.edges[0];
+	setter.edges[0] = heap.allocate(value)?;
+	value.edges[0] = heap.allocate(setter)?;
+	let stack = heap.allocate(value)?;
+	let mut drop_result = Record::new(Kind::Instruction);
+	drop_result.data[0] = Op::Drop as u8;
+	drop_result.edges[0] = next;
+	let next = heap.allocate(drop_result)?;
+	install_accessor_call(heap, job, stack, next, 1)
+}
+
+fn install_accessor_call(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	stack: Id,
+	next: Id,
+	arguments: u32,
+) -> Result<(), MemoryError> {
+	let mut call = Record::new(Kind::Instruction);
+	call.data[0] = Op::Call as u8;
+	call.edges[0] = next;
+	call.edges[2] = job.edges[CODE];
+	call.set_word(20, arguments);
+	job.edges[ACTIVE] = heap.allocate(call)?;
+	job.edges[STACK] = stack;
 	job.edges[NATIVE] = Id::NONE;
 	Ok(())
 }
@@ -2248,7 +2359,11 @@ fn has_property(
 				object::Search::Found(id) => {
 					let property = heap.read(id);
 					Present(
-						object::operand(property),
+						if describe && object::accessor(property).is_some() {
+							property
+						} else {
+							object::operand(property)
+						},
 						object::attributes(property),
 					)
 				}
@@ -2897,7 +3012,15 @@ fn invoke<C>(
 					return Ok(work);
 				}
 				PropertyPresence::Present(value, flags) if describe => {
-					object::data_descriptor(heap, value, flags)?
+					if value.kind == Kind::Property {
+						object::accessor_descriptor(
+							heap,
+							object::accessor(value).unwrap(),
+							flags,
+						)?
+					} else {
+						object::data_descriptor(heap, value, flags)?
+					}
 				}
 				presence @ (PropertyPresence::Present(..)
 				| PropertyPresence::Absent)
@@ -3453,6 +3576,49 @@ fn global_property(
 		object::Search::Found(property) => Some(property),
 		object::Search::Missing => None,
 	};
+	if let Some(accessor) =
+		existing.and_then(|id| object::accessor(heap.read(id)))
+	{
+		let mut receiver = object::ordinary(owner);
+		match op {
+			Op::ResolveName => {
+				if let Some(getter) =
+					object::accessor_method(heap, accessor, false)
+				{
+					receiver.edges[0] = job.edges[STACK];
+					call_getter(
+						heap,
+						job,
+						getter,
+						receiver,
+						instruction.edges[0],
+						false,
+					)?;
+					return Ok(true);
+				}
+			}
+			Op::SetName => {
+				if let Some(setter) =
+					object::accessor_method(heap, accessor, true)
+				{
+					let value = heap.read(job.edges[STACK]);
+					receiver.edges[0] = value.edges[0];
+					call_setter(
+						heap,
+						job,
+						setter,
+						receiver,
+						value,
+						instruction.edges[0],
+					)?;
+				} else {
+					raise_runtime(heap, job, TYPE);
+				}
+				return Ok(true);
+			}
+			_ => {}
+		}
+	}
 	let value = existing
 		.map(|id| object::operand(heap.read(id)))
 		.or_else(|| intrinsic::global(heap, instruction));
@@ -3788,6 +3954,15 @@ fn execute(
 
 	match op {
 		Op::Nop | Op::OptionalEnd => {}
+		Op::AccessorResult => {
+			let id = job.edges[STACK];
+			let mut value = heap.read(id);
+			let receiver = heap.read(instruction.edges[1]);
+			let tail = value.edges[0];
+			attach_receiver(heap, &mut value, receiver)?;
+			value.edges[0] = tail;
+			heap.write(id, value);
+		}
 		Op::EnterHandler | Op::EnterFinally | Op::EnterLoop => {
 			let mut handler = Record::new(Kind::Handler);
 			handler.data[0] = match op {

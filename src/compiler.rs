@@ -166,10 +166,11 @@ pub(crate) enum Op {
 	OptionalGate,
 	OptionalEnd,
 	BindParameter,
+	AccessorResult,
 }
 
 impl Op {
-	const ALL: [Self; 93] = [
+	const ALL: [Self; 94] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -263,6 +264,7 @@ impl Op {
 		Self::OptionalGate,
 		Self::OptionalEnd,
 		Self::BindParameter,
+		Self::AccessorResult,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -4454,6 +4456,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::Initialize | Op::BindParameter)
 				) {
 					is(record.edges[1], Kind::Declaration)
+				} else if record.data[0] == Op::AccessorResult as u8 {
+					is(record.edges[1], Kind::Operand)
 				} else if record.data[0] == Op::PushText as u8 {
 					is(record.edges[1], Kind::Text)
 				} else {

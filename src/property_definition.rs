@@ -14,6 +14,8 @@ const ATTRIBUTES: usize = 2;
 const HAS_VALUE: u8 = 8;
 const HAS_GET: u8 = 16;
 const HAS_SET: u8 = 32;
+const ACCESSOR_FIELDS: u8 = HAS_GET | HAS_SET;
+const DATA_FIELDS: u8 = HAS_VALUE | object::WRITABLE;
 
 const READ: u8 = 0;
 const LOOKUP: u8 = 1;
@@ -77,6 +79,10 @@ fn read_options(
 	if let Some(property) = heap.get(state.edges[CURSOR]) {
 		let field = field(heap, property);
 		if field != 0 && state.data[PRESENT] & field == 0 {
+			let present = state.data[PRESENT] | field;
+			if present & ACCESSOR_FIELDS != 0 && present & DATA_FIELDS != 0 {
+				return Ok(Step::Invalid);
+			}
 			let value = object::operand(property);
 			match field {
 				HAS_VALUE => state.edges[NEW_VALUE] = heap.allocate(value)?,
@@ -85,6 +91,22 @@ fn read_options(
 						&& Value::decode(&value) == Some(Value::Undefined);
 					if !undefined && !intrinsic::callable(value) {
 						return Ok(Step::Invalid);
+					}
+					let id = state.edges[NEW_VALUE];
+					heap.require(
+						u32::from(!undefined) + u32::from(id == Id::NONE),
+					)?;
+					let mut pair = heap
+						.get(id)
+						.unwrap_or_else(|| Record::new(Kind::Accessor));
+					if !undefined {
+						pair.edges[usize::from(field == HAS_SET)] =
+							heap.allocate(value)?;
+					}
+					if id == Id::NONE {
+						state.edges[NEW_VALUE] = heap.allocate(pair)?;
+					} else {
+						heap.write(id, pair);
 					}
 				}
 				_ => {
@@ -104,19 +126,11 @@ fn read_options(
 		state.edges[CURSOR] = object::first_property(heap.read(prototype));
 		return Ok(Step::Pending);
 	}
-	let fields = state.data[PRESENT];
-	let accessor = fields & (HAS_GET | HAS_SET) != 0;
-	if accessor && fields & (HAS_VALUE | object::WRITABLE) != 0 {
-		return Ok(Step::Invalid);
-	}
 	let target = state.edges[TARGET];
 	if let Some(string) = object::boxed_string(heap, heap.read(target))
 		&& let Some(property) = text::own_property(heap, string, name)
 	{
 		return check_string_property(heap, state, string, property);
-	}
-	if accessor && !namespace {
-		return Ok(Step::Invalid);
 	}
 	state.edges[CURSOR] = if namespace {
 		export_resolution::start(heap, target, name, Id::NONE)?
@@ -148,7 +162,7 @@ fn check_string_property(
 		text::StringProperty::Length => 0,
 		text::StringProperty::Index(_) => object::ENUMERABLE,
 	};
-	if state.data[PRESENT] & (HAS_GET | HAS_SET) != 0
+	if state.data[PRESENT] & ACCESSOR_FIELDS != 0
 		|| (attributes ^ state.data[ATTRIBUTES])
 			& object::DATA_ATTRIBUTES
 			& state.data[PRESENT]
@@ -184,8 +198,37 @@ fn write(
 	current: Id,
 ) -> Result<Step, MemoryError> {
 	let old = heap.get(current);
-	let attributes = (old.map_or(0, object::attributes) & !state.data[PRESENT])
-		| state.data[ATTRIBUTES];
+	let fields = state.data[PRESENT];
+	let attributes =
+		(old.map_or(0, object::attributes) & !fields) | state.data[ATTRIBUTES];
+	let existing = old.and_then(object::accessor);
+	if fields & ACCESSOR_FIELDS != 0
+		|| (fields & DATA_FIELDS == 0 && existing.is_some())
+	{
+		let accessor = if fields & ACCESSOR_FIELDS == 0 {
+			existing.unwrap()
+		} else {
+			let mut pair = existing
+				.map_or(Record::new(Kind::Accessor), |id| heap.read(id));
+			let update = heap.read(state.edges[NEW_VALUE]);
+			for (index, field) in [HAS_GET, HAS_SET].into_iter().enumerate() {
+				if fields & field != 0 {
+					pair.edges[index] = update.edges[index];
+				}
+			}
+			heap.require(1 + u32::from(current == Id::NONE))?;
+			heap.allocate(pair)?
+		};
+		object::set_accessor_property(
+			heap,
+			state.edges[TARGET],
+			current,
+			name,
+			accessor,
+			attributes,
+		)?;
+		return Ok(Step::Done(true));
+	}
 	let value = heap
 		.get(state.edges[NEW_VALUE])
 		.or_else(|| old.map(object::operand))
@@ -245,10 +288,7 @@ fn check_ordinary(
 	let old = heap.read(property);
 	let attributes = object::attributes(old);
 	if attributes & object::CONFIGURABLE == 0 {
-		let mut immutable = object::CONFIGURABLE | object::ENUMERABLE;
-		if attributes & object::WRITABLE == 0 {
-			immutable |= object::WRITABLE;
-		}
+		let immutable = object::CONFIGURABLE | object::ENUMERABLE;
 		if (attributes ^ state.data[ATTRIBUTES])
 			& immutable
 			& state.data[PRESENT]
@@ -256,7 +296,37 @@ fn check_ordinary(
 		{
 			return Ok(Step::Done(false));
 		}
+		let fields = state.data[PRESENT];
+		if let Some(accessor) = object::accessor(old) {
+			if fields & DATA_FIELDS != 0 {
+				return Ok(Step::Done(false));
+			}
+			let empty = Record::new(Kind::Operand);
+			for (setter, field) in [(false, HAS_GET), (true, HAS_SET)] {
+				if fields & field == 0 {
+					continue;
+				}
+				let current = object::accessor_method(heap, accessor, setter)
+					.unwrap_or(empty);
+				let revision = object::accessor_method(
+					heap,
+					state.edges[NEW_VALUE],
+					setter,
+				)
+				.unwrap_or(empty);
+				if !evaluation::same_value(&current, &revision) {
+					return Ok(Step::Done(false));
+				}
+			}
+			return Ok(Step::Done(true));
+		}
+		if fields & ACCESSOR_FIELDS != 0 {
+			return Ok(Step::Done(false));
+		}
 		if attributes & object::WRITABLE == 0 {
+			if state.data[ATTRIBUTES] & object::WRITABLE != 0 {
+				return Ok(Step::Done(false));
+			}
 			match compare(heap, state, object::operand(old), property)? {
 				None => return Ok(Step::Pending),
 				Some(false) => return Ok(Step::Done(false)),
@@ -289,7 +359,7 @@ fn check_namespace(
 		lexical::BindingRead::Value(value) => value,
 	};
 	let attributes = object::WRITABLE | object::ENUMERABLE;
-	if state.data[PRESENT] & (HAS_GET | HAS_SET) != 0
+	if state.data[PRESENT] & ACCESSOR_FIELDS != 0
 		|| (attributes ^ state.data[ATTRIBUTES])
 			& object::DATA_ATTRIBUTES
 			& state.data[PRESENT]
@@ -349,10 +419,13 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		&& fields & !(object::DATA_ATTRIBUTES | HAS_VALUE | HAS_GET | HAS_SET)
 			== 0
 		&& record.data[ATTRIBUTES] & !(object::DATA_ATTRIBUTES & fields) == 0
-		&& if fields & HAS_VALUE == 0 {
-			record.edges[NEW_VALUE] == Id::NONE
-		} else {
+		&& if fields & ACCESSOR_FIELDS != 0 {
+			fields & DATA_FIELDS == 0
+				&& is(record.edges[NEW_VALUE], Kind::Accessor)
+		} else if fields & HAS_VALUE != 0 {
 			is(record.edges[NEW_VALUE], Kind::Operand)
+		} else {
+			record.edges[NEW_VALUE] == Id::NONE
 		}
 		&& match record.data[0] {
 			READ => {

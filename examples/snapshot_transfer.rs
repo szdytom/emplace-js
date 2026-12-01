@@ -71,8 +71,9 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		 const arrayPrototype = Array.prototype;
 		 class Box {
 		   constructor(...values) { this.value = values[0]; }
-		   ['read'](value = this.value) { return value; }
+		   ['read'](value = this.current) { return value; }
 		 }
+		 Object.defineProperty(Box.prototype, 'current', { get() { return this.value; } });
 		 const object = new Box(...[JSON.parse('1')]);
 		 globalThis.saved = object;
 		 Math.random();

@@ -17,6 +17,106 @@ fn drive(interpreter: &mut Interpreter<'_>) -> StepStatus {
 }
 
 #[test]
+fn ordinary_accessors_use_the_original_receiver_and_report_descriptors() {
+	let source = r#"
+		const base = {};
+		let reads = 0;
+		let writes = 0;
+		const read = function () { reads++; return this._value; };
+		const write = function (value) { writes++; this._value = value; return 99; };
+		Object.defineProperty(base, 'value', {get: read, set: write, enumerable: true});
+		const child = Object.create(base);
+		child._value = 19;
+		if ((child.value = 20) !== 20 || (child['value'] += 2) !== 22) throw 1;
+		if (child.value !== 22 || reads !== 2 || writes !== 2 || Object.hasOwn(child, 'value')) throw 2;
+		if (Object.keys(base)[0] !== 'value' || !('value' in child)) throw 3;
+		const descriptor = Object.getOwnPropertyDescriptor(base, 'value');
+		if (descriptor.get !== read || descriptor.set !== write || !descriptor.enumerable || descriptor.configurable) throw 4;
+		if ('value' in descriptor || 'writable' in descriptor || reads !== 2) throw 5;
+		if (!Reflect.defineProperty(base, 'value', {get: read}) || Reflect.defineProperty(base, 'value', {get: undefined})) throw 6;
+		if (Reflect.defineProperty(base, 'value', {value: 7}) || Reflect.deleteProperty(base, 'value')) throw 7;
+		Object.defineProperty(child, 'method', {get() {return function () {return this._value + 20;};}});
+		throw child.method();
+	"#;
+	let mut memory = [0; 96 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	assert_eq!(
+		drive(&mut interpreter),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
+fn configurable_accessors_can_be_replaced_and_forward_callback_exceptions() {
+	let source = r#"
+		const object = { value: 0 };
+		const get = () => 20;
+		Object.defineProperty(object, 'value', {get});
+		if (object.value !== 20) throw 1;
+		Object.defineProperty(object, 'value', {set() {throw 42;}});
+		const both = Object.getOwnPropertyDescriptor(object, 'value');
+		if (both.get !== get || !both.configurable || !both.enumerable) throw 2;
+		try { object.value = 3; throw 4; } catch (error) { if (error !== 42) throw error; }
+		Object.defineProperty(object, 'value', {value: 7});
+		if (object.value !== 7 || !delete object.value) throw 5;
+		Object.defineProperty(object, 'only', {get() {throw 6;}});
+		try { object.only; throw 7; } catch (error) { if (error !== 6) throw error; }
+		try { object.only = 1; throw 8; } catch (error) { if (error === 8) throw error; }
+		try { Reflect.defineProperty(object, 'bad', {value: 0, get}); throw 9; } catch (error) { if (error === 9) throw error; }
+		Object.defineProperty(globalThis, 'shared', {get: () => 20, set(value) {this.result = value + 22;}});
+		shared = shared;
+		throw globalThis.result;
+	"#;
+	let mut memory = [0; 96 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	assert_eq!(
+		drive(&mut interpreter),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
+fn accessor_calls_resume_once_per_read_and_write_across_snapshots() {
+	let source = r#"
+		let count = 0;
+		const base = {};
+		Object.defineProperty(base, 'x', {
+			get() { count++; return (() => this.value)(); },
+			set(value) { count++; this.value = (() => value)(); }
+		});
+		const object = Object.create(base);
+		object.x = 40;
+		throw object.x + count;
+	"#;
+	let mut memory = [0; 96 * 1024];
+	let mut destination = [0; 96 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in (0..3000).step_by(5) {
+		let status = interpreter.step(5);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		let mut restored = Interpreter::restore(&mut destination, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+		assert_eq!(
+			drive(&mut restored),
+			expected,
+			"restore at boundary {boundary}"
+		);
+	}
+	panic!("accessor calls did not finish");
+}
+
+#[test]
 fn ordinary_objects_read_inherited_properties_and_shadow_them_on_assignment() {
 	let source = "
 		const root = Object['prototype'];

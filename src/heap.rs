@@ -111,6 +111,7 @@ pub(crate) enum Kind {
 	ApplyArguments = 83,
 	BoundFunction = 84,
 	BoundCall = 85,
+	Accessor = 86,
 }
 
 impl Kind {
@@ -201,6 +202,7 @@ impl Kind {
 			83 => Self::ApplyArguments,
 			84 => Self::BoundFunction,
 			85 => Self::BoundCall,
+			86 => Self::Accessor,
 			_ => return None,
 		})
 	}

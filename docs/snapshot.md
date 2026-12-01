@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 52 |
+| 8 | 4 | Format version, currently 53 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -66,7 +66,7 @@ All payload integers are unsigned unless otherwise specified.
 | 32 | JavaScript function | Entry instruction, captured environment, optional generated code owner, first own property, captured arrow receiver or constructor prototype operand | Async, arrow, method, and class flags at 0 through 3, shared function prototype flag at 4, non-extensible flag at 31 |
 | 33 | Import name | Next import name, declaration | |
 | 34 | Explicit export lookup | Candidate binding or alias, original name source, two comparison cursors | Lookup state |
-| 35 | Own property | Next property in insertion order, name source, referenced value, last property on the first entry | Value payload, 32-bit name length at 24, chunk offset at 28, disabled writable, enumerable, and configurable flags at 29, canonical array index or maximum 32-bit value at 32 |
+| 35 | Own property | Next property in insertion order, name source, referenced value or accessor, last property on the first entry | Value payload, 32-bit name length at 24, chunk offset at 28, disabled writable, enumerable, and configurable flags at 29, accessor flag at 30, canonical array index or maximum 32-bit value at 32 |
 | 36 | Property lookup | Candidate property, two comparison cursors, object whose prototype is next to search, previous property | Phase at 0, comparison offsets at 1 and 2, 32-bit remaining length at 4 |
 | 37 | String | First text chunk | 32-bit UTF-16 unit count at 0 and encoded byte count at 4 |
 | 38 | String builder | Input cursor, output string, last output chunk, second string for concatenation | String builder state |
@@ -109,7 +109,7 @@ All payload integers are unsigned unless otherwise specified.
 | 75 | Own-key enumeration | Optional owner, result array, current array item or property, lowest remaining index property, optional key builder | Phase at 0, include nonenumerable names at 1, virtual name kind at 2, next index at 4, UTF-16 length of a string input at 8 |
 | 76 | JSON serialization | Output text builder, top traversal frame | |
 | 77 | JSON traversal frame | Parent, value operand, ancestor or array cursor, enumeration or property lookup or queued child, string source chunk | Phase at 0, quote offset at 1, index or comma state at 4, remaining UTF-16 units at 8 |
-| 78 | Data property definition | Target, key text, current descriptor owner or existing property, supplied value operand, property or lookup cursor | Phase at 0, supplied fields at 1, enabled attributes at 2 |
+| 78 | Property definition | Target, key text, current descriptor owner or existing property, supplied value operand or accessor, property or lookup cursor | Phase at 0, supplied fields at 1, enabled attributes at 2 |
 | 79 | Module namespace keys | Root module, active visit or name, visited modules or result array, sorted names, pending insertion, export resolution, or text builder | Phase at 0, check binding initialization at 1 |
 | 80 | Module namespace visit | Parent visit, module, cursor through previous visits, bindings, aliases, or imports, previous completed visit | Phase at 0 |
 | 81 | Module namespace name | Next name, source, insertion predecessor, insertion successor, active comparison | Source offset at 0, byte length at 4 |
@@ -117,6 +117,7 @@ All payload integers are unsigned unless otherwise specified.
 | 83 | Apply arguments | Input storage, first argument, last argument, active cursor, optional lookup name | Phase at 0, string chunk offset at 1, 64-bit next index at 8 and length at 16 |
 | 84 | Bound function | Callable target, bound receiver, first bound argument, first own property | Constructable flag at 0, non-extensible flag at 31 |
 | 85 | Bound call | Bound function, next argument to copy, first copied argument, last copied argument | |
+| 86 | Accessor | Optional getter operand, optional setter operand | |
 
 ## Evaluation state
 
@@ -221,6 +222,10 @@ Parameter bindings hold their argument values during scope setup. The
 bind-parameter instruction initializes a binding identified by its
 declaration in the second reference. The third reference, when present,
 skips the default expression if the argument was supplied and defined.
+Accessor callbacks use normal call instructions. A getter result instruction
+uses the receiver operand in the second reference when the result is used
+as a method. A setter callback's return value is discarded, leaving the
+assigned value on the operand stack.
 Operand byte 0 identifies a scalar, native function, built-in
 namespace, built-in function, JavaScript function, promise, or module
 namespace, ordinary object, string, Date object, weak reference, or finalization registry, ArrayBuffer, typed array, or ordinary array, or error object with tags 0 through 15. A native function stores its 64-bit binding ID at byte 16. A built-in
