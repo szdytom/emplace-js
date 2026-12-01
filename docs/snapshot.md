@@ -1,6 +1,6 @@
 # Snapshot format
 
-Version 28 is an implementation format for this development version of Emplace
+Version 29 is an implementation format for this development version of Emplace
 JS. A snapshot contains an explicit little-endian encoding of state. All
 offsets below are byte offsets. Reserved bytes must be zero.
 
@@ -9,7 +9,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 28 |
+| 8 | 4 | Format version, currently 29 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -36,7 +36,7 @@ All payload integers are unsigned unless otherwise specified.
 | 1 | Root | Snapshot registration list, entry evaluation, native names, module graph, pending host completions | Two 64-bit xoroshiro128++ state words at 0 and 8, 64-bit host completion counter at 16 |
 | 2 | Host handle | Object | 64-bit handle serial |
 | 3 | Snapshot registration | Object, next registration | 64-bit snapshot key |
-| 4 | Object | First own property, optional boxed string, explicit prototype | Null prototype flag at 0, boxed value type at 1, and optional scalar value at 7 |
+| 4 | Object | First own property, optional boxed string, explicit prototype | Null prototype flag at 0, boxed value type at 1, optional scalar value at 7, non-extensible flag at 31 |
 | 5 | Weak edge | Target (weak) | |
 | 6 | Source | Next source chunk | Byte count at 0, UTF-8 bytes from 1 |
 | 7 | Lexer | Input cursor, first token, last token, token start cursor, first significant decimal digit cursor | Lexer state |
@@ -64,7 +64,7 @@ All payload integers are unsigned unless otherwise specified.
 | 29 | Lexical environment | Parent environment, first binding | |
 | 30 | Binding | Next binding, declaration, referenced value | Value payload and initialized flag at 32 |
 | 31 | Scope setup | Next declaration or binding, environment or initializing declaration, argument list or next enclosing environment, argument lookup cursor, partial rest array | Operation at 0, with scope opening (0), binding initialization (1), and per-iteration cloning (2), followed by parameter lookup state |
-| 32 | JavaScript function | Entry instruction, captured environment, optional generated code owner, first own property, captured arrow receiver or constructor prototype operand | Async, arrow, method, and class flags at 0 through 3 |
+| 32 | JavaScript function | Entry instruction, captured environment, optional generated code owner, first own property, captured arrow receiver or constructor prototype operand | Async, arrow, method, and class flags at 0 through 3, non-extensible flag at 31 |
 | 33 | Import name | Next import name, declaration | |
 | 34 | Explicit export lookup | Candidate binding or alias, original name source, two comparison cursors | Lookup state |
 | 35 | Own property | Next property in insertion order, name source, referenced value, last property on the first entry | Value payload, 32-bit name length at 24, chunk offset at 28, disabled writable, enumerable, and configurable flags at 29, canonical array index or maximum 32-bit value at 32 |
@@ -84,7 +84,7 @@ All payload integers are unsigned unless otherwise specified.
 | 49 | Typed array | Backing buffer | 32-bit element count and byte offset at 0 and 4, element kind at 8 |
 | 50 | Buffer builder | Partially allocated buffer | 32-bit remaining page count at 0, optional view element kind at 8 |
 | 51 | Buffer access | Current page | 32-bit remaining page count and in-page byte offset at 0 and 4, element kind at 8 |
-| 52 | Array | First item, last item, first own property | 32-bit length at 0 |
+| 52 | Array | First item, last item, first own property | 32-bit length at 0, non-extensible flag at 31 |
 | 53 | Array item | Next item, previous item, referenced value | Value payload and 32-bit index at 24 |
 | 54 | Array index lookup | Next candidate and previous item | 32-bit target index at 0 |
 | 55 | Control-flow handler | Previous stack slot, handler instruction, saved lexical environment, pending abrupt operand or continue target | Handler type at 0, pending completion at 1, saved error payload at 4 |

@@ -85,6 +85,10 @@ pub(crate) enum Builtin {
 	ReflectGetOwnPropertyDescriptor,
 	ObjectDefineProperty,
 	ReflectDefineProperty,
+	ObjectPreventExtensions,
+	ReflectPreventExtensions,
+	ObjectIsExtensible,
+	ReflectIsExtensible,
 }
 
 impl Builtin {
@@ -146,6 +150,10 @@ impl Builtin {
 			54 => Self::ReflectGetOwnPropertyDescriptor,
 			55 => Self::ObjectDefineProperty,
 			56 => Self::ReflectDefineProperty,
+			57 => Self::ObjectPreventExtensions,
+			58 => Self::ReflectPreventExtensions,
+			59 => Self::ObjectIsExtensible,
+			60 => Self::ReflectIsExtensible,
 			_ => return None,
 		})
 	}
@@ -287,6 +295,8 @@ fn property_method(
 			b"hasOwn" => Some(Builtin::ObjectHasOwn),
 			b"keys" => Some(Builtin::ObjectKeys),
 			b"defineProperty" => Some(Builtin::ObjectDefineProperty),
+			b"preventExtensions" => Some(Builtin::ObjectPreventExtensions),
+			b"isExtensible" => Some(Builtin::ObjectIsExtensible),
 			b"getOwnPropertyDescriptor" => {
 				Some(Builtin::ObjectGetOwnPropertyDescriptor)
 			}
@@ -344,6 +354,10 @@ fn property_method(
 		(REFLECT, b"setPrototypeOf") => Some(Builtin::ReflectSetPrototypeOf),
 		(REFLECT, b"has") => Some(Builtin::ReflectHas),
 		(REFLECT, b"defineProperty") => Some(Builtin::ReflectDefineProperty),
+		(REFLECT, b"preventExtensions") => {
+			Some(Builtin::ReflectPreventExtensions)
+		}
+		(REFLECT, b"isExtensible") => Some(Builtin::ReflectIsExtensible),
 		(REFLECT, b"getOwnPropertyDescriptor") => {
 			Some(Builtin::ReflectGetOwnPropertyDescriptor)
 		}

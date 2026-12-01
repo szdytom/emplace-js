@@ -924,6 +924,15 @@ pub(crate) fn step<C>(
 			Builtin::ObjectSetPrototypeOf | Builtin::ReflectSetPrototypeOf => {
 				return (set_prototype_step(heap, frame_id, frame), 1);
 			}
+			operation @ (Builtin::ObjectPreventExtensions
+			| Builtin::ReflectPreventExtensions
+			| Builtin::ObjectIsExtensible
+			| Builtin::ReflectIsExtensible) => {
+				let input = heap
+					.get(frame.edges[ARGUMENTS])
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				return (extensibility(heap, operation, input), 1);
+			}
 			definition @ (Builtin::ObjectDefineProperty
 			| Builtin::ReflectDefineProperty) => {
 				let state = frame.edges[NAME_CURSOR];
@@ -1113,6 +1122,9 @@ pub(crate) fn step<C>(
 					frame.data[LOOKUP_GLOBALS] = 1;
 				} else if let Some(value) = heap.get(frame.edges[NAME_CURSOR]) {
 					let target = frame.edges[GLOBAL];
+					if !object::is_extensible(heap.read(target)) {
+						return (Outcome::NotCallable, 1);
+					}
 					if array::length(heap, target) == u32::MAX {
 						return (Outcome::ArrayRange, 1);
 					}
@@ -1577,6 +1589,13 @@ fn set_prototype_step(
 	}
 	let owner = target.edges[1];
 	let parent = prototype.edges[1];
+	let current = heap.read(owner);
+	if object::has_prototype(heap, current, parent) {
+		return finish(true);
+	}
+	if !object::is_extensible(current) {
+		return finish(false);
+	}
 	if object::is_object_prototype(heap, owner) {
 		return finish(null);
 	}
@@ -1598,6 +1617,45 @@ fn set_prototype_step(
 	}
 	object::set_prototype(heap, owner, parent);
 	finish(true)
+}
+
+fn extensibility(
+	heap: &mut Heap<'_>,
+	operation: Builtin,
+	input: Record,
+) -> Outcome {
+	let reflect = matches!(
+		operation,
+		Builtin::ReflectIsExtensible | Builtin::ReflectPreventExtensions
+	);
+	let check = matches!(
+		operation,
+		Builtin::ObjectIsExtensible | Builtin::ReflectIsExtensible
+	);
+	if matches!(input.data[0], intrinsic::PRIMITIVE | intrinsic::TEXT) {
+		if reflect {
+			return Outcome::NotCallable;
+		}
+		return if check {
+			Outcome::Return(Value::Boolean(false))
+		} else {
+			Outcome::Resolved(input)
+		};
+	}
+	let target = object::operand_id(input);
+	if check {
+		return Outcome::Return(Value::Boolean(
+			target.is_none_or(|id| object::is_extensible(heap.read(id))),
+		));
+	}
+	if !target.is_some_and(|id| object::prevent_extensions(heap, id)) {
+		return Outcome::NotCallable;
+	}
+	if reflect {
+		Outcome::Return(Value::Boolean(true))
+	} else {
+		Outcome::Resolved(input)
+	}
 }
 
 fn aggregate_step(heap: &Heap<'_>, frame: Record, input: Record) -> Outcome {

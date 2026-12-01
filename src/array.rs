@@ -340,6 +340,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				next = item.edges[NEXT];
 			}
 			next == Id::NONE
+				&& record.data[crate::object::NON_EXTENSIBLE] <= 1
 				&& previous == record.edges[TAIL]
 				&& optional(record.edges[PROPERTIES], Kind::Property)
 		}

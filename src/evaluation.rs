@@ -1702,6 +1702,12 @@ fn array_index(
 			return Ok(());
 		}
 		if write {
+			if matches!(result, array::Search::Missing { .. })
+				&& !object::is_extensible(heap.read(base.edges[1]))
+			{
+				raise_runtime(heap, job, TYPE);
+				return Ok(());
+			}
 			array::put(heap, base.edges[1], frame, result, value)?;
 			intrinsic::detach_receiver(&mut value);
 		} else if let array::Search::Found(item) = result {
@@ -1883,6 +1889,12 @@ fn object_property(
 				if owner != Id::NONE && owner != target.edges[1] {
 					property = Id::NONE;
 				}
+			}
+			if property == Id::NONE
+				&& !object::is_extensible(heap.read(target.edges[1]))
+			{
+				raise_runtime(heap, job, TYPE);
+				return Ok(());
 			}
 			object::set_property(heap, target.edges[1], property, name, value)?;
 		}
@@ -4128,6 +4140,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		}
 		Kind::Function => {
 			record.data[0] <= 1
+				&& record.data[object::NON_EXTENSIBLE] <= 1
 				&& record.data[lexical::ARROW_CLOSURE] <= 1
 				&& record.data[lexical::METHOD_CLOSURE] <= 1
 				&& record.data[lexical::CLASS_CLOSURE]

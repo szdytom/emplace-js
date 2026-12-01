@@ -24,6 +24,7 @@ const RIGHT: usize = 2;
 const PROTOTYPE_OWNER: usize = 3;
 const COMPARING: u8 = 1;
 const GLOBAL_OBJECT: usize = 1;
+pub(crate) const NON_EXTENSIBLE: usize = 31;
 
 pub(crate) const WRITABLE: u8 = 1;
 pub(crate) const ENUMERABLE: u8 = 2;
@@ -221,6 +222,41 @@ pub(crate) fn set_prototype(heap: &mut Heap<'_>, id: Id, parent: Id) {
 	owner.data[NULL_PROTOTYPE] = u8::from(parent == Id::NONE);
 	owner.edges[PROTOTYPE] = parent;
 	heap.write(id, owner);
+}
+
+pub(crate) fn has_prototype(
+	heap: &Heap<'_>,
+	object: Record,
+	parent: Id,
+) -> bool {
+	if parent == Id::NONE {
+		object.data[NULL_PROTOTYPE] != 0
+	} else {
+		known_prototype(heap, object) == parent
+	}
+}
+
+pub(crate) fn is_extensible(object: Record) -> bool {
+	match object.kind {
+		Kind::Evaluation => false,
+		Kind::Object | Kind::Array | Kind::Function => {
+			object.data[NON_EXTENSIBLE] == 0
+		}
+		_ => true,
+	}
+}
+
+pub(crate) fn prevent_extensions(heap: &mut Heap<'_>, id: Id) -> bool {
+	let mut object = heap.read(id);
+	match object.kind {
+		Kind::Evaluation => true,
+		Kind::Object | Kind::Array | Kind::Function => {
+			object.data[NON_EXTENSIBLE] = 1;
+			heap.write(id, object);
+			true
+		}
+		_ => false,
+	}
 }
 
 pub(crate) fn valid_realm(heap: &Heap<'_>, realm: Record) -> bool {
@@ -521,6 +557,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	match record.kind {
 		Kind::Object => {
 			record.data[NULL_PROTOTYPE] <= 1
+				&& record.data[NON_EXTENSIBLE] <= 1
 				&& optional(record.edges[PROPERTIES], Kind::Property)
 				&& optional(record.edges[PROTOTYPE], Kind::Object)
 				&& (record.data[NULL_PROTOTYPE] == 0

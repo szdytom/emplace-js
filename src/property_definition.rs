@@ -190,6 +190,11 @@ fn check_ordinary(
 	let cursor = state.edges[CURSOR];
 	let property = match object::search(heap, cursor, name)? {
 		object::Search::Pending => return Ok(Step::Pending),
+		object::Search::Missing
+			if !object::is_extensible(heap.read(state.edges[TARGET])) =>
+		{
+			return Ok(Step::Done(false));
+		}
 		object::Search::Missing => return write(heap, *state, name, Id::NONE),
 		object::Search::Found(property) => property,
 	};

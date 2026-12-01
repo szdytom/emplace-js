@@ -340,6 +340,40 @@ fn data_definitions_default_attributes_and_preserve_restricted_values() {
 }
 
 #[test]
+fn non_extensible_objects_reject_new_properties_and_prototype_changes() {
+	let mut memory = [0; 64 * 1024];
+	let mut destination = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module("const parent = { inherited: 0 };
+		const child = Object.create(parent); child.value = 40;
+		if (Object.preventExtensions(child) !== child || Object.isExtensible(child)
+			|| Reflect.defineProperty(child, 'new', {value: 0}) || Reflect.setPrototypeOf(child, null)
+			|| !Reflect.setPrototypeOf(child, parent)) throw 0;
+		try { child.inherited = 0; throw 0; } catch (err) { if (!(err instanceof TypeError)) throw err; }
+		const array = [12]; if (!Reflect.preventExtensions(array) || Reflect.isExtensible(array)) throw 0;
+		array[0] = 2;
+		try { array[1] = 0; throw 0; } catch (err) { if (!(err instanceof TypeError)) throw err; }
+		try { array.push(0); throw 0; } catch (err) { if (!(err instanceof TypeError)) throw err; }
+		if (array.push() === 1 && Object.preventExtensions(null) === null && !Object.isExtensible(42)) throw child.value + array[0];").unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in 0..1000 {
+		let status = interpreter.step(17);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		let mut restored = Interpreter::restore(&mut destination, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+		assert_eq!(drive(&mut restored), expected);
+	}
+	panic!("extensibility test did not finish");
+}
+
+#[test]
 fn prototype_mutation_rejects_cycles_and_restores_during_the_check() {
 	let source = "
 		const target = {};
