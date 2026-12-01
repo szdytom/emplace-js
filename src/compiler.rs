@@ -117,10 +117,12 @@ enum Task {
 	DeclarationEnd,
 	Name,
 	Assignment,
+	ImportList,
+	ImportFrom,
 }
 
 impl Task {
-	const ALL: [Self; 25] = [
+	const ALL: [Self; 27] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -146,6 +148,8 @@ impl Task {
 		Self::DeclarationEnd,
 		Self::Name,
 		Self::Assignment,
+		Self::ImportList,
+		Self::ImportFrom,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -325,6 +329,16 @@ impl Compiler<'_, '_> {
 		declaration.data[1] = token.data[2];
 		declaration.set_word(4, token.word(8));
 		declaration.set_word(8, token.word(4));
+		if flags & lexical::IMPORTED != 0 {
+			let remote = self.heap.read(task.edges[3]);
+			declaration.edges[2] = task.edges[4];
+			declaration.edges[3] = remote.edges[1];
+			declaration.data[2] = remote.data[2];
+			declaration.set_word(12, remote.word(8));
+			declaration.set_word(16, remote.word(4));
+			task.edges[3] = Id::NONE;
+			task.edges[4] = Id::NONE;
+		}
 		task.edges[1] = self.heap.allocate(declaration)?;
 		task.edges[2] = self.heap.read(self.current_scope()).edges[1];
 		self.consume(token);
@@ -332,7 +346,12 @@ impl Compiler<'_, '_> {
 		Ok(())
 	}
 
-	fn check_declaration(&mut self, id: Id, mut task: Record, flags: u8) {
+	fn check_declaration(
+		&mut self,
+		id: Id,
+		mut task: Record,
+		flags: u8,
+	) -> Result<(), MemoryError> {
 		let declaration = self.heap.read(task.edges[1]);
 		if let Some(candidate) = self.heap.get(task.edges[2]) {
 			let len = declaration.word(4);
@@ -348,6 +367,13 @@ impl Compiler<'_, '_> {
 				self.heap.write(id, task);
 			}
 		} else {
+			if flags & lexical::IMPORTED != 0 {
+				crate::module::add_binding(
+					self.heap,
+					declaration.edges[2],
+					task.edges[1],
+				)?;
+			}
 			let scope = self.current_scope();
 			let mut entry = self.heap.read(scope);
 			let mut declaration = declaration;
@@ -357,6 +383,7 @@ impl Compiler<'_, '_> {
 			self.heap.write(scope, entry);
 			self.replace(id, task, Task::DeclarationValue, flags);
 		}
+		Ok(())
 	}
 
 	fn compare_declaration(
@@ -487,7 +514,7 @@ impl Compiler<'_, '_> {
 				Token::Import
 					if arg == 0
 						&& self.heap.read(token.edges[0]).data[0]
-							== Token::String as u8 =>
+							!= Token::LeftParen as u8 =>
 				{
 					self.consume(token);
 					self.replace(id, task, Task::ModuleImport, 0);
@@ -599,6 +626,14 @@ impl Compiler<'_, '_> {
 				self.patch(task.edges[1], end);
 				self.pop(task);
 			}
+			Task::ModuleImport if symbol == Token::LeftBrace => {
+				task.edges[2] = crate::module::prepare_import(
+					self.heap,
+					self.scope_context().edges[OWNER],
+				)?;
+				self.consume(token);
+				self.replace(id, task, Task::ImportList, 0);
+			}
 			Task::ModuleImport => {
 				self.expect(Token::String)?;
 				self.module_terminator()?;
@@ -607,6 +642,74 @@ impl Compiler<'_, '_> {
 					self.scope_context().edges[OWNER],
 					token,
 				)?;
+				self.pop(task);
+			}
+			Task::ImportList => match arg {
+				0 if symbol == Token::RightBrace => {
+					self.consume(token);
+					self.replace(id, task, Task::ImportFrom, 0);
+				}
+				0 if symbol == Token::Name => {
+					task.edges[3] = self.state.edges[TOKEN];
+					self.consume(token);
+					self.replace(id, task, Task::ImportList, 1);
+				}
+				1 if symbol == Token::Name
+					&& syntax::matches_text(self.heap, token, b"as") =>
+				{
+					self.consume(token);
+					self.replace(id, task, Task::ImportList, 2);
+				}
+				1 | 2 => {
+					let local = if arg == 1 {
+						self.heap.read(task.edges[3])
+					} else {
+						token
+					};
+					self.heap.require(2)?;
+					self.push(
+						Task::DeclarationName,
+						lexical::CONSTANT | lexical::IMPORTED,
+					)?;
+					let child = self.state.edges[TOP];
+					let mut declaration = self.heap.read(child);
+					declaration.edges[3] = task.edges[3];
+					declaration.edges[4] = task.edges[2];
+					self.declare_name(
+						child,
+						declaration,
+						local,
+						lexical::CONSTANT | lexical::IMPORTED,
+					)?;
+					task.edges[3] = Id::NONE;
+					self.replace(id, task, Task::ImportList, 3);
+				}
+				3 if symbol == Token::Comma => {
+					self.consume(token);
+					self.replace(id, task, Task::ImportList, 0);
+				}
+				3 if symbol == Token::RightBrace => {
+					self.consume(token);
+					self.replace(id, task, Task::ImportFrom, 0);
+				}
+				_ => return Err(CompileError::Syntax(token.word(4))),
+			},
+			Task::ImportFrom => {
+				if symbol != Token::Name
+					|| !syntax::matches_text(self.heap, token, b"from")
+				{
+					return Err(CompileError::Syntax(token.word(4)));
+				}
+				self.consume(token);
+				let specifier = self.token();
+				self.expect(Token::String)?;
+				self.module_terminator()?;
+				crate::module::finish_import(
+					self.heap,
+					self.scope_context().edges[OWNER],
+					task.edges[2],
+					specifier,
+				);
 				self.pop(task);
 			}
 			Task::ModuleExport
@@ -628,9 +731,12 @@ impl Compiler<'_, '_> {
 				self.pop(task);
 			}
 			Task::DeclarationName => self.declare_name(id, task, token, arg)?,
-			Task::DeclarationCheck => self.check_declaration(id, task, arg),
+			Task::DeclarationCheck => self.check_declaration(id, task, arg)?,
 			Task::DeclarationCompare => {
 				self.compare_declaration(id, task, arg)?
+			}
+			Task::DeclarationValue if arg & lexical::IMPORTED != 0 => {
+				self.pop(task)
 			}
 			Task::DeclarationValue => {
 				if symbol == Token::Assign {
@@ -936,6 +1042,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				}
 				Task::Name | Task::Assignment => {
 					is(record.edges[3], Kind::Token)
+				}
+				Task::ImportList | Task::ImportFrom => {
+					is(record.edges[2], Kind::Import)
+						&& optional(record.edges[3], Kind::Token)
 				}
 				_ => {
 					optional(record.edges[1], Kind::Instruction)

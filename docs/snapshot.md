@@ -53,18 +53,20 @@ All payload integers are unsigned unless otherwise specified.
 | 18 | Module graph | Active task, first parked task, identity cache, load queues, last parked task | 64-bit request ID counter at 0, 32-bit parked and checked counts at 8 and 12, memory recovery phase at 16 |
 | 19 | Cached module | Next module, evaluation | 64-bit module identity at 0 |
 | 20 | Parent module frame | Previous parent frame, parent evaluation | |
-| 21 | Import | Next static import, specifier source cursor, resolved evaluation, referring code, dynamic import promise | Import state |
+| 21 | Import | Next static import, specifier source cursor, resolved evaluation, referring code, import names or dynamic promise | Import state |
 | 22 | Load queues | First pending node, last pending node, first ready node, last ready node | |
 | 23 | Load node | Next node, import | |
-| 24 | Promise | Fulfilled module code | State at 0, rejection phase at 1, scalar value or error payload |
+| 24 | Promise | Fulfilled module evaluation | State at 0, rejection phase at 1, scalar value or error payload |
 | 25 | Module task | Current evaluation, static dependency stack, dynamic import awaiting completion, next parked task | |
 | 26 | Host completion | Next completion, pending promise | 64-bit completion ID at 0 |
 | 27 | Compiler context | Code instance, current lexical scope instruction | |
-| 28 | Declaration | Next declaration, name source cursor | Flags at 0, chunk offset at 1, 32-bit name length and source position at 4 and 8 |
+| 28 | Declaration | Next declaration, name source cursor, import, remote name source cursor, linked binding | Declaration state |
 | 29 | Lexical environment | Parent environment, first binding | |
 | 30 | Binding | Next binding, declaration, referenced value | Value payload and initialized flag at 32 |
 | 31 | Scope setup | Next declaration or binding, environment or initializing declaration | Operation at 0 (0 opens a scope, 1 initializes a binding) |
 | 32 | JavaScript function | Entry instruction, captured environment | |
+| 33 | Import name | Next import name, declaration | |
+| 34 | Export lookup | Candidate binding, original name source, two comparison cursors, optional import name | Lookup state |
 
 ## Evaluation state
 
@@ -101,7 +103,9 @@ evaluating dependencies. Payload byte 16 contains the 32-bit task
 index used to distinguish dependencies in the same traversal from
 dependencies in other tasks. Phase 14 is an await continuation. Its active
 reference points to the await instruction and the operand stack holds
-the awaited value. A reference error records the 32-bit source
+the awaited value. Phase 15 instantiates the module's lexical cells before
+linking, and phase 16 is a module link error with the usual source offset at
+byte 4. A reference error records the 32-bit source
 position at byte 4. Native errors store the 64-bit binding ID at byte 8.
 Recovery phases 0 through 3 represent normal allocation, finishing a
 previous collection cycle, starting and finishing a new collection
@@ -144,7 +148,9 @@ additional allocation.
 ## Module loads
 
 An import holds a state label at payload byte 0. Tags 0 through 3
-represent unrequested, waiting for the host, loaded, and failed.
+represent unrequested, waiting for the host, loaded, and failed. Tag 4
+is a named import under construction in the compiler. Byte 24 distinguishes
+a static import (0) from a dynamic import (1).
 Byte 1 stores the cursor's offset in its source chunk. Byte 2 records
 normal loading (0) or a load reissued after restoring a snapshot (1).
 Byte 3 records whether a request has been dispatched to an adapter.
@@ -154,8 +160,7 @@ requests eligible for dispatch in restore mode. Requests in the ready
 queue already have a host result and keep that result across restoration.
 
 A promise has state 0 (pending), 1 (fulfilled), or 2 (rejected). A
-fulfilled import points to the evaluated code instance that provides its
-namespace. A fulfilled host promise stores its scalar value at the
+fulfilled import points to the evaluated module that provides its namespace. A fulfilled host promise stores its scalar value at the
 standard value offset. A rejected host promise stores a throw phase
 and a scalar reason. Pending host completions remain linked from the
 root across restoration. The host controls if or when to repeat the
@@ -163,6 +168,18 @@ associated operation. A rejected import stores the evaluation error phase at byt
 1 and the corresponding error payload at bytes 4 through 15.
 The dynamic import opcode uses the same span fields as name resolution
 with the span pointing to the quoted module specifier.
+
+A declaration stores flags at byte 0 for constant (bit 0), exported
+(bit 1), and imported (bit 2). Byte 1 is the local name's chunk offset,
+and bytes 4 and 8 hold its 32-bit length and position. An imported
+declaration also stores the remote chunk offset at byte 2 and the remote
+name's 32-bit length and position at bytes 12 and 16. Its linked binding
+is the same mutable cell accessed by the exporting module.
+
+An export lookup stores its phase at byte 0 (selecting a candidate or
+comparing bytes), the original chunk offset at byte 1, the comparison
+offsets at bytes 2 and 3, and the 32-bit total and remaining lengths
+at bytes 4 and 8.
 
 ## Restoration
 

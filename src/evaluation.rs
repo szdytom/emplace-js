@@ -2,6 +2,7 @@ use crate::compiler::{self, CompileStep, Op};
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::intrinsic;
 use crate::lexical;
+use crate::linking::{self, LinkStep, SearchStep};
 use crate::module::{self, ModuleId};
 use crate::native::{self, HostTick, NativeBinding, Outcome};
 use crate::promise;
@@ -32,6 +33,8 @@ const LINKED: u8 = 11;
 const DEPENDENCIES: u8 = 12;
 pub(crate) const LOAD_FAILED: u8 = 13;
 const AWAIT: u8 = 14;
+const LINK_PREPARE: u8 = 15;
+const LINK_FAILED: u8 = 16;
 
 const NORMAL: u8 = 0;
 const FINISH_COLLECTION: u8 = 1;
@@ -307,7 +310,10 @@ pub(crate) fn completed(job: Record) -> bool {
 }
 
 pub(crate) fn is_active(job: Record) -> bool {
-	matches!(job.data[0], LINK | DEPENDENCIES | RUN | AWAIT)
+	matches!(
+		job.data[0],
+		LINK_PREPARE | LINK | DEPENDENCIES | RUN | AWAIT
+	)
 }
 
 pub(crate) fn is_error(phase: u8) -> bool {
@@ -320,6 +326,7 @@ pub(crate) fn is_error(phase: u8) -> bool {
 			| WORK_LIMIT
 			| TYPE
 			| LOAD_FAILED
+			| LINK_FAILED
 	)
 }
 
@@ -346,9 +353,26 @@ fn link_step(
 			let target = import.edges[module::TARGET];
 			let dependency = heap.read(target);
 			match dependency.data[0] {
-				LEX | COMPILE => module::push(heap, task, target)?,
+				LEX | COMPILE | LINK_PREPARE => {
+					module::push(heap, task, target)?
+				}
 				LINK | LINKED | DEPENDENCIES | RUN | AWAIT | COMPLETE => {
-					job.edges[ACTIVE] = import.edges[module::NEXT_IMPORT]
+					match linking::link_step(
+						heap,
+						current_scope(heap, &dependency),
+						import.edges[module::IMPORT_NAMES],
+						&mut job.edges[NATIVE],
+					)? {
+						LinkStep::Pending => {}
+						LinkStep::Done => {
+							job.edges[ACTIVE] =
+								import.edges[module::NEXT_IMPORT]
+						}
+						LinkStep::Missing(offset) => {
+							stop(job, LINK_FAILED);
+							job.set_word(4, offset);
+						}
+					}
 				}
 				error => {
 					stop(job, error);
@@ -373,7 +397,8 @@ fn evaluate_dependencies(
 ) -> Result<(), MemoryError> {
 	let Some(import) = heap.get(job.edges[ACTIVE]) else {
 		job.data[0] = RUN;
-		job.edges[ACTIVE] = heap.read(job.edges[CODE]).edges[1];
+		let scope = heap.read(job.edges[CODE]).edges[1];
+		job.edges[ACTIVE] = heap.read(scope).edges[0];
 		return Ok(());
 	};
 	let target = import.edges[module::TARGET];
@@ -417,6 +442,9 @@ fn status(job: &Record) -> Option<StepStatus> {
 		LOAD_FAILED => StepStatus::Failed(ScriptError::ModuleLoad {
 			offset: job.word(4),
 		}),
+		LINK_FAILED => StepStatus::Failed(ScriptError::ModuleLink {
+			offset: job.word(4),
+		}),
 		_ => return None,
 	})
 }
@@ -446,11 +474,20 @@ fn advance<C>(
 				let mut owner = heap.read(id);
 				owner.edges[1] = code;
 				heap.write(id, owner);
-				job.edges[ACTIVE] = owner.edges[module::FIRST_IMPORT];
-				job.data[0] = LINK;
+				job.edges[ACTIVE] = code;
+				job.data[0] = LINK_PREPARE;
 			}
 			CompileStep::Syntax(offset) => syntax_error(job, offset),
 		},
+		LINK_PREPARE => {
+			let pc = job.edges[ACTIVE];
+			scope_step(heap, job, heap.read(pc), Op::OpenScope)?;
+			if job.edges[ACTIVE] != pc {
+				job.edges[ACTIVE] =
+					heap.read(job.edges[CODE]).edges[module::FIRST_IMPORT];
+				job.data[0] = LINK;
+			}
+		}
 		LINK => link_step(heap, job, task, graph)?,
 		DEPENDENCIES => evaluate_dependencies(heap, job, task, task_id)?,
 		AWAIT => resume_await(heap, job),
@@ -483,11 +520,55 @@ fn advance<C>(
 				job.data[0] = AWAIT;
 				return Ok(1);
 			}
+			if op == Op::GetProperty {
+				let object = heap.read(job.edges[STACK]);
+				if object.data[0] == intrinsic::MODULE_NAMESPACE {
+					namespace_property(heap, job, object, instruction)?;
+					return Ok(1);
+				}
+			}
 			execute(heap, job, instruction, op)?;
 		}
 		_ => unreachable!(),
 	}
 	Ok(1)
+}
+
+fn namespace_property(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	object: Record,
+	instruction: Record,
+) -> Result<(), MemoryError> {
+	let frame = job.edges[NATIVE];
+	if frame == Id::NONE {
+		let module = heap.read(object.edges[1]);
+		let scope = current_scope(heap, &module);
+		job.edges[NATIVE] = linking::prepare_property(
+			heap,
+			scope,
+			linking::Name::from_instruction(instruction),
+		)?;
+		return Ok(());
+	}
+	let mut result = match linking::search_step(heap, frame) {
+		SearchStep::Pending => return Ok(()),
+		SearchStep::Missing => Record::new(Kind::Operand),
+		SearchStep::Found(binding) => {
+			let cell = heap.read(binding);
+			if cell.data[lexical::INITIALIZED] == 0 {
+				stop(job, REFERENCE);
+				job.set_word(4, instruction.word(24));
+				return Ok(());
+			}
+			lexical::operand(cell)
+		}
+	};
+	result.edges[0] = object.edges[0];
+	heap.write(job.edges[STACK], result);
+	job.edges[ACTIVE] = instruction.edges[0];
+	job.edges[NATIVE] = Id::NONE;
+	Ok(())
 }
 
 fn await_dependency(heap: &Heap<'_>, job: Record) -> bool {
@@ -499,7 +580,7 @@ fn await_dependency(heap: &Heap<'_>, job: Record) -> bool {
 	};
 	let dependency = heap.read(import.edges[module::TARGET]);
 	match dependency.data[0] {
-		LEX | COMPILE | LINK | RUN | AWAIT => true,
+		LEX | COMPILE | LINK_PREPARE | LINK | RUN | AWAIT => true,
 		DEPENDENCIES => job.word(16) != dependency.word(16),
 		_ => false,
 	}
@@ -582,12 +663,20 @@ fn invoke<C>(
 			return Ok(work);
 		}
 		Outcome::Binding(binding) => {
-			let cell = heap.read(binding);
-			if cell.data[lexical::INITIALIZED] == 0 {
+			let local = heap.read(binding);
+			let definition = heap.read(local.edges[lexical::DEFINITION]);
+			let imported = definition.data[0] & lexical::IMPORTED != 0;
+			let cell = if imported {
+				heap.read(definition.edges[4])
+			} else {
+				local
+			};
+			if imported && op == Op::SetName {
+				stop(job, TYPE);
+			} else if cell.data[lexical::INITIALIZED] == 0 {
 				stop(job, REFERENCE);
 				job.set_word(4, instruction.word(24));
 			} else if op == Op::SetName {
-				let definition = heap.read(cell.edges[lexical::DEFINITION]);
 				if definition.data[0] & lexical::CONSTANT != 0 {
 					stop(job, TYPE);
 				} else {
@@ -903,7 +992,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						})
 				}
 				LINK | DEPENDENCIES => optional(active, Kind::Import),
-				LINKED | LOAD_FAILED => active == Id::NONE,
+				LINK_PREPARE => heap.get(active).is_some_and(|entry| {
+					entry.kind == Kind::Instruction
+						&& entry.data[0] == Op::OpenScope as u8
+				}),
+				LINKED | LOAD_FAILED | LINK_FAILED => active == Id::NONE,
 				COMPLETE | SYNTAX | THROW | REFERENCE | INCOMPATIBLE
 				| WORK_LIMIT => active == Id::NONE,
 				_ => false,
@@ -915,18 +1008,27 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& optional(record.edges[STACK], Kind::Operand)
 				&& optional(record.edges[ACTIVATION], Kind::Activation)
 				&& (record.edges[NATIVE] == Id::NONE
-					|| (record.data[0] == RUN
-						&& heap.get(active).is_some_and(
-							|entry| match Op::decode(entry.data[0]) {
+					|| match record.data[0] {
+						LINK_PREPARE => {
+							is(record.edges[NATIVE], Kind::ScopeSetup)
+						}
+						LINK => is(record.edges[NATIVE], Kind::ExportSearch),
+						RUN => heap.get(active).is_some_and(|entry| {
+							match Op::decode(entry.data[0]) {
 								Some(
 									Op::Call | Op::ResolveName | Op::SetName,
 								) => is(record.edges[NATIVE], Kind::Native),
 								Some(Op::OpenScope | Op::Initialize) => {
 									is(record.edges[NATIVE], Kind::ScopeSetup)
 								}
+								Some(Op::GetProperty) => {
+									is(record.edges[NATIVE], Kind::ExportSearch)
+								}
 								_ => false,
-							},
-						)))
+							}
+						}),
+						_ => false,
+					})
 		}
 		Kind::Operand => {
 			Value::decode(&record).is_some()

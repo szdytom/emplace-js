@@ -152,7 +152,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			FULFILLED if record.edges[0] == Id::NONE => {
 				Value::decode(&record).is_some()
 			}
-			FULFILLED => is(record.edges[0], Kind::Code),
+			FULFILLED => is(record.edges[0], Kind::Evaluation),
 			REJECTED => {
 				evaluation::is_error(record.data[1])
 					&& record.edges[0] == Id::NONE

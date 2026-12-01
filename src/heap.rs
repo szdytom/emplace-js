@@ -58,6 +58,8 @@ pub(crate) enum Kind {
 	Binding = 30,
 	ScopeSetup = 31,
 	Function = 32,
+	ImportName = 33,
+	ExportSearch = 34,
 }
 
 impl Kind {
@@ -95,6 +97,8 @@ impl Kind {
 			30 => Self::Binding,
 			31 => Self::ScopeSetup,
 			32 => Self::Function,
+			33 => Self::ImportName,
+			34 => Self::ExportSearch,
 			_ => return None,
 		})
 	}

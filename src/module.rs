@@ -30,6 +30,8 @@ const SPECIFIER: usize = 1;
 pub(crate) const TARGET: usize = 2;
 const REFERRER: usize = 3;
 const PROMISE: usize = 4;
+pub(crate) const IMPORT_NAMES: usize = 4;
+const DYNAMIC: usize = 24;
 
 const IMPORT_STATE: usize = 0;
 const SPEC_OFFSET: usize = 1;
@@ -43,6 +45,7 @@ pub(crate) const NEW: u8 = 0;
 pub(crate) const WAITING: u8 = 1;
 pub(crate) const LOADED: u8 = 2;
 pub(crate) const FAILED: u8 = 3;
+const PREPARING: u8 = 4;
 
 /// An identity selected by the module loader after resolving a specifier.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -313,7 +316,7 @@ fn accept_response(heap: &mut Heap<'_>, graph: Record, id: Id, import: Record) {
 			predecessor = previous.edges[0];
 		}
 	}
-	if import.edges[PROMISE] != Id::NONE {
+	if import.data[DYNAMIC] != 0 {
 		enqueue(heap, &mut queues, READY, id);
 	}
 	heap.write(queue_id, queues);
@@ -355,6 +358,7 @@ pub(crate) fn dynamic_import(
 		instruction.word(24),
 	);
 	import.edges[PROMISE] = promise;
+	import.data[DYNAMIC] = 1;
 	let request = heap.allocate(import)?;
 	issue(heap, graph, request, import)?;
 	let mut result = Record::new(Kind::Operand);
@@ -369,8 +373,43 @@ pub(crate) fn add_import(
 	owner: Id,
 	token: Record,
 ) -> Result<(), MemoryError> {
+	let id = prepare_import(heap, owner)?;
+	finish_import(heap, owner, id, token);
+	Ok(())
+}
+
+pub(crate) fn prepare_import(
+	heap: &mut Heap<'_>,
+	owner: Id,
+) -> Result<Id, MemoryError> {
+	let mut import = Record::new(Kind::Import);
+	import.data[IMPORT_STATE] = PREPARING;
+	import.edges[REFERRER] = owner;
+	heap.allocate(import)
+}
+
+pub(crate) fn add_binding(
+	heap: &mut Heap<'_>,
+	id: Id,
+	declaration: Id,
+) -> Result<(), MemoryError> {
+	let mut import = heap.read(id);
+	let mut name = Record::new(Kind::ImportName);
+	name.edges[0] = import.edges[IMPORT_NAMES];
+	name.edges[1] = declaration;
+	import.edges[IMPORT_NAMES] = heap.allocate(name)?;
+	heap.write(id, import);
+	Ok(())
+}
+
+pub(crate) fn finish_import(
+	heap: &mut Heap<'_>,
+	owner: Id,
+	id: Id,
+	token: Record,
+) {
 	let mut code = heap.read(owner);
-	let import = import_span(
+	let mut import = import_span(
 		heap,
 		owner,
 		token.edges[1],
@@ -378,7 +417,8 @@ pub(crate) fn add_import(
 		token.word(8),
 		token.word(4),
 	);
-	let id = heap.allocate(import)?;
+	import.edges[IMPORT_NAMES] = heap.read(id).edges[IMPORT_NAMES];
+	heap.write(id, import);
 	if code.edges[LAST_IMPORT] == Id::NONE {
 		code.edges[FIRST_IMPORT] = id;
 	} else {
@@ -389,7 +429,6 @@ pub(crate) fn add_import(
 	}
 	code.edges[LAST_IMPORT] = id;
 	heap.write(owner, code);
-	Ok(())
 }
 
 pub(crate) fn cached(
@@ -596,7 +635,7 @@ pub(crate) fn settle_import(heap: &mut Heap<'_>, id: Id, job: Record) {
 	if evaluation::completed(job) {
 		let mut promise = Record::new(Kind::Promise);
 		promise.data[0] = promise::FULFILLED;
-		promise.edges[0] = job.edges[evaluation::CODE];
+		promise.edges[0] = import.edges[TARGET];
 		heap.write(import.edges[PROMISE], promise);
 	} else {
 		reject_import(heap, import, job.data[0], Some(job));
@@ -753,13 +792,26 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			optional(record.edges[0], Kind::ModuleParent)
 				&& is(record.edges[1], Kind::Evaluation)
 		}
+		Kind::ImportName => {
+			optional(record.edges[0], Kind::ImportName)
+				&& is(record.edges[1], Kind::Declaration)
+		}
+		Kind::Import if state(&record) == PREPARING => {
+			is(record.edges[REFERRER], Kind::Code)
+				&& optional(record.edges[IMPORT_NAMES], Kind::ImportName)
+				&& record.edges[SPECIFIER] == Id::NONE
+		}
 		Kind::Import => {
 			state(&record) <= FAILED
 				&& record.data[LOAD_MODE] <= 1
 				&& record.data[DISPATCHED] <= 1
 				&& optional(record.edges[NEXT_IMPORT], Kind::Import)
 				&& is(record.edges[REFERRER], Kind::Code)
-				&& optional(record.edges[PROMISE], Kind::Promise)
+				&& match record.data[DYNAMIC] {
+					0 => optional(record.edges[IMPORT_NAMES], Kind::ImportName),
+					1 => is(record.edges[PROMISE], Kind::Promise),
+					_ => false,
+				}
 				&& record.edges[SPECIFIER] != Id::NONE
 				&& syntax::valid_cursor(
 					heap,

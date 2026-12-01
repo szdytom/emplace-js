@@ -9,6 +9,7 @@ mod evaluation;
 mod heap;
 mod intrinsic;
 mod lexical;
+mod linking;
 mod module;
 mod native;
 mod promise;
@@ -110,6 +111,7 @@ pub enum ScriptError {
 	Syntax { offset: u32 },
 	Reference { offset: u32 },
 	ModuleLoad { offset: u32 },
+	ModuleLink { offset: u32 },
 	Type,
 	Thrown(Value),
 	NativeContinuation(BindingId),
@@ -519,6 +521,7 @@ impl<'mem> Interpreter<'mem> {
 					| Kind::ModuleParent
 					| Kind::ModuleTask
 					| Kind::Import
+					| Kind::ImportName
 					| Kind::LoadQueue
 					| Kind::LoadNode => module::valid(&heap, record),
 					Kind::Promise | Kind::HostCompletion => {
@@ -528,6 +531,7 @@ impl<'mem> Interpreter<'mem> {
 					| Kind::Environment
 					| Kind::Binding
 					| Kind::ScopeSetup => lexical::valid(&heap, record),
+					Kind::ExportSearch => linking::valid(&heap, record),
 					Kind::Evaluation
 					| Kind::Operand
 					| Kind::Code

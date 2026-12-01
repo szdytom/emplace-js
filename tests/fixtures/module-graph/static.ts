@@ -1,5 +1,4 @@
 declare function mark(value: number): void;
 
-mark(0);
-
-export {};
+export const offset: number = 0;
+mark(offset);

@@ -3,6 +3,7 @@ use crate::{MemoryError, Value, intrinsic, syntax};
 
 pub(crate) const CONSTANT: u8 = 1;
 pub(crate) const EXPORTED: u8 = 2;
+pub(crate) const IMPORTED: u8 = 4;
 pub(crate) const INITIALIZED: usize = 32;
 
 pub(crate) const PARENT_SCOPE: usize = 0;
@@ -108,7 +109,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	let optional = |id, kind| id == Id::NONE || is(id, kind);
 	match record.kind {
 		Kind::Declaration => {
-			record.data[0] & !(CONSTANT | EXPORTED) == 0
+			record.data[0] & !(CONSTANT | EXPORTED | IMPORTED) == 0
 				&& record.word(4) != 0
 				&& syntax::has_span(
 					heap,
@@ -117,6 +118,19 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					record.word(4),
 				)
 				&& optional(record.edges[0], Kind::Declaration)
+				&& if record.data[0] & IMPORTED == 0 {
+					record.edges[2..].iter().all(|&edge| edge == Id::NONE)
+				} else {
+					is(record.edges[2], Kind::Import)
+						&& record.word(12) != 0
+						&& syntax::has_span(
+							heap,
+							record.edges[3],
+							record.data[2],
+							record.word(12),
+						)
+						&& optional(record.edges[4], Kind::Binding)
+				}
 		}
 		Kind::Environment => {
 			optional(record.edges[PARENT_SCOPE], Kind::Environment)

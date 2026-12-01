@@ -153,7 +153,7 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 	let target_kind = match operand.data[0] {
 		SCRIPT_FUNCTION => Some(crate::heap::Kind::Function),
 		PROMISE => Some(crate::heap::Kind::Promise),
-		MODULE_NAMESPACE => Some(crate::heap::Kind::Code),
+		MODULE_NAMESPACE => Some(crate::heap::Kind::Evaluation),
 		_ => None,
 	};
 	if let Some(kind) = target_kind {

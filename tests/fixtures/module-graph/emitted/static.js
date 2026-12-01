@@ -1,2 +1,2 @@
-mark(0);
-export {};
+export const offset = 0;
+mark(offset);

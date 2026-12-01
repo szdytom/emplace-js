@@ -445,3 +445,89 @@ fn a_blocked_background_module_does_not_hold_up_a_ready_await_continuation() {
 		]
 	);
 }
+
+#[test]
+fn named_imports_are_live_and_survive_a_linking_snapshot() {
+	let mut memory = [0; 64 * 1024];
+	let mut other = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter
+		.start_named_module(
+			ModuleId(1),
+			"import { counter as n, increment, } from 'counter'; increment(); throw n;",
+		)
+		.unwrap();
+	let id = waiting(run(&mut interpreter, &mut Vec::new(), 1));
+	interpreter.provide_module(
+		id,
+		ModuleId(2),
+		"export let counter = 41; export const increment = function () { counter = counter + 1; };",
+	).unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+
+	for boundary in 0..1800 {
+		if boundary % 13 == 0 {
+			let mut snapshot = vec![0; interpreter.snapshot_size()];
+			interpreter.capture(&mut snapshot).unwrap();
+			let mut restored = Interpreter::restore(&mut other, &snapshot)
+				.unwrap_or_else(|error| {
+					panic!("restore at boundary {boundary}: {error:?}")
+				});
+			assert_eq!(
+				run(&mut restored, &mut Vec::new(), 3),
+				expected,
+				"boundary {boundary}"
+			);
+		}
+		match interpreter.step(1) {
+			StepStatus::BudgetExhausted => {}
+			outcome => {
+				assert_eq!(outcome, expected);
+				return;
+			}
+		}
+	}
+	panic!("the importing module did not finish");
+}
+
+#[test]
+fn unexported_and_missing_bindings_fail_before_any_module_body() {
+	let mut memory = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.define_native("mark", BindingId(1)).unwrap();
+	interpreter
+		.start_module("mark(1); import { secret } from 'source';")
+		.unwrap();
+	let mut effects = Vec::new();
+	let id = waiting(run(&mut interpreter, &mut effects, 1));
+	interpreter
+		.provide_module(id, ModuleId(1), "mark(2); const secret = 1;")
+		.unwrap();
+	assert_eq!(
+		run(&mut interpreter, &mut effects, 1),
+		StepStatus::Failed(ScriptError::ModuleLink { offset: 18 })
+	);
+	assert!(effects.is_empty());
+}
+
+#[test]
+fn cyclic_modules_link_live_cells_before_bodies_run() {
+	let mut memory = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter
+		.start_named_module(
+			ModuleId(1),
+			"import { read } from 'other'; export let n = 41; throw read();",
+		)
+		.unwrap();
+	let id = waiting(run(&mut interpreter, &mut Vec::new(), 1));
+	interpreter.provide_module(id, ModuleId(2), "import { n } from 'entry'; export const read = function () { return n + 1; };").unwrap();
+	let id = waiting(run(&mut interpreter, &mut Vec::new(), 1));
+	interpreter
+		.provide_module(id, ModuleId(1), "throw 999;")
+		.unwrap();
+	assert_eq!(
+		run(&mut interpreter, &mut Vec::new(), 1),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}

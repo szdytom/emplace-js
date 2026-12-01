@@ -1,2 +1,1 @@
-mark(2);
-export {};
+export const ready = 2;
