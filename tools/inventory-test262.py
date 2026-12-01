@@ -139,7 +139,7 @@ def supports_error_signal(source):
     return not CATCH.search(source) and not TEST_ERROR.search(TEST_ERROR_THROW.sub("", source))
 
 
-def check_expression_probe(engine, file, content, metadata):
+def check_script_probe(engine, file, content, metadata):
     source = FRONTMATTER.sub("", content, count=1)
     if SCRIPT_CONTEXT.search(source):
         return {"result": "unrun", "reason": "requires-script-context-review"}
@@ -153,9 +153,11 @@ def main():
     parser.add_argument("--engine", type=Path, help="run module checks using the test262_module example")
     parser.add_argument("--expression-probes", action="store_true",
                         help="also run selected strict Script expression tests as modules")
+    parser.add_argument("--script-probes", action="store_true",
+                        help="probe Script candidates using the strict Module entry point")
     args = parser.parse_args()
-    if args.expression_probes and not args.engine:
-        parser.error("--expression-probes requires --engine")
+    if (args.expression_probes or args.script_probes) and not args.engine:
+        parser.error("Script probes require --engine")
     if args.engine:
         args.engine = args.engine.resolve(strict=True)
         if args.manifest is None:
@@ -177,6 +179,7 @@ def main():
     counts = Counter()
     module_checks = Counter()
     expression_checks = Counter()
+    script_checks = Counter()
     manifest = args.manifest.open("w", encoding="utf-8") if args.manifest else None
     try:
         for file in sorted(root.rglob("*.js")):
@@ -203,13 +206,20 @@ def main():
                     check = check_source(args.engine, file, content, metadata)
                     entry["module_check"] = check
                     module_checks[check["result"]] += 1
-                if (args.expression_probes and status == "candidate:script-profile-review"
-                        and len(path.parts) >= 4
-                        and path.parts[:2] == ("language", "expressions")
-                        and path.parts[2] in EXPRESSION_GROUPS):
-                    check = check_expression_probe(args.engine, file, content, metadata)
-                    entry["expression_probe"] = check
-                    expression_checks[check["result"]] += 1
+                expression = (
+                    args.expression_probes
+                    and len(path.parts) >= 4
+                    and path.parts[:2] == ("language", "expressions")
+                    and path.parts[2] in EXPRESSION_GROUPS
+                )
+                if status == "candidate:script-profile-review" and (expression or args.script_probes):
+                    check = check_script_probe(args.engine, file, content, metadata)
+                    if expression:
+                        entry["expression_probe"] = check
+                        expression_checks[check["result"]] += 1
+                    if args.script_probes:
+                        entry["script_probe"] = check
+                        script_checks[check["result"]] += 1
                 print(json.dumps(entry), file=manifest)
     finally:
         if manifest:
@@ -219,6 +229,8 @@ def main():
         summary["module_checks"] = module_checks
     if args.expression_probes:
         summary["expression_probes"] = expression_checks
+    if args.script_probes:
+        summary["script_probes"] = script_checks
     print(json.dumps(summary, indent=2, sort_keys=True))
     return 0
 

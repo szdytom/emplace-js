@@ -99,6 +99,15 @@ as top-level `this` or `eval`, for manual review.
 The probe manifest includes individual outcomes and reasons for unrun
 cases. [Individual expression failures](test262-expression-failures.tsv)
 
+## Strict Script probes
+
+Add `--script-probes` to inventory all Script candidates with the same
+diagnostic entry point and harness rules. The manifest includes a
+`script_probe` result or an unrun reason for each candidate. The static
+source filter flags references to Script context for review. Reviewing
+whether conversion to a Module preserves each test's original behavior
+remains part of validating the release denominator.
+
 The release report is pending. Unsupported syntax can satisfy a parse
 negative. Ordinary Script adaptation and the remaining harness APIs
 still need validation. The release
