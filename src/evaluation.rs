@@ -6,12 +6,12 @@ use crate::linking::{self, LinkStep, SearchStep};
 use crate::module::{self, ModuleId};
 use crate::native::{self, HostTick, NativeBinding, Outcome};
 use crate::object;
-use crate::promise;
 use crate::syntax::{self, LexStep};
 use crate::{
 	Interpreter, MemoryError, ScriptError, StartError, StepStatus, Value,
 };
 use crate::{array, buffer, date, finalizer, generated};
+use crate::{promise, reaction};
 use crate::{text, weak};
 
 pub(crate) const JOB: usize = 1;
@@ -30,7 +30,7 @@ pub(crate) const THROW: u8 = 5;
 const REFERENCE: u8 = 6;
 const INCOMPATIBLE: u8 = 7;
 const WORK_LIMIT: u8 = 8;
-const TYPE: u8 = 9;
+pub(crate) const TYPE: u8 = 9;
 const LINK: u8 = 10;
 const LINKED: u8 = 11;
 const DEPENDENCIES: u8 = 12;
@@ -100,9 +100,16 @@ impl Interpreter<'_> {
 			let task_id = graph.edges[module::ACTIVE_TASK];
 			if task_id == Id::NONE {
 				let ready = module::ready(&self.heap, graph);
+				let priority = reaction::priority(&self.heap);
+				let microtask = reaction::ready(&self.heap);
 				let cleanup = finalizer::ready(&self.heap);
 				let scan = module::scan_needed(&graph);
-				if !ready && !cleanup && !scan {
+				if !ready
+					&& !cleanup
+					&& !scan
+					&& !microtask
+					&& priority == Id::NONE
+				{
 					return module::oldest_pending(&self.heap, graph)
 						.unwrap_or_else(|| {
 							if module::has_parked(&graph)
@@ -120,13 +127,21 @@ impl Interpreter<'_> {
 				}
 				let phase = graph.data[module::RECOVERY];
 				let result = with_recovery(&mut self.heap, phase, |heap| {
-					if cleanup {
+					if priority != Id::NONE {
+						if module::scan_task(heap, &mut graph, priority) {
+							reaction::clear_priority(heap);
+						}
+					} else if microtask {
+						let code = heap.read(root.edges[JOB]).edges[CODE];
+						reaction::run_ready(heap, &mut graph, code)?;
+						module::reset_scan(&mut graph);
+					} else if cleanup {
 						finalizer::run_ready(heap, &mut graph)?;
 					} else if ready {
 						module::run_ready(heap, &mut graph)?;
 						module::reset_scan(&mut graph);
 					} else {
-						module::scan_task(heap, &mut graph);
+						module::scan_task(heap, &mut graph, Id::NONE);
 					}
 					Ok(1)
 				});
@@ -151,15 +166,10 @@ impl Interpreter<'_> {
 					module::park(heap, &mut graph);
 					return Ok(1);
 				}
-				if (module::ready(heap, graph) || finalizer::ready(heap))
-					&& job.data[0] == AWAIT
-				{
-					module::park(heap, &mut graph);
-					return Ok(1);
-				}
 				if terminal(job) || job.data[0] == LINKED {
 					task.edges[module::KEPT_OBJECTS] = Id::NONE;
 					if !terminal(job)
+						|| task.data[0] != module::EVALUATION_TASK
 						|| !module::settle_one_subscriber(heap, job)
 					{
 						return_to_parent(
@@ -234,6 +244,7 @@ pub(crate) fn start(
 		.unwrap_or_else(|| Record::new(Kind::ModuleGraph));
 	if graph.edges[module::ACTIVE_TASK] != Id::NONE
 		|| module::has_parked(&graph)
+		|| reaction::ready(heap)
 	{
 		return Err(StartError::Busy);
 	}
@@ -282,10 +293,33 @@ pub(crate) fn allocate_job(
 pub(crate) fn allocate_cleanup_job(
 	heap: &mut Heap<'_>,
 	code: Id,
+	callback: Record,
+	held: Record,
+) -> Result<Id, MemoryError> {
+	allocate_callback_job(heap, code, callback, held, Id::NONE)
+}
+
+pub(crate) fn allocate_reaction_job(
+	heap: &mut Heap<'_>,
+	code: Id,
+	callback: Record,
+	input: Record,
+) -> Result<Id, MemoryError> {
+	let mut completion = Record::new(Kind::Instruction);
+	completion.data[0] = Op::ReactionResult as u8;
+	let end = heap.allocate(completion)?;
+	allocate_callback_job(heap, code, callback, input, end)
+}
+
+fn allocate_callback_job(
+	heap: &mut Heap<'_>,
+	code: Id,
 	mut callback: Record,
 	mut held: Record,
+	next: Id,
 ) -> Result<Id, MemoryError> {
 	let mut instruction = Record::new(Kind::Instruction);
+	instruction.edges[0] = next;
 	instruction.data[0] = Op::Call as u8;
 	instruction.set_word(20, 1);
 
@@ -305,7 +339,7 @@ pub(crate) fn blocked(heap: &Heap<'_>, job: Record) -> bool {
 			.get(job.edges[ACTIVE])
 			.is_some_and(|import| module::state(&import) == module::WAITING),
 		DEPENDENCIES => await_dependency(heap, job),
-		AWAIT => await_pending(heap, job),
+		AWAIT => job.data[EXCEPTION] == 0,
 		_ => false,
 	}
 }
@@ -322,13 +356,18 @@ fn return_to_parent(
 			let mut parent_state = heap.read(parent);
 			stop(&mut parent_state, job.data[0]);
 			parent_state.data[4..16].copy_from_slice(&job.data[4..16]);
+			parent_state.edges[NATIVE] = job.edges[NATIVE];
 			heap.write(parent, parent_state);
 		}
 	} else if job.data[0] == LINKED {
 		start_dependencies(heap, job, task_id);
 	} else {
 		let request = task.edges[module::TASK_IMPORT];
-		if request != Id::NONE {
+		if task.data[0] == module::REACTION_TASK {
+			if job.data[0] != COMPLETE {
+				reaction::fail(heap, request, *job);
+			}
+		} else if request != Id::NONE {
 			module::settle_import(heap, request, *job);
 		}
 		graph.edges[module::ACTIVE_TASK] = Id::NONE;
@@ -451,6 +490,7 @@ fn evaluate_dependencies(
 		error => {
 			stop(job, error);
 			job.data[4..16].copy_from_slice(&dependency.data[4..16]);
+			job.edges[NATIVE] = dependency.edges[NATIVE];
 		}
 	}
 	Ok(())
@@ -534,7 +574,8 @@ fn raise_runtime(heap: &Heap<'_>, job: &mut Record, phase: u8) {
 	}
 }
 
-fn finish_throw(heap: &Heap<'_>, job: &mut Record, operand: Record) {
+fn finish_throw(heap: &Heap<'_>, job: &mut Record, operand_id: Id) {
+	let operand = heap.read(operand_id);
 	if operand.data[0] == intrinsic::ERROR_OBJECT {
 		let error = heap.read(operand.edges[1]);
 		stop(job, error.data[0]);
@@ -543,12 +584,13 @@ fn finish_throw(heap: &Heap<'_>, job: &mut Record, operand: Record) {
 		stop(job, THROW);
 		Value::decode(&operand).unwrap().encode(job);
 	}
+	job.edges[NATIVE] = operand_id;
 }
 
 fn raise_operand(heap: &Heap<'_>, job: &mut Record, operand: Id, rest: Id) {
 	job.edges[STACK] = rest;
 	if rest == Id::NONE && !called(heap, job) {
-		finish_throw(heap, job, heap.read(operand));
+		finish_throw(heap, job, operand);
 	} else {
 		job.data[0] = UNWIND;
 		job.data[EXCEPTION] = THROW;
@@ -564,12 +606,28 @@ fn materialize_error(
 		return Ok(job.edges[NATIVE]);
 	}
 	heap.require(2)?;
+	let value = error_argument(heap, job.data[EXCEPTION], *job)?;
+	heap.allocate(value)
+}
+
+pub(crate) fn error_argument(
+	heap: &mut Heap<'_>,
+	phase: u8,
+	source: Record,
+) -> Result<Record, MemoryError> {
 	let mut error = Record::new(Kind::ErrorObject);
-	error.data[0] = job.data[EXCEPTION];
-	error.data[4..16].copy_from_slice(&job.data[4..16]);
+	error.data[0] = if catchable(phase) { phase } else { TYPE };
+	error.data[4..16].copy_from_slice(&source.data[4..16]);
 	let error = heap.allocate(error)?;
-	let operand = object::from_id(heap, error).unwrap();
-	heap.allocate(operand)
+	Ok(object::from_id(heap, error).unwrap())
+}
+
+pub(crate) fn reject_job_result(heap: &mut Heap<'_>, promise: Id, job: Record) {
+	if let Some(value) = heap.get(job.edges[NATIVE]) {
+		promise::settle_value(heap, promise, value, true);
+	} else {
+		promise::reject_phase(heap, promise, job.data[0], job);
+	}
 }
 
 fn unwind(heap: &mut Heap<'_>, job: &mut Record) -> Result<(), MemoryError> {
@@ -596,7 +654,7 @@ fn unwind(heap: &mut Heap<'_>, job: &mut Record) -> Result<(), MemoryError> {
 		let operand = materialize_error(heap, job)?;
 		return_from_call(heap, job, Err(heap.read(operand)));
 	} else if job.data[EXCEPTION] == THROW {
-		finish_throw(heap, job, heap.read(job.edges[NATIVE]));
+		finish_throw(heap, job, job.edges[NATIVE]);
 	} else {
 		stop(job, job.data[EXCEPTION]);
 	}
@@ -675,8 +733,23 @@ fn advance<C>(
 				return Ok(1);
 			}
 			if op == Op::Await {
+				let awaited = heap.read(job.edges[STACK]);
+				reaction::wait(heap, task_id, awaited)?;
 				task.edges[module::KEPT_OBJECTS] = Id::NONE;
 				job.data[0] = AWAIT;
+				job.data[EXCEPTION] = 0;
+				return Ok(1);
+			}
+			if op == Op::ReactionResult {
+				let id = job.edges[STACK];
+				let value = heap.read(id);
+				reaction::complete(
+					heap,
+					task.edges[module::TASK_IMPORT],
+					value,
+				)?;
+				job.edges[STACK] = value.edges[0];
+				job.edges[ACTIVE] = instruction.edges[0];
 				return Ok(1);
 			}
 			if matches!(op, Op::GetIndex | Op::SetIndex) {
@@ -1080,10 +1153,11 @@ fn await_dependency(heap: &Heap<'_>, job: Record) -> bool {
 	}
 }
 
-fn await_pending(heap: &Heap<'_>, job: Record) -> bool {
-	let value = heap.read(job.edges[STACK]);
-	value.data[0] == intrinsic::PROMISE
-		&& heap.read(value.edges[1]).data[0] == promise::UNSETTLED
+pub(crate) fn release_await(heap: &mut Heap<'_>, task: Id) {
+	let id = heap.read(task).edges[module::CURRENT];
+	let mut job = heap.read(id);
+	job.data[EXCEPTION] = 1;
+	heap.write(id, job);
 }
 
 fn resume_await(heap: &mut Heap<'_>, job: &mut Record) {
@@ -1093,22 +1167,16 @@ fn resume_await(heap: &mut Heap<'_>, job: &mut Record) {
 		let promise = heap.read(value.edges[1]);
 		match promise.data[0] {
 			promise::FULFILLED => {
-				let mut result = Record::new(Kind::Operand);
+				let mut result = promise::result(promise);
 				result.edges[0] = value.edges[0];
-				if promise.edges[0] == Id::NONE {
-					Value::decode(&promise).unwrap().encode(&mut result);
-				} else {
-					result.edges[1] = promise.edges[0];
-					result.data[0] = intrinsic::MODULE_NAMESPACE;
-				}
 				heap.write(slot, result);
 			}
 			promise::REJECTED => {
 				job.data[4..16].copy_from_slice(&promise.data[4..16]);
 				let phase = promise.data[1];
 				if phase == THROW {
-					let reason = Value::decode(&promise).unwrap();
-					write_scalar(heap, slot, Id::NONE, reason);
+					let reason = promise::result(promise);
+					heap.write(slot, reason);
 					raise_operand(heap, job, slot, value.edges[0]);
 				} else if catchable(phase) {
 					job.edges[STACK] = value.edges[0];
@@ -1215,6 +1283,31 @@ fn invoke<C>(
 			return Ok(work);
 		}
 		Outcome::ArrayRange => raise_runtime(heap, job, RANGE),
+		Outcome::PromiseResult { value, reject } => {
+			let target = heap.allocate(Record::new(Kind::Promise))?;
+			promise::settle_value(heap, target, value, reject);
+			job.edges[STACK] = native::push_operand(
+				heap,
+				frame,
+				job.edges[STACK],
+				promise::operand(target),
+			);
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
+		Outcome::PromiseReaction {
+			origin,
+			arguments,
+			catch,
+		} => {
+			let target = reaction::then(heap, origin, arguments, catch)?;
+			job.edges[STACK] = native::push_operand(
+				heap,
+				frame,
+				job.edges[STACK],
+				promise::operand(target),
+			);
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
 		Outcome::ArrayBegin { length, items } => {
 			let array = array::allocate(heap, length)?;
 			native::array_begin(heap, frame, array, items);
@@ -1481,8 +1574,6 @@ fn return_from_call(
 		job.edges[ACTIVE] = activation.edges[2];
 		job.edges[NATIVE] = activation.edges[3];
 		native::deliver(heap, activation.edges[3], result);
-	} else if let Err(value) = result {
-		finish_throw(heap, job, value);
 	} else {
 		unreachable!();
 	}
@@ -1580,11 +1671,24 @@ fn execute(
 				let (name, length) = intrinsic::read_name(heap, instruction);
 				property = buffer::property(heap, operand, &name[..length]);
 				property.edges[0] = operand.edges[0];
-			} else if operand.data[0] == intrinsic::REGISTRY {
+			} else if matches!(
+				operand.data[0],
+				intrinsic::REGISTRY | intrinsic::PROMISE
+			) {
 				let (name, length) = intrinsic::read_name(heap, instruction);
-				let method = match &name[..length] {
-					b"register" => Some(intrinsic::Builtin::Register),
-					b"unregister" => Some(intrinsic::Builtin::Unregister),
+				let method = match (operand.data[0], &name[..length]) {
+					(intrinsic::REGISTRY, b"register") => {
+						Some(intrinsic::Builtin::Register)
+					}
+					(intrinsic::REGISTRY, b"unregister") => {
+						Some(intrinsic::Builtin::Unregister)
+					}
+					(intrinsic::PROMISE, b"then") => {
+						Some(intrinsic::Builtin::PromiseThen)
+					}
+					(intrinsic::PROMISE, b"catch") => {
+						Some(intrinsic::Builtin::PromiseCatch)
+					}
 					_ => None,
 				};
 				if let Some(method) = method {
@@ -1804,7 +1908,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				COMPILE => is(active, Kind::Compiler),
 				RUN => optional(active, Kind::Instruction),
 				AWAIT => {
-					is(record.edges[STACK], Kind::Operand)
+					record.data[EXCEPTION] <= 1
+						&& is(record.edges[STACK], Kind::Operand)
 						&& heap.get(active).is_some_and(|instruction| {
 							instruction.kind == Kind::Instruction
 								&& instruction.data[0] == Op::Await as u8
@@ -1821,9 +1926,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					entry.kind == Kind::Instruction
 						&& entry.data[0] == Op::OpenScope as u8
 				}),
-				LINKED | LOAD_FAILED | LINK_FAILED | NATIVE_OBJECT | RANGE => {
-					active == Id::NONE
-				}
+				LINKED | LOAD_FAILED | LINK_FAILED | NATIVE_OBJECT | TYPE
+				| RANGE => active == Id::NONE,
 				COMPLETE | SYNTAX | THROW | REFERENCE | INCOMPATIBLE
 				| WORK_LIMIT => active == Id::NONE,
 				_ => false,
@@ -1881,6 +1985,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								_ => false,
 							}
 						}),
+						phase if catchable(phase) => {
+							is(record.edges[NATIVE], Kind::Operand)
+						}
 						_ => false,
 					})
 		}

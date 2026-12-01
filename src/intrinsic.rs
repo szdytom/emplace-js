@@ -20,6 +20,7 @@ pub(crate) const ERROR_OBJECT: u8 = 15;
 
 const MATH: u8 = 1;
 pub(crate) const DATE: u8 = 2;
+const PROMISE_CONSTRUCTOR: u8 = 3;
 
 #[derive(Clone, Copy)]
 #[repr(u8)]
@@ -44,6 +45,10 @@ pub(crate) enum Builtin {
 	IsArray,
 	ArrayPush,
 	ArrayPop,
+	PromiseResolve,
+	PromiseReject,
+	PromiseThen,
+	PromiseCatch,
 }
 
 impl Builtin {
@@ -69,6 +74,10 @@ impl Builtin {
 			18 => Self::IsArray,
 			19 => Self::ArrayPush,
 			20 => Self::ArrayPop,
+			21 => Self::PromiseResolve,
+			22 => Self::PromiseReject,
+			23 => Self::PromiseThen,
+			24 => Self::PromiseCatch,
 			_ => return None,
 		})
 	}
@@ -102,6 +111,10 @@ pub(crate) fn global(heap: &Heap<'_>, instruction: Record) -> Option<Record> {
 		b"Date" => {
 			operand.data[0] = NAMESPACE;
 			operand.data[1] = DATE;
+		}
+		b"Promise" => {
+			operand.data[0] = NAMESPACE;
+			operand.data[1] = PROMISE_CONSTRUCTOR;
 		}
 		b"eval" => {
 			operand.data[0] = BUILTIN_FUNCTION;
@@ -167,6 +180,8 @@ pub(crate) fn property(
 		(MATH, b"min") => Some(Builtin::Min),
 		(MATH, b"f16round") => Some(Builtin::F16Round),
 		(DATE, b"now") => Some(Builtin::Now),
+		(PROMISE_CONSTRUCTOR, b"resolve") => Some(Builtin::PromiseResolve),
+		(PROMISE_CONSTRUCTOR, b"reject") => Some(Builtin::PromiseReject),
 		_ => None,
 	}
 }
@@ -261,7 +276,9 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 	operand.edges[1] == Id::NONE
 		&& match operand.data[0] {
 			PRIMITIVE | NATIVE_FUNCTION => true,
-			NAMESPACE => matches!(operand.data[1], MATH | DATE),
+			NAMESPACE => {
+				matches!(operand.data[1], MATH | DATE | PROMISE_CONSTRUCTOR)
+			}
 			BUILTIN_FUNCTION => match Builtin::decode(operand.data[1]) {
 				Some(Builtin::DateMethod) => {
 					crate::date::Method::decode(operand.data[3]).is_some()
@@ -291,6 +308,12 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 					operand.edges[2] == Id::NONE
 						|| heap.get(operand.edges[2]).is_some_and(|array| {
 							array.kind == crate::heap::Kind::Array
+						})
+				}
+				Some(Builtin::PromiseThen | Builtin::PromiseCatch) => {
+					operand.edges[2] == Id::NONE
+						|| heap.get(operand.edges[2]).is_some_and(|promise| {
+							promise.kind == crate::heap::Kind::Promise
 						})
 				}
 				Some(_) => operand.edges[2] == Id::NONE,

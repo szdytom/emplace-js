@@ -66,10 +66,11 @@ pub(crate) enum Op {
 	ArrayElision,
 	EnterHandler,
 	LeaveHandler,
+	ReactionResult,
 }
 
 impl Op {
-	const ALL: [Self; 49] = [
+	const ALL: [Self; 50] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -119,6 +120,7 @@ impl Op {
 		Self::ArrayElision,
 		Self::EnterHandler,
 		Self::LeaveHandler,
+		Self::ReactionResult,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {

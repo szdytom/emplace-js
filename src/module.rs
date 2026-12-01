@@ -15,6 +15,9 @@ pub(crate) const PARENTS: usize = 1;
 pub(crate) const TASK_IMPORT: usize = 2;
 const NEXT_TASK: usize = 3;
 pub(crate) const KEPT_OBJECTS: usize = 4;
+pub(crate) const EVALUATION_TASK: u8 = 0;
+const CLEANUP_TASK: u8 = 1;
+pub(crate) const REACTION_TASK: u8 = 2;
 
 const PARKED_COUNT: usize = 8;
 const CHECKED: usize = 12;
@@ -547,7 +550,21 @@ pub(crate) fn activate_cleanup(
 	activate(heap, graph, job, Id::NONE)?;
 	let id = graph.edges[ACTIVE_TASK];
 	let mut task = heap.read(id);
-	task.data[0] = 1;
+	task.data[0] = CLEANUP_TASK;
+	heap.write(id, task);
+	Ok(())
+}
+
+pub(crate) fn activate_reaction(
+	heap: &mut Heap<'_>,
+	graph: &mut Record,
+	job: Id,
+	reaction: Id,
+) -> Result<(), MemoryError> {
+	activate(heap, graph, job, reaction)?;
+	let id = graph.edges[ACTIVE_TASK];
+	let mut task = heap.read(id);
+	task.data[0] = REACTION_TASK;
 	heap.write(id, task);
 	Ok(())
 }
@@ -607,7 +624,11 @@ pub(crate) fn scan_needed(graph: &Record) -> bool {
 	graph.word(CHECKED) < graph.word(PARKED_COUNT)
 }
 
-pub(crate) fn scan_task(heap: &mut Heap<'_>, graph: &mut Record) {
+pub(crate) fn scan_task(
+	heap: &mut Heap<'_>,
+	graph: &mut Record,
+	priority: Id,
+) -> bool {
 	let id = graph.edges[PARKED_HEAD];
 	let mut task = heap.read(id);
 	graph.edges[PARKED_HEAD] = task.edges[NEXT_TASK];
@@ -615,7 +636,12 @@ pub(crate) fn scan_task(heap: &mut Heap<'_>, graph: &mut Record) {
 		graph.edges[PARKED_TAIL] = Id::NONE;
 	}
 	let job = heap.read(task.edges[CURRENT]);
-	if evaluation::blocked(heap, job) {
+	let ready = if priority == Id::NONE {
+		!evaluation::blocked(heap, job)
+	} else {
+		id == priority
+	};
+	if !ready {
 		enqueue_task(heap, graph, id);
 		graph.set_word(CHECKED, graph.word(CHECKED) + 1);
 	} else {
@@ -625,6 +651,7 @@ pub(crate) fn scan_task(heap: &mut Heap<'_>, graph: &mut Record) {
 		graph.set_word(PARKED_COUNT, graph.word(PARKED_COUNT) - 1);
 		reset_scan(graph);
 	}
+	ready
 }
 
 fn issue_slots(graph: &Record) -> u32 {
@@ -711,10 +738,10 @@ pub(crate) fn run_ready(
 pub(crate) fn settle_import(heap: &mut Heap<'_>, id: Id, job: Record) {
 	let import = heap.read(id);
 	if evaluation::completed(job) {
-		let mut promise = Record::new(Kind::Promise);
-		promise.data[0] = promise::FULFILLED;
-		promise.edges[0] = import.edges[TARGET];
-		heap.write(import.edges[PROMISE], promise);
+		let mut namespace = Record::new(Kind::Operand);
+		namespace.data[0] = intrinsic::MODULE_NAMESPACE;
+		namespace.edges[1] = import.edges[TARGET];
+		promise::settle_value(heap, import.edges[PROMISE], namespace, false);
 	} else {
 		reject_import(heap, import, job.data[0], Some(job));
 	}
@@ -726,15 +753,13 @@ fn reject_import(
 	error: u8,
 	job: Option<Record>,
 ) {
-	let mut promise = Record::new(Kind::Promise);
-	promise.data[0] = promise::REJECTED;
-	promise.data[1] = error;
 	if let Some(job) = job {
-		promise.data[4..16].copy_from_slice(&job.data[4..16]);
+		evaluation::reject_job_result(heap, import.edges[PROMISE], job);
 	} else {
-		promise.set_word(4, failure_offset(&import));
+		let mut result = Record::new(Kind::Evaluation);
+		result.set_word(4, failure_offset(&import));
+		promise::reject_phase(heap, import.edges[PROMISE], error, result);
 	}
-	heap.write(import.edges[PROMISE], promise);
 }
 
 pub(crate) fn settle_one_subscriber(heap: &mut Heap<'_>, job: Record) -> bool {
@@ -774,7 +799,12 @@ pub(crate) fn reissue(heap: &mut Heap<'_>, id: Id, mut import: Record) {
 	}
 }
 
-pub(crate) fn valid_graph(heap: &Heap<'_>, graph: Record, entry: Id) -> bool {
+pub(crate) fn valid_graph(
+	heap: &Heap<'_>,
+	graph: Record,
+	entry: Id,
+	priority: Id,
+) -> bool {
 	let mut next = graph.edges[CACHE];
 	for _ in 0..heap.end() {
 		if next == Id::NONE {
@@ -798,10 +828,11 @@ pub(crate) fn valid_graph(heap: &Heap<'_>, graph: Record, entry: Id) -> bool {
 		}
 		found_entry = task_root(heap, task) == Some(entry)
 			&& task.edges[TASK_IMPORT] == Id::NONE
-			&& task.data[0] == 0;
+			&& task.data[0] == EVALUATION_TASK;
 	}
 	let mut parked = graph.edges[PARKED_HEAD];
 	let mut last = Id::NONE;
+	let mut found_priority = priority == Id::NONE;
 	let count = graph.word(PARKED_COUNT);
 	if count > heap.end() || graph.word(CHECKED) > count {
 		return false;
@@ -813,7 +844,12 @@ pub(crate) fn valid_graph(heap: &Heap<'_>, graph: Record, entry: Id) -> bool {
 		if task.kind != Kind::ModuleTask || parked == active {
 			return false;
 		}
-		if task.edges[TASK_IMPORT] == Id::NONE && task.data[0] == 0 {
+		if parked == priority {
+			found_priority = true;
+		}
+		if task.edges[TASK_IMPORT] == Id::NONE
+			&& task.data[0] == EVALUATION_TASK
+		{
 			if found_entry || task_root(heap, task) != Some(entry) {
 				return false;
 			}
@@ -824,6 +860,7 @@ pub(crate) fn valid_graph(heap: &Heap<'_>, graph: Record, entry: Id) -> bool {
 	}
 	parked == Id::NONE
 		&& last == graph.edges[PARKED_TAIL]
+		&& found_priority
 		&& (found_entry || heap.get(entry).is_some_and(evaluation::terminal))
 }
 
@@ -857,10 +894,14 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& record.data[RECOVERY] <= 3
 		}
 		Kind::ModuleTask => {
-			record.data[0] <= 1
+			record.data[0] <= REACTION_TASK
 				&& is(record.edges[CURRENT], Kind::Evaluation)
 				&& optional(record.edges[PARENTS], Kind::ModuleParent)
-				&& optional(record.edges[TASK_IMPORT], Kind::Import)
+				&& if record.data[0] == REACTION_TASK {
+					is(record.edges[TASK_IMPORT], Kind::Reaction)
+				} else {
+					optional(record.edges[TASK_IMPORT], Kind::Import)
+				}
 				&& optional(record.edges[NEXT_TASK], Kind::ModuleTask)
 				&& optional(record.edges[KEPT_OBJECTS], Kind::KeepAlive)
 				&& task_root(heap, record).is_some()

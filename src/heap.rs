@@ -82,6 +82,8 @@ pub(crate) enum Kind {
 	ArraySearch = 54,
 	Handler = 55,
 	ErrorObject = 56,
+	Reaction = 57,
+	ReactionQueue = 58,
 }
 
 impl Kind {
@@ -143,6 +145,8 @@ impl Kind {
 			54 => Self::ArraySearch,
 			55 => Self::Handler,
 			56 => Self::ErrorObject,
+			57 => Self::Reaction,
+			58 => Self::ReactionQueue,
 			_ => return None,
 		})
 	}
@@ -234,6 +238,7 @@ pub(crate) struct Heap<'mem> {
 	free: Id,
 	gray: Id,
 	cleanup: Id,
+	reactions: Id,
 	color: u8,
 	cursor: u32,
 	phase: Phase,
@@ -258,6 +263,7 @@ impl<'mem> Heap<'mem> {
 			free: Id::NONE,
 			gray: Id::NONE,
 			cleanup: Id::NONE,
+			reactions: Id::NONE,
 			color: 0,
 			cursor: 0,
 			phase: Phase::Idle,
@@ -279,6 +285,7 @@ impl<'mem> Heap<'mem> {
 			free: self.free,
 			gray: self.gray,
 			cleanup: self.cleanup,
+			reactions: self.reactions,
 			color: self.color,
 			cursor: self.cursor,
 			phase: self.phase,
@@ -397,6 +404,19 @@ impl<'mem> Heap<'mem> {
 		slot.fill(0);
 		write_word(slot, 4, previous.0);
 		self.free = id;
+	}
+
+	pub(crate) fn reactions(&self) -> Id {
+		self.reactions
+	}
+
+	pub(crate) fn attach_reactions(&mut self, queue: Id) -> bool {
+		if self.reactions != Id::NONE {
+			return false;
+		}
+		self.reactions = queue;
+		self.pin(queue, true);
+		true
 	}
 
 	pub(crate) fn cleanup(&self) -> Id {

@@ -1,5 +1,5 @@
 use crate::heap::{Heap, Id, Kind, Record};
-use crate::{Interpreter, MemoryError, Value, evaluation, module};
+use crate::{Interpreter, MemoryError, Value, evaluation, intrinsic, module};
 
 const PENDING_HOST: usize = 4;
 const HOST_SERIAL: usize = 16;
@@ -60,15 +60,14 @@ impl Interpreter<'_> {
 		let mut edge = PENDING_HOST;
 		while let Some(completion) = self.heap.get(record.edges[edge]) {
 			if completion_id(&completion) == id {
-				let mut promise = Record::new(Kind::Promise);
-				if reject {
-					promise.data[0] = REJECTED;
-					promise.data[1] = evaluation::THROW;
-				} else {
-					promise.data[0] = FULFILLED;
-				}
-				value.encode(&mut promise);
-				self.heap.write(completion.edges[1], promise);
+				let mut operand = Record::new(Kind::Operand);
+				value.encode(&mut operand);
+				settle_value(
+					&mut self.heap,
+					completion.edges[1],
+					operand,
+					reject,
+				);
 				record.edges[edge] = completion.edges[0];
 				self.heap.write(owner, record);
 
@@ -120,6 +119,72 @@ pub(crate) fn publish(heap: &mut Heap<'_>, root_id: Id, id: Id) -> Id {
 	completion.edges[1]
 }
 
+pub(crate) const FIRST_REACTION: usize = 1;
+pub(crate) const LAST_REACTION: usize = 2;
+
+pub(crate) fn operand(id: Id) -> Record {
+	let mut value = Record::new(Kind::Operand);
+	value.data[0] = intrinsic::PROMISE;
+	value.edges[1] = id;
+	value
+}
+
+pub(crate) fn result(promise: Record) -> Record {
+	let mut value = Record::new(Kind::Operand);
+	value.data[0] = promise.data[2];
+	value.data[1] = promise.data[3];
+	value.data[3] = promise.data[6];
+	value.data[7..24].copy_from_slice(&promise.data[7..24]);
+	value.edges[1] = promise.edges[0];
+	value
+}
+
+fn publish_result(heap: &mut Heap<'_>, id: Id, mut result: Record) {
+	let previous = heap.read(id);
+	let first = previous.edges[FIRST_REACTION];
+	let last = previous.edges[LAST_REACTION];
+	result.edges[FIRST_REACTION] = Id::NONE;
+	result.edges[LAST_REACTION] = Id::NONE;
+	heap.write(id, result);
+	if first != Id::NONE {
+		crate::reaction::queue(heap, first, last);
+	}
+}
+
+pub(crate) fn settle_value(
+	heap: &mut Heap<'_>,
+	id: Id,
+	value: Record,
+	reject: bool,
+) {
+	let mut promise = Record::new(Kind::Promise);
+	promise.data[0] = if reject { REJECTED } else { FULFILLED };
+	promise.data[1] = if reject { evaluation::THROW } else { 0 };
+	promise.data[2] = value.data[0];
+	promise.data[3] = value.data[1];
+	promise.data[6] = value.data[3];
+	promise.data[7..24].copy_from_slice(&value.data[7..24]);
+	promise.edges[0] = value.edges[1];
+	publish_result(heap, id, promise);
+}
+
+pub(crate) fn reject_phase(
+	heap: &mut Heap<'_>,
+	id: Id,
+	phase: u8,
+	source: Record,
+) {
+	let mut result = Record::new(Kind::Promise);
+	result.data[0] = REJECTED;
+	result.data[1] = phase;
+	result.data[4..16].copy_from_slice(&source.data[4..16]);
+	publish_result(heap, id, result);
+}
+
+pub(crate) fn forward(heap: &mut Heap<'_>, id: Id, origin: Record) {
+	publish_result(heap, id, origin);
+}
+
 pub(crate) fn valid_pending(heap: &Heap<'_>, root: Record) -> bool {
 	let mut next = root.edges[PENDING_HOST];
 	for _ in 0..heap.end() {
@@ -147,20 +212,34 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					|| is(record.edges[0], Kind::HostCompletion))
 				&& is(record.edges[1], Kind::Promise)
 		}
-		Kind::Promise => match record.data[0] {
-			UNSETTLED => record.edges[0] == Id::NONE,
-			FULFILLED if record.edges[0] == Id::NONE => {
-				Value::decode(&record).is_some()
-			}
-			FULFILLED => is(record.edges[0], Kind::Evaluation),
-			REJECTED => {
-				evaluation::is_error(record.data[1])
-					&& record.edges[0] == Id::NONE
-					&& (record.data[1] != evaluation::THROW
-						|| Value::decode(&record).is_some())
-			}
-			_ => false,
-		},
+		Kind::Promise => {
+			(match record.data[0] {
+				UNSETTLED => {
+					record.edges[0] == Id::NONE
+						&& crate::reaction::valid_list(
+							heap,
+							record.edges[FIRST_REACTION],
+							record.edges[LAST_REACTION],
+						)
+				}
+				FULFILLED => valid_value(heap, record),
+				REJECTED if record.data[1] == evaluation::THROW => {
+					valid_value(heap, record)
+				}
+				REJECTED => {
+					evaluation::is_error(record.data[1])
+						&& record.edges[0] == Id::NONE
+				}
+				_ => false,
+			}) && (record.data[0] == UNSETTLED
+				|| record.edges[FIRST_REACTION] == Id::NONE
+					&& record.edges[LAST_REACTION] == Id::NONE)
+		}
 		_ => unreachable!(),
 	}
+}
+
+fn valid_value(heap: &Heap<'_>, promise: Record) -> bool {
+	let value = result(promise);
+	Value::decode(&value).is_some() && intrinsic::valid_operand(heap, value)
 }

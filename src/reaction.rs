@@ -1,0 +1,287 @@
+use crate::heap::{Heap, Id, Kind, Record};
+use crate::{MemoryError, evaluation, finalizer, intrinsic, module, promise};
+
+const NEXT: usize = 0;
+const ORIGIN: usize = 1;
+const TARGET: usize = 2;
+const ON_FULFILLED: usize = 3;
+const ON_REJECTED: usize = 4;
+
+const QUEUE_HEAD: usize = 0;
+const QUEUE_TAIL: usize = 1;
+const READY_AWAIT: usize = 2;
+
+const THEN: u8 = 0;
+const AWAIT: u8 = 1;
+const FORWARD: u8 = 2;
+const ADOPT: u8 = 3;
+
+fn reserve_queue(heap: &mut Heap<'_>, count: u32) -> Result<(), MemoryError> {
+	heap.require(count + u32::from(heap.reactions() == Id::NONE))?;
+	if heap.reactions() == Id::NONE {
+		let queue = heap.allocate(Record::new(Kind::ReactionQueue))?;
+		heap.attach_reactions(queue);
+	}
+	Ok(())
+}
+
+pub(crate) fn queue(heap: &mut Heap<'_>, head: Id, tail: Id) {
+	let queue_id = heap.reactions();
+	let mut queue = heap.read(queue_id);
+	if let Some(mut previous) = heap.get(queue.edges[QUEUE_TAIL]) {
+		previous.edges[NEXT] = head;
+		heap.write(queue.edges[QUEUE_TAIL], previous);
+	} else {
+		queue.edges[QUEUE_HEAD] = head;
+	}
+	queue.edges[QUEUE_TAIL] = tail;
+	heap.write(queue_id, queue);
+}
+
+fn enqueue_one(heap: &mut Heap<'_>, id: Id) {
+	let mut reaction = heap.read(id);
+	reaction.edges[NEXT] = Id::NONE;
+	heap.write(id, reaction);
+	queue(heap, id, id);
+}
+
+fn attach(heap: &mut Heap<'_>, id: Id, origin: Id) {
+	let mut reaction = heap.read(id);
+	reaction.edges[NEXT] = Id::NONE;
+	heap.write(id, reaction);
+	match heap.get(origin) {
+		Some(mut promise) if promise.data[0] == promise::UNSETTLED => {
+			if let Some(mut previous) =
+				heap.get(promise.edges[promise::LAST_REACTION])
+			{
+				previous.edges[NEXT] = id;
+				heap.write(promise.edges[promise::LAST_REACTION], previous);
+			} else {
+				promise.edges[promise::FIRST_REACTION] = id;
+			}
+			promise.edges[promise::LAST_REACTION] = id;
+			heap.write(origin, promise);
+		}
+		_ => queue(heap, id, id),
+	}
+}
+
+fn callback(candidate: Option<Record>) -> Option<Record> {
+	candidate
+		.filter(|&value| finalizer::callable(value))
+		.map(|mut value| {
+			value.edges[0] = Id::NONE;
+			value.edges[2] = Id::NONE;
+			value.data[2] = 0;
+			value
+		})
+}
+
+pub(crate) fn then(
+	heap: &mut Heap<'_>,
+	origin: Id,
+	args: Id,
+	catch: bool,
+) -> Result<Id, MemoryError> {
+	let first = heap.get(args);
+	let second = first.and_then(|value| heap.get(value.edges[0]));
+	let fulfilled = if catch { None } else { callback(first) };
+	let rejected = callback(if catch { first } else { second });
+	reserve_queue(
+		heap,
+		2 + u32::from(fulfilled.is_some()) + u32::from(rejected.is_some()),
+	)?;
+	let child = heap.allocate(Record::new(Kind::Promise))?;
+	let mut reaction = Record::new(Kind::Reaction);
+	reaction.edges[ORIGIN] = origin;
+	reaction.edges[TARGET] = child;
+	if let Some(fulfilled) = fulfilled {
+		reaction.edges[ON_FULFILLED] = heap.allocate(fulfilled)?;
+	}
+	if let Some(rejected) = rejected {
+		reaction.edges[ON_REJECTED] = heap.allocate(rejected)?;
+	}
+	let id = heap.allocate(reaction)?;
+	attach(heap, id, origin);
+	Ok(child)
+}
+
+pub(crate) fn wait(
+	heap: &mut Heap<'_>,
+	task: Id,
+	operand: Record,
+) -> Result<(), MemoryError> {
+	reserve_queue(heap, 1)?;
+	let mut reaction = Record::new(Kind::Reaction);
+	reaction.data[0] = AWAIT;
+	reaction.edges[TARGET] = task;
+	let origin = if operand.data[0] == intrinsic::PROMISE {
+		operand.edges[1]
+	} else {
+		Id::NONE
+	};
+	reaction.edges[ORIGIN] = origin;
+	let id = heap.allocate(reaction)?;
+	attach(heap, id, origin);
+	Ok(())
+}
+
+pub(crate) fn complete(
+	heap: &mut Heap<'_>,
+	reaction: Id,
+	value: Record,
+) -> Result<(), MemoryError> {
+	let target = heap.read(reaction).edges[TARGET];
+	if value.data[0] != intrinsic::PROMISE {
+		promise::settle_value(heap, target, value, false);
+		return Ok(());
+	}
+	let origin = value.edges[1];
+	if target == origin {
+		promise::reject_phase(
+			heap,
+			target,
+			evaluation::TYPE,
+			Record::new(Kind::Promise),
+		);
+		return Ok(());
+	}
+	let mut new = Record::new(Kind::Reaction);
+	new.data[0] = ADOPT;
+	new.edges[ORIGIN] = origin;
+	new.edges[TARGET] = target;
+	let id = heap.allocate(new)?;
+	enqueue_one(heap, id);
+	Ok(())
+}
+
+pub(crate) fn fail(heap: &mut Heap<'_>, reaction: Id, job: Record) {
+	let target = heap.read(reaction).edges[TARGET];
+	evaluation::reject_job_result(heap, target, job);
+}
+
+pub(crate) fn ready(heap: &Heap<'_>) -> bool {
+	heap.get(heap.reactions())
+		.is_some_and(|queue| queue.edges[QUEUE_HEAD] != Id::NONE)
+}
+
+pub(crate) fn priority(heap: &Heap<'_>) -> Id {
+	heap.get(heap.reactions())
+		.map_or(Id::NONE, |queue| queue.edges[READY_AWAIT])
+}
+
+pub(crate) fn clear_priority(heap: &mut Heap<'_>) {
+	let id = heap.reactions();
+	let mut queue = heap.read(id);
+	queue.edges[READY_AWAIT] = Id::NONE;
+	heap.write(id, queue);
+}
+
+fn pop(heap: &mut Heap<'_>, mut queue: Record, head: Record) {
+	queue.edges[QUEUE_HEAD] = head.edges[NEXT];
+	if head.edges[NEXT] == Id::NONE {
+		queue.edges[QUEUE_TAIL] = Id::NONE;
+	}
+	heap.write(heap.reactions(), queue);
+}
+
+pub(crate) fn run_ready(
+	heap: &mut Heap<'_>,
+	graph: &mut Record,
+	code: Id,
+) -> Result<(), MemoryError> {
+	let queue_id = heap.reactions();
+	let mut queue = heap.read(queue_id);
+	let head_id = queue.edges[QUEUE_HEAD];
+	let mut reaction = heap.read(head_id);
+	let target = reaction.edges[TARGET];
+	match reaction.data[0] {
+		AWAIT => {
+			evaluation::release_await(heap, target);
+			queue.edges[READY_AWAIT] = target;
+			pop(heap, queue, reaction);
+		}
+		ADOPT => {
+			pop(heap, queue, reaction);
+			reaction.data[0] = FORWARD;
+			heap.write(head_id, reaction);
+			attach(heap, head_id, reaction.edges[ORIGIN]);
+		}
+		FORWARD => {
+			let origin = heap.read(reaction.edges[ORIGIN]);
+			pop(heap, queue, reaction);
+			promise::forward(heap, target, origin);
+		}
+		THEN => {
+			let origin = heap.read(reaction.edges[ORIGIN]);
+			let callback = if origin.data[0] == promise::FULFILLED {
+				ON_FULFILLED
+			} else {
+				ON_REJECTED
+			};
+			if let Some(callable) = heap.get(reaction.edges[callback]) {
+				let error = origin.data[0] == promise::REJECTED
+					&& origin.data[1] != evaluation::THROW;
+				heap.require(6 + u32::from(error))?;
+				let argument = if error {
+					evaluation::error_argument(heap, origin.data[1], origin)?
+				} else {
+					promise::result(origin)
+				};
+				let job = evaluation::allocate_reaction_job(
+					heap, code, callable, argument,
+				)?;
+				module::activate_reaction(heap, graph, job, head_id)?;
+				pop(heap, queue, reaction);
+			} else {
+				pop(heap, queue, reaction);
+				promise::forward(heap, target, origin);
+			}
+		}
+		_ => unreachable!(),
+	}
+	Ok(())
+}
+
+pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
+	let is = |id, kind| heap.get(id).is_some_and(|item| item.kind == kind);
+	let optional = |id, kind| id == Id::NONE || is(id, kind);
+	match record.kind {
+		Kind::Reaction => {
+			optional(record.edges[NEXT], Kind::Reaction)
+				&& if record.data[0] == AWAIT {
+					optional(record.edges[ORIGIN], Kind::Promise)
+						&& is(record.edges[TARGET], Kind::ModuleTask)
+				} else {
+					matches!(record.data[0], THEN | FORWARD | ADOPT)
+						&& is(record.edges[ORIGIN], Kind::Promise)
+						&& is(record.edges[TARGET], Kind::Promise)
+				}
+				&& optional(record.edges[ON_FULFILLED], Kind::Operand)
+				&& optional(record.edges[ON_REJECTED], Kind::Operand)
+		}
+		Kind::ReactionQueue => {
+			valid_list(heap, record.edges[QUEUE_HEAD], record.edges[QUEUE_TAIL])
+				&& optional(record.edges[READY_AWAIT], Kind::ModuleTask)
+		}
+		_ => unreachable!(),
+	}
+}
+
+pub(crate) fn valid_list(heap: &Heap<'_>, mut cursor: Id, tail: Id) -> bool {
+	let mut last = Id::NONE;
+	for _ in 0..heap.end() {
+		if cursor == Id::NONE {
+			break;
+		}
+		let Some(record) = heap
+			.get(cursor)
+			.filter(|record| record.kind == Kind::Reaction)
+		else {
+			return false;
+		};
+		last = cursor;
+		cursor = record.edges[NEXT];
+	}
+	cursor == Id::NONE && last == tail
+}

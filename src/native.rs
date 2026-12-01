@@ -318,6 +318,15 @@ pub(crate) enum Outcome {
 		target: Id,
 		value: Record,
 	},
+	PromiseResult {
+		value: Record,
+		reject: bool,
+	},
+	PromiseReaction {
+		origin: Id,
+		arguments: Id,
+		catch: bool,
+	},
 	Binding(Id),
 	Call {
 		code: Id,
@@ -419,6 +428,8 @@ pub(crate) fn step<C>(
 								| Builtin::Unregister
 								| Builtin::ArrayPush
 								| Builtin::ArrayPop
+								| Builtin::PromiseThen
+								| Builtin::PromiseCatch
 						)
 					) {
 						frame.edges[GLOBAL] = function.edges[2];
@@ -542,6 +553,33 @@ pub(crate) fn step<C>(
 			}
 		}
 		INVOKE_BUILTIN => match Builtin::decode(frame.data[BUILTIN]).unwrap() {
+			method @ (Builtin::PromiseResolve | Builtin::PromiseReject) => {
+				let value = heap
+					.get(frame.edges[ARGUMENTS])
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				let reject = matches!(method, Builtin::PromiseReject);
+				let outcome = if !reject && value.data[0] == intrinsic::PROMISE
+				{
+					Outcome::Resolved(value)
+				} else {
+					Outcome::PromiseResult { value, reject }
+				};
+				return (outcome, 1);
+			}
+			method @ (Builtin::PromiseThen | Builtin::PromiseCatch) => {
+				let origin = frame.edges[GLOBAL];
+				if origin == Id::NONE {
+					return (Outcome::NotCallable, 1);
+				}
+				return (
+					Outcome::PromiseReaction {
+						origin,
+						arguments: frame.edges[ARGUMENTS],
+						catch: matches!(method, Builtin::PromiseCatch),
+					},
+					1,
+				);
+			}
 			Builtin::Random => {
 				return (
 					Outcome::Return(Value::Number(intrinsic::random(
@@ -1138,6 +1176,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								|| is(record.edges[GLOBAL], Kind::Weak)
 								|| is(record.edges[GLOBAL], Kind::Registry)
 								|| is(record.edges[GLOBAL], Kind::Array)
+								|| is(record.edges[GLOBAL], Kind::Promise)
 						} else {
 							record.edges[GLOBAL] == Id::NONE
 						}

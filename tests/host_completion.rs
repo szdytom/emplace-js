@@ -43,6 +43,38 @@ const BINDINGS: [NativeBinding<Host>; 2] = [
 	},
 ];
 
+#[test]
+fn a_parked_promise_reaction_is_restored_before_host_completion() {
+	let mut memory = [0; 64 * 1024];
+	let mut restored_memory = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	let mut host = Host::default();
+	interpreter.define_native("fetch", BindingId(1)).unwrap();
+	interpreter
+		.start_module(
+			"const p = fetch().then(function (n) { return n + 2; }); throw await p;",
+		)
+		.unwrap();
+	assert_eq!(
+		drive(&mut interpreter, &mut host),
+		StepStatus::WaitingForHost
+	);
+	let request = host.requests[0];
+
+	let mut snapshot = vec![0; interpreter.snapshot_size()];
+	interpreter.capture(&mut snapshot).unwrap();
+	let mut restored =
+		Interpreter::restore(&mut restored_memory, &snapshot).unwrap();
+	restored
+		.resolve_host_completion(request, Value::Number(40.0))
+		.unwrap();
+	assert_eq!(
+		drive(&mut restored, &mut host),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
+	);
+	assert_eq!(host.requests, [request]);
+}
+
 fn drive(interpreter: &mut Interpreter<'_>, host: &mut Host) -> StepStatus {
 	for _ in 0..10_000 {
 		match interpreter.step_with(5, host, &BINDINGS) {

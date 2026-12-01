@@ -1,6 +1,6 @@
 # Snapshot format
 
-Version 1 is an implementation format for this development version of Emplace
+Version 2 is an implementation format for this development version of Emplace
 JS. A snapshot contains an explicit little-endian encoding of state. All
 offsets below are byte offsets. Reserved bytes must be zero.
 
@@ -9,7 +9,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 1 |
+| 8 | 4 | Format version, currently 2 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -44,7 +44,7 @@ All payload integers are unsigned unless otherwise specified.
 | 9 | Compiler | Current token, first instruction, last instruction, top task, compiler context | 32-bit function nesting depth at 0 |
 | 10 | Compiler task | Next task, pending branch, loop start | Task state |
 | 11 | Instruction | Next instruction, branch or function entry target or name cursor | Opcode at 0, value or call metadata |
-| 12 | Evaluation | Code instance, active phase, operand stack, JavaScript activation, active native frame | Phase at 0, memory recovery phase at 1, error offset at 4 or thrown value |
+| 12 | Evaluation | Code instance, active phase, operand stack, JavaScript activation, native frame or thrown operand | Phase at 0, memory recovery phase at 1, exception or await state at 3, error offset at 4 or thrown value |
 | 13 | Operand | Next operand, referenced value | Value or callable |
 | 14 | Global name | Next name, name source, optional object | Global binding state |
 | 15 | Native frame | Argument list, candidate name or reserved host completion, source or argument cursor, candidate cursor, reserved result operand | Native frame state |
@@ -56,8 +56,8 @@ All payload integers are unsigned unless otherwise specified.
 | 21 | Import | Next static import, specifier source cursor, resolved evaluation, referring code, import names or dynamic promise | Import state |
 | 22 | Load queues | First pending node, last pending node, first ready node, last ready node | |
 | 23 | Load node | Next node, import | |
-| 24 | Promise | Fulfilled module evaluation | State at 0, rejection phase at 1, scalar value or error payload |
-| 25 | Module task | Current evaluation, static dependency stack, dynamic import awaiting completion, next parked task, kept-object list | Cleanup-task flag at 0 |
+| 24 | Promise | Settled value reference, first pending reaction, last pending reaction | State at 0, rejection phase at 1, encoded value or error payload |
+| 25 | Module task | Current evaluation, static dependency stack, dynamic import or promise reaction awaiting completion, next parked task, kept-object list | Task type at 0, with evaluation (0), cleanup (1), and promise reaction (2) |
 | 26 | Host completion | Next completion, pending promise | 64-bit completion ID at 0 |
 | 27 | Compiler context | Code instance, current lexical scope instruction | Compilation mode at 0 |
 | 28 | Declaration | Next declaration, name source cursor, import, remote name source cursor, linked binding | Declaration state |
@@ -89,6 +89,8 @@ All payload integers are unsigned unless otherwise specified.
 | 54 | Array index lookup | Next candidate and previous item | 32-bit target index at 0 |
 | 55 | Exception handler | Previous stack slot, catch instruction, saved lexical environment | |
 | 56 | Error object | | Error phase at 0 and source offset at 4 when present |
+| 57 | Promise reaction | Next reaction, source promise, destination promise or awaiting task, fulfillment callback, rejection callback | Reaction type at 0, with callback (0), await (1), forwarding (2), and adoption (3) |
+| 58 | Promise reaction queue | First ready reaction, last ready reaction, selected awaiting task | |
 
 ## Evaluation state
 
@@ -127,7 +129,8 @@ evaluating dependencies. Payload byte 16 contains the 32-bit task
 index used to distinguish dependencies in the same traversal from
 dependencies in other tasks. Phase 14 is an await continuation. Its active
 reference points to the await instruction and the operand stack holds
-the awaited value. Phase 15 instantiates the module's lexical cells before
+the awaited value. Byte 3 is 0 while waiting for the reaction and 1
+once the reaction releases the task. Phase 15 instantiates the module's lexical cells before
 linking, and phase 16 is a module link error with the usual source offset at
 byte 4. A reference error records the 32-bit source
 position at byte 4. Native errors store the 64-bit binding ID at byte 8.
@@ -190,15 +193,22 @@ The 64-bit request ID starts at byte 16. Restoration makes outstanding
 requests eligible for dispatch in restore mode. Requests in the ready
 queue already have a host result and keep that result across restoration.
 
-A promise has state 0 (pending), 1 (fulfilled), or 2 (rejected). A
-fulfilled import points to the evaluated module that provides its namespace. A fulfilled host promise stores its scalar value at the
-standard value offset. A rejected host promise stores a throw phase
-and a scalar reason. Pending host completions remain linked from the
-root across restoration. The host controls if or when to repeat the
-associated operation. A rejected import stores the evaluation error phase at byte
-1 and the corresponding error payload at bytes 4 through 15.
+A promise has state 0 (pending), 1 (fulfilled), or 2 (rejected).
+A fulfilled promise or a promise rejected by a guest value carries the
+operand type at byte 2, subtype at 3, and method subtype at 6. The value
+and binding ID use the ordinary operand payload offsets. Implicit
+rejections carry the evaluation error phase at byte 1 and the error
+payload at bytes 4 through 15. Pending host completions remain linked
+from the root across restoration. The host controls if or when to
+repeat the associated operation.
 The dynamic import opcode uses the same span fields as name resolution
 with the span pointing to the quoted module specifier.
+
+Pending promises retain their reactions in registration order. Settlement
+appends the entire list to the pinned ready queue. A callback runs as a
+task and forwards its return value or rejection to the destination
+promise. Await reactions mark their task eligible and make it the next
+task selected from the parked list.
 
 A declaration stores flags at byte 0 for constant (bit 0), exported
 (bit 1), imported (bit 2), parameter (bit 3), and catch binding (bit 4). Byte 1 is the local name's chunk offset,

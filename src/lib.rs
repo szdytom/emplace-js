@@ -19,6 +19,7 @@ mod module;
 mod native;
 mod object;
 mod promise;
+mod reaction;
 mod syntax;
 mod text;
 mod weak;
@@ -228,7 +229,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -490,10 +491,10 @@ impl<'mem> Interpreter<'mem> {
 				return Err(SnapshotError::Malformed);
 			}
 		} else if entry == Id::NONE
-			|| heap.get(graph).is_none_or(|graph| {
-				graph.kind != Kind::ModuleGraph
-					|| !module::valid_graph(&heap, graph, entry)
-			}) {
+			|| heap
+				.get(graph)
+				.is_none_or(|graph| graph.kind != Kind::ModuleGraph)
+		{
 			return Err(SnapshotError::Malformed);
 		}
 		if !promise::valid_pending(&heap, record) {
@@ -526,6 +527,7 @@ impl<'mem> Interpreter<'mem> {
 			next = entry.edges[0];
 		}
 		let mut has_registry = false;
+		let mut has_reaction = false;
 		for index in 2..=count {
 			let id = Id::new(index);
 			if let Some(record) = heap.get(id) {
@@ -555,6 +557,9 @@ impl<'mem> Interpreter<'mem> {
 					| Kind::Binding
 					| Kind::ScopeSetup => lexical::valid(&heap, record),
 					Kind::ExportSearch => linking::valid(&heap, record),
+					Kind::Reaction | Kind::ReactionQueue => {
+						reaction::valid(&heap, record)
+					}
 					Kind::Array | Kind::ArrayItem | Kind::ArraySearch => {
 						array::valid(&heap, record)
 					}
@@ -594,16 +599,32 @@ impl<'mem> Interpreter<'mem> {
 					module::reissue(&mut heap, id, record);
 				}
 				has_registry |= record.kind == Kind::Registry;
-				if record.kind == Kind::CleanupQueue {
-					if !heap.attach_cleanup(id) {
-						return Err(SnapshotError::Malformed);
+				has_reaction |= record.kind == Kind::Reaction;
+				match record.kind {
+					Kind::CleanupQueue => {
+						if !heap.attach_cleanup(id) {
+							return Err(SnapshotError::Malformed);
+						}
 					}
-				} else {
-					heap.pin(id, false);
+					Kind::ReactionQueue => {
+						if !heap.attach_reactions(id) {
+							return Err(SnapshotError::Malformed);
+						}
+					}
+					_ => heap.pin(id, false),
 				}
 			}
 		}
 		if has_registry && heap.cleanup() == Id::NONE {
+			return Err(SnapshotError::Malformed);
+		}
+		let priority = reaction::priority(&heap);
+		if (has_reaction && heap.reactions() == Id::NONE)
+			|| heap
+				.get(graph)
+				.map_or(heap.reactions() != Id::NONE, |graph| {
+					!module::valid_graph(&heap, graph, entry, priority)
+				}) {
 			return Err(SnapshotError::Malformed);
 		}
 		heap.pin(root, true);
