@@ -45,6 +45,17 @@ pub(crate) fn install_base_properties(
 			object::CONFIGURABLE,
 		)?;
 	}
+	for &(name, method) in crate::iterator_consumer::METHODS {
+		let mut value = intrinsic::callable_value(Builtin::IteratorConsumer);
+		value.data[3] = method as u8;
+		object::add_intrinsic_property(
+			heap,
+			base,
+			name,
+			value,
+			object::WRITABLE | object::CONFIGURABLE,
+		)?;
+	}
 	Ok(())
 }
 

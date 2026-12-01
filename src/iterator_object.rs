@@ -66,7 +66,7 @@ pub(crate) fn prototypes(heap: &mut Heap<'_>) -> Result<Record, MemoryError> {
 	let parent = object::object_prototype(heap)?;
 	let iterator = symbol::well_known(heap, symbol::ITERATOR)?;
 	let tag = symbol::well_known(heap, symbol::TO_STRING_TAG)?;
-	heap.require(24)?;
+	heap.require(24 + 2 * crate::iterator_consumer::METHODS.len() as u32)?;
 	let base = object::with_prototype(heap, parent)?;
 	object::set_data_property(
 		heap,

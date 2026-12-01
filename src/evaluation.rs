@@ -5229,6 +5229,89 @@ fn invoke<C>(
 			)?;
 			return Ok(work);
 		}
+		Outcome::InvalidIteratorCallback(receiver) => {
+			heap.require(4)?;
+			let iterator = crate::iterator_protocol::start_direct_for_close(
+				heap, receiver,
+			)?;
+			job.edges[STACK] = crate::iteration::attach_protocol(
+				heap,
+				iterator,
+				job.edges[STACK],
+			)?;
+			install_iterator_handler(heap, job, BINDING_ITERATOR_HANDLER)?;
+			raise_runtime(heap, job, TYPE);
+		}
+		Outcome::StartIteratorConsumer {
+			method,
+			receiver,
+			arguments,
+		} => {
+			let state = crate::iterator_consumer::start(
+				heap, method, receiver, arguments,
+			)?;
+			native::set_builtin_cursor(heap, frame, state);
+			return Ok(work);
+		}
+		Outcome::StepIteratorConsumer(state) => {
+			use crate::iterator_consumer;
+			use crate::iterator_protocol::{self, Mode, Step};
+			let protocol = iterator_consumer::protocol(heap, state);
+			if let Some((callback, arguments, count)) =
+				iterator_consumer::call(heap, state)
+			{
+				heap.require(6 + count as u32)?;
+				job.edges[STACK] = crate::iteration::attach_protocol(
+					heap,
+					protocol,
+					job.edges[STACK],
+				)?;
+				install_iterator_handler(heap, job, BINDING_ITERATOR_HANDLER)?;
+				iterator_protocol::enter_body(heap, protocol);
+				let mut resume = Record::new(Kind::Instruction);
+				resume.data[0] = Op::IteratorConsumerValue as u8;
+				resume.edges[1] = frame;
+				resume.edges[2] = state;
+				call_with_arguments(
+					heap,
+					job,
+					resume,
+					callback,
+					Record::new(Kind::Operand),
+					&arguments[..count],
+				)?;
+				return Ok(work);
+			}
+			match drive_iterator_protocol(
+				heap,
+				job,
+				protocol,
+				frame,
+				Mode::Read,
+			)? {
+				None => return Ok(work),
+				Some(Step::Value) => {
+					iterator_consumer::yielded(heap, state)?;
+					return Ok(work);
+				}
+				Some(Step::Done) => {
+					if let Some(value) = iterator_consumer::result(heap, state)
+					{
+						job.edges[STACK] = native::push_operand(
+							heap,
+							frame,
+							job.edges[STACK],
+							value,
+						);
+						job.edges[ACTIVE] = instruction.edges[0];
+					} else {
+						raise_runtime(heap, job, TYPE);
+					}
+				}
+				Some(Step::Invalid) => raise_runtime(heap, job, TYPE),
+				_ => unreachable!(),
+			}
+		}
 		Outcome::StartIteratorFrom(input) => {
 			let cursor = crate::iterator_constructor::start(heap, input)?;
 			native::set_builtin_cursor(heap, frame, cursor);
@@ -8148,6 +8231,14 @@ fn execute(
 			let frame = instruction.edges[1];
 			native::set_builtin_cursor(heap, frame, slot);
 			job.edges[NATIVE] = frame;
+		}
+		Op::IteratorConsumerValue => {
+			job.edges[STACK] = crate::iterator_consumer::receive(
+				heap,
+				instruction.edges[2],
+				job.edges[STACK],
+			);
+			job.edges[NATIVE] = instruction.edges[1];
 		}
 		Op::JsonReviveValue => {
 			job.edges[STACK] = crate::json_revive::receive(

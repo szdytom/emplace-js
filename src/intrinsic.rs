@@ -220,6 +220,7 @@ pub(crate) enum Builtin {
 	IteratorConstructorSetter,
 	IteratorTagGetter,
 	IteratorTagSetter,
+	IteratorConsumer,
 }
 
 impl Builtin {
@@ -417,6 +418,7 @@ impl Builtin {
 			190 => Self::IteratorConstructorSetter,
 			191 => Self::IteratorTagGetter,
 			192 => Self::IteratorTagSetter,
+			193 => Self::IteratorConsumer,
 			_ => return None,
 		})
 	}
@@ -486,6 +488,7 @@ impl Builtin {
 				| Self::IteratorWrapReturn
 				| Self::IteratorConstructorSetter
 				| Self::IteratorTagSetter
+				| Self::IteratorConsumer
 				| Self::TypedArrayValues
 				| Self::DataViewMethod
 				| Self::ArrayBufferGetter
@@ -632,6 +635,9 @@ impl Builtin {
 			Self::IteratorConstructorSetter => ("set constructor", 1.0),
 			Self::IteratorTagGetter => ("get [Symbol.toStringTag]", 0.0),
 			Self::IteratorTagSetter => ("set [Symbol.toStringTag]", 1.0),
+			Self::IteratorConsumer => {
+				crate::iterator_consumer::signature(method)?
+			}
 			Self::NumberIsFinite => ("isFinite", 1.0),
 			Self::NumberIsInteger => ("isInteger", 1.0),
 			Self::NumberIsNaN => ("isNaN", 1.0),
@@ -1482,6 +1488,7 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 							| Builtin::CollectionNext
 							| Builtin::DateMethod
 							| Builtin::DateSetter
+							| Builtin::IteratorConsumer
 					) || builtin.signature(operand.data[3]).is_some())
 						&& (operand.edges[SCRIPT_RECEIVER] == Id::NONE
 							|| heap

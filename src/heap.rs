@@ -172,6 +172,7 @@ pub(crate) enum Kind {
 	JsonRevive = 144,
 	JsonReviveFrame = 145,
 	IteratorFrom = 146,
+	IteratorConsumer = 147,
 }
 
 impl Kind {
@@ -323,6 +324,7 @@ impl Kind {
 			144 => Self::JsonRevive,
 			145 => Self::JsonReviveFrame,
 			146 => Self::IteratorFrom,
+			147 => Self::IteratorConsumer,
 			_ => return None,
 		})
 	}

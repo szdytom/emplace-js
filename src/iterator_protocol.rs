@@ -66,6 +66,29 @@ pub(crate) fn start(heap: &mut Heap<'_>, input: Id) -> Result<Id, MemoryError> {
 	start_with_kind(heap, input, SYNC)
 }
 
+pub(crate) fn start_direct(
+	heap: &mut Heap<'_>,
+	iterator: Id,
+) -> Result<Id, MemoryError> {
+	let mut state = Record::new(Kind::IteratorProtocol);
+	state.data[0] = GET_NEXT;
+	state.edges[ITERATOR] = iterator;
+	heap.allocate(state)
+}
+
+pub(crate) fn start_direct_for_close(
+	heap: &mut Heap<'_>,
+	iterator: Id,
+) -> Result<Id, MemoryError> {
+	heap.require(2)?;
+	let mut state = Record::new(Kind::IteratorProtocol);
+	state.data[0] = NEXT_READY;
+	state.data[BODY_ACTIVE] = 1;
+	state.edges[ITERATOR] = iterator;
+	state.edges[NEXT] = heap.allocate(Record::new(Kind::Operand))?;
+	heap.allocate(state)
+}
+
 pub(crate) fn start_flattenable(
 	heap: &mut Heap<'_>,
 	input: Id,

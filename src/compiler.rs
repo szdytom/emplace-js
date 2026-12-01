@@ -308,10 +308,11 @@ pub(crate) enum Op {
 	JsonStringifyValue,
 	JsonReviveValue,
 	IteratorWrappedReturn,
+	IteratorConsumerValue,
 }
 
 impl Op {
-	const ALL: [Self; 184] = [
+	const ALL: [Self; 185] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -496,6 +497,7 @@ impl Op {
 		Self::JsonStringifyValue,
 		Self::JsonReviveValue,
 		Self::IteratorWrappedReturn,
+		Self::IteratorConsumerValue,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -6673,6 +6675,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::StringIndexValue) => {
 						is(record.edges[2], Kind::StringIndex)
 					}
+					Some(Op::IteratorConsumerValue) => {
+						is(record.edges[2], Kind::IteratorConsumer)
+					}
 					Some(Op::JsonReviveValue) => {
 						is(record.edges[2], Kind::JsonRevive)
 					}
@@ -6976,6 +6981,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							| Op::DateSetterValue
 							| Op::JsonStringifyValue
 							| Op::JsonReviveValue
+							| Op::IteratorConsumerValue
 							| Op::BuiltinInputValue
 							| Op::StringRawValue
 							| Op::StringAssemblyValue

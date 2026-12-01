@@ -347,6 +347,13 @@ pub(crate) enum Outcome {
 		cursor: Id,
 	},
 	StartIteratorFrom(Id),
+	InvalidIteratorCallback(Id),
+	StartIteratorConsumer {
+		method: crate::iterator_consumer::Method,
+		receiver: Id,
+		arguments: Id,
+	},
+	StepIteratorConsumer(Id),
 	StepIteratorFrom(Id),
 	IteratorWrappedNext {
 		receiver: Record,
@@ -826,6 +833,7 @@ pub(crate) fn step<C>(
 						Some(
 							Builtin::DateMethod
 								| Builtin::DateSetter
+								| Builtin::IteratorConsumer
 								| Builtin::DataViewMethod
 								| Builtin::ArrayBufferGetter
 								| Builtin::TypedArrayGetter
@@ -2000,6 +2008,34 @@ pub(crate) fn step<C>(
 					},
 					1,
 				);
+			}
+			Builtin::IteratorConsumer => {
+				let cursor = frame.edges[NAME_CURSOR];
+				if cursor != Id::NONE {
+					return (Outcome::StepIteratorConsumer(cursor), 1);
+				}
+				let receiver = frame.edges[GLOBAL];
+				if heap.get(receiver).is_none_or(crate::coercion::is_primitive)
+				{
+					return (Outcome::NotCallable, 1);
+				}
+				let method = crate::iterator_consumer::Method::decode(
+					frame.data[BUILTIN_DIRECT],
+				)
+				.unwrap();
+				let arguments = frame.edges[ARGUMENTS];
+				let outcome = if method.callback()
+					&& !heap.get(arguments).is_some_and(intrinsic::callable)
+				{
+					Outcome::InvalidIteratorCallback(receiver)
+				} else {
+					Outcome::StartIteratorConsumer {
+						method,
+						receiver,
+						arguments,
+					}
+				};
+				return (outcome, 1);
 			}
 			Builtin::IteratorFrom => {
 				let cursor = frame.edges[NAME_CURSOR];
@@ -4517,6 +4553,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						cursor == Id::NONE || heap.get(cursor).is_some_and(|entry| {
 							entry.kind == Kind::JsonRevive || entry.kind == Kind::Operand && entry.data[0] == intrinsic::TEXT
 						})
+					}
+					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::IteratorConsumer)) => {
+						crate::iterator_consumer::signature(record.data[BUILTIN_DIRECT]).is_some()
+							&& optional(record.edges[NAME_CURSOR], Kind::IteratorConsumer)
 					}
 					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::IteratorFrom)) => {
 						optional(record.edges[NAME_CURSOR], Kind::IteratorFrom)

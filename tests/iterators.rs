@@ -913,3 +913,55 @@ fn iterator_from_caches_next_and_wraps_direct_iterators_across_snapshots() {
 	"#,
 	);
 }
+
+#[test]
+fn iterator_consumers_resume_callbacks_and_close_their_sources() {
+	assert_snapshot_result(
+		r#"
+		const src = [1, 2, 3];
+		const copy = src.values().toArray();
+		if (copy === src || copy.join(',') !== '1,2,3' ||
+		    src.values().reduce((a, b, index) => a + b + index) !== 9 ||
+		    src.values().reduce((a, b, index) => a + b + index, 0) !== 9)
+			throw 1;
+		if ([1].values().reduce((a, b) => a === undefined ? b : 0, undefined) !== 1)
+			throw 2;
+		try { [].values().reduce(() => 0); throw 3; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		let trace = '';
+		function* source() {
+			try { yield 1; yield 2; yield 3; }
+			finally { trace += '!'; }
+		}
+		if (source().find((value, index) => { trace += index; return value === 2; }) !== 2 ||
+		    trace !== '01!' || [].values().some(() => true) ||
+		    ![].values().every(() => false))
+			throw 4;
+		let total = 0;
+		const result = source().forEach(function (value, index) {
+			if (this !== undefined) throw 5;
+			total += value + index;
+		});
+		if (result !== undefined || trace !== '01!!' || total !== 9) throw 6;
+		const sentinel = {};
+		const borrowed = Object.create(Iterator.prototype);
+		Object.defineProperty(borrowed, 'next', {
+			get() { trace += 'n'; return () => ({ done: false, value: 42 }); }
+		});
+		borrowed.return = function () { trace += 'r'; throw sentinel; };
+		try { borrowed.some(null); throw 7; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		if (trace !== '01!!r') throw 8;
+		try { borrowed.every(() => false); throw 9; }
+		catch (error) { if (error !== sentinel) throw error; }
+		if (trace !== '01!!rnr') throw 10;
+		try { source().forEach(() => { throw sentinel; }); throw 11; }
+		catch (error) { if (error !== sentinel) throw error; }
+		if (trace !== '01!!rnr!') throw 12;
+		const direct = { next() { throw sentinel; }, return() { throw 13; } };
+		try { Iterator.prototype.toArray.call(direct); throw 14; }
+		catch (error) { if (error !== sentinel) throw error; }
+		throw 42;
+	"#,
+	);
+}

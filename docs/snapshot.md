@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 181 |
+| 8 | 4 | Format version, currently 182 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -174,13 +174,11 @@ All payload integers are unsigned unless otherwise specified.
 | 140 | Collection cursor | Optional source collection operand, optional candidate entry, optional callback operand | Collection type at 0, iterator projection or callback mode at 1, 64-bit next insertion position at 8 and observed collection revision at 16. Iterator completion clears the references. |
 | 141 | Date calendar | Optional next argument operand | Component index at 0. Binary64 values at 8 and 16 hold the year and month until the date has been converted, after which they hold the computed day and accumulated time in milliseconds. |
 | 142 | Date setter | Date time backing, optional next argument, optional fourth converted numeric operand | Method and consumed argument count at 0 and 1, initial binary64 time at 4, and the first three converted numbers at 12, 20, and 28. |
-
 | 143 | JSON key collection | Array-like reader, output key array, object of seen names, optional pending key operand, optional property lookup | Phase at 0. |
-
 | 144 | JSON revival | Reviver operand, active traversal frame | |
 | 145 | JSON revival frame | Optional parent frame, holder operand, key text, optional original or replacement operand, optional property enumeration or next key | Phase at 0, next array element index and captured array length at 4 and 8. |
-
 | 146 | Iterator acquisition | Iterator protocol, optional prototype cursor | Prototype traversal flag at 0. |
+| 147 | Iterator consumer | Direct iterator protocol, optional callback, optional current element, optional reduction accumulator or output array | Method at 0, phase at 1, 64-bit callback index at 8. |
 
 ## Evaluation state
 
@@ -197,7 +195,12 @@ captures the length and refreshes its cursor after writes. Each value
 applies its hook and optional replacer before the serializer writes its
 property name. The replacer receives the containing object or array. A
 wrapper object serves as the holder for the top-level value. An array
-replacer collects distinct property names before traversing the value.\nPretty printing writes one indentation repetition per step.
+replacer collects distinct property names before traversing the value.
+Pretty printing writes one indentation repetition per step.
+
+Iterator consumers retain their current callback and element across
+reentrant calls. A stack handler closes the iterator if a callback throws.
+
 JSON parsing converts its input before lexing. With a reviver, a
 post-order traversal reads each property, calls the reviver, and applies
 the result before visiting the next sibling.
