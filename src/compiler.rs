@@ -46,10 +46,13 @@ pub(crate) enum Op {
 	CloseScope,
 	Initialize,
 	SetName,
+	CreateObject,
+	DefineProperty,
+	SetProperty,
 }
 
 impl Op {
-	const ALL: [Self; 32] = [
+	const ALL: [Self; 35] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -82,6 +85,9 @@ impl Op {
 		Self::CloseScope,
 		Self::Initialize,
 		Self::SetName,
+		Self::CreateObject,
+		Self::DefineProperty,
+		Self::SetProperty,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -119,10 +125,13 @@ enum Task {
 	Assignment,
 	ImportList,
 	ImportFrom,
+	ObjectKey,
+	ObjectValue,
+	PropertyAssignment,
 }
 
 impl Task {
-	const ALL: [Self; 27] = [
+	const ALL: [Self; 30] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -150,6 +159,9 @@ impl Task {
 		Self::Assignment,
 		Self::ImportList,
 		Self::ImportFrom,
+		Self::ObjectKey,
+		Self::ObjectValue,
+		Self::PropertyAssignment,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -779,6 +791,10 @@ impl Compiler<'_, '_> {
 						self.push(Task::Expression, 0)?;
 						self.replace(id, task, Task::Group, arg);
 					}
+					Token::LeftBrace => {
+						self.append(Op::CreateObject)?;
+						self.replace(id, task, Task::ObjectKey, arg);
+					}
 					Token::Function => {
 						self.replace(id, task, Task::FunctionStart, arg);
 					}
@@ -887,25 +903,56 @@ impl Compiler<'_, '_> {
 				task.edges[2] = Id::NONE;
 				self.replace(id, task, Task::Infix, arg);
 			}
-			Task::Property => {
-				if !matches!(
-					symbol,
-					Token::Name
-						| Token::While
-						| Token::If
-						| Token::Else
-						| Token::Throw
-						| Token::True
-						| Token::False
-						| Token::Null
-						| Token::Function
-						| Token::Return
-				) {
-					return Err(CompileError::Syntax(token.word(4)));
-				}
-				self.emit_name(Op::GetProperty, token)?;
+			Task::ObjectKey if symbol == Token::RightBrace => {
 				self.consume(token);
 				self.replace(id, task, Task::Infix, arg);
+			}
+			Task::ObjectKey => {
+				if !symbol.identifier_name() {
+					return Err(CompileError::Syntax(token.word(4)));
+				}
+				task.edges[3] = self.state.edges[TOKEN];
+				self.consume(token);
+				self.expect(Token::Colon)?;
+				self.push(Task::Expression, 0)?;
+				self.replace(id, task, Task::ObjectValue, arg);
+			}
+			Task::ObjectValue => {
+				if !matches!(symbol, Token::Comma | Token::RightBrace) {
+					return Err(CompileError::Syntax(token.word(4)));
+				}
+				self.emit_name(
+					Op::DefineProperty,
+					self.heap.read(task.edges[3]),
+				)?;
+				task.edges[3] = Id::NONE;
+				self.consume(token);
+				let next = if symbol == Token::Comma {
+					Task::ObjectKey
+				} else {
+					Task::Infix
+				};
+				self.replace(id, task, next, arg);
+			}
+			Task::Property => {
+				if !symbol.identifier_name() {
+					return Err(CompileError::Syntax(token.word(4)));
+				}
+				let name = self.state.edges[TOKEN];
+				self.consume(token);
+				if arg == 0 && self.token().data[0] == Token::Assign as u8 {
+					self.push(Task::Expression, 0)?;
+					self.consume(self.token());
+					task.edges[3] = name;
+					self.replace(id, task, Task::PropertyAssignment, arg);
+				} else {
+					self.emit_name(Op::GetProperty, token)?;
+					self.replace(id, task, Task::Infix, arg);
+				}
+			}
+			Task::PropertyAssignment => {
+				self.emit_name(Op::SetProperty, self.heap.read(task.edges[3]))?;
+				self.pop(task);
 			}
 			Task::CallArgument if symbol == Token::Comma => {
 				self.consume(token);
@@ -1040,9 +1087,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						)
 						&& record.word(4) != 0
 				}
-				Task::Name | Task::Assignment => {
-					is(record.edges[3], Kind::Token)
-				}
+				Task::Name
+				| Task::Assignment
+				| Task::ObjectValue
+				| Task::PropertyAssignment => is(record.edges[3], Kind::Token),
 				Task::ImportList | Task::ImportFrom => {
 					is(record.edges[2], Kind::Import)
 						&& optional(record.edges[3], Kind::Token)
@@ -1065,6 +1113,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							| Op::GetProperty
 							| Op::DynamicImport
 							| Op::SetName
+							| Op::DefineProperty
+							| Op::SetProperty
 					)
 				) {
 					record.word(16)

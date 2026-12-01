@@ -5,6 +5,7 @@ use crate::lexical;
 use crate::linking::{self, LinkStep, SearchStep};
 use crate::module::{self, ModuleId};
 use crate::native::{self, HostTick, NativeBinding, Outcome};
+use crate::object;
 use crate::promise;
 use crate::syntax::{self, LexStep};
 use crate::{
@@ -35,6 +36,7 @@ pub(crate) const LOAD_FAILED: u8 = 13;
 const AWAIT: u8 = 14;
 const LINK_PREPARE: u8 = 15;
 const LINK_FAILED: u8 = 16;
+const NATIVE_OBJECT: u8 = 17;
 
 const NORMAL: u8 = 0;
 const FINISH_COLLECTION: u8 = 1;
@@ -78,6 +80,7 @@ impl Interpreter<'_> {
 	) -> StepStatus {
 		let mut host = HostTick {
 			root: self.root,
+			instance: self.instance,
 			context,
 			bindings,
 			clock,
@@ -327,6 +330,7 @@ pub(crate) fn is_error(phase: u8) -> bool {
 			| TYPE
 			| LOAD_FAILED
 			| LINK_FAILED
+			| NATIVE_OBJECT
 	)
 }
 
@@ -445,6 +449,9 @@ fn status(job: &Record) -> Option<StepStatus> {
 		LINK_FAILED => StepStatus::Failed(ScriptError::ModuleLink {
 			offset: job.word(4),
 		}),
+		NATIVE_OBJECT => StepStatus::Failed(ScriptError::NativeObject(
+			native::BindingId(job.number(8)),
+		)),
 		_ => return None,
 	})
 }
@@ -520,11 +527,33 @@ fn advance<C>(
 				job.data[0] = AWAIT;
 				return Ok(1);
 			}
+			if op == Op::CreateObject {
+				job.edges[STACK] = object::create(heap, job.edges[STACK])?;
+				job.edges[ACTIVE] = instruction.edges[0];
+				return Ok(1);
+			}
+			if matches!(op, Op::DefineProperty | Op::SetProperty) {
+				let rhs = heap.read(job.edges[STACK]);
+				let target = heap.read(rhs.edges[0]);
+				if target.data[0] != intrinsic::ORDINARY_OBJECT {
+					stop(job, TYPE);
+				} else {
+					object_property(heap, job, target, instruction, op)?;
+				}
+				return Ok(1);
+			}
 			if op == Op::GetProperty {
-				let object = heap.read(job.edges[STACK]);
-				if object.data[0] == intrinsic::MODULE_NAMESPACE {
-					namespace_property(heap, job, object, instruction)?;
-					return Ok(1);
+				let target = heap.read(job.edges[STACK]);
+				match target.data[0] {
+					intrinsic::MODULE_NAMESPACE => {
+						namespace_property(heap, job, target, instruction)?;
+						return Ok(1);
+					}
+					intrinsic::ORDINARY_OBJECT => {
+						object_property(heap, job, target, instruction, op)?;
+						return Ok(1);
+					}
+					_ => {}
 				}
 			}
 			execute(heap, job, instruction, op)?;
@@ -532,6 +561,46 @@ fn advance<C>(
 		_ => unreachable!(),
 	}
 	Ok(1)
+}
+
+fn object_property(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	target: Record,
+	instruction: Record,
+	op: Op,
+) -> Result<(), MemoryError> {
+	let frame = job.edges[NATIVE];
+	if frame == Id::NONE {
+		job.edges[NATIVE] = object::prepare_search(heap, target.edges[1])?;
+		return Ok(());
+	}
+	let name = linking::Name::from_instruction(instruction);
+	let property = match object::search(heap, frame, name) {
+		object::Search::Pending => return Ok(()),
+		object::Search::Found(id) => id,
+		object::Search::Missing => Id::NONE,
+	};
+	let id = job.edges[STACK];
+	if op == Op::GetProperty {
+		let mut value = heap
+			.get(property)
+			.map_or_else(|| Record::new(Kind::Operand), object::operand);
+		value.edges[0] = target.edges[0];
+		heap.write(id, value);
+	} else {
+		let mut value = heap.read(id);
+		object::set_property(heap, target.edges[1], property, name, value)?;
+		if op == Op::DefineProperty {
+			job.edges[STACK] = value.edges[0];
+		} else {
+			value.edges[0] = target.edges[0];
+			heap.write(id, value);
+		}
+	}
+	job.edges[ACTIVE] = instruction.edges[0];
+	job.edges[NATIVE] = Id::NONE;
+	Ok(())
 }
 
 fn namespace_property(
@@ -719,6 +788,10 @@ fn invoke<C>(
 			stop(job, INCOMPATIBLE);
 			job.set_number(8, id.0);
 		}
+		Outcome::InvalidObject(id) => {
+			stop(job, NATIVE_OBJECT);
+			job.set_number(8, id.0);
+		}
 		Outcome::WorkLimit(id) => {
 			stop(job, WORK_LIMIT);
 			job.set_number(8, id.0);
@@ -728,7 +801,7 @@ fn invoke<C>(
 	Ok(work)
 }
 
-fn current_scope(heap: &Heap<'_>, job: &Record) -> Id {
+pub(crate) fn current_scope(heap: &Heap<'_>, job: &Record) -> Id {
 	heap.get(job.edges[ACTIVATION])
 		.map_or(Id::NONE, |frame| frame.edges[lexical::ACT_SCOPE])
 }
@@ -951,7 +1024,8 @@ fn equal(left: &Record, right: &Record) -> bool {
 		}
 		intrinsic::SCRIPT_FUNCTION
 		| intrinsic::PROMISE
-		| intrinsic::MODULE_NAMESPACE => left.edges[1] == right.edges[1],
+		| intrinsic::MODULE_NAMESPACE
+		| intrinsic::ORDINARY_OBJECT => left.edges[1] == right.edges[1],
 		_ => unreachable!(),
 	}
 }
@@ -996,7 +1070,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					entry.kind == Kind::Instruction
 						&& entry.data[0] == Op::OpenScope as u8
 				}),
-				LINKED | LOAD_FAILED | LINK_FAILED => active == Id::NONE,
+				LINKED | LOAD_FAILED | LINK_FAILED | NATIVE_OBJECT => {
+					active == Id::NONE
+				}
 				COMPLETE | SYNTAX | THROW | REFERENCE | INCOMPATIBLE
 				| WORK_LIMIT => active == Id::NONE,
 				_ => false,
@@ -1023,6 +1099,16 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								}
 								Some(Op::GetProperty) => {
 									is(record.edges[NATIVE], Kind::ExportSearch)
+										|| is(
+											record.edges[NATIVE],
+											Kind::PropertySearch,
+										)
+								}
+								Some(Op::DefineProperty | Op::SetProperty) => {
+									is(
+										record.edges[NATIVE],
+										Kind::PropertySearch,
+									)
 								}
 								_ => false,
 							}

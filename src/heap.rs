@@ -60,6 +60,8 @@ pub(crate) enum Kind {
 	Function = 32,
 	ImportName = 33,
 	ExportSearch = 34,
+	Property = 35,
+	PropertySearch = 36,
 }
 
 impl Kind {
@@ -99,6 +101,8 @@ impl Kind {
 			32 => Self::Function,
 			33 => Self::ImportName,
 			34 => Self::ExportSearch,
+			35 => Self::Property,
+			36 => Self::PropertySearch,
 			_ => return None,
 		})
 	}

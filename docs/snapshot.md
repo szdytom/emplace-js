@@ -36,7 +36,7 @@ All payload integers are unsigned unless otherwise specified.
 | 1 | Root | Snapshot registration list, entry evaluation, native names, module graph, pending host completions | Two 64-bit xoroshiro128++ state words at 0 and 8, 64-bit host completion counter at 16 |
 | 2 | Host handle | Object | 64-bit handle serial |
 | 3 | Snapshot registration | Object, next registration | 64-bit snapshot key |
-| 4 | Object | | |
+| 4 | Object | First own property | |
 | 5 | Weak edge | Target (weak) | |
 | 6 | Source | Next source chunk | Byte count at 0, UTF-8 bytes from 1 |
 | 7 | Lexer | Input cursor, first token, last token, token start cursor | Lexer state |
@@ -46,7 +46,7 @@ All payload integers are unsigned unless otherwise specified.
 | 11 | Instruction | Next instruction, branch or function entry target or name cursor | Opcode at 0, value or call metadata |
 | 12 | Evaluation | Code instance, active phase, operand stack, JavaScript activation, active native frame | Phase at 0, memory recovery phase at 1, error offset at 4 or thrown value |
 | 13 | Operand | Next operand, referenced value | Value or callable |
-| 14 | Native name | Next name, name source | 32-bit length at 4, 64-bit binding ID at 8 |
+| 14 | Global name | Next name, name source, optional object | Global binding state |
 | 15 | Native frame | Argument list, candidate name or reserved host completion, source or argument cursor, candidate cursor, reserved result operand | Native frame state |
 | 16 | Code instance | Full source, entry instruction, module subscribers, first import, last import | Identity-present flag at 0, 64-bit module identity at 8 |
 | 17 | JavaScript activation | Previous activation, saved operand stack, saved instruction, suspended native frame, lexical environment | Root or called activation flag at 0 |
@@ -67,6 +67,8 @@ All payload integers are unsigned unless otherwise specified.
 | 32 | JavaScript function | Entry instruction, captured environment | |
 | 33 | Import name | Next import name, declaration | |
 | 34 | Export lookup | Candidate binding, original name source, two comparison cursors, optional import name | Lookup state |
+| 35 | Own property | Next property, name source, referenced value | Value payload, 32-bit name length at 24, chunk offset at 28 |
+| 36 | Property lookup | Candidate property, two comparison cursors | Phase at 0, comparison offsets at 1 and 2, 32-bit remaining length at 4 |
 
 ## Evaluation state
 
@@ -118,11 +120,18 @@ stores a syntax error offset or a thrown value.
 
 ## Native calls
 
+A global name stores its entry type at byte 0, with native binding (0)
+or embedded value (1). Its name length is a 32-bit word at byte 4. A
+native global stores its 64-bit binding ID at byte 8. An embedded
+primitive stores its numeric payload at byte 16 and its value tag at
+byte 24. An embedded object points to the interpreter-owned object
+rather than to a host handle.
+
 The name resolution, assignment, and property lookup opcodes store a chunk offset at
 byte 1, a 32-bit name length at byte 16 and a 32-bit source position at
 byte 24. Operand byte 0 identifies a scalar, native function, built-in
 namespace, built-in function, JavaScript function, promise, or module
-namespace with tags 0 through 6. A native function stores its 64-bit binding ID at byte 16. A built-in
+namespace, or ordinary object with tags 0 through 7. A native function stores its 64-bit binding ID at byte 16. A built-in
 namespace or function uses byte 1 for its discriminant, defined in
 `src/intrinsic.rs`. The call opcode stores a 32-bit argument count at
 byte 20.

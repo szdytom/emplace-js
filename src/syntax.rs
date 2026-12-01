@@ -71,10 +71,11 @@ pub(crate) enum Token {
 	Await,
 	Let,
 	Const,
+	Colon,
 }
 
 impl Token {
-	const ALL: [Self; 38] = [
+	const ALL: [Self; 39] = [
 		Self::End,
 		Self::Name,
 		Self::Number,
@@ -113,10 +114,32 @@ impl Token {
 		Self::Await,
 		Self::Let,
 		Self::Const,
+		Self::Colon,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
 		Self::ALL.get(byte as usize).copied()
+	}
+
+	pub(crate) fn identifier_name(self) -> bool {
+		matches!(
+			self,
+			Self::Name
+				| Self::While
+				| Self::If
+				| Self::Else
+				| Self::Throw
+				| Self::True
+				| Self::False
+				| Self::Null
+				| Self::Function
+				| Self::Return
+				| Self::Import
+				| Self::Export
+				| Self::Await
+				| Self::Let
+				| Self::Const
+		)
 	}
 
 	fn identifier(prefix: &[u8]) -> Self {
@@ -190,11 +213,19 @@ pub(crate) fn matches_text(
 	token: Record,
 	expected: &[u8],
 ) -> bool {
-	if token.word(8) as usize != expected.len() {
+	span_matches(heap, token.edges[1], token.data[2], token.word(8), expected)
+}
+
+pub(crate) fn span_matches(
+	heap: &Heap<'_>,
+	mut id: Id,
+	mut offset: u8,
+	length: u32,
+	expected: &[u8],
+) -> bool {
+	if length as usize != expected.len() {
 		return false;
 	}
-	let mut id = token.edges[1];
-	let mut offset = token.data[2];
 	for &wanted in expected {
 		let (actual, next, next_offset) = read_source(heap, id, offset);
 		if actual != wanted {
@@ -343,6 +374,7 @@ pub(crate) fn step(
 					b';' => Token::Semicolon,
 					b',' => Token::Comma,
 					b'.' => Token::Dot,
+					b':' => Token::Colon,
 					b'*' => Token::Multiply,
 					b'%' => Token::Remainder,
 					b'+' => Token::Plus,

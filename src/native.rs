@@ -4,7 +4,8 @@ use crate::heap::{Heap, Id, Kind, Record};
 use crate::intrinsic::{self, Builtin};
 use crate::lexical;
 use crate::{
-	HostCompletionId, Interpreter, MemoryError, Value, promise, syntax,
+	HostCompletionId, HostValue, Interpreter, MemoryError, ObjectHandle, Value,
+	object, promise, syntax,
 };
 
 pub(crate) const GLOBALS: usize = 2;
@@ -45,6 +46,7 @@ pub type NativeState = [u8; 16];
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DefineNativeError {
 	InvalidName,
+	InvalidHandle,
 	Memory(MemoryError),
 }
 
@@ -64,6 +66,7 @@ pub enum NativeAction {
 		state: NativeState,
 	},
 	Return(Value),
+	ReturnObject(ObjectHandle),
 	/// Returns a promise to be resolved through the frame's completion ID.
 	ReturnPromise,
 	Throw(Value),
@@ -101,6 +104,7 @@ pub enum NativeResume {
 pub struct NativeFrame<'view, 'mem> {
 	heap: &'view Heap<'mem>,
 	record: Record,
+	instance: u64,
 }
 
 impl NativeFrame<'_, '_> {
@@ -138,6 +142,24 @@ impl NativeFrame<'_, '_> {
 			Value::decode(&record)
 		})
 	}
+	/// Checks argument identity against a handle retained by this interpreter.
+	pub fn argument_is_object(
+		&self,
+		index: usize,
+		handle: ObjectHandle,
+	) -> bool {
+		let Some(object) = handle.resolve(self.heap, self.instance) else {
+			return false;
+		};
+		let mut next = self.record.edges[ARGUMENTS];
+		for _ in 0..index {
+			let Some(operand) = self.heap.get(next) else {
+				return false;
+			};
+			next = operand.edges[0];
+		}
+		self.heap.get(next).and_then(object::operand_id) == Some(object)
+	}
 }
 
 impl Interpreter<'_> {
@@ -150,30 +172,83 @@ impl Interpreter<'_> {
 		name: &str,
 		binding: BindingId,
 	) -> Result<(), DefineNativeError> {
+		let mut global = Record::new(Kind::Global);
+		global.set_number(BINDING, binding.0);
+		self.install_global(name, global)
+	}
+
+	/// Exposes a primitive or retained object under a guest-visible name.
+	pub fn define_global(
+		&mut self,
+		name: &str,
+		value: HostValue,
+	) -> Result<(), DefineNativeError> {
+		let mut global = Record::new(Kind::Global);
+		global.data[0] = 1;
+		match value {
+			HostValue::Primitive(value) => {
+				let mut operand = Record::new(Kind::Operand);
+				value.encode(&mut operand);
+				global.data[24] = operand.data[7];
+				global.set_number(16, operand.number(8));
+			}
+			HostValue::Object(handle) => {
+				global.edges[2] = handle
+					.resolve(&self.heap, self.instance)
+					.ok_or(DefineNativeError::InvalidHandle)?;
+			}
+		}
+		self.install_global(name, global)
+	}
+
+	fn install_global(
+		&mut self,
+		name: &str,
+		mut global: Record,
+	) -> Result<(), DefineNativeError> {
 		if !identifier_name(name) {
 			return Err(DefineNativeError::InvalidName);
 		}
 		let mut root = self.heap.read(self.root);
 		let mut next = root.edges[GLOBALS];
-		while let Some(mut global) = self.heap.get(next) {
-			if same_name(&self.heap, &global, name) {
-				global.set_number(BINDING, binding.0);
+		while let Some(current) = self.heap.get(next) {
+			if same_name(&self.heap, &current, name) {
+				global.edges[0] = current.edges[0];
+				global.edges[1] = current.edges[1];
+				global.set_word(LEFT, current.word(LEFT));
 				self.heap.write(next, global);
 				return Ok(());
 			}
-			next = global.edges[0];
+			next = current.edges[0];
 		}
-
 		let source = syntax::store_source(&mut self.heap, name, 1)?;
-		let mut global = Record::new(Kind::Global);
 		global.edges[0] = root.edges[GLOBALS];
 		global.edges[1] = source;
 		global.set_word(LEFT, name.len() as u32);
-		global.set_number(BINDING, binding.0);
 		root.edges[GLOBALS] = self.heap.allocate(global)?;
 		self.heap.write(self.root, root);
 		Ok(())
 	}
+}
+
+fn global_operand(heap: &Heap<'_>, global: Record) -> Option<Record> {
+	if global.edges[2] != Id::NONE {
+		return object::from_id(heap, global.edges[2]);
+	}
+	let mut operand = Record::new(Kind::Operand);
+	match global.data[0] {
+		0 => {
+			operand.data[0] = intrinsic::NATIVE_FUNCTION;
+			operand.set_number(16, global.number(BINDING));
+		}
+		1 => {
+			operand.data[7] = global.data[24];
+			operand.set_number(8, global.number(16));
+			Value::decode(&operand)?;
+		}
+		_ => return None,
+	}
+	Some(operand)
 }
 
 fn identifier_name(name: &str) -> bool {
@@ -186,21 +261,13 @@ fn identifier_name(name: &str) -> bool {
 }
 
 fn same_name(heap: &Heap<'_>, global: &Record, name: &str) -> bool {
-	if global.word(LEFT) as usize != name.len() {
-		return false;
-	}
-	let mut cursor = global.edges[1];
-	let mut offset = 0;
-	for byte in name.bytes() {
-		let (actual, next, next_offset) =
-			syntax::read_source(heap, cursor, offset);
-		if byte != actual {
-			return false;
-		}
-		cursor = next;
-		offset = next_offset;
-	}
-	true
+	syntax::span_matches(
+		heap,
+		global.edges[1],
+		0,
+		global.word(LEFT),
+		name.as_bytes(),
+	)
 }
 
 pub(crate) enum Outcome {
@@ -213,6 +280,7 @@ pub(crate) enum Outcome {
 	Throw(Record),
 	Incompatible(BindingId),
 	WorkLimit(BindingId),
+	InvalidObject(BindingId),
 	UnknownName,
 	NotCallable,
 }
@@ -236,6 +304,7 @@ pub(crate) fn start(
 
 pub(crate) struct HostTick<'tick, C> {
 	pub(crate) root: Id,
+	pub(crate) instance: u64,
 	pub(crate) context: &'tick mut C,
 	pub(crate) bindings: &'tick [NativeBinding<C>],
 	pub(crate) clock: &'tick mut dyn FnMut() -> i64,
@@ -346,10 +415,10 @@ pub(crate) fn step<C>(
 				if candidate.kind == Kind::Binding {
 					return (Outcome::Binding(target), 1);
 				}
-				let mut operand = Record::new(Kind::Operand);
-				operand.data[0] = intrinsic::NATIVE_FUNCTION;
-				operand.set_number(16, candidate.number(BINDING));
-				return (Outcome::Resolved(operand), 1);
+				return (
+					Outcome::Resolved(global_operand(heap, candidate).unwrap()),
+					1,
+				);
 			} else {
 				frame.edges[NAME_CURSOR] = name_next;
 				frame.edges[GLOBAL_CURSOR] = global_next;
@@ -451,6 +520,7 @@ pub(crate) fn step<C>(
 			let input = NativeFrame {
 				heap,
 				record: frame,
+				instance: host.instance,
 			};
 			let result = (binding.step)(host.context, input);
 			let work = result.work.get();
@@ -474,6 +544,10 @@ pub(crate) fn step<C>(
 					Outcome::Pending
 				}
 				NativeAction::Return(value) => Outcome::Return(value),
+				NativeAction::ReturnObject(handle) => handle
+					.resolve(heap, host.instance)
+					.and_then(|object| object::from_id(heap, object))
+					.map_or(Outcome::InvalidObject(id), Outcome::Resolved),
 				NativeAction::ReturnPromise => {
 					let mut operand = Record::new(Kind::Operand);
 					operand.data[0] = intrinsic::PROMISE;
@@ -572,7 +646,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		Kind::Global => {
 			record.word(LEFT) != 0
 				&& optional(record.edges[0], Kind::Global)
-				&& is(record.edges[1], Kind::Source)
+				&& syntax::has_span(heap, record.edges[1], 0, record.word(LEFT))
+				&& record.data[0] <= 1
+				&& (record.data[0] != 0 || record.edges[2] == Id::NONE)
+				&& global_operand(heap, record).is_some()
 		}
 		Kind::Native => {
 			let phase = record.data[PHASE];

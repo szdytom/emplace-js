@@ -12,14 +12,15 @@ mod lexical;
 mod linking;
 mod module;
 mod native;
+mod object;
 mod promise;
 mod syntax;
 
 use heap::{Heap, Id, Kind, Record, SLOT_BYTES};
 
 pub use module::{
-	ModuleId, ModuleLoad, ModuleLoadError, ModuleLoadMode, ModuleLoader,
-	ModuleRequest, ModuleRequestId,
+	ExportError, ModuleId, ModuleLoad, ModuleLoadError, ModuleLoadMode,
+	ModuleLoader, ModuleRequest, ModuleRequestId,
 };
 pub use native::{
 	BindingId, DefineNativeError, NativeAction, NativeBinding, NativeFrame,
@@ -116,6 +117,7 @@ pub enum ScriptError {
 	Thrown(Value),
 	NativeContinuation(BindingId),
 	NativeWorkLimit(BindingId),
+	NativeObject(BindingId),
 }
 
 /// Result of advancing the interpreter for one host tick.
@@ -166,6 +168,24 @@ pub struct ObjectHandle {
 	instance: u64,
 	slot: Id,
 	serial: u64,
+}
+
+/// A JavaScript value crossing the interpreter's Rust API.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum HostValue {
+	Primitive(Value),
+	Object(ObjectHandle),
+}
+
+impl ObjectHandle {
+	pub(crate) fn resolve(self, heap: &Heap<'_>, instance: u64) -> Option<Id> {
+		if self.instance != instance {
+			return None;
+		}
+		let record = heap.get(self.slot)?;
+		(record.kind == Kind::Handle && record.number(0) == self.serial)
+			.then_some(record.edges[0])
+	}
 }
 
 /// A caller-assigned identifier for an object in a portable snapshot.
@@ -307,14 +327,10 @@ impl<'mem> Interpreter<'mem> {
 		&self,
 		handle: ObjectHandle,
 	) -> Result<Record, ObjectError> {
-		if handle.instance == self.instance
-			&& let Some(record) = self.heap.get(handle.slot)
-			&& record.kind == Kind::Handle
-			&& record.number(0) == handle.serial
-		{
-			return Ok(record);
-		}
-		Err(ObjectError::InvalidHandle)
+		handle
+			.resolve(&self.heap, self.instance)
+			.map(|_| self.heap.read(handle.slot))
+			.ok_or(ObjectError::InvalidHandle)
 	}
 
 	/// Creates an ordinary object and returns a handle that roots it.
@@ -481,9 +497,7 @@ impl<'mem> Interpreter<'mem> {
 			let entry = heap.read(next);
 			if remaining == 0
 				|| entry.kind != Kind::SnapshotKey
-				|| heap
-					.get(entry.edges[0])
-					.is_none_or(|object| object.kind != Kind::Object)
+				|| object::from_id(&heap, entry.edges[0]).is_none()
 			{
 				return Err(SnapshotError::Malformed);
 			}
@@ -532,15 +546,15 @@ impl<'mem> Interpreter<'mem> {
 					| Kind::Binding
 					| Kind::ScopeSetup => lexical::valid(&heap, record),
 					Kind::ExportSearch => linking::valid(&heap, record),
+					Kind::Object | Kind::Property | Kind::PropertySearch => {
+						object::valid(&heap, record)
+					}
 					Kind::Evaluation
 					| Kind::Operand
 					| Kind::Code
 					| Kind::Activation
 					| Kind::Function => evaluation::valid(&heap, record),
-					Kind::Handle
-					| Kind::SnapshotKey
-					| Kind::Object
-					| Kind::Weak => true,
+					Kind::Handle | Kind::SnapshotKey | Kind::Weak => true,
 				};
 				if !valid {
 					return Err(SnapshotError::Malformed);

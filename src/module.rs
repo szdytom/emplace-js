@@ -1,7 +1,8 @@
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::{
-	Interpreter, MemoryError, SnapshotError, StartError, StepStatus,
-	evaluation, promise, syntax,
+	HostValue, Interpreter, MemoryError, ObjectError, SnapshotError,
+	StartError, StepStatus, Value, evaluation, intrinsic, lexical, object,
+	promise, syntax,
 };
 
 pub(crate) const GRAPH: usize = 3;
@@ -110,6 +111,14 @@ pub enum ModuleLoadError {
 	Memory(MemoryError),
 }
 
+/// Failure to access a stored module export from Rust.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExportError {
+	Uninitialized,
+	UnsupportedValue,
+	Object(ObjectError),
+}
+
 impl From<MemoryError> for ModuleLoadError {
 	fn from(error: MemoryError) -> Self {
 		Self::Memory(error)
@@ -140,6 +149,61 @@ impl<'mem> Interpreter<'mem> {
 	/// Returns the oldest outstanding module load request, if any.
 	pub fn pending_module_load(&self) -> Option<ModuleRequest<'_, '_>> {
 		self.pending_module_loads().next()
+	}
+
+	/// Reads an export and retains it if it is a JavaScript object.
+	///
+	/// An absent module identity or export returns `Ok(None)`. Release a
+	/// returned object handle when the host has finished using it.
+	pub fn module_export(
+		&mut self,
+		module: ModuleId,
+		name: &str,
+	) -> Result<Option<HostValue>, ExportError> {
+		let graph_id = self.heap.read(self.root).edges[GRAPH];
+		let Some(job) = self
+			.heap
+			.get(graph_id)
+			.and_then(|graph| cached(&self.heap, graph, module))
+			.and_then(|job| self.heap.get(job))
+		else {
+			return Ok(None);
+		};
+		let scope = evaluation::current_scope(&self.heap, &job);
+		let Some(environment) = self.heap.get(scope) else {
+			return Ok(None);
+		};
+		let mut next = environment.edges[lexical::BINDINGS];
+		while let Some(binding) = self.heap.get(next) {
+			let definition = self.heap.read(binding.edges[lexical::DEFINITION]);
+			if definition.data[0] & lexical::EXPORTED != 0
+				&& syntax::span_matches(
+					&self.heap,
+					definition.edges[1],
+					definition.data[1],
+					definition.word(4),
+					name.as_bytes(),
+				) {
+				if binding.data[lexical::INITIALIZED] == 0 {
+					return Err(ExportError::Uninitialized);
+				}
+				let operand = lexical::operand(binding);
+				if let Some(object) = object::operand_id(operand) {
+					return self
+						.retain(object)
+						.map(HostValue::Object)
+						.map(Some)
+						.map_err(ExportError::Object);
+				}
+				return if operand.data[0] == intrinsic::PRIMITIVE {
+					Ok(Value::decode(&operand).map(HostValue::Primitive))
+				} else {
+					Err(ExportError::UnsupportedValue)
+				};
+			}
+			next = binding.edges[0];
+		}
+		Ok(None)
 	}
 
 	fn pending_nodes(&self) -> impl Iterator<Item = (Id, Id, Record)> {

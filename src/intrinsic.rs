@@ -8,6 +8,7 @@ pub(crate) const BUILTIN_FUNCTION: u8 = 3;
 pub(crate) const SCRIPT_FUNCTION: u8 = 4;
 pub(crate) const PROMISE: u8 = 5;
 pub(crate) const MODULE_NAMESPACE: u8 = 6;
+pub(crate) const ORDINARY_OBJECT: u8 = 7;
 
 const MATH: u8 = 1;
 const DATE: u8 = 2;
@@ -154,6 +155,7 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 		SCRIPT_FUNCTION => Some(crate::heap::Kind::Function),
 		PROMISE => Some(crate::heap::Kind::Promise),
 		MODULE_NAMESPACE => Some(crate::heap::Kind::Evaluation),
+		ORDINARY_OBJECT => Some(crate::heap::Kind::Object),
 		_ => None,
 	};
 	if let Some(kind) = target_kind {

@@ -1,0 +1,127 @@
+use core::num::NonZeroU64;
+
+use emplace_js::{
+	BindingId, Collection, DefineNativeError, HostValue, Interpreter, ModuleId,
+	NativeAction, NativeBinding, NativeFrame, NativeStep, ObjectHandle,
+	ScriptError, SnapshotKey, StepStatus, Value,
+};
+
+fn drive(interpreter: &mut Interpreter<'_>) -> StepStatus {
+	for _ in 0..10_000 {
+		match interpreter.step(1) {
+			StepStatus::BudgetExhausted => {}
+			result => return result,
+		}
+	}
+	panic!("evaluation did not finish")
+}
+
+#[test]
+fn ordinary_objects_keep_identity_and_properties_at_snapshot_boundaries() {
+	let mut memory = [0; 64 * 1024];
+	let mut other = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(
+		"const o = { value: 1, value: 40 }; const p = { inner: o, }; p.inner.value = p.inner.value + 2; o.self = o; if (o.self === p.inner) throw o.value;",
+	).unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in 0..1500 {
+		if boundary % 11 == 0 {
+			let mut snapshot = vec![0; interpreter.snapshot_size()];
+			interpreter.capture(&mut snapshot).unwrap();
+			let mut restored = Interpreter::restore(&mut other, &snapshot)
+				.unwrap_or_else(|error| {
+					panic!("restore at boundary {boundary}: {error:?}")
+				});
+			assert_eq!(drive(&mut restored), expected, "boundary {boundary}");
+		}
+		match interpreter.step(1) {
+			StepStatus::BudgetExhausted => {}
+			result => {
+				assert_eq!(result, expected);
+				return;
+			}
+		}
+	}
+	panic!("evaluation did not finish");
+}
+
+#[test]
+fn guest_objects_pass_through_hosts_with_their_identity_intact() {
+	struct Context {
+		handle: ObjectHandle,
+		calls: u32,
+	}
+	fn round_trip(
+		context: &mut Context,
+		frame: NativeFrame<'_, '_>,
+	) -> NativeStep {
+		assert!(frame.argument_is_object(0, context.handle));
+		context.calls += 1;
+		NativeStep {
+			action: NativeAction::ReturnObject(context.handle),
+			work: NonZeroU64::MIN,
+		}
+	}
+
+	let bindings = [NativeBinding {
+		id: BindingId(1),
+		max_step_work: NonZeroU64::MIN,
+		step: round_trip,
+	}];
+	let key = SnapshotKey(0x0123_4567_89ab_cdef);
+	let mut memory = [0; 64 * 1024];
+	let mut other = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter
+		.start_named_module(
+			ModuleId(1),
+			"export const object = { result: 41 };",
+		)
+		.unwrap();
+	assert_eq!(drive(&mut interpreter), StepStatus::Complete);
+	let HostValue::Object(handle) = interpreter
+		.module_export(ModuleId(1), "object")
+		.unwrap()
+		.unwrap()
+	else {
+		panic!("expected an object");
+	};
+	interpreter.register_snapshot_object(key, handle).unwrap();
+	interpreter
+		.define_native("roundTrip", BindingId(1))
+		.unwrap();
+	interpreter
+		.define_global("saved", HostValue::Object(handle))
+		.unwrap();
+	interpreter
+		.define_global("one", HostValue::Primitive(Value::Number(1.0)))
+		.unwrap();
+	interpreter.release(handle).unwrap();
+	assert_eq!(
+		interpreter.define_global("expired", HostValue::Object(handle)),
+		Err(DefineNativeError::InvalidHandle)
+	);
+	while interpreter.collect_step() != Collection::Complete {}
+
+	let mut snapshot = vec![0; interpreter.snapshot_size()];
+	interpreter.capture(&mut snapshot).unwrap();
+	let mut restored = Interpreter::restore(&mut other, &snapshot).unwrap();
+	let handle = restored.snapshot_object(key).unwrap().unwrap();
+	let HostValue::Object(exported) = restored
+		.module_export(ModuleId(1), "object")
+		.unwrap()
+		.unwrap()
+	else {
+		panic!("expected an object");
+	};
+	assert!(restored.same_object(handle, exported).unwrap());
+
+	restored.start_module("const again = roundTrip(saved); again.result = again.result + one; if (again === saved) throw saved.result;").unwrap();
+	let mut context = Context { handle, calls: 0 };
+	assert_eq!(
+		restored.step_with(10_000, &mut context, &bindings),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+	assert_eq!(context.calls, 1);
+}

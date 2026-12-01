@@ -1,0 +1,194 @@
+use crate::heap::{Heap, Id, Kind, Record};
+use crate::linking::Name;
+use crate::{MemoryError, Value, intrinsic, syntax};
+
+const PROPERTIES: usize = 0;
+const NEXT: usize = 0;
+const KEY: usize = 1;
+const VALUE: usize = 2;
+const LENGTH: usize = 24;
+const OFFSET: usize = 28;
+
+const CANDIDATE: usize = 0;
+const LEFT: usize = 1;
+const RIGHT: usize = 2;
+const COMPARING: u8 = 1;
+
+pub(crate) enum Search {
+	Pending,
+	Found(Id),
+	Missing,
+}
+
+pub(crate) fn create(heap: &mut Heap<'_>, rest: Id) -> Result<Id, MemoryError> {
+	heap.require(2)?;
+	let object = heap.allocate(Record::new(Kind::Object))?;
+	let mut operand = ordinary(object);
+	operand.edges[0] = rest;
+	heap.allocate(operand)
+}
+
+pub(crate) fn ordinary(object: Id) -> Record {
+	let mut operand = Record::new(Kind::Operand);
+	operand.edges[1] = object;
+	operand.data[0] = intrinsic::ORDINARY_OBJECT;
+	operand
+}
+
+pub(crate) fn from_id(heap: &Heap<'_>, object: Id) -> Option<Record> {
+	let tag = match heap.get(object)?.kind {
+		Kind::Object => intrinsic::ORDINARY_OBJECT,
+		Kind::Function => intrinsic::SCRIPT_FUNCTION,
+		Kind::Promise => intrinsic::PROMISE,
+		Kind::Evaluation => intrinsic::MODULE_NAMESPACE,
+		_ => return None,
+	};
+	let mut operand = Record::new(Kind::Operand);
+	operand.edges[1] = object;
+	operand.data[0] = tag;
+	Some(operand)
+}
+
+pub(crate) fn operand_id(operand: Record) -> Option<Id> {
+	match operand.data[0] {
+		intrinsic::ORDINARY_OBJECT
+		| intrinsic::SCRIPT_FUNCTION
+		| intrinsic::PROMISE
+		| intrinsic::MODULE_NAMESPACE => Some(operand.edges[1]),
+		_ => None,
+	}
+}
+
+pub(crate) fn prepare_search(
+	heap: &mut Heap<'_>,
+	object: Id,
+) -> Result<Id, MemoryError> {
+	let mut search = Record::new(Kind::PropertySearch);
+	search.edges[CANDIDATE] = heap.read(object).edges[PROPERTIES];
+	heap.allocate(search)
+}
+
+pub(crate) fn search(heap: &mut Heap<'_>, id: Id, name: Name) -> Search {
+	let mut search = heap.read(id);
+	let Some(property) = heap.get(search.edges[CANDIDATE]) else {
+		return Search::Missing;
+	};
+	if search.data[0] != COMPARING {
+		if property.word(LENGTH) == name.length {
+			search.data[0] = COMPARING;
+			search.edges[LEFT] = name.cursor;
+			search.edges[RIGHT] = property.edges[KEY];
+			search.data[1] = name.offset;
+			search.data[2] = property.data[OFFSET];
+			search.set_word(4, name.length);
+		} else {
+			search.edges[CANDIDATE] = property.edges[NEXT];
+		}
+	} else {
+		let (left, next_left, left_offset) =
+			syntax::read_source(heap, search.edges[LEFT], search.data[1]);
+		let (right, next_right, right_offset) =
+			syntax::read_source(heap, search.edges[RIGHT], search.data[2]);
+		if left != right {
+			search.data[0] = 0;
+			search.edges[CANDIDATE] = property.edges[NEXT];
+			search.edges[LEFT] = Id::NONE;
+			search.edges[RIGHT] = Id::NONE;
+		} else if search.word(4) == 1 {
+			return Search::Found(search.edges[CANDIDATE]);
+		} else {
+			search.edges[LEFT] = next_left;
+			search.edges[RIGHT] = next_right;
+			search.data[1] = left_offset;
+			search.data[2] = right_offset;
+			search.set_word(4, search.word(4) - 1);
+		}
+	}
+	heap.write(id, search);
+	Search::Pending
+}
+
+pub(crate) fn operand(property: Record) -> Record {
+	let mut value = Record::new(Kind::Operand);
+	value.edges[1] = property.edges[VALUE];
+	value.data[..LENGTH].copy_from_slice(&property.data[..LENGTH]);
+	value
+}
+
+fn record_value(property: &mut Record, value: Record) {
+	property.edges[VALUE] = value.edges[1];
+	property.data[..LENGTH].copy_from_slice(&value.data[..LENGTH]);
+}
+
+pub(crate) fn set_property(
+	heap: &mut Heap<'_>,
+	object: Id,
+	id: Id,
+	name: Name,
+	value: Record,
+) -> Result<(), MemoryError> {
+	if id == Id::NONE {
+		let mut owner = heap.read(object);
+		let mut property = Record::new(Kind::Property);
+		property.edges[NEXT] = owner.edges[PROPERTIES];
+		property.edges[KEY] = name.cursor;
+		property.data[OFFSET] = name.offset;
+		property.set_word(LENGTH, name.length);
+		record_value(&mut property, value);
+		owner.edges[PROPERTIES] = heap.allocate(property)?;
+		heap.write(object, owner);
+	} else {
+		let mut property = heap.read(id);
+		record_value(&mut property, value);
+		heap.write(id, property);
+	}
+	Ok(())
+}
+
+pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
+	let is = |id, kind| heap.get(id).is_some_and(|state| state.kind == kind);
+	let optional = |id, kind| id == Id::NONE || is(id, kind);
+	match record.kind {
+		Kind::Object => optional(record.edges[PROPERTIES], Kind::Property),
+		Kind::Property => {
+			let value = operand(record);
+			optional(record.edges[NEXT], Kind::Property)
+				&& record.word(LENGTH) != 0
+				&& syntax::has_span(
+					heap,
+					record.edges[KEY],
+					record.data[OFFSET],
+					record.word(LENGTH),
+				)
+				&& Value::decode(&value).is_some()
+				&& intrinsic::valid_operand(heap, value)
+		}
+		Kind::PropertySearch => {
+			optional(record.edges[CANDIDATE], Kind::Property)
+				&& match record.data[0] {
+					0 => {
+						record.edges[LEFT] == Id::NONE
+							&& record.edges[RIGHT] == Id::NONE
+					}
+					COMPARING => {
+						is(record.edges[CANDIDATE], Kind::Property)
+							&& record.word(4) != 0
+							&& syntax::has_span(
+								heap,
+								record.edges[LEFT],
+								record.data[1],
+								record.word(4),
+							)
+							&& syntax::has_span(
+								heap,
+								record.edges[RIGHT],
+								record.data[2],
+								record.word(4),
+							)
+					}
+					_ => false,
+				}
+		}
+		_ => unreachable!(),
+	}
+}
