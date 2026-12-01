@@ -73,6 +73,10 @@ constructors, byte conversion cases, and NaN samples when requested.
 [Typed-array helper](https://github.com/tc39/test262/blob/6a73fa8f114611269ce4442e8f19a31239cb3827/harness/testTypedArray.js),
 [byte conversion values](https://github.com/tc39/test262/blob/6a73fa8f114611269ce4442e8f19a31239cb3827/harness/byteConversionValues.js),
 [NaN samples](https://github.com/tc39/test262/blob/6a73fa8f114611269ce4442e8f19a31239cb3827/harness/nans.js)
+Cases requesting decimal-to-hex formatting, promise comparisons, iterator
+comparisons, relative-date assertions, date constants, or the tail-call
+iteration limit use the corresponding helpers from the pinned suite.
+[Pinned Test262 harness](https://github.com/tc39/test262/tree/6a73fa8f114611269ce4442e8f19a31239cb3827/harness)
 The runner also checks synchronous runtime negatives for `RangeError`,
 `ReferenceError`, and `TypeError`. It compares the uncaught error class
 against the test metadata.
@@ -81,7 +85,7 @@ logical work units per case. The Python runner imposes a ten-second
 timeout.
 
 The diagnostic covers 658 module checks using interpreter commit
-`f1da8e4` and runner commit `f5ff61c`.
+`3c8d448` and runner commit `68bec8f`.
 
 | Check | Passed | Failed |
 | --- | ---: | ---: |
@@ -115,9 +119,8 @@ the module checks.
 | Expression probes | Cases |
 | --- | ---: |
 | Passed | 542 |
-| Failed | 301 |
+| Failed | 303 |
 | Awaiting Script context review | 37 |
-| Awaiting harness support | 2 |
 | Total selected | 882 |
 
 The probe manifest includes individual outcomes and reasons for unrun
@@ -138,10 +141,10 @@ interpreter and runner commits as the module checks.
 
 | Script probe outcome | Cases |
 | --- | ---: |
-| Passed | 21,196 |
-| Failed | 5,849 |
+| Passed | 21,316 |
+| Failed | 5,900 |
 | Unrun pending Script context review | 8,884 |
-| Unrun pending runtime harness support | 2,141 |
+| Unrun pending runtime harness support | 1,970 |
 | Unrun without the early-error sentinel | 20 |
 
 The pass count includes 3,155 early-error probes. The manifest retains

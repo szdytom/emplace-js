@@ -174,11 +174,13 @@ language/expressions/logical-and/S11.11.1_A2.1_T1.js	assertions	complete	runtime
 language/expressions/logical-and/S11.11.1_A3_T2.js	assertions	complete	runtime:ReferenceError
 language/expressions/logical-and/S11.11.1_A4_T1.js	assertions	complete	runtime:ReferenceError
 language/expressions/logical-and/S11.11.1_A4_T2.js	assertions	complete	runtime:ReferenceError
+language/expressions/logical-and/tco-right.js	assertions+tail-call-limit	complete	work-limit
 language/expressions/logical-not/S11.4.9_A3_T1.js	assertions	complete	runtime:ReferenceError
 language/expressions/logical-not/bigint.js	assertions	complete	parse:SyntaxError
 language/expressions/logical-or/S11.11.2_A2.1_T1.js	assertions	complete	runtime:ReferenceError
 language/expressions/logical-or/S11.11.2_A3_T1.js	assertions	complete	runtime:ReferenceError
 language/expressions/logical-or/S11.11.2_A4_T1.js	assertions	complete	runtime:ReferenceError
+language/expressions/logical-or/tco-right.js	assertions+tail-call-limit	complete	work-limit
 language/expressions/modulus/S11.5.3_A3_T1.1.js	assertions	complete	runtime:ReferenceError
 language/expressions/modulus/S11.5.3_A3_T1.3.js	assertions	complete	runtime:ReferenceError
 language/expressions/modulus/S11.5.3_A3_T1.4.js	assertions	complete	runtime:ReferenceError
