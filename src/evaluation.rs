@@ -44,6 +44,7 @@ const UNWIND: u8 = 19;
 const RETURN_COMPLETION: u8 = 20;
 const BREAK_COMPLETION: u8 = 21;
 const CONTINUE_COMPLETION: u8 = 22;
+const EXPORT_PREPARE: u8 = 23;
 const EXCEPTION: usize = 3;
 
 const CATCH_HANDLER: u8 = 0;
@@ -396,7 +397,13 @@ pub(crate) fn completed(job: Record) -> bool {
 pub(crate) fn is_active(job: Record) -> bool {
 	matches!(
 		job.data[0],
-		LINK_PREPARE | LINK | DEPENDENCIES | RUN | AWAIT | UNWIND
+		LINK_PREPARE
+			| EXPORT_PREPARE
+			| LINK
+			| DEPENDENCIES
+			| RUN
+			| AWAIT
+			| UNWIND
 	)
 }
 
@@ -439,7 +446,7 @@ fn link_step(
 			let target = import.edges[module::TARGET];
 			let dependency = heap.read(target);
 			match dependency.data[0] {
-				LEX | COMPILE | LINK_PREPARE => {
+				LEX | COMPILE | LINK_PREPARE | EXPORT_PREPARE => {
 					module::push(heap, task, target)?
 				}
 				LINK | LINKED | DEPENDENCIES | RUN | AWAIT | COMPLETE => {
@@ -767,11 +774,43 @@ fn advance<C>(
 			scope_step(heap, job, heap.read(pc), Op::OpenScope)?;
 			if job.edges[ACTIVE] != pc {
 				let mut root = heap.read(pc);
-				root.edges[3] = current_scope(heap, job);
+				let scope = current_scope(heap, job);
+				root.edges[3] = scope;
 				heap.write(pc, root);
-				job.edges[ACTIVE] =
-					heap.read(job.edges[CODE]).edges[module::FIRST_IMPORT];
-				job.data[0] = LINK;
+				let aliases = root.edges[2];
+				if aliases == Id::NONE {
+					begin_link(heap, job);
+				} else {
+					let mut environment = heap.read(scope);
+					environment.edges[lexical::EXPORT_ALIASES] = aliases;
+					heap.write(scope, environment);
+					job.edges[ACTIVE] = aliases;
+					job.data[0] = EXPORT_PREPARE;
+				}
+			}
+		}
+		EXPORT_PREPARE => {
+			let alias = job.edges[ACTIVE];
+			if alias == Id::NONE {
+				begin_link(heap, job);
+			} else {
+				let scope = module_scope(heap, job);
+				match linking::validate_alias(
+					heap,
+					scope,
+					alias,
+					&mut job.edges[NATIVE],
+				)? {
+					linking::Validation::Pending => {}
+					linking::Validation::Ready => {
+						job.edges[NATIVE] = Id::NONE;
+						job.edges[ACTIVE] = heap.read(alias).edges[0];
+					}
+					linking::Validation::Syntax(offset) => {
+						stop(job, SYNTAX);
+						job.set_word(4, offset);
+					}
+				}
 			}
 		}
 		LINK => link_step(heap, job, task, graph)?,
@@ -941,6 +980,11 @@ fn advance<C>(
 		_ => unreachable!(),
 	}
 	Ok(1)
+}
+
+fn begin_link(heap: &Heap<'_>, job: &mut Record) {
+	job.edges[ACTIVE] = heap.read(job.edges[CODE]).edges[module::FIRST_IMPORT];
+	job.data[0] = LINK;
 }
 
 fn named(heap: &Heap<'_>, instruction: Record, name: &[u8]) -> bool {
@@ -1271,13 +1315,13 @@ fn namespace_property(
 	name: linking::Name,
 ) -> Result<(), MemoryError> {
 	let frame = job.edges[NATIVE];
+	let module = heap.read(object.edges[1]);
+	let scope = module_scope(heap, &module);
 	if frame == Id::NONE {
-		let module = heap.read(object.edges[1]);
-		let scope = module_scope(heap, &module);
 		job.edges[NATIVE] = linking::prepare_property(heap, scope, name)?;
 		return Ok(());
 	}
-	let mut result = match linking::search_step(heap, frame) {
+	let mut result = match linking::search_step(heap, frame, scope) {
 		SearchStep::Pending => return Ok(()),
 		SearchStep::Missing => Record::new(Kind::Operand),
 		SearchStep::Found(binding) => {
@@ -1306,7 +1350,9 @@ fn await_dependency(heap: &Heap<'_>, job: Record) -> bool {
 	};
 	let dependency = heap.read(import.edges[module::TARGET]);
 	match dependency.data[0] {
-		LEX | COMPILE | LINK_PREPARE | LINK | RUN | AWAIT => true,
+		LEX | COMPILE | LINK_PREPARE | EXPORT_PREPARE | LINK | RUN | AWAIT => {
+			true
+		}
 		DEPENDENCIES => job.word(16) != dependency.word(16),
 		_ => false,
 	}
@@ -1780,7 +1826,8 @@ fn scope_step(
 	let setup = job.edges[NATIVE];
 	let argument = instruction.edges[1];
 	match op {
-		Op::OpenScope if argument == Id::NONE => {}
+		Op::OpenScope
+			if argument == Id::NONE && instruction.edges[2] == Id::NONE => {}
 		Op::OpenScope if setup == Id::NONE => {
 			let parent = heap
 				.get(job.edges[ACTIVATION])
@@ -2332,6 +2379,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					entry.kind == Kind::Instruction
 						&& entry.data[0] == Op::OpenScope as u8
 				}),
+				EXPORT_PREPARE => optional(active, Kind::ExportAlias),
 				LINKED | LOAD_FAILED | LINK_FAILED | NATIVE_OBJECT | TYPE
 				| RANGE => active == Id::NONE,
 				COMPLETE | SYNTAX | THROW | REFERENCE | INCOMPATIBLE
@@ -2348,6 +2396,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					|| match record.data[0] {
 						LINK_PREPARE => {
 							is(record.edges[NATIVE], Kind::ScopeSetup)
+						}
+						EXPORT_PREPARE => {
+							is(record.edges[NATIVE], Kind::ExportValidation)
 						}
 						LINK => is(record.edges[NATIVE], Kind::ExportSearch),
 						UNWIND => is(record.edges[NATIVE], Kind::Operand),

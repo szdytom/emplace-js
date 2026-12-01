@@ -6,9 +6,16 @@ const SOURCE: usize = 1;
 const LEFT: usize = 2;
 const RIGHT: usize = 3;
 const IMPORT: usize = 4;
+const USING_ALIASES: usize = 12;
 
 const SCANNING: u8 = 0;
 const COMPARING: u8 = 1;
+
+const VALIDATE_LOCAL: u8 = 0;
+const VALIDATE_DIRECT: u8 = 1;
+const VALIDATE_ALIAS: u8 = 2;
+const VALIDATION_LEFT: usize = 1;
+const VALIDATION_RIGHT: usize = 2;
 
 pub(crate) enum SearchStep {
 	Pending,
@@ -43,6 +50,22 @@ impl Name {
 			length: text.word(4),
 		})
 	}
+
+	fn from_token(token: Record) -> Self {
+		Self {
+			cursor: token.edges[1],
+			offset: token.data[2],
+			length: token.word(8),
+		}
+	}
+
+	fn from_declaration(declaration: Record) -> Self {
+		Self {
+			cursor: declaration.edges[1],
+			offset: declaration.data[1],
+			length: declaration.word(4),
+		}
+	}
 }
 
 fn prepare(heap: &Heap<'_>, env: Id, name: Name, alias: Id) -> Record {
@@ -75,20 +98,33 @@ fn prepare_alias(heap: &Heap<'_>, env: Id, alias: Id) -> Record {
 	prepare(heap, env, name, alias)
 }
 
-pub(crate) fn search_step(heap: &mut Heap<'_>, id: Id) -> SearchStep {
+pub(crate) fn search_step(heap: &mut Heap<'_>, id: Id, env: Id) -> SearchStep {
 	let mut search = heap.read(id);
 	let Some(candidate) = heap.get(search.edges[CANDIDATE]) else {
+		if search.data[USING_ALIASES] == 0
+			&& let Some(scope) = heap.get(env)
+			&& scope.edges[lexical::EXPORT_ALIASES] != Id::NONE
+		{
+			search.edges[CANDIDATE] = scope.edges[lexical::EXPORT_ALIASES];
+			search.data[USING_ALIASES] = 1;
+			heap.write(id, search);
+			return SearchStep::Pending;
+		}
 		return SearchStep::Missing;
 	};
 	if search.data[0] == SCANNING {
-		let definition = heap.read(candidate.edges[lexical::DEFINITION]);
-		if definition.data[0] & lexical::EXPORTED != 0
-			&& definition.word(4) == search.word(4)
-		{
+		let name = if search.data[USING_ALIASES] != 0 {
+			Some(Name::from_token(heap.read(candidate.edges[2])))
+		} else {
+			let definition = heap.read(candidate.edges[lexical::DEFINITION]);
+			(definition.data[0] & lexical::EXPORTED != 0)
+				.then(|| Name::from_declaration(definition))
+		};
+		if let Some(name) = name.filter(|name| name.length == search.word(4)) {
 			search.edges[LEFT] = search.edges[SOURCE];
-			search.edges[RIGHT] = definition.edges[1];
+			search.edges[RIGHT] = name.cursor;
 			search.data[2] = search.data[1];
-			search.data[3] = definition.data[1];
+			search.data[3] = name.offset;
 			search.set_word(8, search.word(4));
 			search.data[0] = COMPARING;
 		} else {
@@ -105,7 +141,13 @@ pub(crate) fn search_step(heap: &mut Heap<'_>, id: Id) -> SearchStep {
 			search.edges[RIGHT] = Id::NONE;
 			search.data[0] = SCANNING;
 		} else if search.word(8) == 1 {
-			return SearchStep::Found(search.edges[CANDIDATE]);
+			return if search.data[USING_ALIASES] == 0 {
+				SearchStep::Found(search.edges[CANDIDATE])
+			} else if candidate.edges[3] == Id::NONE {
+				SearchStep::Missing
+			} else {
+				SearchStep::Found(candidate.edges[3])
+			};
 		} else {
 			search.edges[LEFT] = left_next;
 			search.edges[RIGHT] = right_next;
@@ -137,7 +179,7 @@ pub(crate) fn link_step(
 		*frame = heap.allocate(prepare_alias(heap, env, first))?;
 		return Ok(LinkStep::Pending);
 	}
-	let result = search_step(heap, *frame);
+	let result = search_step(heap, *frame, env);
 	if matches!(result, SearchStep::Pending) {
 		return Ok(LinkStep::Pending);
 	}
@@ -161,10 +203,144 @@ pub(crate) fn link_step(
 	}
 }
 
+pub(crate) enum Validation {
+	Pending,
+	Ready,
+	Syntax(u32),
+}
+
+pub(crate) fn validate_alias(
+	heap: &mut Heap<'_>,
+	env: Id,
+	alias_id: Id,
+	frame: &mut Id,
+) -> Result<Validation, MemoryError> {
+	let bindings = heap.read(env).edges[lexical::BINDINGS];
+	if *frame == Id::NONE {
+		let mut record = Record::new(Kind::ExportValidation);
+		record.edges[CANDIDATE] = bindings;
+		*frame = heap.allocate(record)?;
+		return Ok(Validation::Pending);
+	}
+	let mut record = heap.read(*frame);
+	let mut alias = heap.read(alias_id);
+	let stage = record.data[0];
+	let token =
+		heap.read(alias.edges[if stage == VALIDATE_LOCAL { 1 } else { 2 }]);
+	let name = Name::from_token(token);
+
+	if let Some(candidate) = heap.get(record.edges[CANDIDATE]) {
+		if record.data[1] == 0 {
+			let other = if stage == VALIDATE_ALIAS {
+				Some(Name::from_token(heap.read(candidate.edges[2])))
+			} else {
+				let definition =
+					heap.read(candidate.edges[lexical::DEFINITION]);
+				(stage == VALIDATE_LOCAL
+					|| definition.data[0] & lexical::EXPORTED != 0)
+					.then(|| Name::from_declaration(definition))
+			};
+			if let Some(other) =
+				other.filter(|other| other.length == name.length)
+			{
+				record.edges[VALIDATION_LEFT] = name.cursor;
+				record.edges[VALIDATION_RIGHT] = other.cursor;
+				record.data[1] = 1;
+				record.data[2] = name.offset;
+				record.data[3] = other.offset;
+				record.set_word(4, name.length);
+			} else {
+				record.edges[CANDIDATE] = candidate.edges[0];
+			}
+		} else {
+			let (left, next_left, offset_left) = syntax::read_source(
+				heap,
+				record.edges[VALIDATION_LEFT],
+				record.data[2],
+			);
+			let (right, next_right, offset_right) = syntax::read_source(
+				heap,
+				record.edges[VALIDATION_RIGHT],
+				record.data[3],
+			);
+			if left != right {
+				record.edges[CANDIDATE] = candidate.edges[0];
+				clear_validation_comparison(&mut record);
+			} else if record.word(4) != 1 {
+				record.edges[VALIDATION_LEFT] = next_left;
+				record.edges[VALIDATION_RIGHT] = next_right;
+				record.data[2] = offset_left;
+				record.data[3] = offset_right;
+				record.set_word(4, record.word(4) - 1);
+			} else if stage == VALIDATE_LOCAL {
+				alias.edges[3] = record.edges[CANDIDATE];
+				heap.write(alias_id, alias);
+				record.edges[CANDIDATE] = bindings;
+				record.data[0] = VALIDATE_DIRECT;
+				clear_validation_comparison(&mut record);
+			} else {
+				return Ok(Validation::Syntax(token.word(4)));
+			}
+		}
+	} else {
+		match stage {
+			VALIDATE_LOCAL => return Ok(Validation::Syntax(token.word(4))),
+			VALIDATE_DIRECT => {
+				record.data[0] = VALIDATE_ALIAS;
+				record.edges[CANDIDATE] = alias.edges[0];
+			}
+			VALIDATE_ALIAS => return Ok(Validation::Ready),
+			_ => unreachable!(),
+		}
+	}
+	heap.write(*frame, record);
+	Ok(Validation::Pending)
+}
+
+fn clear_validation_comparison(record: &mut Record) {
+	record.data[1] = 0;
+	record.edges[VALIDATION_LEFT] = Id::NONE;
+	record.edges[VALIDATION_RIGHT] = Id::NONE;
+}
+
 pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	let optional = |id, kind| {
 		id == Id::NONE || heap.get(id).is_some_and(|entry| entry.kind == kind)
 	};
+	let is = |id, kind| heap.get(id).is_some_and(|entry| entry.kind == kind);
+	if record.kind == Kind::ExportAlias {
+		return optional(record.edges[0], Kind::ExportAlias)
+			&& is(record.edges[1], Kind::Token)
+			&& is(record.edges[2], Kind::Token)
+			&& optional(record.edges[3], Kind::Binding);
+	}
+	if record.kind == Kind::ExportValidation {
+		return record.data[0] <= VALIDATE_ALIAS
+			&& record.data[1] <= 1
+			&& optional(
+				record.edges[CANDIDATE],
+				if record.data[0] == VALIDATE_ALIAS {
+					Kind::ExportAlias
+				} else {
+					Kind::Binding
+				},
+			)
+			&& (record.data[1] == 0
+				|| (record.edges[CANDIDATE] != Id::NONE
+					&& record.word(4) != 0
+					&& syntax::has_span(
+						heap,
+						record.edges[VALIDATION_LEFT],
+						record.data[2],
+						record.word(4),
+					)
+					&& syntax::has_span(
+						heap,
+						record.edges[VALIDATION_RIGHT],
+						record.data[3],
+						record.word(4),
+					)));
+	}
 	record.data[0] <= COMPARING
 		&& record.word(4) != 0
 		&& syntax::has_span(
@@ -173,7 +349,15 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			record.data[1],
 			record.word(4),
 		)
-		&& optional(record.edges[CANDIDATE], Kind::Binding)
+		&& record.data[USING_ALIASES] <= 1
+		&& optional(
+			record.edges[CANDIDATE],
+			if record.data[USING_ALIASES] == 0 {
+				Kind::Binding
+			} else {
+				Kind::ExportAlias
+			},
+		)
 		&& optional(record.edges[IMPORT], Kind::ImportName)
 		&& (record.data[0] != COMPARING
 			|| (record.edges[CANDIDATE] != Id::NONE
@@ -190,4 +374,17 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					record.data[3],
 					record.word(8),
 				)))
+}
+
+pub(crate) fn valid_aliases(heap: &Heap<'_>, mut next: Id) -> bool {
+	for _ in 0..heap.end() {
+		let Some(alias) = heap.get(next) else {
+			return next == Id::NONE;
+		};
+		if alias.kind != Kind::ExportAlias {
+			return false;
+		}
+		next = alias.edges[0];
+	}
+	next == Id::NONE
 }

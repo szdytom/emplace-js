@@ -237,10 +237,11 @@ enum Task {
 	ForLexicalExit,
 	PrefixName,
 	UpdatedName,
+	ExportList,
 }
 
 impl Task {
-	const ALL: [Self; 67] = [
+	const ALL: [Self; 68] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -308,6 +309,7 @@ impl Task {
 		Self::ForLexicalExit,
 		Self::PrefixName,
 		Self::UpdatedName,
+		Self::ExportList,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -691,6 +693,22 @@ impl Compiler<'_, '_> {
 		task.edges[4] = crate::text::literal(self.heap, token)?;
 		task.set_word(4, token.word(4));
 		self.replace(id, task, Task::ImportSpecifier, 0);
+		Ok(())
+	}
+
+	fn add_export_alias(
+		&mut self,
+		local: Id,
+		exported: Id,
+	) -> Result<(), MemoryError> {
+		let scope = self.current_scope();
+		let mut entry = self.heap.read(scope);
+		let mut alias = Record::new(Kind::ExportAlias);
+		alias.edges[0] = entry.edges[2];
+		alias.edges[1] = local;
+		alias.edges[2] = exported;
+		entry.edges[2] = self.heap.allocate(alias)?;
+		self.heap.write(scope, entry);
 		Ok(())
 	}
 
@@ -1472,6 +1490,22 @@ impl Compiler<'_, '_> {
 				task.data[DEFAULT_EXPORT] = 1;
 				let following = self.heap.read(token.edges[0]);
 				let function = following.data[0] == Token::Function as u8;
+				if function
+					&& self.heap.read(following.edges[0]).data[0]
+						== Token::Name as u8
+				{
+					let exported = self.state.edges[TOKEN];
+					self.add_export_alias(following.edges[0], exported)?;
+					self.consume(following);
+					task.data[DEFAULT_EXPORT] = 0;
+					self.replace(
+						id,
+						task,
+						Task::DeclarationName,
+						lexical::HOISTED_FUNCTION,
+					);
+					return Ok(());
+				}
 				let flags = lexical::EXPORTED
 					| if function {
 						lexical::HOISTED_FUNCTION
@@ -1485,10 +1519,45 @@ impl Compiler<'_, '_> {
 			}
 			Task::ModuleExport => {
 				self.expect(Token::LeftBrace)?;
-				self.expect(Token::RightBrace)?;
-				self.module_terminator()?;
-				self.pop(task);
+				self.replace(id, task, Task::ExportList, 0);
 			}
+			Task::ExportList => match (arg, symbol) {
+				(0 | 3, Token::RightBrace) => {
+					self.consume(token);
+					self.module_terminator()?;
+					self.pop(task);
+				}
+				(0, Token::Name) => {
+					task.edges[3] = self.state.edges[TOKEN];
+					self.consume(token);
+					self.replace(id, task, Task::ExportList, 1);
+				}
+				(1, Token::Name)
+					if syntax::matches_text(self.heap, token, b"as") =>
+				{
+					self.consume(token);
+					self.replace(id, task, Task::ExportList, 2);
+				}
+				(1, _) => {
+					self.add_export_alias(task.edges[3], task.edges[3])?;
+					task.edges[3] = Id::NONE;
+					self.replace(id, task, Task::ExportList, 3);
+				}
+				(2, symbol) if symbol.identifier_name() => {
+					self.add_export_alias(
+						task.edges[3],
+						self.state.edges[TOKEN],
+					)?;
+					self.consume(token);
+					task.edges[3] = Id::NONE;
+					self.replace(id, task, Task::ExportList, 3);
+				}
+				(3, Token::Comma) => {
+					self.consume(token);
+					self.replace(id, task, Task::ExportList, 0);
+				}
+				_ => return Err(CompileError::Syntax(token.word(4))),
+			},
 			Task::DeclarationName => self.declare_name(id, task, token, arg)?,
 			Task::DeclarationCheck => self.check_declaration(id, task, arg)?,
 			Task::DeclarationCompare => {
@@ -2160,6 +2229,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					is(record.edges[2], Kind::Import)
 						&& is(record.edges[4], Kind::TextBuilder)
 				}
+				Task::ExportList => match record.data[1] {
+					0 | 3 => record.edges[3] == Id::NONE,
+					1 | 2 => is(record.edges[3], Kind::Token),
+					_ => false,
+				},
 				Task::FunctionStart
 				| Task::FunctionParameters
 				| Task::FunctionBody => {
@@ -2223,6 +2297,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						)
 				} else if record.data[0] == Op::OpenScope as u8 {
 					optional(record.edges[1], Kind::Declaration)
+						&& crate::linking::valid_aliases(heap, record.edges[2])
 						&& optional(record.edges[3], Kind::Environment)
 				} else if record.data[0] == Op::Initialize as u8 {
 					is(record.edges[1], Kind::Declaration)

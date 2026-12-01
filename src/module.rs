@@ -185,26 +185,45 @@ impl<'mem> Interpreter<'mem> {
 					definition.word(4),
 					name.as_bytes(),
 				) {
-				if binding.data[lexical::INITIALIZED] == 0 {
-					return Err(ExportError::Uninitialized);
-				}
-				let operand = lexical::operand(binding);
-				if let Some(object) = object::operand_id(operand) {
-					return self
-						.retain(object)
-						.map(HostValue::Object)
-						.map(Some)
-						.map_err(ExportError::Object);
-				}
-				return if operand.data[0] == intrinsic::PRIMITIVE {
-					Ok(Value::decode(&operand).map(HostValue::Primitive))
-				} else {
-					Err(ExportError::UnsupportedValue)
-				};
+				return self.read_export(binding);
 			}
 			next = binding.edges[0];
 		}
+		let mut next = environment.edges[lexical::EXPORT_ALIASES];
+		while let Some(alias) = self.heap.get(next) {
+			let token = self.heap.read(alias.edges[2]);
+			if syntax::matches_text(&self.heap, token, name.as_bytes()) {
+				let binding = self
+					.heap
+					.get(alias.edges[3])
+					.ok_or(ExportError::Uninitialized)?;
+				return self.read_export(binding);
+			}
+			next = alias.edges[0];
+		}
 		Ok(None)
+	}
+
+	fn read_export(
+		&mut self,
+		binding: Record,
+	) -> Result<Option<HostValue>, ExportError> {
+		if binding.data[lexical::INITIALIZED] == 0 {
+			return Err(ExportError::Uninitialized);
+		}
+		let operand = lexical::operand(binding);
+		if let Some(object) = object::operand_id(operand) {
+			return self
+				.retain(object)
+				.map(HostValue::Object)
+				.map(Some)
+				.map_err(ExportError::Object);
+		}
+		if operand.data[0] == intrinsic::PRIMITIVE {
+			Ok(Value::decode(&operand).map(HostValue::Primitive))
+		} else {
+			Err(ExportError::UnsupportedValue)
+		}
 	}
 
 	fn pending_nodes(&self) -> impl Iterator<Item = (Id, Id, Record)> {

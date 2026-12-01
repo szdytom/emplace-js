@@ -92,6 +92,8 @@ All payload integers are unsigned unless otherwise specified.
 | 57 | Promise reaction | Next reaction, source promise, destination promise or awaiting task, fulfillment callback, rejection callback | Reaction type at 0, with callback (0), await (1), forwarding (2), and adoption (3) |
 | 58 | Promise reaction queue | First ready reaction, last ready reaction, selected awaiting task | |
 | 59 | String index access | Current text chunk | Chunk offset at 0 and remaining UTF-16 units at 4 |
+| 60 | Local export alias | Next alias, local name token, exported name token, resolved local binding | |
+| 61 | Export alias validation | Candidate binding or alias, left and right comparison cursors | Validation stage at 0, comparison flag at 1, cursor offsets at 2 and 3, remaining name length at 4 |
 
 ## Evaluation state
 
@@ -156,6 +158,9 @@ running finally (2), or loop (3). A running
 finally can retain the pending return or exception while its body runs,
 including during a suspension. It also retains pending loop completions.
 A pending tag of zero resumes normal execution.
+Phase 23 validates local export aliases before module loading. The
+active reference holds the current alias and the scratch reference
+holds its validation frame.
 Recovery phases 0 through 3 represent normal allocation, finishing a
 previous collection cycle, starting and finishing a new collection
 cycle, and retrying the pending operation.

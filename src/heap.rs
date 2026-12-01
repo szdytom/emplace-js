@@ -85,6 +85,8 @@ pub(crate) enum Kind {
 	Reaction = 57,
 	ReactionQueue = 58,
 	TextAccess = 59,
+	ExportAlias = 60,
+	ExportValidation = 61,
 }
 
 impl Kind {
@@ -149,6 +151,8 @@ impl Kind {
 			57 => Self::Reaction,
 			58 => Self::ReactionQueue,
 			59 => Self::TextAccess,
+			60 => Self::ExportAlias,
+			61 => Self::ExportValidation,
 			_ => return None,
 		})
 	}

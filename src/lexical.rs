@@ -12,6 +12,7 @@ pub(crate) const INITIALIZED: usize = 32;
 
 pub(crate) const PARENT_SCOPE: usize = 0;
 pub(crate) const BINDINGS: usize = 1;
+pub(crate) const EXPORT_ALIASES: usize = 2;
 pub(crate) const DEFINITION: usize = 1;
 pub(crate) const ACT_SCOPE: usize = 4;
 
@@ -244,6 +245,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		Kind::Environment => {
 			optional(record.edges[PARENT_SCOPE], Kind::Environment)
 				&& optional(record.edges[BINDINGS], Kind::Binding)
+				&& crate::linking::valid_aliases(
+					heap,
+					record.edges[EXPORT_ALIASES],
+				)
 		}
 		Kind::Binding => {
 			let value = operand(record);

@@ -1,7 +1,7 @@
 use core::num::NonZeroU64;
 
 use emplace_js::{
-	BindingId, Interpreter, ModuleId, ModuleLoad, ModuleLoadError,
+	BindingId, HostValue, Interpreter, ModuleId, ModuleLoad, ModuleLoadError,
 	ModuleLoadMode, ModuleLoader, ModuleRequest, ModuleRequestId, NativeAction,
 	NativeBinding, NativeFrame, NativeStep, ScriptError, StepStatus, Value,
 };
@@ -380,6 +380,70 @@ fn a_module_namespace_reads_the_persistent_module_scope() {
 		run(&mut interpreter, &mut Vec::new(), 1),
 		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
 	);
+}
+
+#[test]
+fn local_export_aliases_share_live_cells_in_imports_namespaces_and_rust() {
+	let mut bytes = [0; 64 * 1024];
+	let mut other = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter
+		.start_named_module(
+			ModuleId(1),
+			"
+		import get, { current } from './dep.js';
+		import * as ns from './dep.js';
+		if (current !== 40 || ns.current !== 40 || ns.default !== get) throw 900;
+		get();
+		if (current === ns.current) throw current;
+	",
+		)
+		.unwrap();
+	let dependency = waiting(run(&mut interpreter, &mut Vec::new(), 1));
+	interpreter.provide_module(
+		dependency,
+		ModuleId(2),
+		"export { state as current, }; let state = 40; export default function advance() { state = state + 2; }",
+	).unwrap();
+	assert_eq!(interpreter.step(31), StepStatus::BudgetExhausted);
+	let mut image = vec![0; interpreter.snapshot_size()];
+	interpreter.capture(&mut image).unwrap();
+	let mut restored = Interpreter::restore(&mut other, &image).unwrap();
+	let dependency = waiting(run(&mut restored, &mut Vec::new(), 1));
+	restored
+		.provide_module(dependency, ModuleId(2), "")
+		.unwrap();
+	assert_eq!(
+		run(&mut restored, &mut Vec::new(), 1),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+	assert_eq!(
+		restored.module_export(ModuleId(2), "current").unwrap(),
+		Some(HostValue::Primitive(Value::Number(42.0))),
+	);
+	assert_eq!(restored.module_export(ModuleId(2), "state").unwrap(), None);
+}
+
+#[test]
+fn export_lists_reject_missing_and_duplicate_names_before_loading() {
+	let mut bytes = [0; 64 * 1024];
+	for source in [
+		"import './never.js'; export { missing };",
+		"import './never.js'; const n = 42; export { n as q, n as q };",
+		"import './never.js'; export const q = 42; export { q };",
+		"import './never.js'; export default 42; export default function f() {}",
+	] {
+		let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert!(
+			matches!(
+				run(&mut interpreter, &mut Vec::new(), 1),
+				StepStatus::Failed(ScriptError::Syntax { .. }),
+			),
+			"{source}"
+		);
+		assert!(interpreter.pending_module_load().is_none());
+	}
 }
 
 #[test]

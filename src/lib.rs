@@ -557,7 +557,9 @@ impl<'mem> Interpreter<'mem> {
 					| Kind::Environment
 					| Kind::Binding
 					| Kind::ScopeSetup => lexical::valid(&heap, record),
-					Kind::ExportSearch => linking::valid(&heap, record),
+					Kind::ExportSearch
+					| Kind::ExportAlias
+					| Kind::ExportValidation => linking::valid(&heap, record),
 					Kind::Reaction | Kind::ReactionQueue => {
 						reaction::valid(&heap, record)
 					}
