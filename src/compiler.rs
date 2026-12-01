@@ -37,6 +37,7 @@ pub(crate) const STATIC_METHOD: usize = 2;
 pub(crate) const ACCESSOR_MODE: usize = 3;
 pub(crate) const SETTER: u8 = 2;
 pub(crate) const ENUMERATE_KEYS: usize = 1;
+pub(crate) const ASYNC_ITERATION: usize = 2;
 pub(crate) const PARAMETER_REST: usize = 1;
 pub(crate) const BINDING_TARGET_SLOTS: usize = 1;
 pub(crate) const BINDING_SOURCE_SLOTS: usize = 2;
@@ -56,6 +57,7 @@ const ASYNC_METHOD: usize = 27;
 const LOOP_CLONES: usize = 24;
 const FOR_IN: usize = 25;
 const FOR_PATTERN: usize = 26;
+const FOR_AWAIT: usize = 27;
 const ENCLOSING_LOOPS: usize = 28;
 const ENCLOSING_ASYNC: usize = 32;
 const FUNCTION_ASYNC: usize = 33;
@@ -866,6 +868,13 @@ impl Compiler<'_, '_> {
 				&& syntax::matches_text(self.heap, token, b"of")
 	}
 
+	fn allows_await(&self) -> bool {
+		self.state.data[PARAMETER_CONTEXT] == 0
+			&& (self.state.data[ASYNC_CONTEXT] != 0
+				|| self.mode() == Mode::Module
+					&& self.state.word(FUNCTION_DEPTH) == 0)
+	}
+
 	fn iteration_target(&self, first: Record) -> Option<(Id, bool)> {
 		let binding = if matches!(
 			Token::decode(first.data[0]),
@@ -909,6 +918,7 @@ impl Compiler<'_, '_> {
 			if [b"arguments".as_slice(), b"eval"].iter().any(|name_text| {
 				syntax::matches_text(self.heap, name, name_text)
 			}) || !enumeration
+				&& task.data[FOR_AWAIT] == 0
 				&& syntax::matches_text(self.heap, name, b"async")
 			{
 				return Err(CompileError::Syntax(name.word(4)));
@@ -1007,6 +1017,7 @@ impl Compiler<'_, '_> {
 		let start = self.append(Op::StartIteration)?;
 		let mut iterator = self.heap.read(start);
 		iterator.data[ENUMERATE_KEYS] = task.data[FOR_IN];
+		iterator.data[ASYNC_ITERATION] = task.data[FOR_AWAIT];
 		self.heap.write(start, iterator);
 		let handler = self.append(Op::EnterLoop)?;
 		let next = self.append(Op::NextIteration)?;
@@ -2898,6 +2909,16 @@ impl Compiler<'_, '_> {
 				}
 				Token::For => {
 					self.consume(token);
+					let after_for = self.token();
+					if after_for.data[0] == Token::Await as u8 {
+						if !self.allows_await() {
+							return Err(CompileError::Syntax(
+								after_for.word(4),
+							));
+						}
+						task.data[FOR_AWAIT] = 1;
+						self.consume(after_for);
+					}
 					self.expect(Token::LeftParen)?;
 					self.replace(id, task, Task::ForStart, 0);
 				}
@@ -3091,6 +3112,9 @@ impl Compiler<'_, '_> {
 				if let Some((name, enumeration)) =
 					self.iteration_target(token) =>
 			{
+				if task.data[FOR_AWAIT] != 0 && enumeration {
+					return Err(CompileError::Syntax(token.word(4)));
+				}
 				self.start_iteration_header(
 					id,
 					task,
@@ -3098,6 +3122,9 @@ impl Compiler<'_, '_> {
 					name,
 					enumeration,
 				)?;
+			}
+			Task::ForStart if task.data[FOR_AWAIT] != 0 => {
+				return Err(CompileError::Syntax(token.word(4)));
 			}
 			Task::IterationHead => {
 				let pattern = task.data[FOR_PATTERN] != 0;
@@ -3988,13 +4015,7 @@ impl Compiler<'_, '_> {
 					Token::Import => {
 						self.replace(id, task, Task::DynamicImport, arg);
 					}
-					Token::Await
-						if self.state.data[PARAMETER_CONTEXT] == 0
-							&& (self.state.data[ASYNC_CONTEXT] != 0
-								|| self.mode() == Mode::Module
-									&& self.state.word(FUNCTION_DEPTH)
-										== 0) =>
-					{
+					Token::Await if self.allows_await() => {
 						self.push(Task::Expression, UNARY_PRECEDENCE)?;
 						task.data[2] = Op::Await as u8;
 						self.replace(id, task, Task::Emit, arg);
@@ -5346,7 +5367,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				}
 				Task::IterationHead | Task::IterationSource => {
 					record.data[1] <= FOR_ITERATION_CONST
-						&& record.data[FOR_IN] <= 1
+						&& u16::from(record.data[FOR_IN])
+							+ u16::from(record.data[FOR_AWAIT])
+							<= 1
 						&& optional(record.edges[1], Kind::Instruction)
 						&& optional(record.edges[2], Kind::Instruction)
 						&& match record.data[FOR_PATTERN] {
@@ -5419,11 +5442,17 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::NextIteration) => {
 						optional(record.edges[1], Kind::Instruction)
 					}
-					Some(Op::StartIteration | Op::RequireBindingObject) => {
+					Some(Op::StartIteration) => {
+						u16::from(record.data[ENUMERATE_KEYS])
+							+ u16::from(record.data[ASYNC_ITERATION])
+							<= 1
+					}
+					Some(Op::RequireBindingObject) => {
 						record.data[ENUMERATE_KEYS] <= 1
 					}
 					Some(Op::StartBindingIteration) => {
 						record.data[ENUMERATE_KEYS] == 0
+							&& record.data[ASYNC_ITERATION] == 0
 					}
 					Some(Op::ReadParameter) => record.data[PARAMETER_REST] <= 1,
 					Some(Op::ArrayPopContinue) => {

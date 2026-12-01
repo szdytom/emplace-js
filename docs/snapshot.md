@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 105 |
+| 8 | 4 | Format version, currently 106 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -127,7 +127,7 @@ All payload integers are unsigned unless otherwise specified.
 | 93 | Symbol string conversion | Output builder, current description chunk | Chunk offset at 0, remaining UTF-16 units at 4 |
 | 94 | Object string tag | Receiver operand, optional `Symbol.toStringTag` key, optional property search, optional output builder, current tag chunk | Phase at 0, chunk offset at 1, remaining UTF-16 units at 4 |
 | 95 | Iterator prototypes | Shared iterator prototype, array iterator prototype, string iterator prototype | |
-| 96 | Iterator protocol | Input operand or iteration result or yielded value, iterator operand, cached `next` operand, optional iterator or cleanup method operand, optional `Symbol.iterator` key | Phase at 0, active loop body flag at 1 |
+| 96 | Iterator protocol | Input operand, iteration result, or yielded value, iterator operand, cached `next` operand, optional iterator or cleanup method operand, optional iterator symbol | Phase at 0, active loop body flag at 1, asynchronous iterator flag at 2 |
 | 97 | Bulk property definitions | Target object, descriptor source operand, current enumeration state or key item or ordered descriptor list, collected descriptor list, active lookup or definition | Phase at 0 |
 | 98 | Object property copying | Target operand, current source operand, key enumerator or current key, own-property lookup, pending write value | Phase at 0, object spread flag at 1 |
 | 99 | Object binding pattern | Previous stack slot, source operand, excluded-property object | |
@@ -136,6 +136,10 @@ All payload integers are unsigned unless otherwise specified.
 | 102 | Array traversal | Receiver operand, optional argument list, optional pending length or element operand, optional reduction accumulator or string comparison, optional own array item cursor | Built-in at 0, phase at 1, 64-bit offset from the start of traversal at 8, captured length at 16, observed array revision at 24. The built-in selects the direction of traversal. |
 
 ## Evaluation state
+
+`StartIteration` stores the key enumeration flag at payload byte 1 and
+the asynchronous iteration flag at byte 2. The asynchronous protocol
+retains each result operand while awaiting `next` or `return`.
 
 `ArrayPopContinue` keeps the native call frame and the source span for
 `length`. Payload byte 1 selects the next phase and the retained index

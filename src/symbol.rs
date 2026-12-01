@@ -41,6 +41,7 @@ pub(crate) const WELL_KNOWN_DESCRIPTIONS: [&str; 13] = [
 pub(crate) const TO_PRIMITIVE: usize = 10;
 pub(crate) const TO_STRING_TAG: usize = 11;
 pub(crate) const ITERATOR: usize = 3;
+pub(crate) const ASYNC_ITERATOR: usize = 0;
 
 pub(crate) fn well_known_index(name: &[u8]) -> Option<usize> {
 	WELL_KNOWN_DESCRIPTIONS

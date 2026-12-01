@@ -2492,6 +2492,9 @@ fn drive_iterator_protocol(
 		Step::Call { method, receiver } => {
 			call_and_resume(heap, job, resume, method, receiver, None)?;
 		}
+		Step::Await(value) => {
+			request_conversion(heap, job, resume, Op::Await, value)?;
+		}
 		Step::Get { mut receiver, key } => {
 			heap.require(4)?;
 			resume.edges[0] = job.edges[ACTIVE];
@@ -5328,7 +5331,11 @@ fn execute(
 				let state = job.edges[NATIVE];
 				if state == Id::NONE {
 					job.edges[NATIVE] =
-						crate::iterator_protocol::start(heap, input)?;
+						if instruction.data[compiler::ASYNC_ITERATION] != 0 {
+							crate::iterator_protocol::start_async(heap, input)?
+						} else {
+							crate::iterator_protocol::start(heap, input)?
+						};
 					return Ok(());
 				}
 				match drive_iterator_protocol(

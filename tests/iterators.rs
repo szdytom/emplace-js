@@ -192,6 +192,98 @@ fn abrupt_for_of_exit_closes_the_iterator_and_preserves_completion_order() {
 }
 
 #[test]
+fn for_await_waits_for_async_next_and_return_across_snapshots() {
+	let source = r#"
+		let log = '';
+		const promise = Promise.resolve(41);
+		const input = { get [Symbol.asyncIterator]() {
+			if (this !== input) throw 1;
+			log += 'method;';
+			return function () {
+				if (this !== input) throw 2;
+				log += 'iterator;';
+				return iterator;
+			};
+		}, get [Symbol.iterator]() { throw 3; } };
+		const iterator = {
+			get next() {
+				if (this !== iterator) throw 4;
+				log += 'get next;';
+				return async function () {
+					if (this !== iterator || arguments.length !== 0) throw 5;
+					log += 'next;';
+					await 0;
+					return { get done() { log += 'done;'; return false; },
+						get value() { log += 'value;'; return [promise]; } };
+				};
+			},
+			async return() {
+				if (this !== iterator || arguments.length !== 0) throw 6;
+				log += 'return;';
+				await 0;
+				log += 'closed;';
+				return {};
+			}
+		};
+		for await (const [value] of input) {
+			if (value !== promise) throw 7;
+			log += 'body;';
+			break;
+		}
+		if (log !== 'method;iterator;get next;next;done;value;body;return;closed;') throw 8;
+
+		let count = 0;
+		async function sum() {
+			let result = 0;
+			for await (let value of {
+				[Symbol.asyncIterator]() { return this; },
+				next() { return Promise.resolve({ done: count === 3, value: ++count }); }
+			}) {
+				if (value === 2) continue;
+				result += value;
+			}
+			return result;
+		}
+		if (await sum() !== 4 || count !== 4) throw 9;
+
+		const rejects = {
+			[Symbol.asyncIterator]() { return this; },
+			next() { return Promise.resolve({value: 1}); },
+			return() { return Promise.reject(14); }
+		};
+		try {
+			for await (const value of rejects) break;
+			throw 10;
+		} catch (error) { if (error !== 14) throw error; }
+		try {
+			for await (const value of rejects) throw 42;
+		} catch (error) { throw error; }
+		throw 11;
+	"#;
+	assert_snapshot_result(source);
+}
+
+#[test]
+fn for_await_rejects_synchronous_contexts_and_non_of_headers() {
+	for source in [
+		"function f() { for await (const x of []) {} }",
+		"for await (const x in {}) {}",
+		"for await (let x = 0; x < 10; x++) {}",
+	] {
+		let mut memory = vec![0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert!(
+			matches!(
+				interpreter.step(10_000),
+				StepStatus::Failed(ScriptError::Syntax { .. })
+			),
+			"{source}"
+		);
+	}
+}
+
+#[test]
 fn spread_consumes_iterators_in_argument_and_literal_evaluation_order() {
 	let source = r#"
 		const method = Symbol.iterator;

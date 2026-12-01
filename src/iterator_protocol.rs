@@ -7,6 +7,7 @@ const NEXT: usize = 2;
 const METHOD: usize = 3;
 const KEY: usize = 4;
 const BODY_ACTIVE: usize = 1;
+const ASYNC: usize = 2;
 
 const GET_ITERATOR: u8 = 0;
 const CALL_ITERATOR: u8 = 1;
@@ -20,6 +21,8 @@ const INVALID: u8 = 8;
 const GET_RETURN: u8 = 9;
 const CALL_RETURN: u8 = 10;
 const SKIPPED: u8 = 11;
+const AWAIT_NEXT: u8 = 12;
+const AWAIT_RETURN: u8 = 13;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Mode {
@@ -36,6 +39,7 @@ pub(crate) enum Key {
 pub(crate) enum Step {
 	Get { receiver: Record, key: Key },
 	Call { receiver: Record, method: Record },
+	Await(Record),
 	Ready,
 	Value,
 	Skipped,
@@ -44,8 +48,30 @@ pub(crate) enum Step {
 }
 
 pub(crate) fn start(heap: &mut Heap<'_>, input: Id) -> Result<Id, MemoryError> {
-	let key = symbol::well_known(heap, symbol::ITERATOR)?;
+	start_with_symbol(heap, input, false)
+}
+
+pub(crate) fn start_async(
+	heap: &mut Heap<'_>,
+	input: Id,
+) -> Result<Id, MemoryError> {
+	start_with_symbol(heap, input, true)
+}
+
+fn start_with_symbol(
+	heap: &mut Heap<'_>,
+	input: Id,
+	asynchronous: bool,
+) -> Result<Id, MemoryError> {
+	let index = if asynchronous {
+		symbol::ASYNC_ITERATOR
+	} else {
+		symbol::ITERATOR
+	};
+	heap.require(1 + symbol::well_known_slots(heap, index))?;
+	let key = symbol::well_known(heap, index)?;
 	let mut state = Record::new(Kind::IteratorProtocol);
+	state.data[ASYNC] = u8::from(asynchronous);
 	state.edges[SOURCE] = input;
 	state.edges[KEY] = key;
 	heap.allocate(state)
@@ -83,6 +109,9 @@ pub(crate) fn step(heap: &Heap<'_>, id: Id, mode: Mode) -> Step {
 			receiver: heap.read(state.edges[ITERATOR]),
 			key: Key::Name("return"),
 		},
+		AWAIT_NEXT | AWAIT_RETURN => {
+			Step::Await(heap.read(state.edges[SOURCE]))
+		}
 		GET_DONE | GET_VALUE => Step::Get {
 			receiver: heap.read(state.edges[SOURCE]),
 			key: Key::Name(if state.data[0] == GET_DONE {
@@ -122,11 +151,15 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id, skip: bool) -> Id {
 			state.edges[NEXT] = slot;
 			NEXT_READY
 		}
-		NEXT_READY if !coercion::is_primitive(value) => {
+		NEXT_READY if state.data[ASYNC] != 0 => {
+			state.edges[SOURCE] = slot;
+			AWAIT_NEXT
+		}
+		NEXT_READY | AWAIT_NEXT if !coercion::is_primitive(value) => {
 			state.edges[SOURCE] = slot;
 			GET_DONE
 		}
-		CALL_ITERATOR | NEXT_READY => {
+		CALL_ITERATOR | NEXT_READY | AWAIT_NEXT => {
 			state.edges = [Id::NONE; crate::heap::EDGE_COUNT];
 			INVALID
 		}
@@ -156,11 +189,17 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id, skip: bool) -> Id {
 			state.edges[METHOD] = slot;
 			CALL_RETURN
 		}
-		CALL_RETURN if !coercion::is_primitive(value) => {
+		CALL_RETURN if state.data[ASYNC] != 0 => {
 			state.edges[METHOD] = Id::NONE;
+			state.edges[SOURCE] = slot;
+			AWAIT_RETURN
+		}
+		CALL_RETURN | AWAIT_RETURN if !coercion::is_primitive(value) => {
+			state.edges[METHOD] = Id::NONE;
+			state.edges[SOURCE] = Id::NONE;
 			DONE
 		}
-		CALL_RETURN => {
+		CALL_RETURN | AWAIT_RETURN => {
 			state.edges = [Id::NONE; crate::heap::EDGE_COUNT];
 			INVALID
 		}
@@ -221,13 +260,22 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 	};
 	let absent = |index| state.edges[index] == Id::NONE;
 	let phase = state.data[0];
-	(state.data[BODY_ACTIVE] == 0
-		|| state.data[BODY_ACTIVE] == 1 && phase == NEXT_READY)
+	let asynchronous = state.data[ASYNC] == 1;
+	state.data[ASYNC] <= 1
+		&& (state.data[BODY_ACTIVE] == 0
+			|| state.data[BODY_ACTIVE] == 1 && phase == NEXT_READY)
 		&& (match phase {
 			GET_ITERATOR => {
 				operand(SOURCE)
 					&& heap.get(state.edges[KEY]).is_some_and(|key| {
-						symbol::has_well_known_index(key, symbol::ITERATOR)
+						symbol::has_well_known_index(
+							key,
+							if asynchronous {
+								symbol::ASYNC_ITERATOR
+							} else {
+								symbol::ITERATOR
+							},
+						)
 					})
 			}
 			CALL_ITERATOR => operand(SOURCE) && operand(METHOD),
@@ -237,12 +285,15 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 			CALL_RETURN => absent(SOURCE) && operand(METHOD),
 			GET_DONE | GET_VALUE => object(SOURCE),
 			VALUE => operand(SOURCE),
+			AWAIT_NEXT | AWAIT_RETURN => asynchronous && operand(SOURCE),
 			INVALID => state.edges.iter().all(|&edge| edge == Id::NONE),
 			_ => false,
 		})
 		&& if (GET_NEXT..=DONE).contains(&phase)
-			|| matches!(phase, GET_RETURN | CALL_RETURN | SKIPPED)
-		{
+			|| matches!(
+				phase,
+				GET_RETURN | CALL_RETURN | SKIPPED | AWAIT_NEXT | AWAIT_RETURN
+			) {
 			object(ITERATOR)
 				&& (phase == CALL_RETURN || absent(METHOD))
 				&& absent(KEY)
