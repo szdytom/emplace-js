@@ -79,10 +79,11 @@ pub(crate) enum Op {
 	BeginFinally,
 	EndFinally,
 	PromiseExecutorResult,
+	DefineIndex,
 }
 
 impl Op {
-	const ALL: [Self; 56] = [
+	const ALL: [Self; 57] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -139,6 +140,7 @@ impl Op {
 		Self::BeginFinally,
 		Self::EndFinally,
 		Self::PromiseExecutorResult,
+		Self::DefineIndex,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -200,10 +202,12 @@ enum Task {
 	ArrowBody,
 	ArrowExpression,
 	ImportAfterDefault,
+	ObjectComputedKey,
+	ObjectComputedValue,
 }
 
 impl Task {
-	const ALL: [Self; 51] = [
+	const ALL: [Self; 53] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -255,6 +259,8 @@ impl Task {
 		Self::ArrowBody,
 		Self::ArrowExpression,
 		Self::ImportAfterDefault,
+		Self::ObjectComputedKey,
+		Self::ObjectComputedValue,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -1532,6 +1538,30 @@ impl Compiler<'_, '_> {
 				self.consume(token);
 				self.replace(id, task, Task::Infix, arg);
 			}
+			Task::ObjectKey
+				if matches!(symbol, Token::String | Token::LeftBracket) =>
+			{
+				if symbol == Token::String {
+					let following = self.heap.read(token.edges[0]);
+					if following.data[0] != Token::Colon as u8 {
+						return Err(CompileError::Syntax(following.word(4)));
+					}
+				}
+				self.push(Task::Expression, 0)?;
+				task.data[2] = u8::from(symbol == Token::LeftBracket);
+				if symbol == Token::LeftBracket {
+					self.consume(token);
+				}
+				self.replace(id, task, Task::ObjectComputedKey, arg);
+			}
+			Task::ObjectComputedKey => {
+				if task.data[2] != 0 {
+					self.expect(Token::RightBracket)?;
+				}
+				self.expect(Token::Colon)?;
+				self.push(Task::Expression, 0)?;
+				self.replace(id, task, Task::ObjectComputedValue, arg);
+			}
 			Task::ObjectKey => {
 				if !symbol.identifier_name() {
 					return Err(CompileError::Syntax(token.word(4)));
@@ -1542,14 +1572,18 @@ impl Compiler<'_, '_> {
 				self.push(Task::Expression, 0)?;
 				self.replace(id, task, Task::ObjectValue, arg);
 			}
-			Task::ObjectValue => {
+			Task::ObjectValue | Task::ObjectComputedValue => {
 				if !matches!(symbol, Token::Comma | Token::RightBrace) {
 					return Err(CompileError::Syntax(token.word(4)));
 				}
-				self.emit_name(
-					Op::DefineProperty,
-					self.heap.read(task.edges[3]),
-				)?;
+				if Task::decode(task.data[0]) == Some(Task::ObjectValue) {
+					self.emit_name(
+						Op::DefineProperty,
+						self.heap.read(task.edges[3]),
+					)?;
+				} else {
+					self.append(Op::DefineIndex)?;
+				}
 				task.edges[3] = Id::NONE;
 				self.consume(token);
 				let next = if symbol == Token::Comma {

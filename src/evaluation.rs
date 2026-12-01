@@ -795,7 +795,7 @@ fn advance<C>(
 				job.edges[ACTIVE] = instruction.edges[0];
 				return Ok(1);
 			}
-			if matches!(op, Op::GetIndex | Op::SetIndex) {
+			if matches!(op, Op::GetIndex | Op::SetIndex | Op::DefineIndex) {
 				index_property(heap, job, instruction, op)?;
 				return Ok(1);
 			}
@@ -834,7 +834,14 @@ fn advance<C>(
 						| intrinsic::ARRAY
 						| intrinsic::SCRIPT_FUNCTION
 				) {
-					object_property(heap, job, target, instruction, op)?;
+					object_property(
+						heap,
+						job,
+						rhs.edges[0],
+						instruction,
+						op,
+						linking::Name::from_instruction(instruction),
+					)?;
 				} else {
 					raise_runtime(heap, job, TYPE);
 				}
@@ -856,7 +863,14 @@ fn advance<C>(
 					intrinsic::ORDINARY_OBJECT
 					| intrinsic::ARRAY
 					| intrinsic::SCRIPT_FUNCTION => {
-						object_property(heap, job, target, instruction, op)?;
+						object_property(
+							heap,
+							job,
+							job.edges[STACK],
+							instruction,
+							op,
+							linking::Name::from_instruction(instruction),
+						)?;
 						return Ok(1);
 					}
 					_ => {}
@@ -937,7 +951,7 @@ fn index_property(
 ) -> Result<(), MemoryError> {
 	let top = job.edges[STACK];
 	let value = heap.read(top);
-	let write = op == Op::SetIndex;
+	let write = op != Op::GetIndex;
 	let index = if write {
 		heap.read(value.edges[0])
 	} else {
@@ -963,23 +977,25 @@ fn index_property(
 	if base.data[0] == intrinsic::TEXT && !write {
 		return text_index(heap, job, base, index, instruction.edges[0]);
 	}
-	if base.data[0] == intrinsic::MODULE_NAMESPACE
-		&& !write
-		&& index.data[0] == intrinsic::TEXT
-	{
-		let key = heap.read(index.edges[1]);
-		if key.word(4) != 0 {
-			return namespace_property(
+	if let Some(name) = linking::Name::from_text(heap, index) {
+		if matches!(
+			base.data[0],
+			intrinsic::ORDINARY_OBJECT | intrinsic::SCRIPT_FUNCTION
+		) {
+			return object_property(
 				heap,
 				job,
-				base,
+				index.edges[0],
 				instruction,
-				linking::Name {
-					cursor: key.edges[0],
-					offset: 0,
-					length: key.word(4),
-				},
+				op,
+				name,
 			);
+		}
+		if base.data[0] == intrinsic::MODULE_NAMESPACE
+			&& !write
+			&& name.length != 0
+		{
+			return namespace_property(heap, job, base, instruction, name);
 		}
 	}
 	let frame = job.edges[NATIVE];
@@ -1160,23 +1176,24 @@ fn compare_text(
 fn object_property(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
-	target: Record,
+	target_id: Id,
 	instruction: Record,
 	op: Op,
+	name: linking::Name,
 ) -> Result<(), MemoryError> {
+	let target = heap.read(target_id);
 	let frame = job.edges[NATIVE];
 	if frame == Id::NONE {
 		job.edges[NATIVE] = object::prepare_search(heap, target.edges[1])?;
 		return Ok(());
 	}
-	let name = linking::Name::from_instruction(instruction);
 	let property = match object::search(heap, frame, name) {
 		object::Search::Pending => return Ok(()),
 		object::Search::Found(id) => id,
 		object::Search::Missing => Id::NONE,
 	};
 	let id = job.edges[STACK];
-	if op == Op::GetProperty {
+	if matches!(op, Op::GetProperty | Op::GetIndex) {
 		let mut value = if let Some(property) = heap.get(property) {
 			object::operand(property)
 		} else if target.data[0] == intrinsic::ARRAY {
@@ -1194,8 +1211,8 @@ fn object_property(
 	} else {
 		let mut value = heap.read(id);
 		object::set_property(heap, target.edges[1], property, name, value)?;
-		if op == Op::DefineProperty {
-			job.edges[STACK] = value.edges[0];
+		if matches!(op, Op::DefineProperty | Op::DefineIndex) {
+			job.edges[STACK] = target_id;
 		} else {
 			value.edges[0] = target.edges[0];
 			heap.write(id, value);
@@ -2237,8 +2254,16 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								Some(Op::Add) => {
 									is(record.edges[NATIVE], Kind::TextBuilder)
 								}
-								Some(Op::GetIndex | Op::SetIndex) => {
+								Some(
+									Op::GetIndex
+									| Op::SetIndex
+									| Op::DefineIndex,
+								) => {
 									is(record.edges[NATIVE], Kind::ExportSearch)
+										|| is(
+											record.edges[NATIVE],
+											Kind::PropertySearch,
+										)
 										|| is(
 											record.edges[NATIVE],
 											Kind::TextAccess,

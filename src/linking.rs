@@ -1,5 +1,5 @@
 use crate::heap::{Heap, Id, Kind, Record};
-use crate::{MemoryError, lexical, syntax};
+use crate::{MemoryError, intrinsic, lexical, syntax};
 
 const CANDIDATE: usize = 0;
 const SOURCE: usize = 1;
@@ -30,6 +30,18 @@ impl Name {
 			offset: instruction.data[1],
 			length: instruction.word(16),
 		}
+	}
+
+	pub(crate) fn from_text(heap: &Heap<'_>, operand: Record) -> Option<Self> {
+		if operand.data[0] != intrinsic::TEXT {
+			return None;
+		}
+		let text = heap.read(operand.edges[1]);
+		Some(Self {
+			cursor: text.edges[0],
+			offset: 0,
+			length: text.word(4),
+		})
 	}
 }
 

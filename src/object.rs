@@ -101,6 +101,9 @@ pub(crate) fn search(heap: &mut Heap<'_>, id: Id, name: Name) -> Search {
 	};
 	if search.data[0] != COMPARING {
 		if property.word(LENGTH) == name.length {
+			if name.length == 0 {
+				return Search::Found(search.edges[CANDIDATE]);
+			}
 			search.data[0] = COMPARING;
 			search.edges[LEFT] = name.cursor;
 			search.edges[RIGHT] = property.edges[KEY];
@@ -181,7 +184,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		Kind::Property => {
 			let value = operand(record);
 			optional(record.edges[NEXT], Kind::Property)
-				&& record.word(LENGTH) != 0
+				&& (record.word(LENGTH) != 0 || record.edges[KEY] == Id::NONE)
 				&& syntax::has_span(
 					heap,
 					record.edges[KEY],

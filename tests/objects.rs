@@ -22,7 +22,7 @@ fn ordinary_objects_keep_identity_and_properties_at_snapshot_boundaries() {
 	let mut other = [0; 64 * 1024];
 	let mut interpreter = Interpreter::new(&mut memory).unwrap();
 	interpreter.start_module(
-		"const o = { value: 1, value: 40 }; const p = { inner: o, }; p.inner.value = p.inner.value + 2; o.self = o; if (o.self === p.inner) throw o.value;",
+		r#"const key = "value"; const o = { value: 1, ["va" + "lue"]: 40, "": 0, "a\u0062": 2 }; const p = { inner: o, }; p.inner[key] = p.inner.value + p.inner["ab"]; o["self"] = o; if (o.self === p.inner) throw o.value + o[""];"#,
 	).unwrap();
 	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
 	for boundary in 0..1500 {
@@ -44,6 +44,26 @@ fn ordinary_objects_keep_identity_and_properties_at_snapshot_boundaries() {
 		}
 	}
 	panic!("evaluation did not finish");
+}
+
+#[test]
+fn quoted_and_computed_function_properties_are_ordinary_data_properties() {
+	let mut bytes = [0; 48 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter.start_module(r#"const fn = () => 0; const name = "output"; fn[name] = 42; throw fn.output;"#).unwrap();
+	assert_eq!(
+		drive(&mut interpreter),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+
+	let mut malformed = Interpreter::new(&mut bytes).unwrap();
+	malformed
+		.start_module(r#"const object = { "a" + "b": 42 };"#)
+		.unwrap();
+	assert!(matches!(
+		drive(&mut malformed),
+		StepStatus::Failed(ScriptError::Syntax { .. })
+	));
 }
 
 #[test]
