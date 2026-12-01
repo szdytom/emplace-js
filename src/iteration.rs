@@ -155,6 +155,24 @@ pub(crate) fn step(
 			};
 			entry.edges[CURSOR] = next;
 			entry.set_number(REVISION, revision);
+			let item = if item.is_some() {
+				item
+			} else if lookup != Id::NONE {
+				match array::search_inherited(heap, lookup, source)? {
+					object::Search::Pending => return Ok(Step::Pending),
+					object::Search::Found(property) => {
+						Some(heap.read(property))
+					}
+					object::Search::Missing => None,
+				}
+			} else if object::array_index_prototype(heap, source) != Id::NONE {
+				entry.edges[LOOKUP] =
+					array::start_search(heap, source_id, index)?;
+				heap.write(id, entry);
+				return Ok(Step::Pending);
+			} else {
+				None
+			};
 			if let Some(getter) =
 				item.and_then(object::accessor).and_then(|accessor| {
 					object::accessor_method(heap, accessor, false)

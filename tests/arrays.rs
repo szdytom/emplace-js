@@ -183,6 +183,62 @@ fn array_accessors_participate_in_property_operations_and_live_iteration() {
 	panic!("array accessor evaluation did not finish");
 }
 
+#[test]
+fn array_indices_search_prototypes_and_keep_the_original_receiver() {
+	let source = r#"
+		let reads = 0;
+		let writes = 0;
+		Object.defineProperty(Array.prototype, "0", {value: 10, configurable: true});
+		Object.defineProperty(Array.prototype, "2", {
+			get() { reads++; return this.marker; },
+			set(value) { writes++; this.marker = value; },
+			configurable: true
+		});
+		const array = new Array(3);
+		array.marker = 1;
+		if (!(0 in array) || !Reflect.has(array, "2") || Object.hasOwn(array, "2")) throw 1;
+		try { array[0] = 20; throw 2; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		array[2] = 31;
+		if (array.marker !== 31 || writes !== 1 || Object.hasOwn(array, "2")) throw 3;
+		const child = Object.create(array);
+		child.marker = 32;
+		if (child[2] !== 32 || child[0] !== 10 || array[2] !== 31) throw 4;
+		child[2] = 1;
+		if (child.marker !== 1 || array.marker !== 31 || writes !== 2 || reads !== 2) throw 5;
+		const iterator = array.entries();
+		if (iterator.next().value[1] !== 10 || iterator.next().value[1] !== undefined ||
+		    iterator.next().value[1] !== 31 || !iterator.next().done) throw 6;
+		Object.defineProperty(Object.prototype, "11", {value: 32});
+		if (array[11] !== 32 || !(11 in array) || Object.hasOwn(array, "11")) throw 7;
+		Object.defineProperty(array, "0", {value: 11});
+		if (array[0] !== 11 || child[0] !== 11 || Array.prototype[0] !== 10 || reads !== 3) throw 8;
+		throw array[0] + array.marker;
+	"#;
+	let mut memory = vec![0; 192 * 1024];
+	let mut destination = vec![0; 192 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1000 {
+		let status = interpreter.step(29);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("inherited array access did not finish");
+}
+
 fn run(interpreter: &mut Interpreter<'_>) -> StepStatus {
 	for _ in 0..20_000 {
 		match interpreter.step(1) {

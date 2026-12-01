@@ -28,6 +28,7 @@ const RIGHT: usize = 2;
 const PROTOTYPE_OWNER: usize = 3;
 const PREVIOUS_PROPERTY: usize = 4;
 const COMPARING: u8 = 1;
+const ARRAY_ELEMENTS: u8 = 2;
 const GLOBAL_OBJECT: usize = 1;
 const STRING_PROTOTYPE: usize = 2;
 const FUNCTION_PROTOTYPE_INTRINSIC: usize = 3;
@@ -585,6 +586,17 @@ pub(crate) fn known_prototype(heap: &Heap<'_>, object: Record) -> Id {
 		.map_or(Id::NONE, |realm| realm.edges[0])
 }
 
+pub(crate) fn array_index_prototype(heap: &Heap<'_>, owner: Record) -> Id {
+	let prototype = known_prototype(heap, owner);
+	if prototype == Id::NONE && owner.data[crate::array::ARRAY_INTRINSIC] == 0 {
+		// An unmaterialized Array prototype has no indexed properties.
+		heap.get(heap.realm())
+			.map_or(Id::NONE, |realm| realm.edges[0])
+	} else {
+		prototype
+	}
+}
+
 pub(crate) fn is_object_prototype(heap: &Heap<'_>, id: Id) -> bool {
 	heap.get(heap.realm())
 		.is_some_and(|realm| realm.edges[0] == id)
@@ -832,7 +844,7 @@ pub(crate) fn prepare_search(
 			record.kind,
 			Kind::Object | Kind::Array | Kind::Function | Kind::BoundFunction
 		) {
-		search.edges[PROTOTYPE_OWNER] = object;
+		search_at_owner(&mut search, object, record);
 	}
 	heap.allocate(search)
 }
@@ -843,11 +855,32 @@ pub(crate) fn search(
 	key: impl Into<PropertyKey>,
 ) -> Result<Search, MemoryError> {
 	let mut search = heap.read(id);
+	let key = key.into();
+	if search.data[0] == ARRAY_ELEMENTS {
+		if let Some(index) = key
+			.name()
+			.and_then(|name| crate::text::index_name(heap, name))
+		{
+			let candidate = search.edges[CANDIDATE];
+			if let Some(item) = heap.get(candidate) {
+				let (next, current, _) = crate::array::indexed_item(item);
+				if current == index {
+					return Ok(Search::Found(candidate));
+				}
+				if current < index {
+					search.edges[CANDIDATE] = next;
+					heap.write(id, search);
+					return Ok(Search::Pending);
+				}
+			}
+			return search_prototype(heap, id, search);
+		}
+		search_named_properties(heap, &mut search);
+	}
 	let Some(property) = heap.get(search.edges[CANDIDATE]) else {
 		return search_prototype(heap, id, search);
 	};
 	if search.data[0] != COMPARING {
-		let key = key.into();
 		if let (PropertyKey::Symbol(query), PropertyKey::Symbol(candidate)) =
 			(key, property_key(property))
 			&& query == candidate
@@ -902,6 +935,9 @@ pub(crate) fn search_known_name(
 	name: &[u8],
 ) -> Result<Search, MemoryError> {
 	let mut search = heap.read(id);
+	if search.data[0] == ARRAY_ELEMENTS {
+		search_named_properties(heap, &mut search);
+	}
 	let current = search.edges[CANDIDATE];
 	let Some(property) = heap.get(current) else {
 		return search_prototype(heap, id, search);
@@ -927,11 +963,27 @@ fn search_prototype(
 	let Some(record) = heap.get(parent) else {
 		return Ok(Search::Missing);
 	};
-	search.edges[CANDIDATE] = first_property(record);
-	search.edges[PROTOTYPE_OWNER] = parent;
-	search.edges[PREVIOUS_PROPERTY] = Id::NONE;
+	search_at_owner(&mut search, parent, record);
 	heap.write(id, search);
 	Ok(Search::Pending)
+}
+
+fn search_at_owner(search: &mut Record, owner: Id, record: Record) {
+	search.edges[PROTOTYPE_OWNER] = owner;
+	search.edges[PREVIOUS_PROPERTY] = Id::NONE;
+	if record.kind == Kind::Array {
+		search.data[0] = ARRAY_ELEMENTS;
+		search.edges[CANDIDATE] = crate::array::first_item(record);
+	} else {
+		search.data[0] = 0;
+		search.edges[CANDIDATE] = first_property(record);
+	}
+}
+
+fn search_named_properties(heap: &Heap<'_>, search: &mut Record) {
+	search.data[0] = 0;
+	search.edges[CANDIDATE] =
+		first_property(heap.read(search.edges[PROTOTYPE_OWNER]));
 }
 
 pub(crate) fn operand(property: Record) -> Record {
@@ -1213,8 +1265,14 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			}) && record.edges[2..].iter().all(|&id| id == Id::NONE)
 		}
 		Kind::PropertySearch => {
-			optional(record.edges[CANDIDATE], Kind::Property)
-				&& optional(record.edges[PREVIOUS_PROPERTY], Kind::Property)
+			optional(
+				record.edges[CANDIDATE],
+				if record.data[0] == ARRAY_ELEMENTS {
+					Kind::ArrayItem
+				} else {
+					Kind::Property
+				},
+			) && optional(record.edges[PREVIOUS_PROPERTY], Kind::Property)
 				&& (optional(record.edges[PROTOTYPE_OWNER], Kind::Object)
 					|| is(record.edges[PROTOTYPE_OWNER], Kind::Function)
 					|| is(record.edges[PROTOTYPE_OWNER], Kind::Array)
@@ -1239,6 +1297,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								record.data[2],
 								record.word(4),
 							)
+					}
+					ARRAY_ELEMENTS => {
+						is(record.edges[PROTOTYPE_OWNER], Kind::Array)
+							&& record.edges[PREVIOUS_PROPERTY] == Id::NONE
+							&& record.edges[LEFT] == Id::NONE
+							&& record.edges[RIGHT] == Id::NONE
 					}
 					_ => false,
 				}

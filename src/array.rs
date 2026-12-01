@@ -1,5 +1,7 @@
 use crate::heap::{Heap, Id, Kind, Record};
-use crate::{MemoryError, Value, iterator_protocol, object, symbol};
+use crate::{
+	MemoryError, Value, iterator_protocol, linking, object, symbol, text,
+};
 
 const HEAD: usize = 0;
 const TAIL: usize = 1;
@@ -13,6 +15,8 @@ const REVISION: usize = 8;
 const SPREAD_PROTOCOL: usize = 0;
 const SPREAD_TARGET: usize = 1;
 const SPREAD_ITERATING: usize = 0;
+const INHERITED_SEARCH: usize = 2;
+const INHERITED_KEY: usize = 3;
 
 pub(crate) fn allocate(
 	heap: &mut Heap<'_>,
@@ -315,6 +319,34 @@ pub(crate) fn search(heap: &mut Heap<'_>, cursor: Id) -> Search {
 	}
 }
 
+pub(crate) fn search_inherited(
+	heap: &mut Heap<'_>,
+	cursor: Id,
+	receiver: Record,
+) -> Result<object::Search, MemoryError> {
+	let mut search = heap.read(cursor);
+	let inherited = search.edges[INHERITED_SEARCH];
+	if inherited == Id::NONE {
+		let parent = object::array_index_prototype(heap, receiver);
+		if parent == Id::NONE {
+			return Ok(object::Search::Missing);
+		}
+		heap.require(3)?;
+		let mut value = Record::new(Kind::Operand);
+		Value::Number(f64::from(search.word(0))).encode(&mut value);
+		search.edges[INHERITED_KEY] =
+			text::primitive_text(heap, value)?.unwrap();
+		search.edges[INHERITED_SEARCH] =
+			object::prepare_search(heap, parent, true)?;
+		heap.write(cursor, search);
+		Ok(object::Search::Pending)
+	} else {
+		let key = text::operand(search.edges[INHERITED_KEY]);
+		let name = linking::Name::from_text(heap, key).unwrap();
+		object::search(heap, inherited, name)
+	}
+}
+
 pub(crate) fn put(
 	heap: &mut Heap<'_>,
 	array: Id,
@@ -381,6 +413,14 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			optional(record.edges[0], Kind::ArrayItem)
 				&& optional(record.edges[1], Kind::ArrayItem)
 				&& record.word(0) != u32::MAX
+				&& optional(
+					record.edges[INHERITED_SEARCH],
+					Kind::PropertySearch,
+				)
+				&& optional(record.edges[INHERITED_KEY], Kind::Text)
+				&& (record.edges[INHERITED_SEARCH] == Id::NONE)
+					== (record.edges[INHERITED_KEY] == Id::NONE)
+				&& record.edges[4] == Id::NONE
 		}
 		Kind::ArraySpread => {
 			heap.get(record.edges[SPREAD_PROTOCOL])

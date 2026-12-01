@@ -103,9 +103,9 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		               return '' + { [Symbol.toPrimitive](hint) {
 		                 const tag = Object.prototype.toString.call({
 		                   get [Symbol.toStringTag]() {
-		                     const parts = [key, 'unused'];
+		                     const parts = [, 'unused'];
 		                     Object.defineProperty(parts, '1', { enumerable: false });
-		                     Object.defineProperty(parts, '0', { get() {
+		                     Object.defineProperty(Array.prototype, '0', { configurable: true, get() {
 		                       let conversions = 0;
 		                       const length = { valueOf() {
 		                         if (++conversions === 1) checkpoint();
@@ -114,7 +114,9 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		                       Object.defineProperty(parts, 'length', { value: length });
 		                       return key;
 		                     } });
-		                     return [parts.values().next().value].join();
+		                     const part = parts.values().next().value;
+		                     delete Array.prototype[0];
+		                     return [part].join();
 		                   }
 		                 });
 		                 return hint === 'default' && tag === '[object enabled]' ? key : '';

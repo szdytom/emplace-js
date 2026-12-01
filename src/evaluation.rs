@@ -1855,12 +1855,21 @@ fn array_index(
 		}
 	} else {
 		let result = array::search(heap, frame);
-		if matches!(result, array::Search::Pending) {
-			return Ok(());
-		}
-		if let array::Search::Found(item) = result
-			&& let Some(accessor) = object::accessor(heap.read(item))
-		{
+		let receiver = heap.read(base.edges[1]);
+		let property = match result {
+			array::Search::Pending => return Ok(()),
+			array::Search::Found(item) => Some(heap.read(item)),
+			array::Search::Missing { .. } => {
+				match array::search_inherited(heap, frame, receiver)? {
+					object::Search::Pending => return Ok(()),
+					object::Search::Found(property) => {
+						Some(heap.read(property))
+					}
+					object::Search::Missing => None,
+				}
+			}
+		};
+		if let Some(accessor) = property.and_then(object::accessor) {
 			if let Some(method) = object::accessor_method(heap, accessor, write)
 			{
 				return if write {
@@ -1875,26 +1884,20 @@ fn array_index(
 			}
 		}
 		if write {
-			let receiver = heap.read(base.edges[1]);
-			let writable = match result {
-				array::Search::Found(item) => {
-					object::attributes(heap.read(item)) & object::WRITABLE != 0
-				}
-				array::Search::Missing { .. } => {
-					object::is_extensible(receiver)
-						&& (array::length_writable(receiver)
-							|| heap.read(frame).word(0) < receiver.word(0))
-				}
-				array::Search::Pending => unreachable!(),
-			};
+			let writable = property.is_none_or(|item| {
+				object::attributes(item) & object::WRITABLE != 0
+			}) && (matches!(result, array::Search::Found(_))
+				|| object::is_extensible(receiver)
+					&& (array::length_writable(receiver)
+						|| heap.read(frame).word(0) < receiver.word(0)));
 			if !writable {
 				raise_runtime(heap, job, TYPE);
 				return Ok(());
 			}
 			array::put(heap, base.edges[1], frame, result, value)?;
 			intrinsic::detach_receiver(&mut value);
-		} else if let array::Search::Found(item) = result {
-			value = array::operand(heap.read(item));
+		} else if let Some(property) = property {
+			value = object::operand(property);
 			attach_receiver(heap, &mut value, base)?;
 		}
 	}
@@ -2773,19 +2776,26 @@ pub(crate) fn has_property(
 			*cursor = array::start_search(heap, target, index)?;
 			return Ok(Pending);
 		}
-		return Ok(match array::search(heap, *cursor) {
-			array::Search::Pending => Pending,
-			array::Search::Found(slot) => {
-				let item = heap.read(slot);
-				let value = if describe && object::accessor(item).is_some() {
-					item
-				} else {
-					array::operand(item)
-				};
-				Present(value, object::attributes(item))
+		let property = match array::search(heap, *cursor) {
+			array::Search::Pending => return Ok(Pending),
+			array::Search::Found(slot) => slot,
+			array::Search::Missing { .. } if own => return Ok(Absent),
+			array::Search::Missing { .. } => {
+				match array::search_inherited(heap, *cursor, heap.read(target))?
+				{
+					object::Search::Pending => return Ok(Pending),
+					object::Search::Missing => return Ok(Absent),
+					object::Search::Found(slot) => slot,
+				}
 			}
-			array::Search::Missing { .. } => Absent,
-		});
+		};
+		let item = heap.read(property);
+		let value = if describe && object::accessor(item).is_some() {
+			item
+		} else {
+			object::operand(item)
+		};
+		return Ok(Present(value, object::attributes(item)));
 	}
 	let name_is = |heap: &Heap<'_>, name_bytes: &[u8]| {
 		property_key.matches(heap, name_bytes)
