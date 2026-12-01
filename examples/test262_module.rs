@@ -40,6 +40,53 @@ const TYPED_ARRAY_HELPERS: &[&str] = &[
 	"isFloatTypedArrayConstructor",
 	"floatTypedArrayConstructorPrecision",
 ];
+struct HarnessHelper {
+	option: &'static str,
+	file: &'static str,
+	bindings: &'static [&'static str],
+}
+
+const ADDITIONAL_HELPERS: &[HarnessHelper] = &[
+	HarnessHelper {
+		option: "hex-strings",
+		file: "decimalToHexString.js",
+		bindings: &["decimalToHexString", "decimalToPercentHexString"],
+	},
+	HarnessHelper {
+		option: "promise-helper",
+		file: "promiseHelper.js",
+		bindings: &["checkSequence", "checkSettledPromises"],
+	},
+	HarnessHelper {
+		option: "compare-iterator",
+		file: "compareIterator.js",
+		bindings: &[],
+	},
+	HarnessHelper {
+		option: "relative-date",
+		file: "assertRelativeDateMs.js",
+		bindings: &["assertRelativeDateMs"],
+	},
+	HarnessHelper {
+		option: "date-constants",
+		file: "dateConstants.js",
+		bindings: &[
+			"date_1899_end",
+			"date_1900_start",
+			"date_1969_end",
+			"date_1970_start",
+			"date_1999_end",
+			"date_2000_start",
+			"start_of_time",
+			"end_of_time",
+		],
+	},
+	HarnessHelper {
+		option: "tail-call-limit",
+		file: "tcoHelper.js",
+		bindings: &["$MAX_ITERATIONS"],
+	},
+];
 const DETACH_HOST: &str = r#"
 	const detachApply = Reflect.apply;
 	const isDetached = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "detached").get;
@@ -118,6 +165,30 @@ struct Includes {
 	typed_arrays: bool,
 	byte_conversions: bool,
 	nans: bool,
+	additional: u16,
+}
+
+impl Includes {
+	fn helpers(self) -> impl Iterator<Item = &'static HarnessHelper> {
+		ADDITIONAL_HELPERS.iter().enumerate().filter_map(
+			move |(index, helper)| {
+				(self.additional & (1 << index) != 0).then_some(helper)
+			},
+		)
+	}
+
+	fn enable_additional(&mut self, option: &str) -> Result<(), &'static str> {
+		let index = ADDITIONAL_HELPERS
+			.iter()
+			.position(|helper| option == helper.option)
+			.ok_or("unknown harness mode")?;
+		let flag = 1 << index;
+		if self.additional & flag != 0 {
+			return Err("duplicate harness option");
+		}
+		self.additional |= flag;
+		Ok(())
+	}
 }
 
 fn install_assertions(
@@ -142,6 +213,7 @@ fn install_assertions(
 				.then_some("byteConversionValues.js"),
 		)
 		.chain(includes.nans.then_some("nans.js"))
+		.chain(includes.helpers().map(|helper| helper.file))
 	{
 		let script = std::fs::read_to_string(harness_directory.join(filename))
 			.map_err(|error| format!("read harness {filename}: {error}"))?;
@@ -178,6 +250,7 @@ fn install_assertions(
 	if includes.nans {
 		names.push("NaNs");
 	}
+	names.extend(includes.helpers().flat_map(|helper| helper.bindings));
 	source.push_str("export {");
 	source.push_str(&names.join(", "));
 	source.push_str("};\n");
@@ -339,7 +412,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 			"typed-arrays" => &mut includes.typed_arrays,
 			"byte-conversions" => &mut includes.byte_conversions,
 			"nans" => &mut includes.nans,
-			_ => return Err("unknown harness mode".into()),
+			_ => {
+				includes.enable_additional(option)?;
+				continue;
+			}
 		};
 		if core::mem::replace(enabled, true) {
 			return Err("duplicate harness option".into());
@@ -613,6 +689,29 @@ mod tests {
 				}
 			)
 			.unwrap(),
+			"complete"
+		);
+		std::fs::write(
+			directory.join("decimalToHexString.js"),
+			"function decimalToHexString(n) { return n === 42 ? '002A' : ''; }\n\
+			 function decimalToPercentHexString(n) { return '%' + decimalToHexString(n).slice(2); }",
+		).unwrap();
+		std::fs::write(
+			directory.join("compareIterator.js"),
+			"assert.compareIterator = (iter, expected) => assert.sameValue(iter.next().value, expected);",
+		).unwrap();
+		std::fs::write(
+			&entry,
+			"assert.compareIterator([decimalToHexString(42)].values(), '002A');\n\
+			 assert.sameValue(decimalToPercentHexString(42), '%2A');",
+		)
+		.unwrap();
+		let mut includes = Includes::default();
+		includes.enable_additional("hex-strings").unwrap();
+		includes.enable_additional("compare-iterator").unwrap();
+		assert!(includes.enable_additional("compare-iterator").is_err());
+		assert_eq!(
+			drive(&entry, Harness::Assertions, &directory, includes).unwrap(),
 			"complete"
 		);
 		std::fs::remove_dir_all(directory).unwrap();

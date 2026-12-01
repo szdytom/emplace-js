@@ -45,6 +45,12 @@ HARNESS_OPTIONS = {
     "testTypedArray.js": "typed-arrays",
     "byteConversionValues.js": "byte-conversions",
     "nans.js": "nans",
+    "decimalToHexString.js": "hex-strings",
+    "promiseHelper.js": "promise-helper",
+    "compareIterator.js": "compare-iterator",
+    "assertRelativeDateMs.js": "relative-date",
+    "dateConstants.js": "date-constants",
+    "tcoHelper.js": "tail-call-limit",
 }
 RUNTIME_ERROR_TYPES = {"RangeError", "ReferenceError", "TypeError"}
 EXPRESSION_GROUPS = frozenset({
@@ -114,6 +120,8 @@ def check_source(engine, file, content, metadata, harness_directory):
     negative = metadata.get("negative", {})
     includes = set(metadata.get("includes", ()))
     assertion_methods = BASIC_ASSERTIONS | ({"compareArray"} if "compareArray.js" in includes else set())
+    if "compareIterator.js" in includes:
+        assertion_methods.add("compareIterator")
     if "asyncHelpers.js" in includes:
         assertion_methods.add("throwsAsync")
     phase = negative.get("phase")
