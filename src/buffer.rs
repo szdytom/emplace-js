@@ -7,6 +7,7 @@ const OFFSET: usize = 4;
 const ELEMENT: usize = 8;
 const BIG_ENDIAN: usize = 9;
 const ACCESS_DONE: usize = 16;
+const RAW_64: u8 = 0;
 const AUTO_LENGTH: usize = 9;
 const VIEW_NULL_PROTOTYPE: usize = 10;
 pub(crate) const VIEW_PROPERTIES: usize = 1;
@@ -827,12 +828,31 @@ pub(crate) fn start_byte_access(
 	element: Element,
 	big_endian: bool,
 ) -> Result<Id, MemoryError> {
+	start_access_kind(heap, buffer, position, element as u8, big_endian)
+}
+
+pub(crate) fn start_raw_access(
+	heap: &mut Heap<'_>,
+	buffer: Id,
+	position: u32,
+	big_endian: bool,
+) -> Result<Id, MemoryError> {
+	start_access_kind(heap, buffer, position, RAW_64, big_endian)
+}
+
+fn start_access_kind(
+	heap: &mut Heap<'_>,
+	buffer: Id,
+	position: u32,
+	kind: u8,
+	big_endian: bool,
+) -> Result<Id, MemoryError> {
 	let buffer = heap.read(buffer);
 	let mut access = Record::new(Kind::ByteAccess);
 	access.edges[0] = buffer.edges[0];
 	access.set_word(0, position / PAGE);
 	access.set_word(4, position % PAGE);
-	access.data[ELEMENT] = element as u8;
+	access.data[ELEMENT] = kind;
 	access.data[BIG_ENDIAN] = u8::from(big_endian);
 	heap.allocate(access)
 }
@@ -842,9 +862,37 @@ pub(crate) fn access(
 	id: Id,
 	write: Option<f64>,
 ) -> Option<Value> {
+	let element =
+		Element::decode(heap.read(id).data[ELEMENT]).unwrap_or(Element::F64);
+	let width = element.bytes() as usize;
+	let write = write.map(|number| {
+		let mut bytes = [0; 8];
+		element.write(&mut bytes[..width], number);
+		bytes
+	});
+	let bits = access_bytes(heap, id, write)?;
+	Some(if write.is_some() {
+		Value::Undefined
+	} else {
+		Value::Number(element.read(&bits[..width]))
+	})
+}
+
+fn access_width(kind: u8) -> Option<u32> {
+	match kind {
+		RAW_64 => Some(8),
+		_ => Element::decode(kind).map(Element::bytes),
+	}
+}
+
+pub(crate) fn access_bytes(
+	heap: &mut Heap<'_>,
+	id: Id,
+	write: Option<[u8; 8]>,
+) -> Option<[u8; 8]> {
 	let mut access = heap.read(id);
 	if access.data[ACCESS_DONE] != 0 {
-		return Value::decode(&access);
+		return Some(access.data[..8].try_into().unwrap());
 	}
 	let page_id = access.edges[0];
 	let mut page = heap.read(page_id);
@@ -855,15 +903,14 @@ pub(crate) fn access(
 		heap.write(id, access);
 		return None;
 	}
-	let element = Element::decode(access.data[ELEMENT]).unwrap();
+	let width = access_width(access.data[ELEMENT]).unwrap() as usize;
 	let offset = access.word(4) as usize;
-	let mut bytes = [0; 8];
-	let bytes = &mut bytes[..element.bytes() as usize];
+	let mut bits = write.unwrap_or([0; 8]);
+	let bytes = &mut bits[..width];
 	let first = bytes.len().min(PAGE as usize - offset);
 	let (head, tail) = bytes.split_at_mut(first);
 	let second = (!tail.is_empty()).then(|| heap.read(page.edges[0]));
-	let result = if let Some(write) = write {
-		element.write(bytes, write);
+	if write.is_some() {
 		if access.data[BIG_ENDIAN] != 0 {
 			bytes.reverse();
 		}
@@ -874,7 +921,6 @@ pub(crate) fn access(
 			second.data[..tail.len()].copy_from_slice(tail);
 			heap.write(page.edges[0], second);
 		}
-		Value::Undefined
 	} else {
 		head.copy_from_slice(&page.data[offset..offset + first]);
 		if let Some(second) = second {
@@ -883,13 +929,13 @@ pub(crate) fn access(
 		if access.data[BIG_ENDIAN] != 0 {
 			bytes.reverse();
 		}
-		Value::Number(element.read(bytes))
-	};
+	}
 	let mut finished = Record::new(Kind::ByteAccess);
-	result.encode(&mut finished);
+	finished.data[..8].copy_from_slice(&bits);
+	finished.data[ELEMENT] = access.data[ELEMENT];
 	finished.data[ACCESS_DONE] = 1;
 	heap.write(id, finished);
-	Some(result)
+	Some(bits)
 }
 
 fn valid_pages(heap: &Heap<'_>, mut next: Id, tail: Id, count: u32) -> bool {
@@ -1073,25 +1119,17 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		Kind::ByteAccess => {
 			if record.data[ACCESS_DONE] == 1 && record.edges[0] == Id::NONE {
 				return record.edges[1..].iter().all(|&edge| edge == Id::NONE)
-					&& matches!(
-						Value::decode(&record),
-						Some(Value::Undefined | Value::Number(_))
-					);
+					&& access_width(record.data[ELEMENT]).is_some();
 			}
 			is(record.edges[0], Kind::Bytes)
 				&& record.data[ACCESS_DONE] == 0
 				&& record.data[BIG_ENDIAN] <= 1
 				&& record.word(4) < PAGE
-				&& Element::decode(record.data[ELEMENT]).is_some_and(
-					|element| {
-						record.word(0) != 0
-							|| record.word(4) + element.bytes() <= PAGE
-							|| is(
-								heap.read(record.edges[0]).edges[0],
-								Kind::Bytes,
-							)
-					},
-				)
+				&& access_width(record.data[ELEMENT]).is_some_and(|width| {
+					record.word(0) != 0
+						|| record.word(4) + width <= PAGE
+						|| is(heap.read(record.edges[0]).edges[0], Kind::Bytes)
+				})
 		}
 		_ => unreachable!(),
 	}

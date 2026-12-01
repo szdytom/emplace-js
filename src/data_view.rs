@@ -31,6 +31,8 @@ pub(crate) enum Operation {
 	Offset,
 	Get(Element),
 	Set(Element),
+	GetBigInt(bool),
+	SetBigInt,
 }
 
 pub(crate) const METHODS: &[(&str, Operation)] = &[
@@ -55,6 +57,10 @@ pub(crate) const METHODS: &[(&str, Operation)] = &[
 	("setFloat16", Operation::Set(Element::F16)),
 	("setFloat32", Operation::Set(Element::F32)),
 	("setFloat64", Operation::Set(Element::F64)),
+	("getBigInt64", Operation::GetBigInt(true)),
+	("getBigUint64", Operation::GetBigInt(false)),
+	("setBigInt64", Operation::SetBigInt),
+	("setBigUint64", Operation::SetBigInt),
 ];
 
 pub(crate) fn signature(method: u8) -> Option<(&'static str, f64)> {
@@ -63,7 +69,7 @@ pub(crate) fn signature(method: u8) -> Option<(&'static str, f64)> {
 		Operation::Buffer => ("get buffer", 0.0),
 		Operation::Length => ("get byteLength", 0.0),
 		Operation::Offset => ("get byteOffset", 0.0),
-		Operation::Set(_) => (name, 2.0),
+		Operation::Set(_) | Operation::SetBigInt => (name, 2.0),
 		_ => (name, 1.0),
 	})
 }
@@ -76,6 +82,7 @@ pub(crate) fn method_operand(method: u8) -> Record {
 
 pub(crate) enum Step {
 	Convert(Record),
+	ConvertBigInt(Record),
 	Pending,
 	Done(Record),
 	RangeError,
@@ -134,7 +141,11 @@ fn view_length(heap: &Heap<'_>, view: Record) -> Option<u32> {
 
 pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, value: Record) {
 	let mut state = heap.read(id);
-	let numeric = Value::decode(&value).unwrap().numeric().to_bits();
+	let numeric = if value.data[0] == intrinsic::BIGINT {
+		crate::bigint::to_bits(heap, heap.read(value.edges[1]))
+	} else {
+		Value::decode(&value).unwrap().numeric().to_bits()
+	};
 	let next = heap
 		.get(state.edges[ARGUMENT])
 		.map_or(Id::NONE, |argument| argument.edges[0]);
@@ -180,6 +191,9 @@ pub(crate) fn step(
 		_ => {}
 	}
 	match state.data[PHASE] {
+		CONVERT_SECOND if matches!(operation, Operation::SetBigInt) => {
+			Ok(Step::ConvertBigInt(value()))
+		}
 		CONVERT_OFFSET | CONVERT_SECOND => Ok(Step::Convert(value())),
 		CHECK_OFFSET => {
 			let Some(position) = crate::coercion::to_index(f64::from_bits(
@@ -218,8 +232,12 @@ pub(crate) fn step(
 						state.data[PHASE] = CONVERT_SECOND;
 					}
 				}
-				Operation::Set(_) => state.data[PHASE] = CONVERT_SECOND,
-				Operation::Get(_) => state.data[PHASE] = PREPARE,
+				Operation::Set(_) | Operation::SetBigInt => {
+					state.data[PHASE] = CONVERT_SECOND
+				}
+				Operation::Get(_) | Operation::GetBigInt(_) => {
+					state.data[PHASE] = PREPARE
+				}
 				_ => unreachable!(),
 			}
 			heap.write(id, state);
@@ -270,36 +288,72 @@ pub(crate) fn step(
 				heap.write(object, record);
 				return Ok(Step::Done(object::ordinary(object)));
 			}
-			let (Operation::Get(element) | Operation::Set(element)) = operation
-			else {
-				unreachable!()
+			let element = match operation {
+				Operation::Get(element) | Operation::Set(element) => {
+					Some(element)
+				}
+				Operation::GetBigInt(_) | Operation::SetBigInt => None,
+				_ => unreachable!(),
 			};
 			let Some(length) = view_length(heap, target) else {
 				return Ok(Step::TypeError);
 			};
-			if position + u64::from(element.bytes()) > u64::from(length) {
+			if position + u64::from(element.map_or(8, Element::bytes))
+				> u64::from(length)
+			{
 				return Ok(Step::RangeError);
 			}
 			let big_endian =
 				!argument.is_some_and(|value| evaluation::truthy(heap, &value));
-			state.edges[ACCESS] = buffer::start_byte_access(
-				heap,
-				target.edges[0],
-				target.word(OFFSET) + position as u32,
-				element,
-				big_endian,
-			)?;
+			let position = target.word(OFFSET) + position as u32;
+			state.edges[ACCESS] = if let Some(element) = element {
+				buffer::start_byte_access(
+					heap,
+					target.edges[0],
+					position,
+					element,
+					big_endian,
+				)?
+			} else {
+				buffer::start_raw_access(
+					heap,
+					target.edges[0],
+					position,
+					big_endian,
+				)?
+			};
 			state.edges[ARGUMENT] = Id::NONE;
 			state.data[PHASE] = TRANSFER;
 			heap.write(id, state);
 			Ok(Step::Pending)
 		}
-		TRANSFER => {
-			let write = matches!(operation, Operation::Set(_))
-				.then(|| f64::from_bits(state.number(SECOND)));
-			Ok(buffer::access(heap, state.edges[ACCESS], write)
-				.map_or(Step::Pending, |value| Step::Done(scalar(value))))
-		}
+		TRANSFER => match operation {
+			Operation::GetBigInt(signed) => {
+				let Some(bytes) =
+					buffer::access_bytes(heap, state.edges[ACCESS], None)
+				else {
+					return Ok(Step::Pending);
+				};
+				let value = crate::bigint::from_bits(
+					heap,
+					u64::from_le_bytes(bytes),
+					signed,
+				)?;
+				Ok(Step::Done(crate::bigint::operand(value)))
+			}
+			Operation::SetBigInt => Ok(buffer::access_bytes(
+				heap,
+				state.edges[ACCESS],
+				Some(state.number(SECOND).to_le_bytes()),
+			)
+			.map_or(Step::Pending, |_| Step::Done(scalar(Value::Undefined)))),
+			_ => {
+				let write = matches!(operation, Operation::Set(_))
+					.then(|| f64::from_bits(state.number(SECOND)));
+				Ok(buffer::access(heap, state.edges[ACCESS], write)
+					.map_or(Step::Pending, |value| Step::Done(scalar(value))))
+			}
+		},
 		_ => unreachable!(),
 	}
 }
@@ -343,7 +397,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& (phase != CONVERT_SECOND
 					|| matches!(
 						operation,
-						Operation::Construct | Operation::Set(_)
+						Operation::Construct
+							| Operation::Set(_)
+							| Operation::SetBigInt
 					))
 				&& (phase <= CHECK_OFFSET
 					|| record.number(POSITION) <= 9_007_199_254_740_991)

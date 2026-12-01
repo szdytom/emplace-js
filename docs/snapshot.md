@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 203 |
+| 8 | 4 | Format version, currently 204 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -82,7 +82,7 @@ All payload integers are unsigned unless otherwise specified.
 | 48 | Buffer page | Next and previous buffer pages | 32 bytes at 0 |
 | 49 | Typed array | Backing buffer, optional own properties, optional prototype | 32-bit fixed element count and byte offset at 0 and 4, element kind at 8, length-tracking flag at 9, null prototype flag at 10, extensibility flag at 31 |
 | 50 | Buffer builder | Partially allocated buffer, optional typed array instance prototype | 32-bit remaining page count at 0, optional view element kind at 8 |
-| 51 | Buffer access | Current page until completion | While active, 32-bit remaining page count and in-page byte offset at 0 and 4, element kind at 8, big-endian flag at 9. When complete, encoded result at 7 and 8 and completion flag at 16. |
+| 51 | Buffer access | Current page until completion | While active, 32-bit remaining page count and in-page byte offset at 0 and 4, element kind at 8 (0 for raw 64-bit access), and big-endian flag at 9. When complete, transferred bytes at 0 through 7, element kind at 8, and completion flag at 16. |
 | 52 | Array | First item, last item, first own property, optional custom prototype | 32-bit length at 0, shared array prototype flag at 4, read-only length flag at 5, active join flag at 6, prototype override flag at 7, 64-bit item-list revision at 8, non-extensible flag at 31. An active override with no prototype reference represents null. |
 | 53 | Array item | Next item, previous item, referenced value or accessor pair | Value payload, 32-bit index at 24, disabled writable, enumerable, and configurable bits at 29, accessor flag at 30 |
 | 54 | Array index lookup | Next candidate, previous item, optional inherited property search and its text key | 32-bit target index at 0 |
@@ -148,7 +148,7 @@ All payload integers are unsigned unless otherwise specified.
 | 114 | Raw string assembly | Template or raw operand, next substitution operand, optional pending length or segment operand, text builder | Phase at 0, 64-bit segment index at 8 and captured length at 16 |
 | 115 | String assembly | Receiver operand or converted string, remaining argument cursor, optional output writer | Built-in at 0, phase at 1, binary64 converted repetition count or 32-bit remaining repetitions at 8 |
 | 116 | DataView | Viewed ArrayBuffer | 32-bit fixed byte length at 0 and byte offset at 4, length-tracking flag at 8 |
-| 117 | DataView operation | Buffer being constructed over or DataView backing record, next argument operand, optional byte access cursor | Operation at 0, phase at 1, length-tracking flag at 2, converted position at 8 as binary64 until validated and then as a 64-bit integer, optional binary64 length or value at 16, 32-bit captured buffer length at 24 |
+| 117 | DataView operation | Buffer being constructed over or DataView backing record, next argument operand, optional byte access cursor | Operation at 0, phase at 1, length-tracking flag at 2, converted position at 8 as binary64 until validated and then as a 64-bit integer, optional binary64 length or Number value or low 64 bits of a BigInt at 16, 32-bit captured buffer length at 24 |
 | 118 | Buffer resize | Target buffer, first staged page or current retained page, optional last staged page | Growth (0), shrink (1), or complete (2) phase at byte 0, 32-bit target length at 4 and remaining page steps at 8. Completion clears the references. |
 | 119 | Buffer transfer | Source buffer, optional destination builder, current source and destination pages, optional result buffer | Allocation (0), copying (1), or complete (2) phase at byte 0, 32-bit remaining bytes at 4. Completion clears the source and copy cursors. |
 | 120 | Buffer slice | Source buffer, optional argument cursor, constructor or species operand or result buffer, source page or allocation builder, destination page | Phase at byte 0, 32-bit captured byte length at 4, start index at 8, result length at 12, remaining bytes at 16, and source pages to skip at 20. Source and destination byte offsets are at 24 and 25. Completion clears the source and copy cursors. |

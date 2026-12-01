@@ -1650,6 +1650,69 @@ fn data_view_saves_numeric_conversion_and_page_access_progress() {
 }
 
 #[test]
+fn data_view_bigints_keep_all_bits_through_coercion_and_snapshot() {
+	let source = r#"
+		const buffer = new ArrayBuffer(96);
+		const view = new DataView(buffer);
+		const bytes = new Uint8Array(buffer);
+		let trace = '';
+		const offset = { valueOf() { trace += 'offset;'; return 29; } };
+		const input = { [Symbol.toPrimitive](hint) {
+			if (hint !== 'number') throw 1;
+			trace += 'value;';
+			return ' -18446744073709551617 ';
+		} };
+		view.setBigUint64(offset, input, true);
+		if (trace !== 'offset;value;' || view.getBigInt64(29, true) !== -1n ||
+		    view.getBigUint64(29, true) !== 0xffffffffffffffffn ||
+		    bytes[29] !== 255 || bytes[36] !== 255) throw 2;
+		view.setBigInt64(61, 0x0123456789abcdefn);
+		if (view.getBigUint64(61) !== 0x0123456789abcdefn ||
+		    view.getBigUint64(61, true) !== 0xefcdab8967452301n ||
+		    bytes[61] !== 1 || bytes[68] !== 239) throw 3;
+		view.setBigInt64(77, -0x8000000000000000n, true);
+		if (view.getBigInt64(77, true) !== -0x8000000000000000n ||
+		    view.getBigUint64(77, true) !== 0x8000000000000000n) throw 4;
+		try { view.setBigInt64(-1, input); throw 5; }
+		catch (error) {
+			if (!(error instanceof RangeError) || trace !== 'offset;value;') throw error;
+		}
+		try { view.setBigInt64(94, input); throw 6; }
+		catch (error) {
+			if (!(error instanceof RangeError) || trace !== 'offset;value;value;') throw error;
+		}
+		try { view.setBigUint64(29, 1); throw 7; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		try { DataView.prototype.getBigInt64.call({}); throw 8; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		view.setBigInt64(29, '42');
+		throw Number(view.getBigInt64(29));
+	"#;
+	let mut bytes = vec![0; 256 * 1024];
+	let mut destination = vec![0; bytes.len()];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1200 {
+		let status = interpreter.step(27);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut bytes, &mut destination);
+		interpreter =
+			Interpreter::restore(&mut bytes, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("BigInt data view did not finish");
+}
+
+#[test]
 fn subclasses_keep_data_view_state_and_the_new_target_prototype() {
 	let mut bytes = [0; 96 * 1024];
 	let mut destination = [0; 96 * 1024];

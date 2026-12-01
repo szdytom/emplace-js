@@ -3356,7 +3356,7 @@ fn install_call(
 fn convert_bigint(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
-	frame: Id,
+	frame: Option<Id>,
 	input: Record,
 	cursor: Id,
 	allow_number: bool,
@@ -3378,14 +3378,14 @@ fn convert_bigint(
 		}
 		Some(state) => {
 			let Some(value) = crate::coercion::result(heap, state) else {
-				continue_coercion(heap, job, frame, cursor)?;
+				continue_coercion(heap, job, frame.unwrap_or(cursor), cursor)?;
 				return Ok(None);
 			};
 			value
 		}
 		None if object::stores_properties(input) => {
 			let cursor = crate::coercion::start(heap, input, Hint::Number)?;
-			native::set_builtin_cursor(heap, frame, cursor);
+			set_bigint_cursor(heap, job, frame, cursor);
 			return Ok(None);
 		}
 		None => input,
@@ -3394,7 +3394,7 @@ fn convert_bigint(
 		intrinsic::BIGINT => return Ok(Some(input.edges[1])),
 		intrinsic::TEXT => {
 			let cursor = bigint::start_string(heap, heap.read(input.edges[1]))?;
-			native::set_builtin_cursor(heap, frame, cursor);
+			set_bigint_cursor(heap, job, frame, cursor);
 			return Ok(None);
 		}
 		intrinsic::PRIMITIVE => match Value::decode(&input).unwrap() {
@@ -3415,6 +3415,19 @@ fn convert_bigint(
 	} else {
 		raise_runtime(heap, job, TYPE);
 		Ok(None)
+	}
+}
+
+fn set_bigint_cursor(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	frame: Option<Id>,
+	cursor: Id,
+) {
+	if let Some(frame) = frame {
+		native::set_builtin_cursor(heap, frame, cursor);
+	} else {
+		job.edges[NATIVE] = cursor;
 	}
 }
 
@@ -6867,12 +6880,18 @@ fn invoke<C>(
 			let target = native::construction_target(heap, frame);
 			match crate::data_view::step(heap, cursor, target)? {
 				Step::Pending => return Ok(work),
-				Step::Convert(value) => {
+				conversion @ (Step::Convert(value)
+				| Step::ConvertBigInt(value)) => {
 					let mut resume = Record::new(Kind::Instruction);
 					resume.data[0] = Op::DataViewValue as u8;
 					resume.edges[1] = frame;
 					resume.edges[2] = cursor;
-					request_conversion(heap, job, resume, Op::Positive, value)?;
+					let op = if matches!(conversion, Step::ConvertBigInt(_)) {
+						Op::ToBigInt
+					} else {
+						Op::Positive
+					};
+					request_conversion(heap, job, resume, op, value)?;
 					return Ok(work);
 				}
 				Step::Done(value) => {
@@ -7346,7 +7365,12 @@ fn invoke<C>(
 					},
 					_ => {
 						if let Some(value) = convert_bigint(
-							heap, job, frame, input, cursor, false,
+							heap,
+							job,
+							Some(frame),
+							input,
+							cursor,
+							false,
 						)? {
 							native::set_builtin_cursor(heap, frame, value);
 						}
@@ -7354,7 +7378,7 @@ fn invoke<C>(
 					}
 				}
 			} else {
-				convert_bigint(heap, job, frame, input, cursor, true)?
+				convert_bigint(heap, job, Some(frame), input, cursor, true)?
 			};
 			let Some(value) = value else {
 				return Ok(work);
@@ -9758,6 +9782,25 @@ fn execute(
 			job.edges[STACK] = instruction.edges[2];
 			return Ok(());
 		}
+		Op::ToBigInt => {
+			let slot = job.edges[STACK];
+			let input = heap.read(slot);
+			let Some(value) = convert_bigint(
+				heap,
+				job,
+				None,
+				input,
+				job.edges[NATIVE],
+				false,
+			)?
+			else {
+				return Ok(());
+			};
+			let mut value = crate::bigint::operand(value);
+			value.edges[0] = input.edges[0];
+			heap.write(slot, value);
+			job.edges[NATIVE] = Id::NONE;
+		}
 		Op::ToPropertyKey => {
 			let slot = job.edges[STACK];
 			let key = heap.read(slot);
@@ -11233,6 +11276,13 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 										|| is(
 											record.edges[NATIVE],
 											Kind::BigIntFormat,
+										)
+								}
+								Some(Op::ToBigInt) => {
+									is(record.edges[NATIVE], Kind::BigIntParse)
+										|| is(
+											record.edges[NATIVE],
+											Kind::Coercion,
 										)
 								}
 								Some(Op::ToDatePrimitive) => {

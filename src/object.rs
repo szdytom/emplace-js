@@ -720,7 +720,13 @@ pub(crate) fn data_view_prototype(
 	)?;
 	for (method, &(name, operation)) in METHODS.iter().enumerate() {
 		let value = method_operand(method as u8);
-		if matches!(operation, Operation::Get(_) | Operation::Set(_)) {
+		if matches!(
+			operation,
+			Operation::Get(_)
+				| Operation::Set(_)
+				| Operation::GetBigInt(_)
+				| Operation::SetBigInt
+		) {
 			add_intrinsic_property(
 				heap,
 				prototype,

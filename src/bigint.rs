@@ -154,6 +154,44 @@ pub(crate) fn ready(value: Record) -> bool {
 	value.kind == Kind::BigInt && value.data[BUILDING] == 0
 }
 
+pub(crate) fn from_bits(
+	heap: &mut Heap<'_>,
+	bits: u64,
+	signed: bool,
+) -> Result<Id, MemoryError> {
+	let negative = signed && bits >> 63 != 0;
+	let magnitude = if negative { bits.wrapping_neg() } else { bits };
+	let mut value = Record::new(Kind::BigInt);
+	value.data[SIGN] = u8::from(negative);
+	heap.require(1 + u32::from(magnitude != 0))?;
+	let id = heap.allocate(value)?;
+	if magnitude != 0 {
+		append_limb(heap, id, value, magnitude as u32)?;
+		let high = (magnitude >> 32) as u32;
+		if high != 0 {
+			append_limb(heap, id, heap.read(id), high)?;
+		}
+	}
+	Ok(id)
+}
+
+pub(crate) fn to_bits(heap: &Heap<'_>, value: Record) -> u64 {
+	let length = value.word(LENGTH);
+	if length == 0 {
+		return 0;
+	}
+	let chunk = heap.read(value.edges[HEAD]);
+	let mut result = u64::from(chunk.word(0));
+	if length > 1 {
+		result |= u64::from(chunk.word(4)) << 32;
+	}
+	if value.data[SIGN] != 0 {
+		result.wrapping_neg()
+	} else {
+		result
+	}
+}
+
 pub(crate) fn negate(heap: &mut Heap<'_>, id: Id) -> Result<Id, MemoryError> {
 	let mut value = heap.read(id);
 	if is_zero(value) {

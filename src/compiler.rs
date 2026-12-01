@@ -317,10 +317,11 @@ pub(crate) enum Op {
 	ArrayBuildValue,
 	ArrayMutationValue,
 	BigIntLiteral,
+	ToBigInt,
 }
 
 impl Op {
-	const ALL: [Self; 193] = [
+	const ALL: [Self; 194] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -514,6 +515,7 @@ impl Op {
 		Self::ArrayBuildValue,
 		Self::ArrayMutationValue,
 		Self::BigIntLiteral,
+		Self::ToBigInt,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
