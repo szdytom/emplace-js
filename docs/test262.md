@@ -68,7 +68,7 @@ The example uses 2 MiB of interpreter memory and up to two million
 logical work units per case. The Python runner imposes a ten-second
 timeout.
 
-The report at commit `1a5ea3a` covers 651 module checks.
+The report at commit `c5e0bc8` covers 651 module checks.
 
 | Check | Passed | Failed |
 | --- | ---: | ---: |
@@ -95,7 +95,7 @@ The runner uses the strict Module entry point with their original source.
 The manifest records any case whose source refers to Script context, such
 as top-level `this` or `eval`, for manual review.
 
-The expression probes ran at interpreter commit `1a5ea3a`.
+The expression probes ran at interpreter commit `c5e0bc8`.
 
 | Expression probes | Cases |
 | --- | ---: |
@@ -117,13 +117,13 @@ source filter flags references to Script context for review. Reviewing
 whether conversion to a Module preserves each test's original behavior
 remains part of validating the release denominator.
 
-The diagnostic at interpreter commit `1a5ea3a` covered all 38,090
+The diagnostic at interpreter commit `c5e0bc8` covered all 38,090
 Script candidates.
 
 | Script probe outcome | Cases |
 | --- | ---: |
-| Passed | 9,995 |
-| Failed | 13,158 |
+| Passed | 10,783 |
+| Failed | 12,370 |
 | Unrun pending Script context review | 9,089 |
 | Unrun pending runtime harness support | 5,828 |
 | Unrun without the early-error sentinel | 20 |
