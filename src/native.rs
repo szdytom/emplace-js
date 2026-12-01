@@ -450,6 +450,11 @@ pub(crate) enum Outcome {
 		arguments: Id,
 	},
 	StepArrayTraversal(Id),
+	StartArrayConcat {
+		receiver: Record,
+		arguments: Id,
+	},
+	StepArrayConcat(Id),
 	StartStringIndex {
 		method: Builtin,
 		receiver: Id,
@@ -1664,6 +1669,25 @@ pub(crate) fn step<C>(
 					.get(frame.edges[GLOBAL])
 					.unwrap_or_else(|| Record::new(Kind::Operand));
 				return (Outcome::ArrayToString(receiver), 1);
+			}
+			Builtin::ArrayConcat => {
+				let cursor = frame.edges[NAME_CURSOR];
+				if cursor != Id::NONE {
+					return (Outcome::StepArrayConcat(cursor), 1);
+				}
+				let receiver = heap
+					.get(frame.edges[GLOBAL])
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				if object::is_nullish(receiver) {
+					return (Outcome::NotCallable, 1);
+				}
+				return (
+					Outcome::StartArrayConcat {
+						receiver,
+						arguments: frame.edges[ARGUMENTS],
+					},
+					1,
+				);
 			}
 			method @ (Builtin::ArrayEvery
 			| Builtin::ArraySome
@@ -3411,6 +3435,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						if matches!(builtin, Some(Builtin::ArrayJoin)) =>
 					{
 						optional(record.edges[NAME_CURSOR], Kind::ArrayJoin)
+					}
+					INVOKE_BUILTIN
+						if matches!(builtin, Some(Builtin::ArrayConcat)) =>
+					{
+						optional(record.edges[NAME_CURSOR], Kind::ArrayConcat)
 					}
 					INVOKE_BUILTIN
 						if builtin.is_some_and(Builtin::array_traversal) =>

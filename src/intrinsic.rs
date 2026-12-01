@@ -167,6 +167,7 @@ pub(crate) enum Builtin {
 	ArrayBufferTransfer,
 	ArrayBufferTransferToFixed,
 	ArrayBufferSlice,
+	ArrayConcat,
 }
 
 impl Builtin {
@@ -309,6 +310,7 @@ impl Builtin {
 			135 => Self::ArrayBufferTransfer,
 			136 => Self::ArrayBufferTransferToFixed,
 			137 => Self::ArrayBufferSlice,
+			138 => Self::ArrayConcat,
 			_ => return None,
 		})
 	}
@@ -353,6 +355,7 @@ impl Builtin {
 				| Self::ArrayBufferTransfer
 				| Self::ArrayBufferTransferToFixed
 				| Self::ArrayBufferSlice
+				| Self::ArrayConcat
 		)
 	}
 
@@ -482,6 +485,7 @@ impl Builtin {
 			Self::ArrayBufferTransfer => ("transfer", 0.0),
 			Self::ArrayBufferTransferToFixed => ("transferToFixedLength", 0.0),
 			Self::ArrayBufferSlice => ("slice", 2.0),
+			Self::ArrayConcat => ("concat", 1.0),
 			Self::ArrayBufferGetter => {
 				(crate::buffer::ACCESSORS.get(method as usize)?.1, 0.0)
 			}

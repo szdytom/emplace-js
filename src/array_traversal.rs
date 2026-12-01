@@ -35,11 +35,10 @@ const CONSTRUCT_OUTPUT: u8 = 13;
 const DEFAULT_OUTPUT: u8 = 14;
 const WRITE_OUTPUT: u8 = 15;
 
-const OUTPUT_RECEIVER: usize = 0;
-const OUTPUT_VALUE: usize = 1;
-const OUTPUT_DEFINITION: usize = 2;
-const OUTPUT_DEFAULT: usize = 0;
-const OUTPUT_NEXT: usize = 8;
+use crate::array_output::{
+	self, NEXT as OUTPUT_NEXT, RECEIVER as OUTPUT_RECEIVER,
+	VALUE as OUTPUT_VALUE,
+};
 
 fn creates_array_output(method: u8) -> bool {
 	method == Builtin::ArrayMap as u8 || method == Builtin::ArrayFilter as u8
@@ -302,11 +301,7 @@ fn store_output(
 	receiver: Id,
 	ordinary: bool,
 ) {
-	let id = state.edges[OUTPUT];
-	let mut output = heap.read(id);
-	output.edges[OUTPUT_RECEIVER] = receiver;
-	output.data[OUTPUT_DEFAULT] = u8::from(ordinary);
-	heap.write(id, output);
+	array_output::initialize(heap, state.edges[OUTPUT], receiver, ordinary);
 	state.edges[VALUE] = Id::NONE;
 	state.data[PHASE] = PRESENT;
 }
@@ -316,51 +311,25 @@ fn write_output(
 	id: Id,
 	state: &mut Record,
 ) -> Result<Step, MemoryError> {
-	use crate::property_definition::{self, Step as Definition};
 	let output_id = state.edges[OUTPUT];
 	let mut output = heap.read(output_id);
-	let receiver = heap.read(output.edges[OUTPUT_RECEIVER]);
-	let value = heap.read(output.edges[OUTPUT_VALUE]);
 	let filtering = state.data[0] == Builtin::ArrayFilter as u8;
 	let position = if filtering {
 		output.number(OUTPUT_NEXT)
 	} else {
 		index(*state)
 	};
-	if output.data[OUTPUT_DEFAULT] != 0 && position < u64::from(u32::MAX) {
-		array::insert_at_tail(heap, receiver.edges[1], position as u32, value)?;
-	} else if output.edges[OUTPUT_DEFINITION] == Id::NONE {
-		if !object::stores_properties(receiver) {
-			return Ok(Step::TypeError);
+	match array_output::write(heap, &mut output, position)? {
+		array_output::Write::Pending => {
+			heap.write(output_id, output);
+			return Ok(Step::Pending);
 		}
-		heap.require(4)?;
-		let key =
-			text::primitive_text(heap, scalar(Value::Number(position as f64)))?
-				.unwrap();
-		output.edges[OUTPUT_DEFINITION] = property_definition::start_data(
-			heap,
-			receiver.edges[1],
-			key,
-			value,
-		)?;
-		heap.write(output_id, output);
-		return Ok(Step::Pending);
-	} else {
-		match property_definition::step(heap, output.edges[OUTPUT_DEFINITION])?
-		{
-			Definition::Pending => return Ok(Step::Pending),
-			Definition::Done(true) => {}
-			Definition::Done(false) | Definition::Invalid => {
-				return Ok(Step::TypeError);
-			}
-			_ => unreachable!(),
-		}
+		array_output::Write::TypeError => return Ok(Step::TypeError),
+		array_output::Write::Done => {}
 	}
 	if filtering {
 		output.set_number(OUTPUT_NEXT, position + 1);
 	}
-	output.edges[OUTPUT_VALUE] = Id::NONE;
-	output.edges[OUTPUT_DEFINITION] = Id::NONE;
 	heap.write(output_id, output);
 	advance(state);
 	heap.write(id, *state);
@@ -777,27 +746,4 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 		} else {
 			state.edges[CURSOR] == Id::NONE && state.number(REVISION) == 0
 		}
-}
-
-pub(crate) fn valid_output(heap: &Heap<'_>, output: Record) -> bool {
-	let receiver = heap.get(output.edges[OUTPUT_RECEIVER]);
-	output.data[OUTPUT_DEFAULT] <= 1
-		&& output.number(OUTPUT_NEXT) <= MAX_LENGTH
-		&& (output.edges[OUTPUT_RECEIVER] == Id::NONE
-			|| receiver.is_some_and(|entry| {
-				entry.kind == Kind::Operand
-					&& !crate::coercion::is_primitive(entry)
-			}))
-		&& (output.edges[OUTPUT_VALUE] == Id::NONE
-			|| heap
-				.get(output.edges[OUTPUT_VALUE])
-				.is_some_and(|entry| entry.kind == Kind::Operand))
-		&& (output.edges[OUTPUT_DEFINITION] == Id::NONE
-			|| output.edges[OUTPUT_VALUE] != Id::NONE
-				&& heap.get(output.edges[OUTPUT_DEFINITION]).is_some_and(
-					|entry| entry.kind == Kind::PropertyDefinition,
-				))
-		&& (output.data[OUTPUT_DEFAULT] == 0
-			|| receiver.is_some_and(|entry| entry.data[0] == intrinsic::ARRAY))
-		&& output.edges[3..].iter().all(|&edge| edge == Id::NONE)
 }

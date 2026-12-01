@@ -2078,14 +2078,12 @@ fn request_array_like(
 	result: Op,
 	request: crate::apply_arguments::Request,
 ) -> Result<(), MemoryError> {
-	let key_slots = if let crate::apply_arguments::Request::Symbol {
-		index,
-		..
-	} = request
-	{
-		crate::symbol::well_known_slots(heap, index)
-	} else {
-		0
+	let key_slots = match request {
+		crate::apply_arguments::Request::Symbol { index, .. } => {
+			crate::symbol::well_known_slots(heap, index)
+		}
+		crate::apply_arguments::Request::SetLength { .. } => 1,
+		_ => 0,
 	};
 	heap.require(4 + key_slots)?;
 	let mut resume = Record::new(Kind::Instruction);
@@ -2114,6 +2112,25 @@ fn schedule_array_like_request(
 	let (mut receiver, op, key) = match request {
 		Request::Length(receiver) => {
 			return schedule_named_read(heap, job, resume, receiver, "length");
+		}
+		Request::SetLength {
+			mut receiver,
+			length,
+		} => {
+			let name = linking::Name {
+				cursor: syntax::store_source(heap, "length", 0)?,
+				offset: 0,
+				length: 6,
+			};
+			read.data[0] = Op::SetProperty as u8;
+			let next = heap.allocate(name_instruction(read, name))?;
+			receiver.edges[0] = job.edges[STACK];
+			let mut value = index_key(length);
+			value.edges[0] = heap.allocate(receiver)?;
+			job.edges[STACK] = heap.allocate(value)?;
+			job.edges[ACTIVE] = next;
+			job.edges[NATIVE] = Id::NONE;
+			return Ok(());
 		}
 		Request::Named { receiver, name } => {
 			return schedule_named_read(heap, job, resume, receiver, name);
@@ -4864,6 +4881,49 @@ fn invoke<C>(
 			native::set_builtin_cursor(heap, frame, cursor);
 			return Ok(work);
 		}
+		Outcome::StartArrayConcat {
+			receiver,
+			arguments,
+		} => {
+			let cursor = crate::array_concat::start(heap, receiver, arguments)?;
+			native::set_builtin_cursor(heap, frame, cursor);
+			return Ok(work);
+		}
+		Outcome::StepArrayConcat(cursor) => {
+			use crate::array_concat::{self, Step};
+			match array_concat::step(heap, cursor)? {
+				Step::Pending => return Ok(work),
+				Step::Request(request) => {
+					request_array_like(
+						heap,
+						job,
+						frame,
+						cursor,
+						Op::ArrayConcatValue,
+						request,
+					)?;
+					return Ok(work);
+				}
+				Step::Construct(function) => {
+					let mut resume = Record::new(Kind::Instruction);
+					resume.data[0] = Op::ArrayConcatValue as u8;
+					resume.edges[1] = frame;
+					resume.edges[2] = cursor;
+					construct_with_length(heap, job, resume, function, 0)?;
+					return Ok(work);
+				}
+				Step::Done(value) => {
+					job.edges[STACK] = native::push_operand(
+						heap,
+						frame,
+						job.edges[STACK],
+						value,
+					);
+					job.edges[ACTIVE] = instruction.edges[0];
+				}
+				Step::TypeError => raise_runtime(heap, job, TYPE),
+			}
+		}
 		Outcome::StartStringIndex {
 			method,
 			receiver,
@@ -6203,6 +6263,14 @@ fn execute(
 		}
 		Op::ArrayTraversalResult => {
 			job.edges[STACK] = crate::array_traversal::receive(
+				heap,
+				instruction.edges[2],
+				job.edges[STACK],
+			);
+			job.edges[NATIVE] = instruction.edges[1];
+		}
+		Op::ArrayConcatValue => {
+			job.edges[STACK] = crate::array_concat::receive(
 				heap,
 				instruction.edges[2],
 				job.edges[STACK],

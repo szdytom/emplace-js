@@ -95,6 +95,10 @@ pub(crate) enum Sequence {
 
 pub(crate) enum Request {
 	Length(Record),
+	SetLength {
+		receiver: Record,
+		length: u64,
+	},
 	Named {
 		receiver: Record,
 		name: &'static str,

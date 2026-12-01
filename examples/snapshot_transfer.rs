@@ -132,10 +132,14 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		                             view.setUint32(31, 1);
 		                             view.setUint32(31, {valueOf() {
 		                               const extra = new ArrayBuffer({valueOf() {
-		                                 return Array.prototype.at.call({length: 1, get 0() {
-		                                   if (++conversions === 1) checkpoint();
-		                                   return 1;
-		                                 }}, 0);
+		                                 return [0].concat({[Symbol.isConcatSpreadable]: true,
+		                                   length: 1, get 0() {
+		                                     return Array.prototype.at.call({length: 1, get 0() {
+		                                       if (++conversions === 1) checkpoint();
+		                                       return 1;
+		                                     }}, 0);
+		                                   }
+		                                 })[1];
 		                               }}).byteLength;
 		                               backing.resize(64 + extra);
 		                               return view.byteLength - 65;

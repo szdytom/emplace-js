@@ -6,8 +6,10 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 mod apply_arguments;
 mod array;
+mod array_concat;
 mod array_join;
 mod array_length;
+mod array_output;
 mod array_pop;
 mod array_traversal;
 mod binding_object;
@@ -277,7 +279,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 134;
+const VERSION: u32 = 135;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -608,9 +610,7 @@ impl<'mem> Interpreter<'mem> {
 					Kind::ArrayTraversal => {
 						array_traversal::valid(&heap, record)
 					}
-					Kind::ArrayOutput => {
-						array_traversal::valid_output(&heap, record)
-					}
+					Kind::ArrayOutput => array_output::valid(&heap, record),
 					Kind::Coercion => coercion::valid(&heap, record),
 					Kind::OwnValues => own_values::valid(&heap, record),
 					Kind::ObjectTag => object_tag::valid(&heap, record),
@@ -693,6 +693,7 @@ impl<'mem> Interpreter<'mem> {
 					| Kind::BufferTransfer
 					| Kind::ByteAccess => buffer::valid(&heap, record),
 					Kind::BufferSlice => buffer_slice::valid(&heap, record),
+					Kind::ArrayConcat => array_concat::valid(&heap, record),
 					Kind::DateObject => date::valid(record),
 					Kind::Object
 					| Kind::Property

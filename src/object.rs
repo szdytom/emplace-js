@@ -40,7 +40,7 @@ const ARRAY_BUFFER_PROTOTYPE: usize = 3;
 const OBJECT_PROTOTYPE_SLOTS: u32 = 14;
 const STRING_PROTOTYPE_SLOTS: u32 = 25;
 const FUNCTION_PROTOTYPE_SLOTS: u32 = 15;
-const ARRAY_PROTOTYPE_SLOTS: u32 = 48;
+const ARRAY_PROTOTYPE_SLOTS: u32 = 50;
 const PROMISE_PROTOTYPE_SLOTS: u32 = 12;
 const DATA_VIEW_PROTOTYPE_SLOTS: u32 =
 	12 + 2 * crate::data_view::METHODS.len() as u32;
@@ -441,6 +441,7 @@ pub(crate) fn array_prototype(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 		("findLast", intrinsic::Builtin::ArrayFindLast),
 		("findLastIndex", intrinsic::Builtin::ArrayFindLastIndex),
 		("at", intrinsic::Builtin::ArrayAt),
+		("concat", intrinsic::Builtin::ArrayConcat),
 		("map", intrinsic::Builtin::ArrayMap),
 		("filter", intrinsic::Builtin::ArrayFilter),
 	] {

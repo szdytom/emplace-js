@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 134 |
+| 8 | 4 | Format version, currently 135 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -141,7 +141,7 @@ All payload integers are unsigned unless otherwise specified.
 | 107 | Class element | Next element, optional literal name instruction or computed key operand, optional initializer function, last entry on the list head | A block has no key and always has an initializer. |
 | 108 | Class element initialization | Current element, optional completed initializer value, optional property definition | |
 | 109 | String indexing | Original receiver operand or converted string, optional position operand, optional UTF-16 access cursor or output writer, optional range source chunk | Built-in at 0, phase at 1, range chunk offset at 2, binary64 converted positions at 8 and 16, 32-bit units to skip and copy at 24 and 28 |
-| 110 | Array output | Optional result operand, optional pending data property value, optional property definition | Default allocation flag at 0, 64-bit next `filter` output index at 8 |
+| 110 | Array output | Optional result operand, optional pending data property value, optional property definition | Default allocation flag at 0, 64-bit next output index for `filter` or `concat` at 8 |
 | 111 | Template frame | Previous stack slot, text builder | Active fragment copy flag at 0 |
 | 112 | Tagged template site | First fragment, last fragment, cooked array, raw array under construction, current fragment | Cached-object flag at 0 |
 | 113 | Tagged template fragment | Next fragment, optional cooked string, raw string | |
@@ -152,6 +152,7 @@ All payload integers are unsigned unless otherwise specified.
 | 118 | Buffer resize | Target buffer, first staged page or current retained page, optional last staged page | Growth (0), shrink (1), or complete (2) phase at byte 0, 32-bit target length at 4 and remaining page steps at 8. Completion clears the references. |
 | 119 | Buffer transfer | Source buffer, optional destination builder, current source and destination pages, optional result buffer | Allocation (0), copying (1), or complete (2) phase at byte 0, 32-bit remaining bytes at 4. Completion clears the source and copy cursors. |
 | 120 | Buffer slice | Source buffer, optional argument cursor, constructor or species operand or result buffer, source page or allocation builder, destination page | Phase at byte 0, 32-bit captured byte length at 4, start index at 8, result length at 12, remaining bytes at 16, and source pages to skip at 20. Source and destination byte offsets are at 24 and 25. Completion clears the source and copy cursors. |
+| 121 | Array concatenation | Current source operand, unprocessed arguments, pending constructor, species or length operand, array output, optional array item cursor | Phase at byte 0, flag for an unspread source at byte 1, 64-bit source index at 8, captured source length at 16, and array revision at 24. |
 
 ## Evaluation state
 
@@ -341,6 +342,11 @@ Transfer moves the existing pages when the length is unchanged. With
 a different length it allocates the destination and copies one page at
 a time. Completion clears the source's page references and marks it
 detached after the result contains all retained bytes.
+
+Array concatenation retains the source, its captured length and index,
+and the result's next index. Only present properties are copied. The
+final length assignment uses the ordinary property setter, so a custom
+species result can observe the assignment.
 
 A DataView constructor or numeric method retains pending arguments and
 the converted position during coercion. A derived DataView construction

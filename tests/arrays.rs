@@ -129,6 +129,86 @@ fn map_and_filter_respect_species_and_define_own_result_properties() {
 }
 
 #[test]
+fn concat_preserves_sparse_indices_and_observes_spreadability() {
+	let source = "
+		let order = '';
+		const inherited = {get 1() { order += 'i'; return 2; }};
+		const spread = Object.create(inherited);
+		Object.defineProperties(spread, {
+			[Symbol.isConcatSpreadable]: {get() { order += 's'; return true; }},
+			length: {get() { order += 'l'; return {
+				valueOf() { order += 'n'; return 3.9; }
+			}; }},
+			0: {get() { order += 'a'; return 4; }}
+		});
+		const single = [9, 10];
+		single[Symbol.isConcatSpreadable] = false;
+		const head = [30, , 6];
+		const result = head.concat(spread, single, 0, [,]);
+		if (order !== 'slnai' || result.length !== 9 ||
+		    1 in result || 5 in result || 8 in result ||
+		    result[6] !== single || result[7] !== 0 ||
+		    head.length !== 3 || !Array.isArray(result) ||
+		    Array.prototype.concat.length !== 1) throw 1;
+		const boxed = Array.prototype.concat.call('x', 7);
+		if (typeof boxed[0] !== 'object' || boxed[0].valueOf() !== 'x' ||
+		    boxed[1] !== 7) throw 2;
+		try { Array.prototype.concat.call(null); throw 3; }
+		catch (e) { if (e.constructor !== TypeError) throw e; }
+		try {
+			[0].concat({[Symbol.isConcatSpreadable]: 1, length: Infinity});
+			throw 4;
+		} catch (e) { if (e.constructor !== TypeError) throw e; }
+		throw result[0] + result[2] + result[3] + result[4];
+	";
+	check_traversal_snapshots(source, "sparse concat");
+}
+
+#[test]
+fn concat_constructs_species_before_accessing_elements_and_sets_final_length() {
+	let source = "
+		let trace = '';
+		let targetLength;
+		const proto = {
+			set 0(value) { throw 1; },
+			set length(value) { trace += 'l'; targetLength = value; }
+		};
+		const target = Object.create(proto);
+		function Result(initialLength) {
+			trace += 'c';
+			if (initialLength !== 0) throw 2;
+			return target;
+		}
+		const input = [40, 2, ,];
+		Object.defineProperty(input, 'constructor', {
+			configurable: true,
+			get() { trace += 'n'; return {
+				get [Symbol.species]() { trace += 'p'; return Result; }
+			}; }
+		});
+		Object.defineProperty(input, Symbol.isConcatSpreadable, {
+			get() { trace += 's'; return undefined; }
+		});
+		Object.defineProperty(input, '0', {
+			get() { trace += 'a'; delete input[2]; return 40; }
+		});
+		const result = input.concat();
+		if (result !== target || trace !== 'npcsal' || targetLength !== 3 ||
+		    !Object.hasOwn(result, '0') || Object.hasOwn(result, '2')) throw 3;
+		const locked = Object.defineProperty({}, 'length', {value: 0});
+		Object.defineProperty(input, 'constructor', {value: {
+			[Symbol.species]: function () { return locked; }
+		}});
+		try { input.concat(); throw 4; }
+		catch (e) {
+			if (e.constructor !== TypeError || locked[0] !== 40) throw e;
+		}
+		throw result[0] + result[1];
+	";
+	check_traversal_snapshots(source, "concat species");
+}
+
+#[test]
 fn array_traversal_preserves_callback_order_across_snapshots() {
 	let source = r#"
 		const trace = [];
