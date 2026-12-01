@@ -10,6 +10,7 @@ const SOURCE: usize = 1;
 const KEYS: usize = 2;
 const LOOKUP: usize = 3;
 const VALUE: usize = 4;
+const COPY: usize = 1;
 
 const START_SOURCE: u8 = 0;
 const ENUMERATE: u8 = 1;
@@ -26,6 +27,7 @@ pub(crate) enum Step {
 		target: Record,
 		key: Record,
 		value: Record,
+		define: bool,
 	},
 	Done(Record),
 	Uninitialized,
@@ -57,10 +59,38 @@ pub(crate) fn start(
 	};
 	intrinsic::detach_receiver(&mut target);
 	target.edges[0] = Id::NONE;
+	let target = heap.allocate(target)?;
+	create_state(heap, target, input.edges[0], false).map(Some)
+}
+
+pub(crate) fn start_copy(
+	heap: &mut Heap<'_>,
+	target: Id,
+	source: Id,
+) -> Result<Id, MemoryError> {
+	create_state(heap, target, source, true)
+}
+
+fn create_state(
+	heap: &mut Heap<'_>,
+	target: Id,
+	source: Id,
+	copy: bool,
+) -> Result<Id, MemoryError> {
 	let mut state = Record::new(Kind::ObjectAssign);
-	state.edges[TARGET] = heap.allocate(target)?;
-	state.edges[SOURCE] = input.edges[0];
-	heap.allocate(state).map(Some)
+	state.edges[TARGET] = target;
+	state.edges[SOURCE] = source;
+	state.data[COPY] = u8::from(copy);
+	heap.allocate(state)
+}
+
+fn next_source(state: &mut Record, source: Record) {
+	state.edges[SOURCE] = if state.data[COPY] == 0 {
+		source.edges[0]
+	} else {
+		Id::NONE
+	};
+	state.data[0] = START_SOURCE;
 }
 
 fn read_property(
@@ -111,7 +141,7 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 	let active = state.edges[KEYS];
 	let step = match state.data[0] {
 		START_SOURCE if nullish(source) => {
-			state.edges[SOURCE] = source.edges[0];
+			next_source(&mut state, source);
 			Step::Pending
 		}
 		START_SOURCE => {
@@ -136,8 +166,7 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			if let Some(item) = heap.get(active) {
 				read_property(heap, &mut state, source, item)?
 			} else {
-				state.edges[SOURCE] = source.edges[0];
-				state.data[0] = START_SOURCE;
+				next_source(&mut state, source);
 				Step::Pending
 			}
 		}
@@ -147,6 +176,7 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 				target: heap.read(state.edges[TARGET]),
 				key,
 				value: heap.read(state.edges[VALUE]),
+				define: state.data[COPY] != 0,
 			}
 		}
 		_ => unreachable!(),
@@ -186,10 +216,12 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 	let key = state.edges[KEYS];
 	let lookup = state.edges[LOOKUP];
 	let value = state.edges[VALUE];
-	heap.get(state.edges[TARGET]).is_some_and(|target| {
-		target.kind == Kind::Operand && !coercion::is_primitive(target)
-	}) && (source == Id::NONE && state.data[0] == START_SOURCE
-		|| is(source, Kind::Operand))
+	state.data[COPY] <= 1
+		&& heap.get(state.edges[TARGET]).is_some_and(|target| {
+			target.kind == Kind::Operand && !coercion::is_primitive(target)
+		})
+		&& (source == Id::NONE && state.data[0] == START_SOURCE
+			|| is(source, Kind::Operand))
 		&& match state.data[0] {
 			START_SOURCE => {
 				key == Id::NONE && lookup == Id::NONE && value == Id::NONE

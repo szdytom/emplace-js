@@ -2211,6 +2211,53 @@ fn call_and_resume(
 	install_accessor_call(heap, job, stack, resume, argc)
 }
 
+fn drive_object_assignment(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	frame: Id,
+	state: Id,
+) -> Result<Option<Record>, MemoryError> {
+	use crate::object_assign::{self, Step};
+	let mut resume = Record::new(Kind::Instruction);
+	resume.data[0] = Op::AssignPropertyResult as u8;
+	resume.edges[1] = frame;
+	resume.edges[2] = state;
+	match object_assign::step(heap, state)? {
+		Step::Pending => {}
+		Step::ReadGetter { getter, receiver } => {
+			call_and_resume(heap, job, resume, getter, receiver, None)?;
+		}
+		Step::Set {
+			target,
+			key,
+			value,
+			define,
+		} => {
+			heap.require(5)?;
+			resume.data[1] = 1;
+			resume.edges[0] = job.edges[ACTIVE];
+			let mut setter = Record::new(Kind::Instruction);
+			setter.data[0] = if define {
+				Op::DefineIndex
+			} else {
+				Op::SetIndex
+			} as u8;
+			setter.edges[0] = heap.allocate(resume)?;
+			let mut stack = job.edges[STACK];
+			for mut operand in [target, key, value] {
+				operand.edges[0] = stack;
+				stack = heap.allocate(operand)?;
+			}
+			job.edges[STACK] = stack;
+			job.edges[ACTIVE] = heap.allocate(setter)?;
+			job.edges[NATIVE] = Id::NONE;
+		}
+		Step::Done(result) => return Ok(Some(result)),
+		Step::Uninitialized => raise_runtime(heap, job, REFERENCE),
+	}
+	Ok(None)
+}
+
 fn drive_iterator_protocol(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
@@ -3607,45 +3654,14 @@ fn invoke<C>(
 			return Ok(work);
 		}
 		Outcome::StepObjectAssign(state) => {
-			use crate::object_assign::{self, Step};
-			let mut resume = Record::new(Kind::Instruction);
-			resume.data[0] = Op::AssignPropertyResult as u8;
-			resume.edges[1] = frame;
-			resume.edges[2] = state;
-			match object_assign::step(heap, state)? {
-				Step::Pending => return Ok(work),
-				Step::ReadGetter { getter, receiver } => {
-					call_and_resume(heap, job, resume, getter, receiver, None)?;
-					return Ok(work);
-				}
-				Step::Set { target, key, value } => {
-					heap.require(5)?;
-					resume.data[1] = 1;
-					resume.edges[0] = job.edges[ACTIVE];
-					let mut setter = Record::new(Kind::Instruction);
-					setter.data[0] = Op::SetIndex as u8;
-					setter.edges[0] = heap.allocate(resume)?;
-					let mut stack = job.edges[STACK];
-					for mut operand in [target, key, value] {
-						operand.edges[0] = stack;
-						stack = heap.allocate(operand)?;
-					}
-					job.edges[STACK] = stack;
-					job.edges[ACTIVE] = heap.allocate(setter)?;
-					job.edges[NATIVE] = Id::NONE;
-					return Ok(work);
-				}
-				Step::Done(result) => {
-					job.edges[STACK] = native::push_operand(
-						heap,
-						frame,
-						job.edges[STACK],
-						result,
-					);
-					job.edges[ACTIVE] = instruction.edges[0];
-				}
-				Step::Uninitialized => raise_runtime(heap, job, REFERENCE),
-			}
+			let Some(result) =
+				drive_object_assignment(heap, job, frame, state)?
+			else {
+				return Ok(work);
+			};
+			job.edges[STACK] =
+				native::push_operand(heap, frame, job.edges[STACK], result);
+			job.edges[ACTIVE] = instruction.edges[0];
 		}
 		Outcome::StepBulkDefinitions(state) => {
 			use crate::bulk_definitions::{self, Step};
@@ -4642,6 +4658,21 @@ fn execute(
 			job.edges[STACK] = value.edges[0];
 			job.edges[NATIVE] = instruction.edges[1];
 		}
+		Op::SpreadObject => {
+			let source = job.edges[STACK];
+			let target = heap.read(source).edges[0];
+			let state = job.edges[NATIVE];
+			if state == Id::NONE {
+				job.edges[NATIVE] =
+					crate::object_assign::start_copy(heap, target, source)?;
+				return Ok(());
+			}
+			if drive_object_assignment(heap, job, state, state)?.is_none() {
+				return Ok(());
+			}
+			job.edges[STACK] = target;
+			job.edges[NATIVE] = Id::NONE;
+		}
 		Op::AssignPropertyResult => {
 			job.edges[STACK] = crate::object_assign::receive(
 				heap,
@@ -5447,6 +5478,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								),
 								Some(Op::SpreadArray | Op::SpreadArgument) => {
 									is(record.edges[NATIVE], Kind::ArraySpread)
+								}
+								Some(Op::SpreadObject) => {
+									is(record.edges[NATIVE], Kind::ObjectAssign)
 								}
 								Some(Op::StartIteration) => is(
 									record.edges[NATIVE],

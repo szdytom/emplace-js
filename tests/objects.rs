@@ -1677,3 +1677,66 @@ fn object_assign_resumes_source_getters_and_target_setters_in_key_order() {
 	}
 	panic!("object assignment did not finish");
 }
+
+#[test]
+fn object_spread_creates_data_properties_and_keeps_getter_progress() {
+	let source = r#"
+		const key = Symbol('key');
+		let log = '';
+		const source = {
+			get a() { log += 'a;'; delete source.deleted; return 40; },
+			deleted: 1,
+			get [key]() { log += 'symbol;'; return 2; },
+			['__proto__']: 8
+		};
+		Object.defineProperty(source, 'hidden', { value: 1 });
+		const clone = {
+			set a(value) { throw 1; },
+			before: (log += 'before;'),
+			...null,
+			...undefined,
+			...5,
+			...source,
+			...'🎮',
+			after: (log += 'after;'),
+		};
+		if (log !== 'before;a;symbol;after;' || clone.a + clone[key] !== 42
+			|| Object.hasOwn(clone, 'hidden') || Object.hasOwn(clone, 'deleted')
+			|| clone[0] + clone[1] !== '🎮' || clone['__proto__'] !== 8
+			|| Object.getPrototypeOf(clone) !== Object.prototype) throw 2;
+		const descriptor = Object.getOwnPropertyDescriptor(clone, 'a');
+		if (!descriptor.writable || !descriptor.enumerable || !descriptor.configurable
+			|| descriptor.value !== 40 || Object.hasOwn(descriptor, 'set')) throw 3;
+		const replaced = { ...clone, a: 41 };
+		if (replaced.a !== 41 || clone.a !== 40) throw 4;
+		try {
+			const ignored = { ...{ get x() { throw 5; } }, after: (log += 'failed;') };
+			throw 6;
+		} catch (error) {
+			if (error !== 5 || log !== 'before;a;symbol;after;') throw error;
+		}
+		throw 42;
+	"#;
+	let mut memory = vec![0; 192 * 1024];
+	let mut destination = vec![0; 192 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..650 {
+		let status = interpreter.step(31);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("object spread did not finish");
+}

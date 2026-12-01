@@ -182,10 +182,11 @@ pub(crate) enum Op {
 	CloseIteration,
 	BulkDescriptorValue,
 	AssignPropertyResult,
+	SpreadObject,
 }
 
 impl Op {
-	const ALL: [Self; 103] = [
+	const ALL: [Self; 104] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -289,6 +290,7 @@ impl Op {
 		Self::CloseIteration,
 		Self::BulkDescriptorValue,
 		Self::AssignPropertyResult,
+		Self::SpreadObject,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -401,10 +403,11 @@ enum Task {
 	IterationBody,
 	OptionalFinish,
 	ParameterDefault,
+	ObjectSpreadValue,
 }
 
 impl Task {
-	const ALL: [Self; 102] = [
+	const ALL: [Self; 103] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -507,6 +510,7 @@ impl Task {
 		Self::IterationBody,
 		Self::OptionalFinish,
 		Self::ParameterDefault,
+		Self::ObjectSpreadValue,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -3804,6 +3808,15 @@ impl Compiler<'_, '_> {
 				self.consume(token);
 				self.replace(id, task, Task::ObjectComputedKey, arg);
 			}
+			Task::ObjectKey
+				if symbol == Token::Ellipsis
+					&& task.data[ASYNC_METHOD] == 0
+					&& task.data[ACCESSOR_METHOD] == 0 =>
+			{
+				self.push(Task::Expression, 0)?;
+				self.consume(token);
+				self.replace(id, task, Task::ObjectSpreadValue, arg);
+			}
 			Task::ObjectStringKey => {
 				if let Some(text) =
 					self.decode_text_step(task.edges[4], task.word(4))?
@@ -3840,17 +3853,25 @@ impl Compiler<'_, '_> {
 				}
 				self.replace(id, task, Task::ObjectValue, arg);
 			}
-			Task::ObjectValue | Task::ObjectComputedValue => {
+			Task::ObjectValue
+			| Task::ObjectComputedValue
+			| Task::ObjectSpreadValue => {
 				if !matches!(symbol, Token::Comma | Token::RightBrace) {
 					return Err(CompileError::Syntax(token.word(4)));
 				}
-				if Task::decode(task.data[0]) == Some(Task::ObjectValue) {
-					self.emit_name(
-						Op::DefineProperty,
-						self.heap.read(task.edges[3]),
-					)?;
-				} else {
-					self.append(Op::DefineIndex)?;
+				match Task::decode(task.data[0]).unwrap() {
+					Task::ObjectValue => {
+						self.emit_name(
+							Op::DefineProperty,
+							self.heap.read(task.edges[3]),
+						)?;
+					}
+					Task::ObjectComputedValue => {
+						self.append(Op::DefineIndex)?;
+					}
+					_ => {
+						self.append(Op::SpreadObject)?;
+					}
 				}
 				let instruction_id = self.state.edges[LAST];
 				let mut instruction = self.heap.read(instruction_id);
@@ -4615,11 +4636,13 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							| Op::OwnValueResult
 							| Op::ObjectTagResult
 							| Op::BulkDescriptorValue
-							| Op::AssignPropertyResult
 					)
 				) {
 					is(record.edges[1], Kind::Native)
-				} else if record.data[0] == Op::CoercionResult as u8 {
+				} else if matches!(
+					Op::decode(record.data[0]),
+					Some(Op::CoercionResult | Op::AssignPropertyResult)
+				) {
 					is(record.edges[1], Kind::Native)
 						|| record.edges[1] == record.edges[2]
 				} else if record.data[0] == Op::IteratorProtocolResult as u8 {
