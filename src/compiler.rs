@@ -3197,10 +3197,12 @@ impl Compiler<'_, '_> {
 					self.replace(id, task, Task::DeclarationName, 0);
 				}
 				Token::Name
-					if arg != 2
-						&& let Some(function) =
-							self.async_function_after(token) =>
+					if let Some(function) =
+						self.async_function_after(token) =>
 				{
+					if arg == 2 {
+						return Err(CompileError::Syntax(token.word(4)));
+					}
 					self.consume(function);
 					let flags = self.function_declaration_flags(arg)
 						| lexical::ASYNC_FUNCTION;
@@ -3858,32 +3860,32 @@ impl Compiler<'_, '_> {
 			Task::ModuleExport if symbol == Token::Default => {
 				task.data[DEFAULT_EXPORT] = 1;
 				let following = self.heap.read(token.edges[0]);
-				let function = following.data[0] == Token::Function as u8;
-				if function
-					&& self.heap.read(following.edges[0]).data[0]
+				let function = if following.data[0] == Token::Function as u8 {
+					Some((following, lexical::HOISTED_FUNCTION))
+				} else {
+					self.async_function_after(following).map(|function| {
+						(
+							function,
+							lexical::HOISTED_FUNCTION | lexical::ASYNC_FUNCTION,
+						)
+					})
+				};
+				if let Some((keyword, flags)) = function
+					&& self.heap.read(keyword.edges[0]).data[0]
 						== Token::Name as u8
 				{
 					let exported = self.state.edges[TOKEN];
-					self.add_export_alias(following.edges[0], exported)?;
-					self.consume(following);
+					self.add_export_alias(keyword.edges[0], exported)?;
+					self.consume(keyword);
 					task.data[DEFAULT_EXPORT] = 0;
-					self.replace(
-						id,
-						task,
-						Task::DeclarationName,
-						lexical::HOISTED_FUNCTION,
-					);
+					self.replace(id, task, Task::DeclarationName, flags);
 					return Ok(());
 				}
 				let flags = lexical::EXPORTED
-					| if function {
-						lexical::HOISTED_FUNCTION
-					} else {
-						lexical::CONSTANT
-					};
+					| function.map_or(lexical::CONSTANT, |(_, flags)| flags);
 				self.declare_name(id, task, token, flags)?;
-				if function {
-					self.consume(following);
+				if let Some((keyword, _)) = function {
+					self.consume(keyword);
 				}
 			}
 			Task::ModuleExport if symbol == Token::Multiply => {

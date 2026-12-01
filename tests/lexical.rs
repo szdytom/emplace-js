@@ -51,6 +51,9 @@ fn named_function_expressions_keep_a_private_immutable_binding() {
 		"const run = async function arguments() {};",
 		"function run duplicate() {}",
 		"const obj = { run duplicate() {} };",
+		"if (false) async function ignored() {}",
+		"for (;;) async function ignored() {}",
+		"class C {} export default async function C() {}",
 	] {
 		let mut memory = [0; 64 * 1024];
 		let mut interpreter = Interpreter::new(&mut memory).unwrap();
@@ -63,6 +66,25 @@ fn named_function_expressions_keep_a_private_immutable_binding() {
 			"{source}"
 		);
 	}
+}
+
+#[test]
+fn a_named_default_async_function_binds_its_name_during_instantiation() {
+	let mut memory = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter
+		.start_module(
+			"
+		const answer = await read();
+		export default async function read() { return 42; }
+		throw answer;
+	",
+		)
+		.unwrap();
+	assert_eq!(
+		drive(&mut interpreter),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
 }
 
 #[test]
