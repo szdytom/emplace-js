@@ -5250,12 +5250,103 @@ fn invoke<C>(
 			native::set_builtin_cursor(heap, frame, state);
 			return Ok(work);
 		}
-		Outcome::CreateCollection(flavor) => {
+		Outcome::StartCollection { flavor, input } => {
 			let prototype = script_construction_prototype(heap, frame)?;
-			let value = crate::collection::create(heap, flavor, prototype)?;
+			let output = crate::collection::create(
+				heap,
+				flavor,
+				prototype,
+				2 * u32::from(input != Id::NONE),
+			)?;
+			if input != Id::NONE {
+				let state = crate::collection_input::start(
+					heap, flavor, output, input,
+				)?;
+				native::set_builtin_cursor(heap, frame, state);
+				return Ok(work);
+			}
 			job.edges[STACK] =
-				native::push_operand(heap, frame, job.edges[STACK], value);
+				native::push_operand(heap, frame, job.edges[STACK], output);
 			job.edges[ACTIVE] = instruction.edges[0];
+		}
+		Outcome::StepCollectionInput(state) => {
+			use crate::collection_input::{self, Step};
+			match collection_input::step(heap, state)? {
+				Step::Pending => return Ok(work),
+				Step::Request(request) => {
+					request_array_like(
+						heap,
+						job,
+						frame,
+						state,
+						Op::CollectionInputValue,
+						request,
+					)?;
+					return Ok(work);
+				}
+				Step::Iterate { protocol, mode } => {
+					use crate::iterator_protocol::{self, Step};
+					match drive_iterator_protocol(
+						heap, job, protocol, frame, mode,
+					)? {
+						None => return Ok(work),
+						Some(Step::Ready) => {
+							collection_input::acquired(heap, state);
+							return Ok(work);
+						}
+						Some(Step::Value) => {
+							heap.require(2)?;
+							job.edges[STACK] =
+								crate::iteration::attach_protocol(
+									heap,
+									protocol,
+									job.edges[STACK],
+								)?;
+							install_iterator_handler(
+								heap,
+								job,
+								BINDING_ITERATOR_HANDLER,
+							)?;
+							let item = iterator_protocol::take_element(
+								heap, protocol, true,
+							);
+							if !collection_input::entry(heap, state, item) {
+								raise_runtime(heap, job, TYPE);
+							}
+							return Ok(work);
+						}
+						Some(Step::Done) => {
+							let result = collection_input::result(heap, state);
+							job.edges[STACK] = native::push_operand(
+								heap,
+								frame,
+								job.edges[STACK],
+								result,
+							);
+							job.edges[ACTIVE] = instruction.edges[0];
+						}
+						Some(Step::Invalid) => raise_runtime(heap, job, TYPE),
+						_ => unreachable!(),
+					}
+				}
+				Step::Call => {
+					let adder = collection_input::adder(heap, state);
+					let mut resume = Record::new(Kind::Instruction);
+					resume.data[0] = Op::CollectionInputValue as u8;
+					resume.edges[1] = frame;
+					resume.edges[2] = state;
+					call_with_arguments(
+						heap,
+						job,
+						resume,
+						adder.function,
+						adder.receiver,
+						adder.arguments(),
+					)?;
+					return Ok(work);
+				}
+				Step::TypeError => raise_runtime(heap, job, TYPE),
+			}
 		}
 		Outcome::StartCollectionMethod {
 			method,
@@ -7459,6 +7550,20 @@ fn execute(
 			let result = heap.read(job.edges[STACK]);
 			crate::string_index::receive(heap, instruction.edges[2], result);
 			job.edges[STACK] = result.edges[0];
+			job.edges[NATIVE] = instruction.edges[1];
+		}
+		Op::CollectionInputValue => {
+			let (rest, called) = crate::collection_input::receive(
+				heap,
+				instruction.edges[2],
+				job.edges[STACK],
+			);
+			job.edges[STACK] = if called {
+				let iteration = heap.read(rest).edges[0];
+				heap.read(iteration).edges[0]
+			} else {
+				rest
+			};
 			job.edges[NATIVE] = instruction.edges[1];
 		}
 		Op::StringSplitValue => {

@@ -136,7 +136,7 @@ pub(crate) fn constructor(
 		.filter(|method| method.flavor() == flavor);
 	// Prototype, constructor metadata, species, prototype link, size, and tag.
 	let slots =
-		object::builtin_slots(heap) + 18 + 2 * methods.clone().count() as u32;
+		object::builtin_slots(heap) + 19 + 2 * methods.clone().count() as u32;
 	heap.require(slots + species + tag)?;
 	let prototype = object::with_prototype(heap, parent)?;
 	let constructor = object::allocate_builtin(
@@ -194,6 +194,7 @@ pub(crate) fn create(
 	heap: &mut Heap<'_>,
 	flavor: Flavor,
 	prototype: Option<Id>,
+	reserve: u32,
 ) -> Result<Record, MemoryError> {
 	let prototype = match prototype {
 		Some(prototype) => prototype,
@@ -202,7 +203,7 @@ pub(crate) fn create(
 			object::builtin_instance_prototype(heap, constructor)
 		}
 	};
-	heap.require(2)?;
+	heap.require(2 + reserve)?;
 	let mut state = Record::new(Kind::Collection);
 	state.data[FLAVOR] = flavor as u8;
 	let state = heap.allocate(state)?;

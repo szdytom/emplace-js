@@ -494,7 +494,11 @@ pub(crate) enum Outcome {
 		arguments: Id,
 	},
 	StepArrayConcat(Id),
-	CreateCollection(crate::collection::Flavor),
+	StartCollection {
+		flavor: crate::collection::Flavor,
+		input: Id,
+	},
+	StepCollectionInput(Id),
 	StartCollectionMethod {
 		method: crate::collection::Method,
 		receiver: Id,
@@ -1456,19 +1460,25 @@ pub(crate) fn step<C>(
 				return (Outcome::Resolved(input), 1);
 			}
 			Builtin::Map | Builtin::Set => {
+				let cursor = frame.edges[NAME_CURSOR];
+				if cursor != Id::NONE {
+					return (Outcome::StepCollectionInput(cursor), 1);
+				}
 				let flavor = if frame.data[BUILTIN] == Builtin::Map as u8 {
 					crate::collection::Flavor::Map
 				} else {
 					crate::collection::Flavor::Set
 				};
-				if frame.data[CONSTRUCT] == 0
-					|| heap
-						.get(frame.edges[ARGUMENTS])
-						.is_some_and(|input| !object::is_nullish(input))
-				{
+				if frame.data[CONSTRUCT] == 0 {
 					return (Outcome::NotCallable, 1);
 				}
-				return (Outcome::CreateCollection(flavor), 1);
+				let input = frame.edges[ARGUMENTS];
+				let input = if heap.get(input).is_none_or(object::is_nullish) {
+					Id::NONE
+				} else {
+					input
+				};
+				return (Outcome::StartCollection { flavor, input }, 1);
 			}
 			Builtin::CollectionMethod => {
 				let cursor = frame.edges[NAME_CURSOR];
@@ -3890,6 +3900,19 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						) =>
 					{
 						optional(record.edges[NAME_CURSOR], Kind::ArrayJoin)
+					}
+					INVOKE_BUILTIN
+						if matches!(
+							builtin,
+							Some(Builtin::Map | Builtin::Set)
+						) =>
+					{
+						(record.data[CONSTRUCT] == 1
+							|| record.edges[NAME_CURSOR] == Id::NONE)
+							&& optional(
+								record.edges[NAME_CURSOR],
+								Kind::CollectionInput,
+							)
 					}
 					INVOKE_BUILTIN
 						if matches!(

@@ -49,6 +49,10 @@ fn map_and_set_lookup_and_clear_resume_across_snapshots() {
 		    derived.set('a', 42).get('a') !== 42) throw 14;
 		throw 42;
 	"#;
+	check_snapshots(source);
+}
+
+fn check_snapshots(source: &str) {
 	let mut memory = vec![0; 256 * 1024];
 	let mut destination = vec![0; 256 * 1024];
 	let mut interpreter = Interpreter::new(&mut memory).unwrap();
@@ -71,4 +75,72 @@ fn map_and_set_lookup_and_clear_resume_across_snapshots() {
 			});
 	}
 	panic!("collections did not finish");
+}
+
+#[test]
+fn collection_constructors_resume_iteration_and_close_on_insertion_errors() {
+	let source = r#"
+		let trace = '';
+		class TraceMap extends Map {
+			get set() {
+				trace += 's';
+				return function (key, value) {
+					trace += 'a';
+					return Map.prototype.set.call(this, key, value);
+				};
+			}
+		}
+		const pair = {
+			get 0() { trace += 'k'; return 'key'; },
+			get 1() { trace += 'v'; return 42; }
+		};
+		let delivered = false;
+		const iterator = {
+			get next() {
+				trace += 'n';
+				return function () {
+					trace += 'x';
+					if (delivered) return {done: true};
+					delivered = true;
+					return {done: false, value: pair};
+				};
+			},
+			return() { throw 1; }
+		};
+		const iterable = {
+			get [Symbol.iterator]() {
+				trace += 'i';
+				return () => iterator;
+			}
+		};
+		const mapped = new TraceMap(iterable);
+		if (trace !== 'sinxkvax' || mapped.size !== 1 || mapped.get('key') !== 42 ||
+		    !(mapped instanceof TraceMap)) throw 2;
+		const set = new Set('a😀a');
+		if (set.size !== 2 || !set.has('a') || !set.has('😀') ||
+		    new Map([[0, 1], [0, 2], [NaN, 3]]).size !== 2) throw 3;
+
+		let closed = 0;
+		function failing(value) {
+			return {
+				[Symbol.iterator]() { return this; },
+				next() { return {value, done: false}; },
+				return() { closed++; throw 4; }
+			};
+		}
+		try { new Map(failing(1)); throw 5; }
+		catch (e) { if (e.constructor !== TypeError || closed !== 1) throw e; }
+		try { new Map(failing({get 0() { throw 6; }, get 1() { throw 7; }})); throw 8; }
+		catch (e) { if (e !== 6 || closed !== 2) throw e; }
+		class Refuse extends Set { add() { throw 9; } }
+		try { new Refuse(failing(0)); throw 10; }
+		catch (e) { if (e !== 9 || closed !== 3) throw e; }
+		try { new Map({[Symbol.iterator]() { return {next() { throw 11; }, return() { closed++; }}; }}); throw 12; }
+		catch (e) { if (e !== 11 || closed !== 3) throw e; }
+		class BadAdder extends Set { get add() { return undefined; } }
+		try { new BadAdder({get [Symbol.iterator]() { throw 13; }}); throw 14; }
+		catch (e) { if (e.constructor !== TypeError) throw e; }
+		throw 42;
+	"#;
+	check_snapshots(source);
 }

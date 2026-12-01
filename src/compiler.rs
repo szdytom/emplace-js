@@ -299,10 +299,11 @@ pub(crate) enum Op {
 	YieldDelegateResume,
 	StringSearchValue,
 	StringSplitValue,
+	CollectionInputValue,
 }
 
 impl Op {
-	const ALL: [Self; 175] = [
+	const ALL: [Self; 176] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -478,6 +479,7 @@ impl Op {
 		Self::YieldDelegateResume,
 		Self::StringSearchValue,
 		Self::StringSplitValue,
+		Self::CollectionInputValue,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -6655,6 +6657,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::StringIndexValue) => {
 						is(record.edges[2], Kind::StringIndex)
 					}
+					Some(Op::CollectionInputValue) => {
+						is(record.edges[2], Kind::CollectionInput)
+					}
 					Some(Op::StringSplitValue) => {
 						is(record.edges[2], Kind::StringSplit)
 					}
@@ -6937,6 +6942,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							| Op::StringIndexValue
 							| Op::StringSearchValue
 							| Op::StringSplitValue
+							| Op::CollectionInputValue
 							| Op::StringRawValue
 							| Op::StringAssemblyValue
 							| Op::DataViewValue

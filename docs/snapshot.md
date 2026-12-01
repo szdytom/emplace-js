@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 165 |
+| 8 | 4 | Format version, currently 166 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -170,6 +170,7 @@ All payload integers are unsigned unless otherwise specified.
 | 136 | Keyed collection | First and last live entries | Collection type at 0 (Map or Set), 32-bit size at 4, 64-bit mutation revision at 8 and next insertion position at 16. |
 | 137 | Collection entry | Next and previous live entries, key operand, optional Map value operand | 64-bit insertion position at 0. Removing an entry clears its references. |
 | 138 | Collection operation | Receiver operand, backing collection, optional candidate entry, optional argument list, optional text comparison | Built-in method at 0. Clear removes at most one entry per step. |
+| 139 | Collection input | Result operand, iterable operand or iterator protocol, optional adder operand, optional iterator item or value, optional Map key operand | Construction phase at 0 and collection type at 1. The iterator close handler stays on the operand stack while a Map pair is read or either adder runs. |
 
 ## Evaluation state
 
