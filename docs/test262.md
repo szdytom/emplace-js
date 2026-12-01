@@ -68,17 +68,17 @@ The example uses 2 MiB of interpreter memory and up to two million
 logical work units per case. The Python runner imposes a ten-second
 timeout.
 
-The report at commit `95c31fa` covers 651 module checks.
+The report at commit `f0230b7` covers 651 module checks.
 
 | Check | Passed | Failed |
 | --- | ---: | ---: |
 | Parse and resolution negatives with the sentinel | 224 | 7 |
-| Synchronous positives with basic assertions | 229 | 119 |
+| Synchronous positives with basic assertions | 232 | 116 |
 | Synchronous positives with the property helper | 3 | 0 |
-| Asynchronous positives with basic assertions | 42 | 24 |
+| Asynchronous positives with basic assertions | 45 | 21 |
 | Asynchronous positives with array comparison | 2 | 0 |
 | Synchronous raw positives | 1 | 0 |
-| Total run | 501 | 150 |
+| Total run | 507 | 144 |
 
 The other 33 module candidates are awaiting more harness support or
 lack the early-error sentinel. The manifest records each result and the
@@ -95,12 +95,12 @@ The runner uses the strict Module entry point with their original source.
 The manifest records any case whose source refers to Script context, such
 as top-level `this` or `eval`, for manual review.
 
-The expression probes ran at interpreter commit `95c31fa`.
+The expression probes ran at interpreter commit `f0230b7`.
 
 | Expression probes | Cases |
 | --- | ---: |
-| Passed | 389 |
-| Failed | 326 |
+| Passed | 412 |
+| Failed | 303 |
 | Awaiting Script context review | 37 |
 | Awaiting harness support | 130 |
 | Total selected | 882 |
@@ -117,13 +117,13 @@ source filter flags references to Script context for review. Reviewing
 whether conversion to a Module preserves each test's original behavior
 remains part of validating the release denominator.
 
-The diagnostic at interpreter commit `95c31fa` covered all 38,090
+The diagnostic at interpreter commit `f0230b7` covered all 38,090
 Script candidates.
 
 | Script probe outcome | Cases |
 | --- | ---: |
-| Passed | 7,144 |
-| Failed | 16,009 |
+| Passed | 7,397 |
+| Failed | 15,756 |
 | Unrun pending Script context review | 9,089 |
 | Unrun pending runtime harness support | 5,828 |
 | Unrun without the early-error sentinel | 20 |

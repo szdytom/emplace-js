@@ -15,10 +15,6 @@ language/expressions/addition/bigint-errors.js	assertions	complete	parse:SyntaxE
 language/expressions/addition/bigint-toprimitive.js	assertions	complete	parse:SyntaxError
 language/expressions/addition/bigint-wrapped-values.js	assertions	complete	parse:SyntaxError
 language/expressions/addition/coerce-bigint-to-string.js	assertions	complete	parse:SyntaxError
-language/expressions/addition/coerce-symbol-to-prim-return-obj.js	assertions	complete	runtime:ReferenceError
-language/expressions/addition/coerce-symbol-to-prim-return-prim.js	assertions	complete	runtime:ReferenceError
-language/expressions/addition/order-of-evaluation.js	assertions	complete	runtime:throw
-language/expressions/addition/symbol-to-string.js	assertions	complete	runtime:ReferenceError
 language/expressions/bitwise-and/S11.10.1_A3_T1.1.js	assertions	complete	runtime:ReferenceError
 language/expressions/bitwise-and/S11.10.1_A3_T2.1.js	assertions	complete	runtime:ReferenceError
 language/expressions/bitwise-and/S11.10.1_A3_T2.5.js	assertions	complete	runtime:ReferenceError
@@ -30,7 +26,6 @@ language/expressions/bitwise-and/bigint-non-primitive.js	assertions	complete	par
 language/expressions/bitwise-and/bigint-toprimitive.js	assertions	complete	parse:SyntaxError
 language/expressions/bitwise-and/bigint-wrapped-values.js	assertions	complete	parse:SyntaxError
 language/expressions/bitwise-and/bigint.js	assertions	complete	parse:SyntaxError
-language/expressions/bitwise-and/order-of-evaluation.js	assertions	complete	runtime:throw
 language/expressions/bitwise-not/S11.4.8_A3_T1.js	assertions	complete	runtime:ReferenceError
 language/expressions/bitwise-not/bigint-non-primitive.js	assertions	complete	parse:SyntaxError
 language/expressions/bitwise-not/bigint.js	assertions	complete	parse:SyntaxError
@@ -45,7 +40,6 @@ language/expressions/bitwise-or/bigint-non-primitive.js	assertions	complete	pars
 language/expressions/bitwise-or/bigint-toprimitive.js	assertions	complete	parse:SyntaxError
 language/expressions/bitwise-or/bigint-wrapped-values.js	assertions	complete	parse:SyntaxError
 language/expressions/bitwise-or/bigint.js	assertions	complete	parse:SyntaxError
-language/expressions/bitwise-or/order-of-evaluation.js	assertions	complete	runtime:throw
 language/expressions/bitwise-xor/S11.10.2_A3_T1.1.js	assertions	complete	runtime:ReferenceError
 language/expressions/bitwise-xor/S11.10.2_A3_T2.1.js	assertions	complete	runtime:ReferenceError
 language/expressions/bitwise-xor/S11.10.2_A3_T2.5.js	assertions	complete	runtime:ReferenceError
@@ -57,7 +51,6 @@ language/expressions/bitwise-xor/bigint-non-primitive.js	assertions	complete	par
 language/expressions/bitwise-xor/bigint-toprimitive.js	assertions	complete	parse:SyntaxError
 language/expressions/bitwise-xor/bigint-wrapped-values.js	assertions	complete	parse:SyntaxError
 language/expressions/bitwise-xor/bigint.js	assertions	complete	parse:SyntaxError
-language/expressions/bitwise-xor/order-of-evaluation.js	assertions	complete	runtime:throw
 language/expressions/division/S11.5.2_A3_T1.1.js	assertions	complete	runtime:ReferenceError
 language/expressions/division/S11.5.2_A3_T1.3.js	assertions	complete	runtime:ReferenceError
 language/expressions/division/S11.5.2_A3_T1.4.js	assertions	complete	runtime:ReferenceError
@@ -79,7 +72,6 @@ language/expressions/division/bigint-complex-infinity.js	assertions	complete	par
 language/expressions/division/bigint-errors.js	assertions	complete	parse:SyntaxError
 language/expressions/division/bigint-toprimitive.js	assertions	complete	parse:SyntaxError
 language/expressions/division/bigint-wrapped-values.js	assertions	complete	parse:SyntaxError
-language/expressions/division/order-of-evaluation.js	assertions	complete	runtime:throw
 language/expressions/does-not-equals/S11.9.2_A3.2.js	assertions	complete	runtime:ReferenceError
 language/expressions/does-not-equals/S11.9.2_A3.3.js	assertions	complete	runtime:ReferenceError
 language/expressions/does-not-equals/S11.9.2_A7.1.js	assertions	complete	runtime:ReferenceError
@@ -112,11 +104,6 @@ language/expressions/equals/bigint-and-number-extremes.js	assertions	complete	pa
 language/expressions/equals/bigint-and-number.js	assertions	complete	parse:SyntaxError
 language/expressions/equals/bigint-and-object.js	assertions	complete	parse:SyntaxError
 language/expressions/equals/bigint-and-string.js	assertions	complete	parse:SyntaxError
-language/expressions/equals/coerce-symbol-to-prim-return-obj.js	assertions	complete	runtime:ReferenceError
-language/expressions/equals/coerce-symbol-to-prim-return-prim.js	assertions	complete	runtime:ReferenceError
-language/expressions/equals/symbol-abstract-equality-comparison.js	assertions	complete	runtime:ReferenceError
-language/expressions/equals/symbol-strict-equality-comparison.js	assertions	complete	runtime:ReferenceError
-language/expressions/equals/to-prim-hint.js	assertions	complete	runtime:ReferenceError
 language/expressions/exponentiation/bigint-and-number.js	assertions	complete	parse:SyntaxError
 language/expressions/exponentiation/bigint-arithmetic.js	assertions	complete	parse:SyntaxError
 language/expressions/exponentiation/bigint-errors.js	assertions	complete	parse:SyntaxError
@@ -125,7 +112,6 @@ language/expressions/exponentiation/bigint-toprimitive.js	assertions	complete	pa
 language/expressions/exponentiation/bigint-wrapped-values.js	assertions	complete	parse:SyntaxError
 language/expressions/exponentiation/bigint-zero-base-zero-exponent.js	assertions	complete	parse:SyntaxError
 language/expressions/exponentiation/exp-operator-evaluation-order.js	assertions	complete	parse:SyntaxError
-language/expressions/exponentiation/order-of-evaluation.js	assertions	complete	runtime:throw
 language/expressions/greater-than/S11.8.2_A3.1_T1.1.js	assertions	complete	runtime:ReferenceError
 language/expressions/greater-than/S11.8.2_A3.1_T2.1.js	assertions	complete	runtime:ReferenceError
 language/expressions/greater-than/S11.8.2_A3.1_T2.5.js	assertions	complete	runtime:ReferenceError
@@ -162,7 +148,6 @@ language/expressions/left-shift/bigint-non-primitive.js	assertions	complete	pars
 language/expressions/left-shift/bigint-toprimitive.js	assertions	complete	parse:SyntaxError
 language/expressions/left-shift/bigint-wrapped-values.js	assertions	complete	parse:SyntaxError
 language/expressions/left-shift/bigint.js	assertions	complete	parse:SyntaxError
-language/expressions/left-shift/order-of-evaluation.js	assertions	complete	runtime:throw
 language/expressions/less-than/S11.8.1_A3.1_T1.1.js	assertions	complete	runtime:ReferenceError
 language/expressions/less-than/S11.8.1_A3.1_T2.1.js	assertions	complete	runtime:ReferenceError
 language/expressions/less-than/S11.8.1_A3.1_T2.5.js	assertions	complete	runtime:ReferenceError
@@ -191,14 +176,11 @@ language/expressions/logical-and/S11.11.1_A2.1_T1.js	assertions	complete	runtime
 language/expressions/logical-and/S11.11.1_A3_T2.js	assertions	complete	runtime:ReferenceError
 language/expressions/logical-and/S11.11.1_A4_T1.js	assertions	complete	runtime:ReferenceError
 language/expressions/logical-and/S11.11.1_A4_T2.js	assertions	complete	runtime:ReferenceError
-language/expressions/logical-and/symbol-logical-and-evaluation.js	assertions	complete	runtime:ReferenceError
 language/expressions/logical-not/S11.4.9_A3_T1.js	assertions	complete	runtime:ReferenceError
 language/expressions/logical-not/bigint.js	assertions	complete	parse:SyntaxError
-language/expressions/logical-not/symbol-logical-not-evaluation.js	assertions	complete	runtime:ReferenceError
 language/expressions/logical-or/S11.11.2_A2.1_T1.js	assertions	complete	runtime:ReferenceError
 language/expressions/logical-or/S11.11.2_A3_T1.js	assertions	complete	runtime:ReferenceError
 language/expressions/logical-or/S11.11.2_A4_T1.js	assertions	complete	runtime:ReferenceError
-language/expressions/logical-or/symbol-logical-or-evaluation.js	assertions	complete	runtime:ReferenceError
 language/expressions/modulus/S11.5.3_A3_T1.1.js	assertions	complete	runtime:ReferenceError
 language/expressions/modulus/S11.5.3_A3_T1.3.js	assertions	complete	runtime:ReferenceError
 language/expressions/modulus/S11.5.3_A3_T1.4.js	assertions	complete	runtime:ReferenceError
@@ -222,7 +204,6 @@ language/expressions/modulus/bigint-errors.js	assertions	complete	parse:SyntaxEr
 language/expressions/modulus/bigint-modulo-zero.js	assertions	complete	parse:SyntaxError
 language/expressions/modulus/bigint-toprimitive.js	assertions	complete	parse:SyntaxError
 language/expressions/modulus/bigint-wrapped-values.js	assertions	complete	parse:SyntaxError
-language/expressions/modulus/order-of-evaluation.js	assertions	complete	runtime:throw
 language/expressions/multiplication/S11.5.1_A3_T1.1.js	assertions	complete	runtime:ReferenceError
 language/expressions/multiplication/S11.5.1_A3_T1.3.js	assertions	complete	runtime:ReferenceError
 language/expressions/multiplication/S11.5.1_A3_T1.4.js	assertions	complete	runtime:ReferenceError
@@ -242,7 +223,6 @@ language/expressions/multiplication/bigint-arithmetic.js	assertions	complete	par
 language/expressions/multiplication/bigint-errors.js	assertions	complete	parse:SyntaxError
 language/expressions/multiplication/bigint-toprimitive.js	assertions	complete	parse:SyntaxError
 language/expressions/multiplication/bigint-wrapped-values.js	assertions	complete	parse:SyntaxError
-language/expressions/multiplication/order-of-evaluation.js	assertions	complete	runtime:throw
 language/expressions/right-shift/S11.7.2_A3_T1.1.js	assertions	complete	runtime:ReferenceError
 language/expressions/right-shift/S11.7.2_A3_T2.1.js	assertions	complete	runtime:ReferenceError
 language/expressions/right-shift/S11.7.2_A3_T2.5.js	assertions	complete	runtime:ReferenceError
@@ -254,7 +234,6 @@ language/expressions/right-shift/bigint-non-primitive.js	assertions	complete	par
 language/expressions/right-shift/bigint-toprimitive.js	assertions	complete	parse:SyntaxError
 language/expressions/right-shift/bigint-wrapped-values.js	assertions	complete	parse:SyntaxError
 language/expressions/right-shift/bigint.js	assertions	complete	parse:SyntaxError
-language/expressions/right-shift/order-of-evaluation.js	assertions	complete	runtime:throw
 language/expressions/strict-does-not-equals/S11.9.5_A7.js	assertions	complete	runtime:ReferenceError
 language/expressions/strict-does-not-equals/S11.9.5_A8_T1.js	assertions	complete	runtime:ReferenceError
 language/expressions/strict-does-not-equals/S11.9.5_A8_T2.js	assertions	complete	runtime:ReferenceError
@@ -297,7 +276,6 @@ language/expressions/subtraction/bigint-arithmetic.js	assertions	complete	parse:
 language/expressions/subtraction/bigint-errors.js	assertions	complete	parse:SyntaxError
 language/expressions/subtraction/bigint-toprimitive.js	assertions	complete	parse:SyntaxError
 language/expressions/subtraction/bigint-wrapped-values.js	assertions	complete	parse:SyntaxError
-language/expressions/subtraction/order-of-evaluation.js	assertions	complete	runtime:throw
 language/expressions/unary-minus/S11.4.7_A3_T1.js	assertions	complete	runtime:ReferenceError
 language/expressions/unary-minus/S11.4.7_A3_T3.js	assertions	complete	runtime:ReferenceError
 language/expressions/unary-minus/S11.4.7_A3_T4.js	assertions	complete	runtime:ReferenceError
@@ -324,4 +302,3 @@ language/expressions/unsigned-right-shift/bigint-non-primitive.js	assertions	com
 language/expressions/unsigned-right-shift/bigint-toprimitive.js	assertions	complete	parse:SyntaxError
 language/expressions/unsigned-right-shift/bigint-wrapped-values.js	assertions	complete	parse:SyntaxError
 language/expressions/unsigned-right-shift/bigint.js	assertions	complete	parse:SyntaxError
-language/expressions/unsigned-right-shift/order-of-evaluation.js	assertions	complete	runtime:throw
