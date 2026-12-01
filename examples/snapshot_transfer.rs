@@ -64,7 +64,15 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 	interpreter.define_native("bridge", BRIDGE).unwrap();
 	interpreter.define_native("checkpoint", CHECKPOINT).unwrap();
 	let source = if throws {
-		"throw 100 + bridge(function () { checkpoint(); throw 83; });"
+		"throw 100 + bridge(function () {
+		   const iterable = { [Symbol.iterator]() {
+		     return {
+		       next() { return { value: 1 }; },
+		       return() { checkpoint(); throw 99; }
+		     };
+		   } };
+		   for (const value of iterable) { throw 83; }
+		 });"
 	} else {
 		"const root = globalThis.Object.prototype;
 		 const functionPrototype = Object.getPrototypeOf(bridge);

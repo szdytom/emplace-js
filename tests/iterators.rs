@@ -121,3 +121,72 @@ fn for_of_reads_iterator_methods_and_result_getters_across_snapshots() {
 	"#;
 	assert_snapshot_result(source);
 }
+
+#[test]
+fn abrupt_for_of_exit_closes_the_iterator_and_preserves_completion_order() {
+	let source = r#"
+		const symbol = Symbol.iterator;
+		function iterable(iterator) { return { [symbol]() { return iterator; } }; }
+		let log = '';
+		const iterator = {
+			next() { return { value: 1 }; },
+			get return() {
+				if (this !== iterator) throw 1;
+				log += 'get;';
+				return function () {
+					if (this !== iterator || arguments.length !== 0) throw 2;
+					log += 'call;';
+					return {};
+				};
+			}
+		};
+		try {
+			for (const x of iterable(iterator)) {
+				try { break; } finally { log += 'inner;'; }
+			}
+		} finally { log += 'outer;'; }
+		if (log !== 'inner;get;call;outer;') throw 3;
+		function returnFromLoop() {
+			for (const value of iterable(iterator)) return value + 41;
+		}
+		if (returnFromLoop() !== 42 || log !== 'inner;get;call;outer;get;call;') throw 4;
+		try {
+			for (const x of iterable({ next: iterator.next, return() { throw 5; } })) throw 6;
+		} catch (error) { if (error !== 6) throw error; }
+		try {
+			for (const x of iterable({ next: iterator.next, get return() { throw 7; } })) throw 8;
+		} catch (error) { if (error !== 8) throw error; }
+		try {
+			for (const x of iterable({ next: iterator.next, return() { throw 9; } })) break;
+			throw 10;
+		} catch (error) { if (error !== 9) throw error; }
+		try {
+			for (const x of iterable({ next: iterator.next, return() { return 1; } })) break;
+			throw 11;
+		} catch (error) { if (!(error instanceof TypeError)) throw error; }
+		try {
+			for (const x of iterable({ next: iterator.next, return: false })) break;
+			throw 12;
+		} catch (error) { if (!(error instanceof TypeError)) throw error; }
+		for (const x of iterable({ next: iterator.next, return: null })) break;
+		let step = 0;
+		for (const x of iterable({
+			next() { return { done: step++ === 2 }; },
+			get return() { throw 13; }
+		})) { continue; }
+		if (step !== 3) throw 14;
+		step = 0;
+		try {
+			for (const x of iterable({
+				next() {
+					if (step++ === 0) return { value: 1 };
+					return { get value() { throw 15; } };
+				},
+				get return() { throw 16; }
+			})) {}
+			throw 17;
+		} catch (error) { if (error !== 15) throw error; }
+		throw 42;
+	"#;
+	assert_snapshot_result(source);
+}

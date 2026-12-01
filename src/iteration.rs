@@ -25,7 +25,9 @@ pub(crate) fn attach_protocol(
 }
 
 pub(crate) fn protocol(entry: Record) -> Option<Id> {
-	(entry.data[crate::for_in::MODE] == PROTOCOL).then_some(entry.edges[SOURCE])
+	(entry.kind == Kind::Iteration
+		&& entry.data[crate::for_in::MODE] == PROTOCOL)
+		.then_some(entry.edges[SOURCE])
 }
 
 pub(crate) fn index(entry: Record) -> u32 {

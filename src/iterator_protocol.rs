@@ -1,11 +1,12 @@
 use crate::heap::{Heap, Id, Kind, Record};
-use crate::{MemoryError, coercion, evaluation, intrinsic, symbol};
+use crate::{MemoryError, Value, coercion, evaluation, intrinsic, symbol};
 
 const SOURCE: usize = 0;
 const ITERATOR: usize = 1;
 const NEXT: usize = 2;
 const METHOD: usize = 3;
 const KEY: usize = 4;
+const BODY_ACTIVE: usize = 1;
 
 const GET_ITERATOR: u8 = 0;
 const CALL_ITERATOR: u8 = 1;
@@ -16,6 +17,8 @@ const GET_VALUE: u8 = 5;
 const VALUE: u8 = 6;
 const DONE: u8 = 7;
 const INVALID: u8 = 8;
+const GET_RETURN: u8 = 9;
+const CALL_RETURN: u8 = 10;
 
 pub(crate) enum Key {
 	Name(&'static str),
@@ -46,18 +49,17 @@ pub(crate) fn step(heap: &Heap<'_>, id: Id, acquiring: bool) -> Step {
 			receiver: heap.read(state.edges[SOURCE]),
 			key: Key::Symbol(state.edges[KEY]),
 		},
-		CALL_ITERATOR | NEXT_READY
-			if state.data[0] != NEXT_READY || !acquiring =>
-		{
-			let (receiver, method) = if state.data[0] == CALL_ITERATOR {
-				(state.edges[SOURCE], state.edges[METHOD])
-			} else {
-				(state.edges[ITERATOR], state.edges[NEXT])
+		NEXT_READY if acquiring => Step::Ready,
+		CALL_ITERATOR | NEXT_READY | CALL_RETURN => {
+			let (receiver, method) = match state.data[0] {
+				CALL_ITERATOR => (SOURCE, METHOD),
+				CALL_RETURN => (ITERATOR, METHOD),
+				_ => (ITERATOR, NEXT),
 			};
-			let method = heap.read(method);
+			let method = heap.read(state.edges[method]);
 			if intrinsic::callable(method) {
 				Step::Call {
-					receiver: heap.read(receiver),
+					receiver: heap.read(state.edges[receiver]),
 					method,
 				}
 			} else {
@@ -68,7 +70,10 @@ pub(crate) fn step(heap: &Heap<'_>, id: Id, acquiring: bool) -> Step {
 			receiver: heap.read(state.edges[ITERATOR]),
 			key: Key::Name("next"),
 		},
-		NEXT_READY => Step::Ready,
+		GET_RETURN => Step::Get {
+			receiver: heap.read(state.edges[ITERATOR]),
+			key: Key::Name("return"),
+		},
 		GET_DONE | GET_VALUE => Step::Get {
 			receiver: heap.read(state.edges[SOURCE]),
 			key: Key::Name(if state.data[0] == GET_DONE {
@@ -124,6 +129,27 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
 			state.edges[SOURCE] = slot;
 			VALUE
 		}
+		GET_RETURN
+			if value.data[0] == intrinsic::PRIMITIVE
+				&& matches!(
+					Value::decode(&value),
+					Some(Value::Null | Value::Undefined)
+				) =>
+		{
+			DONE
+		}
+		GET_RETURN => {
+			state.edges[METHOD] = slot;
+			CALL_RETURN
+		}
+		CALL_RETURN if !coercion::is_primitive(value) => {
+			state.edges[METHOD] = Id::NONE;
+			DONE
+		}
+		CALL_RETURN => {
+			state.edges = [Id::NONE; crate::heap::EDGE_COUNT];
+			INVALID
+		}
 		_ => unreachable!(),
 	};
 	heap.write(id, state);
@@ -138,8 +164,28 @@ pub(crate) fn take_value(heap: &mut Heap<'_>, id: Id, rest: Id) -> Id {
 	heap.write(slot, value);
 	state.edges[SOURCE] = Id::NONE;
 	state.data[0] = NEXT_READY;
+	state.data[BODY_ACTIVE] = 1;
 	heap.write(id, state);
 	slot
+}
+
+pub(crate) fn closeable(heap: &Heap<'_>, id: Id) -> bool {
+	heap.read(id).data[BODY_ACTIVE] != 0
+}
+
+pub(crate) fn leave_body(heap: &mut Heap<'_>, id: Id) {
+	let mut state = heap.read(id);
+	if state.data[BODY_ACTIVE] != 0 {
+		state.data[BODY_ACTIVE] = 0;
+		heap.write(id, state);
+	}
+}
+
+pub(crate) fn begin_close(heap: &mut Heap<'_>, id: Id) {
+	let mut state = heap.read(id);
+	state.data[0] = GET_RETURN;
+	state.data[BODY_ACTIVE] = 0;
+	heap.write(id, state);
 }
 
 pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
@@ -154,32 +200,38 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 	};
 	let absent = |index| state.edges[index] == Id::NONE;
 	let phase = state.data[0];
-	(match phase {
-		GET_ITERATOR => {
-			operand(SOURCE)
-				&& heap.get(state.edges[KEY]).is_some_and(|key| {
-					symbol::has_well_known_index(key, symbol::ITERATOR)
-				})
-		}
-		CALL_ITERATOR => operand(SOURCE) && operand(METHOD),
-		GET_NEXT | NEXT_READY | DONE => absent(SOURCE),
-		GET_DONE | GET_VALUE => object(SOURCE),
-		VALUE => operand(SOURCE),
-		INVALID => state.edges.iter().all(|&edge| edge == Id::NONE),
-		_ => false,
-	}) && if (GET_NEXT..=DONE).contains(&phase) {
-		object(ITERATOR)
-			&& absent(METHOD)
-			&& absent(KEY)
-			&& if phase == GET_NEXT {
-				absent(NEXT)
-			} else {
-				operand(NEXT)
+	(state.data[BODY_ACTIVE] == 0
+		|| state.data[BODY_ACTIVE] == 1 && phase == NEXT_READY)
+		&& (match phase {
+			GET_ITERATOR => {
+				operand(SOURCE)
+					&& heap.get(state.edges[KEY]).is_some_and(|key| {
+						symbol::has_well_known_index(key, symbol::ITERATOR)
+					})
 			}
-	} else {
-		absent(ITERATOR)
-			&& absent(NEXT)
-			&& (phase == CALL_ITERATOR || absent(METHOD))
-			&& (phase == GET_ITERATOR || absent(KEY))
-	}
+			CALL_ITERATOR => operand(SOURCE) && operand(METHOD),
+			GET_NEXT | NEXT_READY | DONE | GET_RETURN => absent(SOURCE),
+			CALL_RETURN => absent(SOURCE) && operand(METHOD),
+			GET_DONE | GET_VALUE => object(SOURCE),
+			VALUE => operand(SOURCE),
+			INVALID => state.edges.iter().all(|&edge| edge == Id::NONE),
+			_ => false,
+		})
+		&& if (GET_NEXT..=DONE).contains(&phase)
+			|| matches!(phase, GET_RETURN | CALL_RETURN)
+		{
+			object(ITERATOR)
+				&& (phase == CALL_RETURN || absent(METHOD))
+				&& absent(KEY)
+				&& if phase == GET_NEXT {
+					absent(NEXT)
+				} else {
+					operand(NEXT)
+				}
+		} else {
+			absent(ITERATOR)
+				&& absent(NEXT)
+				&& (phase == CALL_ITERATOR || absent(METHOD))
+				&& (phase == GET_ITERATOR || absent(KEY))
+		}
 }

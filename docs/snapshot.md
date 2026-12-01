@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 72 |
+| 8 | 4 | Format version, currently 73 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -86,7 +86,7 @@ All payload integers are unsigned unless otherwise specified.
 | 52 | Array | First item, last item, first own property | 32-bit length at 0, shared array prototype flag at 4, 64-bit item-list revision at 8, non-extensible flag at 31 |
 | 53 | Array item | Next item, previous item, referenced value | Value payload and 32-bit index at 24 |
 | 54 | Array index lookup | Next candidate and previous item | 32-bit target index at 0 |
-| 55 | Control-flow handler | Previous stack slot, handler instruction, saved lexical environment, pending abrupt operand or continue target | Handler type at 0, pending completion at 1, saved error payload at 4 |
+| 55 | Control-flow handler | Previous stack slot, handler instruction, saved lexical environment, pending abrupt operand or continue target | Handler type at 0, including iterator cleanup at 4, pending completion at 1, saved error payload at 4 |
 | 56 | Error object | Optional message string, errors array for AggregateError | Error phase at 0, explicit error class at 1, source offset at 4 when present |
 | 57 | Promise reaction | Next reaction, source promise or thenable receiver, destination promise or task or combinator, fulfillment callback or original promise or result item, rejection callback or thenable resolver cell | Reaction type at 0, with callback (0), await (1), forwarding (2), adoption (3), finally callback (4), finally completion (5), combinator (6), and thenable job (7) |
 | 58 | Promise reaction queue | First ready reaction, last ready reaction, selected awaiting task | |
@@ -127,7 +127,7 @@ All payload integers are unsigned unless otherwise specified.
 | 93 | Symbol string conversion | Output builder, current description chunk | Chunk offset at 0, remaining UTF-16 units at 4 |
 | 94 | Object string tag | Receiver operand, optional `Symbol.toStringTag` key, optional property search, optional output builder, current tag chunk | Phase at 0, chunk offset at 1, remaining UTF-16 units at 4 |
 | 95 | Iterator prototypes | Shared iterator prototype, array iterator prototype, string iterator prototype | |
-| 96 | Iterator protocol | Input operand or iteration result or yielded value, iterator operand, cached `next` operand, optional iterator method operand, optional `Symbol.iterator` key | Phase at 0 |
+| 96 | Iterator protocol | Input operand or iteration result or yielded value, iterator operand, cached `next` operand, optional iterator or cleanup method operand, optional `Symbol.iterator` key | Phase at 0, active loop body flag at 1 |
 
 ## Evaluation state
 

@@ -179,10 +179,11 @@ pub(crate) enum Op {
 	OwnValueResult,
 	ObjectTagResult,
 	IteratorProtocolResult,
+	CloseIteration,
 }
 
 impl Op {
-	const ALL: [Self; 100] = [
+	const ALL: [Self; 101] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -283,6 +284,7 @@ impl Op {
 		Self::OwnValueResult,
 		Self::ObjectTagResult,
 		Self::IteratorProtocolResult,
+		Self::CloseIteration,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -4529,7 +4531,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::ObjectTagResult) => {
 						is(record.edges[2], Kind::ObjectTag)
 					}
-					Some(Op::IteratorProtocolResult) => {
+					Some(Op::IteratorProtocolResult | Op::CloseIteration) => {
 						is(record.edges[2], Kind::IteratorProtocol)
 					}
 					Some(Op::CoercionResult) => {
