@@ -9,7 +9,7 @@ use crate::{
 };
 use crate::{ScriptError, evaluation};
 use crate::{array, buffer, compiler::Op, date};
-use crate::{finalizer, generated};
+use crate::{finalizer, generated, math};
 
 pub(crate) const GLOBALS: usize = 2;
 const ARGUMENTS: usize = 0;
@@ -568,7 +568,11 @@ pub(crate) fn step<C>(
 						frame.data[BUILTIN_DIRECT] = function.data[3];
 					} else if matches!(
 						Builtin::decode(method),
-						Some(Builtin::TypedArray | Builtin::ErrorConstructor)
+						Some(
+							Builtin::TypedArray
+								| Builtin::ErrorConstructor
+								| Builtin::MathNumeric
+						)
 					) {
 						frame.data[BUILTIN_DIRECT] = function.data[3];
 					} else if matches!(
@@ -1184,28 +1188,14 @@ pub(crate) fn step<C>(
 				return (Outcome::Return(Value::Boolean(result)), 1);
 			}
 			Builtin::Number => {
-				let value = heap.get(frame.edges[ARGUMENTS]).map(|value| {
-					object::boxed_value(heap, value).unwrap_or(value)
-				});
-				let number = match value {
+				let number = match heap.get(frame.edges[ARGUMENTS]) {
 					None => 0.0,
-					Some(value) if value.data[0] == intrinsic::TEXT => {
-						let cursor = frame.edges[NAME_CURSOR];
-						if cursor == Id::NONE {
-							return (
-								Outcome::StartNumberConversion(value.edges[1]),
-								1,
-							);
-						}
-						match syntax::step_numeric(heap, cursor) {
-							syntax::NumericStep::Running => {
-								return (Outcome::Pending, 1);
-							}
-							syntax::NumericStep::Done(number) => number,
-							syntax::NumericStep::Invalid => f64::NAN,
+					Some(value) => {
+						match to_number(heap, frame.edges[NAME_CURSOR], value) {
+							Ok(number) => number,
+							Err(outcome) => return (outcome, 1),
 						}
 					}
-					Some(value) => Value::decode(&value).unwrap().numeric(),
 				};
 				let value = Value::Number(number);
 				if frame.data[CONSTRUCT] == 0 {
@@ -1299,17 +1289,35 @@ pub(crate) fn step<C>(
 					return (Outcome::Return(Value::Number(length)), 1);
 				}
 			}
-			Builtin::F16Round => {
-				let value = heap
-					.get(frame.edges[ARGUMENTS])
-					.and_then(|value| Value::decode(&value))
-					.unwrap_or(Value::Undefined);
-				return (
-					Outcome::Return(Value::Number(buffer::f16_round(
-						value.numeric(),
-					))),
-					1,
-				);
+			Builtin::MathNumeric => {
+				let (_, operation) =
+					math::method(frame.data[BUILTIN_DIRECT]).unwrap();
+				let second = frame.data[LOOKUP_GLOBALS] != 0;
+				let mut argument = heap.get(frame.edges[ARGUMENTS]);
+				if second {
+					argument = argument.and_then(|arg| heap.get(arg.edges[0]));
+				}
+				let value =
+					argument.unwrap_or_else(|| Record::new(Kind::Operand));
+				let number =
+					match to_number(heap, frame.edges[NAME_CURSOR], value) {
+						Ok(number) => number,
+						Err(outcome) => return (outcome, 1),
+					};
+				let result = match operation {
+					math::Operation::Unary(apply) => apply(number),
+					math::Operation::Binary(apply) if second => {
+						apply(f64::from_bits(frame.number(STATE)), number)
+					}
+					math::Operation::Binary(_) => {
+						frame.set_number(STATE, number.to_bits());
+						frame.data[LOOKUP_GLOBALS] = 1;
+						frame.edges[NAME_CURSOR] = Id::NONE;
+						heap.write(frame_id, frame);
+						return (Outcome::Pending, 1);
+					}
+				};
+				return (Outcome::Return(Value::Number(result)), 1);
 			}
 			Builtin::ArrayBuffer | Builtin::TypedArray => {
 				if frame.data[CONSTRUCT] == 0 {
@@ -1704,6 +1712,25 @@ pub(crate) fn step<C>(
 	}
 	heap.write(frame_id, frame);
 	(Outcome::Pending, 1)
+}
+
+fn to_number(
+	heap: &mut Heap<'_>,
+	cursor: Id,
+	value: Record,
+) -> Result<f64, Outcome> {
+	let value = object::boxed_value(heap, value).unwrap_or(value);
+	if value.data[0] != intrinsic::TEXT {
+		return Ok(Value::decode(&value).unwrap_or(Value::Undefined).numeric());
+	}
+	if cursor == Id::NONE {
+		return Err(Outcome::StartNumberConversion(value.edges[1]));
+	}
+	match syntax::step_numeric(heap, cursor) {
+		syntax::NumericStep::Running => Err(Outcome::Pending),
+		syntax::NumericStep::Done(number) => Ok(number),
+		syntax::NumericStep::Invalid => Ok(f64::NAN),
+	}
 }
 
 fn prepare_script_call(
@@ -2291,6 +2318,20 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							record.edges[NAME_CURSOR],
 							Kind::PromiseCombinator,
 						)
+					}
+					INVOKE_BUILTIN
+						if matches!(builtin, Some(Builtin::MathNumeric)) =>
+					{
+						optional(record.edges[NAME_CURSOR], Kind::NumericString)
+							&& math::method(record.data[BUILTIN_DIRECT])
+								.is_some_and(|(_, operation)| {
+									record.data[LOOKUP_GLOBALS] == 0
+										|| record.data[LOOKUP_GLOBALS] == 1
+											&& matches!(
+												operation,
+												math::Operation::Binary(_)
+											)
+								})
 					}
 					INVOKE_BUILTIN
 						if matches!(builtin, Some(Builtin::Number)) =>

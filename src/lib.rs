@@ -23,6 +23,7 @@ mod iteration;
 mod json_stringify;
 mod lexical;
 mod linking;
+mod math;
 mod module;
 mod namespace_keys;
 mod native;
@@ -255,7 +256,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 49;
+const VERSION: u32 = 50;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 

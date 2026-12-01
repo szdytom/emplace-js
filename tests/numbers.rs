@@ -137,3 +137,60 @@ fn decimal_exponents_and_separators_enforce_strict_syntax() {
 		);
 	}
 }
+
+#[test]
+fn math_methods_preserve_signed_zero_and_ecmascript_rounding() {
+	let source = r#"
+		if (!Object.is(Math.abs(-0), 0) || !Object.is(Math.ceil(-0.25), -0)) throw 1;
+		if (!Object.is(Math.trunc(-0.25), -0) || !Object.is(Math.sqrt(-0), -0)) throw 2;
+		if (!Object.is(Math.round(-0.5), -0) || Math.round(-3.5) !== -3) throw 3;
+		if (Math.round(0.49999999999999994) !== 0 || Math.round(-0.5000000000000001) !== -1) throw 4;
+		if (Math.round(4503599627370495.5) !== 4503599627370496) throw 5;
+		if (!Object.is(Math.sign(-0), -0) || Math.sign(Infinity) !== 1) throw 6;
+		if (!Number.isNaN(Math.sign()) || !Number.isNaN(Math.pow(1, Infinity))) throw 7;
+		if (Math.pow(NaN, 0) !== 1 || Math.pow(-2, 3) !== -8) throw 8;
+		if (Math.imul(0xffffffff, 2) !== -2 || Math.imul(-1.5, 3.5) !== -3) throw 9;
+		if (Math.clz32(0) !== 32 || Math.clz32(-1) !== 0 || Math.clz32(16) !== 27) throw 10;
+		if (Math.fround(16777217) !== 16777216 || Math.f16round('0x2a') !== 42) throw 11;
+		if (Math.atan2(-0, -0) !== -Math.PI || Math.cbrt(-8) !== -2) throw 12;
+		if (Math.LN2 !== Math.log(2) || Math.SQRT2 !== Math.sqrt(2)) throw 13;
+		if (Math.log2(8) !== 3 || Math.exp(0) !== 1 || Math.cos(0) !== 1) throw 14;
+		if (Math.sin !== Math['sin'] || Math.sin === Math.sinh) throw 15;
+		if (Math.pow.name !== 'pow' || Math.pow.length !== 2 || Math.log10.length !== 1) throw 16;
+		const descriptor = Object.getOwnPropertyDescriptor(Math, 'PI');
+		if (descriptor.value !== Math.PI || descriptor.writable || descriptor.enumerable || descriptor.configurable) throw 17;
+		if (Reflect.deleteProperty(Math, 'PI')) throw 18;
+		try { new Math.pow(2, 3); throw 19; } catch (error) { if (error === 19) throw error; }
+		throw 42;
+	"#;
+	let mut bytes = [0; 96 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter.start_module(source).unwrap();
+	assert_eq!(drive(&mut interpreter), number(42.0));
+}
+
+#[test]
+fn math_resumes_both_string_conversions_from_snapshots() {
+	let blanks = " ".repeat(600);
+	let source =
+		format!("throw Math.pow(new String('{blanks} 2'), '5 {blanks}');");
+	let mut bytes = vec![0; 64 * 1024];
+	let mut other = vec![0; bytes.len()];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter.start_module(&source).unwrap();
+	let mut pauses = 0;
+	loop {
+		let status = interpreter.step(101);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, number(32.0));
+			break;
+		}
+		pauses += 1;
+		assert!(pauses < 150);
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut bytes, &mut other);
+		interpreter = Interpreter::restore(&mut bytes, &image).unwrap();
+	}
+	assert!(pauses > 20);
+}

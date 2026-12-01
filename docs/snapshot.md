@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 49 |
+| 8 | 4 | Format version, currently 50 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -221,7 +221,8 @@ Operand byte 0 identifies a scalar, native function, built-in
 namespace, built-in function, JavaScript function, promise, or module
 namespace, ordinary object, string, Date object, weak reference, or finalization registry, ArrayBuffer, typed array, or ordinary array, or error object with tags 0 through 15. A native function stores its 64-bit binding ID at byte 16. A built-in
 namespace or function uses byte 1 for its discriminant, defined in
-`src/intrinsic.rs`. The call opcode stores a 32-bit argument count at
+`src/intrinsic.rs`. Fixed-arity Math functions use operand byte 3 for
+the index in the method table in `src/math.rs`. The call opcode stores a 32-bit argument count at
 byte 20. An array operand with byte 6 set holds a completed spread
 argument ready for the native frame to gather.
 
@@ -243,7 +244,10 @@ remaining count, and byte 8 holds the 64-bit binding ID. Bytes 16 through 31 hol
 bytes supplied by the native implementation. Built-in calls store the
 operation discriminant at byte 32. A variadic extremum operation stores
 its current binary64 result at byte 16 and its current argument cursor
-in the third reference. All active arguments are
+in the third reference. A fixed-arity Math operation stores the method
+index at byte 33, the argument index (0 or 1) at byte 34, and a pending
+string-to-number conversion in the third reference. While converting its
+second argument, byte 16 holds its first argument as binary64. All active arguments are
 represented as operand slots. The result slot is reserved before invoking
 the native implementation, so committing a returned value requires no
 additional allocation.

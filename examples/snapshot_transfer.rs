@@ -83,7 +83,7 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		     if (!(saved instanceof Box) || !('value' in object) || Object.getPrototypeOf(Box.prototype) !== root
 		         || functionPrototype !== Function.prototype || Object.getPrototypeOf([]) !== arrayPrototype
 		         || Object.getOwnPropertyNames(Box.prototype)[1] !== 'read' || value !== object) throw 0;
-		     return read();
+		     return Math.imul('0xffffffff', -read());
 		   }
 		 }) + Math.random();"
 	};

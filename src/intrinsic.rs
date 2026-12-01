@@ -1,5 +1,5 @@
 use crate::heap::{Heap, Id, Record};
-use crate::{MemoryError, Value, error, object, syntax};
+use crate::{MemoryError, Value, error, math, object, syntax, text};
 
 pub(crate) const PRIMITIVE: u8 = 0;
 pub(crate) const NATIVE_FUNCTION: u8 = 1;
@@ -44,7 +44,7 @@ pub(crate) enum Builtin {
 	Unregister,
 	ArrayBuffer,
 	TypedArray,
-	F16Round,
+	MathNumeric,
 	Array,
 	IsArray,
 	ArrayPush,
@@ -124,7 +124,7 @@ impl Builtin {
 			13 => Self::Unregister,
 			14 => Self::ArrayBuffer,
 			15 => Self::TypedArray,
-			16 => Self::F16Round,
+			16 => Self::MathNumeric,
 			17 => Self::Array,
 			18 => Self::IsArray,
 			19 => Self::ArrayPush,
@@ -319,6 +319,20 @@ pub(crate) fn property(
 		}
 	}
 	if owner.data[0] == BUILTIN_FUNCTION {
+		if owner.data[1] == Builtin::MathNumeric as u8 {
+			let (method, operation) = math::method(owner.data[3]).unwrap();
+			if name == b"name" {
+				return Ok(Some(text::operand(text::ascii(heap, method)?)));
+			}
+			if name == b"length" {
+				let length = if matches!(operation, math::Operation::Unary(_)) {
+					1.0
+				} else {
+					2.0
+				};
+				return Ok(Some(number_operand(length)));
+			}
+		}
 		if owner.data[1] == Builtin::Object as u8 && name == b"prototype" {
 			return Ok(Some(object::ordinary(object::object_prototype(heap)?)));
 		}
@@ -341,7 +355,39 @@ pub(crate) fn property(
 			return Ok(Some(operand));
 		}
 	}
+	if is_math(owner) {
+		if let Some(value) = math::constant(name) {
+			return Ok(Some(number_operand(value)));
+		}
+		if let Some(method) = math::lookup(name) {
+			let mut operand = callable_value(Builtin::MathNumeric);
+			operand.data[3] = method;
+			return Ok(Some(operand));
+		}
+	}
 	Ok(property_method(heap, owner, instruction).map(callable_value))
+}
+
+fn is_math(owner: Record) -> bool {
+	owner.data[0] == NAMESPACE && owner.data[1] == MATH
+}
+
+pub(crate) fn is_math_constant(
+	heap: &Heap<'_>,
+	owner: Record,
+	instruction: Record,
+) -> bool {
+	if !is_math(owner) {
+		return false;
+	}
+	let (name, length) = read_name(heap, instruction);
+	math::constant(&name[..length]).is_some()
+}
+
+fn number_operand(number: f64) -> Record {
+	let mut operand = Record::new(crate::heap::Kind::Operand);
+	Value::Number(number).encode(&mut operand);
+	operand
 }
 
 fn property_method(
@@ -401,7 +447,6 @@ fn property_method(
 		(MATH, b"random") => Some(Builtin::Random),
 		(MATH, b"max") => Some(Builtin::Max),
 		(MATH, b"min") => Some(Builtin::Min),
-		(MATH, b"f16round") => Some(Builtin::F16Round),
 		(DATE, b"now") => Some(Builtin::Now),
 		(PROMISE_CONSTRUCTOR, b"resolve") => Some(Builtin::PromiseResolve),
 		(PROMISE_CONSTRUCTOR, b"reject") => Some(Builtin::PromiseReject),
@@ -829,6 +874,10 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 					operand.edges[2] == Id::NONE
 						&& crate::buffer::Element::decode(operand.data[3])
 							.is_some()
+				}
+				Some(Builtin::MathNumeric) => {
+					operand.edges[2] == Id::NONE
+						&& math::method(operand.data[3]).is_some()
 				}
 				Some(Builtin::ErrorConstructor) => {
 					operand.edges[2] == Id::NONE

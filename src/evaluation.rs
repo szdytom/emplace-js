@@ -1989,6 +1989,13 @@ fn delete_own_property(
 	cursor: &mut Id,
 ) -> Result<Option<bool>, MemoryError> {
 	let id = owner.edges[1];
+	if intrinsic::is_math_constant(
+		heap,
+		owner,
+		name_instruction(Record::new(Kind::Instruction), name),
+	) {
+		return Ok(Some(false));
+	}
 	let is_length = syntax::span_matches(
 		heap,
 		name.cursor,
@@ -2304,9 +2311,13 @@ fn has_property(
 			{
 				return Ok(if own { Absent } else { Present(empty, 0) });
 			}
-			let flags = if name_is(heap, b"prototype") {
+			let instruction =
+				name_instruction(Record::new(Kind::Instruction), name);
+			let flags = if name_is(heap, b"prototype")
+				|| intrinsic::is_math_constant(heap, owner, instruction)
+			{
 				0
-			} else if name_is(heap, b"length") {
+			} else if name_is(heap, b"length") || name_is(heap, b"name") {
 				object::CONFIGURABLE
 			} else if owner.data[0] == intrinsic::BUILTIN_FUNCTION
 				&& owner.data[1] == intrinsic::Builtin::Number as u8
@@ -2319,12 +2330,8 @@ fn has_property(
 			} else {
 				object::WRITABLE | object::CONFIGURABLE
 			};
-			intrinsic::property(
-				heap,
-				owner,
-				name_instruction(Record::new(Kind::Instruction), name),
-			)?
-			.map_or(Absent, |value| Present(value, flags))
+			intrinsic::property(heap, owner, instruction)?
+				.map_or(Absent, |value| Present(value, flags))
 		}
 		_ => Absent,
 	};
