@@ -55,6 +55,10 @@ pub(crate) enum LengthStep {
 	Read { receiver: Record, index: u64 },
 }
 
+pub(crate) fn base_prototype(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
+	Ok(prototypes(heap)?.edges[ITERATOR_PROTOTYPE])
+}
+
 pub(crate) fn prototypes(heap: &mut Heap<'_>) -> Result<Record, MemoryError> {
 	if let Some(prototypes) = heap.get(symbol::iterator_prototypes(heap)) {
 		return Ok(prototypes);

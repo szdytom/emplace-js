@@ -1,3 +1,5 @@
+pub(crate) mod iterator;
+
 use core::cmp::Ordering;
 
 use crate::heap::{Heap, Id, Kind, Record};
@@ -68,10 +70,15 @@ pub(crate) enum Method {
 	SetDelete,
 	SetClear,
 	SetSize,
+	MapEntries,
+	MapKeys,
+	MapValues,
+	SetEntries,
+	SetValues,
 }
 
 impl Method {
-	const ALL: [Self; 11] = [
+	const ALL: [Self; 16] = [
 		Self::MapGet,
 		Self::MapSet,
 		Self::MapHas,
@@ -83,6 +90,11 @@ impl Method {
 		Self::SetDelete,
 		Self::SetClear,
 		Self::SetSize,
+		Self::MapEntries,
+		Self::MapKeys,
+		Self::MapValues,
+		Self::SetEntries,
+		Self::SetValues,
 	];
 
 	pub(crate) fn decode(tag: u8) -> Option<Self> {
@@ -96,7 +108,10 @@ impl Method {
 			| Self::MapHas
 			| Self::MapDelete
 			| Self::MapClear
-			| Self::MapSize => Flavor::Map,
+			| Self::MapSize
+			| Self::MapEntries
+			| Self::MapKeys
+			| Self::MapValues => Flavor::Map,
 			_ => Flavor::Set,
 		}
 	}
@@ -110,7 +125,27 @@ impl Method {
 			Self::MapDelete | Self::SetDelete => ("delete", 1.0),
 			Self::MapClear | Self::SetClear => ("clear", 0.0),
 			Self::MapSize | Self::SetSize => ("get size", 0.0),
+			Self::MapEntries | Self::SetEntries => ("entries", 0.0),
+			Self::MapKeys => ("keys", 0.0),
+			Self::MapValues | Self::SetValues => ("values", 0.0),
 		}
+	}
+
+	pub(crate) fn projection(self) -> Option<iterator::Projection> {
+		Some(match self {
+			Self::MapEntries | Self::SetEntries => {
+				iterator::Projection::Entries
+			}
+			Self::MapKeys => iterator::Projection::Keys,
+			Self::MapValues | Self::SetValues => iterator::Projection::Values,
+			_ => return None,
+		})
+	}
+
+	fn operand(self) -> Record {
+		let mut value = intrinsic::callable_value(Builtin::CollectionMethod);
+		value.data[3] = self as u8;
+		value
 	}
 
 	pub(crate) fn size(self) -> bool {
@@ -135,9 +170,12 @@ pub(crate) fn constructor(
 		.into_iter()
 		.filter(|method| method.flavor() == flavor);
 	// Prototype, constructor metadata, species, prototype link, size, and tag.
-	let slots =
-		object::builtin_slots(heap) + 19 + 2 * methods.clone().count() as u32;
-	heap.require(slots + species + tag)?;
+	let iterator = symbol::well_known_slots(heap, symbol::ITERATOR);
+	let slots = object::builtin_slots(heap)
+		+ 20
+		+ 2 * methods.clone().count() as u32
+		+ 2 * u32::from(flavor == Flavor::Set);
+	heap.require(slots + species + tag + iterator)?;
 	let prototype = object::with_prototype(heap, parent)?;
 	let constructor = object::allocate_builtin(
 		heap,
@@ -162,8 +200,7 @@ pub(crate) fn constructor(
 		object::WRITABLE | object::CONFIGURABLE,
 	)?;
 	for method in methods {
-		let mut value = intrinsic::callable_value(Builtin::CollectionMethod);
-		value.data[3] = method as u8;
+		let value = method.operand();
 		if method.size() {
 			object::add_intrinsic_getter(heap, prototype, "size", value)?;
 		} else {
@@ -175,6 +212,30 @@ pub(crate) fn constructor(
 				object::WRITABLE | object::CONFIGURABLE,
 			)?;
 		}
+	}
+	let iterating = if flavor == Flavor::Map {
+		Method::MapEntries
+	} else {
+		Method::SetValues
+	}
+	.operand();
+	let iterator = symbol::well_known(heap, symbol::ITERATOR)?;
+	object::set_data_property(
+		heap,
+		prototype,
+		Id::NONE,
+		object::PropertyKey::Symbol(iterator),
+		iterating,
+		object::WRITABLE | object::CONFIGURABLE,
+	)?;
+	if flavor == Flavor::Set {
+		object::add_intrinsic_property(
+			heap,
+			prototype,
+			"keys",
+			iterating,
+			object::WRITABLE | object::CONFIGURABLE,
+		)?;
 	}
 	let tag = symbol::well_known(heap, symbol::TO_STRING_TAG)?;
 	let name = text::operand(text::ascii(heap, flavor.name())?);
@@ -511,7 +572,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		}
 		Kind::CollectionOperation => {
 			let Some(method) =
-				Method::decode(record.data[0]).filter(|method| !method.size())
+				Method::decode(record.data[0]).filter(|method| {
+					!method.size() && method.projection().is_none()
+				})
 			else {
 				return false;
 			};

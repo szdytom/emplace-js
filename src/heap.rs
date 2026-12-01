@@ -165,6 +165,7 @@ pub(crate) enum Kind {
 	CollectionEntry = 137,
 	CollectionOperation = 138,
 	CollectionInput = 139,
+	CollectionCursor = 140,
 }
 
 impl Kind {
@@ -309,6 +310,7 @@ impl Kind {
 			137 => Self::CollectionEntry,
 			138 => Self::CollectionOperation,
 			139 => Self::CollectionInput,
+			140 => Self::CollectionCursor,
 			_ => return None,
 		})
 	}

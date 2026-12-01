@@ -144,3 +144,51 @@ fn collection_constructors_resume_iteration_and_close_on_insertion_errors() {
 	"#;
 	check_snapshots(source);
 }
+
+#[test]
+fn collection_iterators_observe_mutation_in_insertion_order() {
+	let source = r#"
+		const map = new Map([[-0, 'a'], [2, 'b'], [3, 'c']]);
+		const entries = map.entries();
+		const first = entries.next();
+		if (first.done || 1 / first.value[0] !== Infinity || first.value[1] !== 'a') throw 1;
+		map.delete(2);
+		map.set(3, 'updated');
+		map.set(2, 'reinserted');
+		const next = entries.next().value;
+		const reinserted = entries.next().value;
+		if (next[0] !== 3 || next[1] !== 'updated' || reinserted[0] !== 2 ||
+		    reinserted[1] !== 'reinserted') throw 2;
+		map.clear();
+		map.set(7, 'fresh');
+		if (entries.next().value[0] !== 7) throw 3;
+		const end = entries.next();
+		map.set(8, 'later');
+		if (!end.done || end.value !== undefined || !entries.next().done ||
+		    map.keys().next().value !== 7 || map.values().next().value !== 'fresh' ||
+		    new Map(map).size !== 2) throw 4;
+		if (Map.prototype.entries !== Map.prototype[Symbol.iterator] ||
+		    entries[Symbol.iterator]() !== entries ||
+		    Object.getPrototypeOf(map.keys()) !== Object.getPrototypeOf(entries) ||
+		    Object.prototype.toString.call(entries) !== '[object Map Iterator]') throw 5;
+
+		const set = new Set([1, 2, 3]);
+		const values = set.values();
+		if (values.next().value !== 1 || set.keys !== set.values ||
+		    set[Symbol.iterator] !== set.values) throw 6;
+		set.delete(2);
+		set.add(2);
+		if (values.next().value !== 3 || values.next().value !== 2 || !values.next().done) throw 7;
+		const pair = set.entries().next().value;
+		if (pair[0] !== 1 || pair[1] !== 1 || new Set(set).size !== 3 ||
+		    Object.prototype.toString.call(values) !== '[object Set Iterator]' ||
+		    Object.getPrototypeOf(Object.getPrototypeOf(values)) !==
+		    Object.getPrototypeOf(Object.getPrototypeOf(entries))) throw 8;
+		try { entries.next.call(values); throw 9; }
+		catch (e) { if (e.constructor !== TypeError) throw e; }
+		let total = 0;
+		for (const value of set) total += value;
+		throw total + 36;
+	"#;
+	check_snapshots(source);
+}

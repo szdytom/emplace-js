@@ -506,6 +506,13 @@ pub(crate) enum Outcome {
 		arguments: Id,
 	},
 	StepCollectionMethod(Id),
+	CreateCollectionIterator {
+		receiver: Id,
+		collection: Id,
+		flavor: crate::collection::Flavor,
+		projection: crate::collection::iterator::Projection,
+	},
+	StepCollectionIterator(Id),
 	StartStringIndex {
 		method: Builtin,
 		receiver: Id,
@@ -770,6 +777,7 @@ pub(crate) fn step<C>(
 								| Builtin::TypedArrayGetter
 								| Builtin::TypedArrayTraversal
 								| Builtin::CollectionMethod
+								| Builtin::CollectionNext
 						)
 					) {
 						frame.edges[GLOBAL] = function.edges[2];
@@ -1480,6 +1488,25 @@ pub(crate) fn step<C>(
 				};
 				return (Outcome::StartCollection { flavor, input }, 1);
 			}
+			Builtin::CollectionNext => {
+				let flavor = crate::collection::Flavor::decode(
+					frame.data[BUILTIN_DIRECT],
+				)
+				.unwrap();
+				let cursor =
+					heap.get(frame.edges[GLOBAL]).and_then(|receiver| {
+						crate::collection::iterator::cursor(
+							heap, receiver, flavor,
+						)
+					});
+				return (
+					cursor.map_or(
+						Outcome::NotCallable,
+						Outcome::StepCollectionIterator,
+					),
+					1,
+				);
+			}
 			Builtin::CollectionMethod => {
 				let cursor = frame.edges[NAME_CURSOR];
 				if cursor != Id::NONE {
@@ -1501,6 +1528,17 @@ pub(crate) fn step<C>(
 						Outcome::Return(Value::Number(f64::from(
 							crate::collection::size(heap, collection),
 						))),
+						1,
+					);
+				}
+				if let Some(projection) = method.projection() {
+					return (
+						Outcome::CreateCollectionIterator {
+							receiver,
+							collection,
+							flavor: method.flavor(),
+							projection,
+						},
 						1,
 					);
 				}
@@ -3913,6 +3951,15 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								record.edges[NAME_CURSOR],
 								Kind::CollectionInput,
 							)
+					}
+					INVOKE_BUILTIN
+						if matches!(builtin, Some(Builtin::CollectionNext)) =>
+					{
+						record.edges[NAME_CURSOR] == Id::NONE
+							&& crate::collection::Flavor::decode(
+								record.data[BUILTIN_DIRECT],
+							)
+							.is_some()
 					}
 					INVOKE_BUILTIN
 						if matches!(

@@ -5348,6 +5348,28 @@ fn invoke<C>(
 				Step::TypeError => raise_runtime(heap, job, TYPE),
 			}
 		}
+		Outcome::CreateCollectionIterator {
+			receiver,
+			collection,
+			flavor,
+			projection,
+		} => {
+			let iterator = crate::collection::iterator::create(
+				heap, receiver, collection, flavor, projection,
+			)?;
+			job.edges[STACK] =
+				native::push_operand(heap, frame, job.edges[STACK], iterator);
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
+		Outcome::StepCollectionIterator(state) => {
+			let Some(result) = crate::collection::iterator::next(heap, state)?
+			else {
+				return Ok(work);
+			};
+			job.edges[STACK] =
+				native::push_operand(heap, frame, job.edges[STACK], result);
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
 		Outcome::StartCollectionMethod {
 			method,
 			receiver,

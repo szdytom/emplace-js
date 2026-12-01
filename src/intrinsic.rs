@@ -202,6 +202,7 @@ pub(crate) enum Builtin {
 	Map,
 	Set,
 	CollectionMethod,
+	CollectionNext,
 }
 
 impl Builtin {
@@ -379,6 +380,7 @@ impl Builtin {
 			170 => Self::Map,
 			171 => Self::Set,
 			172 => Self::CollectionMethod,
+			173 => Self::CollectionNext,
 			_ => return None,
 		})
 	}
@@ -422,6 +424,7 @@ impl Builtin {
 				| Self::StringValueOf
 				| Self::StringSplit
 				| Self::CollectionMethod
+				| Self::CollectionNext
 				| Self::ArrayValues
 				| Self::ArrayKeys
 				| Self::ArrayEntries
@@ -554,6 +557,10 @@ impl Builtin {
 			Self::Set => ("Set", 0.0),
 			Self::CollectionMethod => {
 				crate::collection::Method::decode(method)?.signature()
+			}
+			Self::CollectionNext => {
+				crate::collection::Flavor::decode(method)?;
+				("next", 0.0)
 			}
 			Self::ArrayMap => ("map", 1.0),
 			Self::ArrayFilter => ("filter", 1.0),
@@ -1440,6 +1447,7 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 							| Builtin::TypedArrayGetter
 							| Builtin::TypedArrayTraversal
 							| Builtin::CollectionMethod
+							| Builtin::CollectionNext
 					) || builtin.signature(operand.data[3]).is_some())
 						&& (operand.edges[SCRIPT_RECEIVER] == Id::NONE
 							|| heap

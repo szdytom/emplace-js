@@ -1431,7 +1431,11 @@ pub(crate) fn valid_builtin(heap: &Heap<'_>, record: Record) -> bool {
 		} else {
 			kind(record.edges[BUILTIN_INSTANCE], Kind::Object)
 		}
-		&& record.edges[4] == Id::NONE
+		&& (record.edges[INTERNAL] == Id::NONE
+			|| matches!(
+				intrinsic::Builtin::decode(record.data[BUILTIN_CODE]),
+				Some(intrinsic::Builtin::Map | intrinsic::Builtin::Set)
+			) && kind(record.edges[INTERNAL], Kind::Object))
 		&& record.data[NON_EXTENSIBLE] <= 1
 }
 
@@ -1998,7 +2002,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						&& record.data[ARGUMENTS] == 0
 						&& record.edges[3] == Id::NONE
 						&& (is(record.edges[INTERNAL], Kind::DataView)
-							|| is(record.edges[INTERNAL], Kind::Collection)))
+							|| is(record.edges[INTERNAL], Kind::Collection)
+							|| is(
+								record.edges[INTERNAL],
+								Kind::CollectionCursor,
+							)))
 				&& optional(record.edges[PROPERTIES], Kind::Property)
 				&& (record.edges[PROTOTYPE] == Id::NONE
 					|| property_owner(heap, record.edges[PROTOTYPE]))
