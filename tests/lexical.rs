@@ -11,6 +11,73 @@ fn drive(interpreter: &mut Interpreter<'_>) -> StepStatus {
 }
 
 #[test]
+fn rest_parameters_collect_trailing_arguments_in_source_order() {
+	for source in [
+		"function f(first, ...tail) { return tail.length === 2 ? first + tail[0] + tail[1] : 0; } throw f(10, 20, 12);",
+		"const f = (...values) => values.length; if (f() === 0 && f(undefined) === 1) throw 42;",
+		"const f = async (head, ...values) => head + await values[0]; throw await f(20, 22);",
+		"const obj = { build(...parts) { return this.base + parts[0]; }, base: 40 }; throw obj.build(2);",
+		"function f(ignored, ...values) { if (values.length === 0) return 42; } throw f();",
+		"function f(...values) { 'use strict'\n + ' continued'; return values[0]; } throw f(42);",
+		"function C(...values) { this.n = values[1]; } throw (new C(0, 42)).n;",
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert_eq!(
+			drive(&mut interpreter),
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
+			"{source}"
+		);
+	}
+	for source in [
+		"function f(...values,) {}",
+		"function f(...values, later) {}",
+		"function f(...values = []) {}",
+		"function f(...) {}",
+		"function f(x, ...x) {}",
+		"function f(...values) { 'use strict' }",
+		"const f = (...values) => { 'another'; 'use strict'; };",
+		"Function('...values', '\"use strict\";');",
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert!(
+			matches!(
+				drive(&mut interpreter),
+				StepStatus::Failed(ScriptError::Syntax { .. })
+			),
+			"{source}"
+		);
+	}
+}
+
+#[test]
+fn partial_rest_array_survives_restoration_during_scope_setup() {
+	let mut memory = [0; 64 * 1024];
+	let mut destination = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module("const f = (head, ...tail) => head + tail[0] + tail[1] + tail[2] + tail[3] + tail[4]; throw f(2, 10, 10, 10, 8, 2);").unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in 0..1500 {
+		let status = interpreter.step(1);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		let mut restored = Interpreter::restore(&mut destination, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+		assert_eq!(drive(&mut restored), expected);
+	}
+	panic!("rest parameter setup did not finish");
+}
+
+#[test]
 fn script_calls_use_strict_this_and_extract_function_values() {
 	for source in [
 		"const obj = { n: 42, read: function () { return this.n; } }; throw obj.read();",

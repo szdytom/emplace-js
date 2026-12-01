@@ -156,37 +156,6 @@ fn gather_parameter(
 	Ok(Step::Pending)
 }
 
-fn is_terminator(token: &Record) -> bool {
-	let kind = Token::decode(token.data[0]).unwrap();
-	kind == Token::End
-		|| kind == Token::Semicolon
-		|| (token.data[1] != 0
-			&& !matches!(
-				kind,
-				Token::LeftParen
-					| Token::LeftBracket
-					| Token::Dot
-					| Token::Plus
-					| Token::Minus
-					| Token::Multiply
-					| Token::Divide
-					| Token::Remainder
-					| Token::Less
-					| Token::LessEqual
-					| Token::Greater
-					| Token::GreaterEqual
-					| Token::InstanceOf
-					| Token::StrictEqual
-					| Token::StrictNotEqual
-					| Token::LogicalAnd
-					| Token::LogicalOr
-					| Token::Coalesce
-					| Token::Question
-					| Token::LooseEqual
-					| Token::LooseNotEqual
-			))
-}
-
 fn compile(
 	heap: &mut Heap<'_>,
 	state: &mut Record,
@@ -251,12 +220,10 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 				return Ok(Step::Invalid(token.word(4)));
 			}
 			let next = heap.read(token.edges[0]);
-			if !is_terminator(&next) {
+			if !compiler::directive_terminator(next) {
 				return Ok(Step::Invalid(token.word(4)));
 			}
-			if syntax::matches_text(heap, token, b"'use strict'")
-				|| syntax::matches_text(heap, token, b"\"use strict\"")
-			{
+			if compiler::strict_directive(heap, token) {
 				let first = state.edges[TOKENS];
 				compile(heap, &mut state, first, mode)?;
 			} else {

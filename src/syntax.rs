@@ -137,10 +137,11 @@ pub(crate) enum Token {
 	Exponent,
 	This,
 	InstanceOf,
+	Ellipsis,
 }
 
 impl Token {
-	const ALL: [Self; 74] = [
+	const ALL: [Self; 75] = [
 		Self::End,
 		Self::Name,
 		Self::Number,
@@ -215,6 +216,7 @@ impl Token {
 		Self::Exponent,
 		Self::This,
 		Self::InstanceOf,
+		Self::Ellipsis,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -884,6 +886,25 @@ pub(crate) fn step(
 				begin(&mut state, DECIMAL);
 				state.data[DECIMAL_PHASE] = FRACTION;
 				advance(heap, &mut state);
+			}
+			b'.' if !json => {
+				begin(&mut state, SCAN);
+				advance(heap, &mut state);
+				let mut lookahead = state;
+				let ellipsis = if peek(heap, &lookahead) == Some(b'.') {
+					advance(heap, &mut lookahead);
+					peek(heap, &lookahead) == Some(b'.')
+				} else {
+					false
+				};
+				let token = if ellipsis {
+					advance(heap, &mut lookahead);
+					state = lookahead;
+					Token::Ellipsis
+				} else {
+					Token::Dot
+				};
+				finish_token(heap, &mut state, token)?;
 			}
 			b'/' | b'\'' if json => {
 				return Ok(LexStep::Syntax(state.word(POSITION)));

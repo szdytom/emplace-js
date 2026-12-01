@@ -41,6 +41,10 @@ const ENCLOSING_LOOPS: usize = 28;
 const ENCLOSING_ASYNC: usize = 32;
 const FUNCTION_ASYNC: usize = 33;
 const FUNCTION_METHOD: usize = 34;
+const PARAMETER_NAME: u8 = 0;
+const PARAMETER_SEPARATOR: u8 = 1;
+const REST_NAME: u8 = 2;
+const REST_END: u8 = 3;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
@@ -300,10 +304,11 @@ enum Task {
 	JsonObjectNext,
 	JsonParse,
 	JsonParseEnd,
+	CheckFunctionDirectives,
 }
 
 impl Task {
-	const ALL: [Self; 89] = [
+	const ALL: [Self; 90] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -393,6 +398,7 @@ impl Task {
 		Self::JsonObjectNext,
 		Self::JsonParse,
 		Self::JsonParseEnd,
+		Self::CheckFunctionDirectives,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -773,10 +779,12 @@ impl Compiler<'_, '_> {
 		let parameter = self.state.edges[TOP];
 		let mut declaration = self.heap.read(parameter);
 		let index = task.word(8);
+		let rest = task.data[3] == REST_NAME;
 		declaration.set_word(8, index);
+		declaration.data[lexical::REST_PARAMETER] = u8::from(rest);
 		self.declare_name(parameter, declaration, token, lexical::PARAMETER)?;
 		task.set_word(8, index + 1);
-		task.data[3] = 1;
+		task.data[3] = if rest { REST_END } else { PARAMETER_SEPARATOR };
 		Ok(())
 	}
 
@@ -1048,11 +1056,20 @@ impl Compiler<'_, '_> {
 		task: &mut Record,
 	) -> Result<(), CompileError> {
 		self.expect(Token::LeftBrace)?;
+		let rest = task.data[3] == REST_END;
+		self.heap.require(1 + u32::from(rest))?;
 		self.push(Task::Statements, FUNCTION_BODY)?;
 		let top = self.state.edges[TOP];
 		let mut body = self.heap.read(top);
 		body.edges[1] = task.edges[3];
 		self.heap.write(top, body);
+		if rest {
+			self.push(Task::CheckFunctionDirectives, 0)?;
+			let check = self.state.edges[TOP];
+			let mut scan = self.heap.read(check);
+			scan.edges[3] = self.state.edges[TOKEN];
+			self.heap.write(check, scan);
+		}
 		self.next_function_depth(true);
 		task.edges[3] = Id::NONE;
 		Ok(())
@@ -1084,6 +1101,15 @@ impl Compiler<'_, '_> {
 			}
 			(0, Token::Name) | (1, Token::Comma) => {
 				task.data[3] ^= 1;
+				task.edges[3] = token.edges[0];
+				self.heap.write(id, task);
+			}
+			(PARAMETER_NAME, Token::Ellipsis) | (REST_NAME, Token::Name) => {
+				task.data[3] = if task.data[3] == PARAMETER_NAME {
+					REST_NAME
+				} else {
+					REST_END
+				};
 				task.edges[3] = token.edges[0];
 				self.heap.write(id, task);
 			}
@@ -1137,6 +1163,8 @@ impl Compiler<'_, '_> {
 		}
 		if flags & lexical::PARAMETER != 0 {
 			declaration.set_word(20, task.word(8));
+			declaration.data[lexical::REST_PARAMETER] =
+				task.data[lexical::REST_PARAMETER];
 		}
 		task.edges[1] = self.heap.allocate(declaration)?;
 		let scope = self.current_scope();
@@ -2550,6 +2578,13 @@ impl Compiler<'_, '_> {
 				self.replace(id, task, Task::FunctionParameters, arg);
 			}
 			Task::FunctionParameters => match (task.data[3], symbol) {
+				(REST_NAME, Token::Name) => {
+					self.add_parameter(&mut task, token)?;
+					self.heap.write(id, task);
+				}
+				(REST_NAME, _) => {
+					return Err(CompileError::Syntax(token.word(4)));
+				}
 				(_, Token::End) if task.edges[1] == Id::NONE => {
 					let mut context = self.scope_context();
 					self.state.edges[TOKEN] = context.edges[FUNCTION_TOKENS];
@@ -2569,17 +2604,44 @@ impl Compiler<'_, '_> {
 					self.function_block(&mut task)?;
 					self.replace(id, task, Task::FunctionBody, arg);
 				}
-				(1, Token::Comma) => {
+				(PARAMETER_SEPARATOR, Token::Comma) => {
 					self.consume(token);
-					task.data[3] = 0;
+					task.data[3] = PARAMETER_NAME;
 					self.heap.write(id, task);
 				}
-				(0, Token::Name) => {
+				(PARAMETER_NAME, Token::Ellipsis)
+					if task.edges[1] != Id::NONE =>
+				{
+					self.consume(token);
+					task.data[3] = REST_NAME;
+					self.heap.write(id, task);
+				}
+				(PARAMETER_NAME, Token::Name) => {
 					self.add_parameter(&mut task, token)?;
 					self.heap.write(id, task);
 				}
 				_ => return Err(CompileError::Syntax(token.word(4))),
 			},
+			Task::CheckFunctionDirectives => {
+				let literal = self.heap.read(task.edges[3]);
+				if literal.data[0] != Token::String as u8 {
+					self.pop(task);
+					return Ok(());
+				}
+				let next = self.heap.read(literal.edges[0]);
+				if !directive_terminator(next) {
+					self.pop(task);
+				} else if strict_directive(self.heap, literal) {
+					return Err(CompileError::Syntax(literal.word(4)));
+				} else {
+					task.edges[3] = if next.data[0] == Token::Semicolon as u8 {
+						next.edges[0]
+					} else {
+						literal.edges[0]
+					};
+					self.heap.write(id, task);
+				}
+			}
 			Task::ArrowBody => {
 				self.expect(Token::Arrow)?;
 				if self.token().data[0] == Token::LeftBrace as u8 {
@@ -2966,6 +3028,28 @@ fn infix(token: Token) -> Option<(Op, u8)> {
 	})
 }
 
+pub(crate) fn directive_terminator(token: Record) -> bool {
+	let kind = Token::decode(token.data[0]).unwrap();
+	matches!(kind, Token::End | Token::Semicolon | Token::RightBrace)
+		|| token.data[1] != 0
+			&& infix(kind).is_none()
+			&& !matches!(
+				kind,
+				Token::LeftParen
+					| Token::LeftBracket
+					| Token::Dot
+					| Token::LogicalAnd
+					| Token::LogicalOr
+					| Token::Coalesce
+					| Token::Question
+			)
+}
+
+pub(crate) fn strict_directive(heap: &Heap<'_>, token: Record) -> bool {
+	syntax::matches_text(heap, token, b"'use strict'")
+		|| syntax::matches_text(heap, token, b"\"use strict\"")
+}
+
 pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	let is = |id, kind| heap.get(id).is_some_and(|entry| entry.kind == kind);
 	let optional = |id, kind| id == Id::NONE || is(id, kind);
@@ -3054,6 +3138,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				| Task::JsonObjectString => is(record.edges[4], Kind::TextBuilder),
 				Task::JsonModuleEnd => is(record.edges[1], Kind::Declaration),
 				Task::JsonParseEnd => record.edges[1] == Id::NONE,
+				Task::CheckFunctionDirectives => {
+					is(record.edges[3], Kind::Token)
+				}
 				Task::AsyncArrowLookahead => {
 					is(record.edges[3], Kind::Token)
 						&& is(record.edges[4], Kind::Token)

@@ -1,5 +1,5 @@
 use crate::heap::{Heap, Id, Kind, Record};
-use crate::{MemoryError, Value, intrinsic, syntax};
+use crate::{MemoryError, Value, array, intrinsic, object, syntax};
 
 pub(crate) const CONSTANT: u8 = 1;
 pub(crate) const EXPORTED: u8 = 2;
@@ -12,6 +12,7 @@ pub(crate) const ASYNC_FUNCTION: u8 = 128;
 pub(crate) const INITIALIZED: usize = 32;
 pub(crate) const HIDDEN_EXPORT: usize = 3;
 pub(crate) const VAR_DECLARATION: usize = 24;
+pub(crate) const REST_PARAMETER: usize = 25;
 
 pub(crate) const PARENT_SCOPE: usize = 0;
 pub(crate) const BINDINGS: usize = 1;
@@ -33,6 +34,7 @@ const NEXT: usize = 0;
 const SCOPE: usize = 1;
 const ARGUMENTS: usize = 2;
 const ARGUMENT_CURSOR: usize = 3;
+const REST_ARRAY: usize = 4;
 const LOOKUP_PARAMETER: usize = 1;
 const REMAINING_PARAMETERS: usize = 4;
 
@@ -115,14 +117,31 @@ pub(crate) fn scope_step(
 			return Ok(None);
 		}
 		let argument = heap.get(setup.edges[ARGUMENT_CURSOR]);
-		if let Some(argument) = argument {
-			let remaining = setup.word(REMAINING_PARAMETERS);
-			if remaining != 0 {
-				setup.edges[ARGUMENT_CURSOR] = argument.edges[0];
-				setup.set_word(REMAINING_PARAMETERS, remaining - 1);
+		let remaining = setup.word(REMAINING_PARAMETERS);
+		if remaining != 0
+			&& let Some(argument) = argument
+		{
+			setup.edges[ARGUMENT_CURSOR] = argument.edges[0];
+			setup.set_word(REMAINING_PARAMETERS, remaining - 1);
+			heap.write(id, setup);
+			return Ok(None);
+		}
+		if definition.data[REST_PARAMETER] != 0 {
+			let array = setup.edges[REST_ARRAY];
+			if array == Id::NONE {
+				setup.edges[REST_ARRAY] = array::allocate(heap, 0)?;
 				heap.write(id, setup);
 				return Ok(None);
 			}
+			if let Some(argument) = argument {
+				array::append(heap, array, Some(argument))?;
+				setup.edges[ARGUMENT_CURSOR] = argument.edges[0];
+				heap.write(id, setup);
+				return Ok(None);
+			}
+			assign_value(&mut binding, object::from_id(heap, array).unwrap());
+			setup.edges[REST_ARRAY] = Id::NONE;
+		} else if let Some(argument) = argument {
 			assign_value(&mut binding, argument);
 		} else {
 			binding.data[INITIALIZED] = 1;
@@ -279,6 +298,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				|| record.data[0] & HOISTED_FUNCTION != 0)
 				&& record.data[HIDDEN_EXPORT] <= 1
 				&& record.data[VAR_DECLARATION] <= 1
+				&& record.data[REST_PARAMETER]
+					<= u8::from(record.data[0] & PARAMETER != 0)
 				&& (record.data[VAR_DECLARATION] == 0
 					|| record.data[0] & !EXPORTED == 0)
 				&& (record.data[HIDDEN_EXPORT] == 0
@@ -336,6 +357,14 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					&& is(record.edges[SCOPE], Kind::Environment)
 					&& optional(record.edges[ARGUMENTS], Kind::Operand)
 					&& optional(record.edges[ARGUMENT_CURSOR], Kind::Operand)
+					&& (record.edges[REST_ARRAY] == Id::NONE
+						|| record.data[LOOKUP_PARAMETER] == 1
+							&& is(record.edges[REST_ARRAY], Kind::Array)
+							&& heap.get(record.edges[NEXT]).is_some_and(
+								|declaration| {
+									declaration.data[REST_PARAMETER] != 0
+								},
+							))
 					&& record.data[LOOKUP_PARAMETER] <= 1
 			}
 			INITIALIZE => {
