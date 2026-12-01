@@ -459,6 +459,22 @@ pub(crate) fn step<C>(
 					frame.set_number(BINDING, function.number(16));
 					frame.data[PHASE] = RESERVE_COMPLETION;
 				}
+				intrinsic::BUILTIN_FUNCTION
+					if intrinsic::is_function_call(function)
+						&& frame.data[CONSTRUCT] == 0 =>
+				{
+					let target_id = function.edges[intrinsic::SCRIPT_RECEIVER];
+					let Some(target) = heap.get(target_id) else {
+						return (Outcome::NotCallable, 1);
+					};
+					let receiver = frame.edges[ARGUMENTS];
+					frame.edges[ARGUMENTS] = heap
+						.get(receiver)
+						.map_or(Id::NONE, |argument| argument.edges[0]);
+					prepare_script_call(
+						&mut frame, target_id, target, receiver,
+					);
+				}
 				intrinsic::BUILTIN_FUNCTION => {
 					let method = function.data[1];
 					if frame.data[CONSTRUCT] != 0
@@ -526,23 +542,22 @@ pub(crate) fn step<C>(
 					}
 				}
 				intrinsic::SCRIPT_FUNCTION => {
-					frame.edges[NAME_CURSOR] = function.edges[1];
 					let target = heap.read(function.edges[1]);
 					if frame.data[CONSTRUCT] != 0 {
 						if !lexical::is_constructor(target) {
 							return (Outcome::NotCallable, 1);
 						}
+						frame.edges[NAME_CURSOR] = function.edges[1];
 						frame.data[PHASE] = CREATE_SCRIPT_RECEIVER;
 						heap.write(frame_id, frame);
 						return (Outcome::Pending, 1);
 					}
-					frame.edges[GLOBAL_CURSOR] =
-						if target.data[lexical::ARROW_CLOSURE] != 0 {
-							target.edges[lexical::CAPTURED_THIS]
-						} else {
-							function.edges[intrinsic::SCRIPT_RECEIVER]
-						};
-					frame.data[PHASE] = INVOKE_SCRIPT;
+					prepare_script_call(
+						&mut frame,
+						function.edges[1],
+						target,
+						function.edges[intrinsic::SCRIPT_RECEIVER],
+					);
 				}
 				_ => return (Outcome::NotCallable, 1),
 			}
@@ -1239,6 +1254,7 @@ pub(crate) fn step<C>(
 					1,
 				);
 			}
+			Builtin::FunctionCall => unreachable!(),
 			Builtin::JsonParse => {
 				let argument = heap
 					.get(frame.edges[ARGUMENTS])
@@ -1362,6 +1378,21 @@ pub(crate) fn step<C>(
 	}
 	heap.write(frame_id, frame);
 	(Outcome::Pending, 1)
+}
+
+fn prepare_script_call(
+	frame: &mut Record,
+	target_id: Id,
+	target: Record,
+	receiver: Id,
+) {
+	frame.edges[NAME_CURSOR] = target_id;
+	frame.edges[GLOBAL_CURSOR] = if target.data[lexical::ARROW_CLOSURE] != 0 {
+		target.edges[lexical::CAPTURED_THIS]
+	} else {
+		receiver
+	};
+	frame.data[PHASE] = INVOKE_SCRIPT;
 }
 
 fn binding_for<C>(
@@ -1837,6 +1868,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					}
 					INVOKE_BUILTIN => {
 						builtin.is_some()
+							&& record.data[BUILTIN]
+								!= Builtin::FunctionCall as u8
 							&& (record.data[BUILTIN]
 								!= Builtin::DateMethod as u8
 								|| date::Method::decode(

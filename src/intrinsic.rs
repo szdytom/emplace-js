@@ -75,6 +75,7 @@ pub(crate) enum Builtin {
 	ObjectGetPrototypeOf,
 	ObjectSetPrototypeOf,
 	ReflectSetPrototypeOf,
+	FunctionCall,
 }
 
 impl Builtin {
@@ -127,6 +128,7 @@ impl Builtin {
 			45 => Self::ObjectGetPrototypeOf,
 			46 => Self::ObjectSetPrototypeOf,
 			47 => Self::ReflectSetPrototypeOf,
+			48 => Self::FunctionCall,
 			_ => return None,
 		})
 	}
@@ -387,9 +389,14 @@ pub(crate) fn builtin_instance(
 }
 
 pub(crate) fn detach_receiver(value: &mut Record) {
-	if value.data[0] == SCRIPT_FUNCTION {
+	if value.data[0] == SCRIPT_FUNCTION || is_function_call(*value) {
 		value.edges[SCRIPT_RECEIVER] = Id::NONE;
 	}
+}
+
+pub(crate) fn is_function_call(value: Record) -> bool {
+	value.data[0] == BUILTIN_FUNCTION
+		&& value.data[1] == Builtin::FunctionCall as u8
 }
 
 pub(crate) fn initial_seed(seed: u64) -> [u64; 2] {
@@ -511,6 +518,12 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 							|| heap.get(operand.edges[2]).is_some_and(|date| {
 								date.kind == crate::heap::Kind::DateObject
 							}))
+				}
+				Some(Builtin::FunctionCall) => {
+					operand.edges[SCRIPT_RECEIVER] == Id::NONE
+						|| heap.get(operand.edges[SCRIPT_RECEIVER]).is_some_and(
+							|target| target.kind == crate::heap::Kind::Function,
+						)
 				}
 				Some(Builtin::WeakDeref) => {
 					operand.edges[2] == Id::NONE

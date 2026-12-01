@@ -207,6 +207,27 @@ fn object_literals_support_shorthand_and_methods_with_strict_receivers() {
 }
 
 #[test]
+fn call_overrides_strict_method_receivers_and_preserves_arrow_receivers() {
+	for source in [
+		"const obj = { value: 900, read(a, b) { return this.value + a + b; } }; throw obj.read['call']({value: 30}, 10, 2);",
+		"function who() { return this; } if (who.call() === undefined && who.call(null) === null && who.call(false) === false) throw who.call(42);",
+		"const obj = { value: 42, make() { return () => this.value; } }; const arrow = obj.make(); throw arrow.call({value: 0});",
+		"async function read(n) { await 0; return this.value + n; } throw await read.call({ value: 20 }, 22);",
+		"function f() {} const call = f.call; try { call(null); } catch (err) { if (err instanceof TypeError) throw 42; }",
+		"function f() {} try { new f.call(null); } catch (err) { if (err instanceof TypeError) throw 42; }",
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert_eq!(
+			drive(&mut interpreter),
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
+			"{source}"
+		);
+	}
+}
+
+#[test]
 fn object_is_compares_same_values_and_resumes_string_comparisons() {
 	let mut memory = [0; 64 * 1024];
 	let mut destination = [0; 64 * 1024];

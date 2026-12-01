@@ -1775,6 +1775,15 @@ fn object_property(
 			object::function_prototype(heap, target.edges[1])?
 		} else if let Some(property) = heap.get(property) {
 			object::operand(property)
+		} else if target.data[0] == intrinsic::SCRIPT_FUNCTION
+			&& syntax::span_matches(
+				heap,
+				name.cursor,
+				name.offset,
+				name.length,
+				b"call",
+			) {
+			intrinsic::callable_value(intrinsic::Builtin::FunctionCall)
 		} else if target.data[0] == intrinsic::ARRAY {
 			let (name, length) =
 				intrinsic::read_name(heap, name_instruction(instruction, name));
@@ -1928,6 +1937,10 @@ fn attach_receiver(
 		receiver.edges[0] = Id::NONE;
 		intrinsic::detach_receiver(&mut receiver);
 		value.edges[intrinsic::SCRIPT_RECEIVER] = heap.allocate(receiver)?;
+	} else if intrinsic::is_function_call(*value)
+		&& receiver.data[0] == intrinsic::SCRIPT_FUNCTION
+	{
+		value.edges[intrinsic::SCRIPT_RECEIVER] = receiver.edges[1];
 	}
 	Ok(())
 }
