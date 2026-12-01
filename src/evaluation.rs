@@ -1,5 +1,6 @@
 use crate::compiler::{self, CompileStep, Op};
 use crate::heap::{Heap, Id, Kind, Record};
+use crate::native::{self, NativeBinding, Outcome};
 use crate::syntax::{self, LexStep};
 use crate::{
 	Interpreter, MemoryError, ScriptError, StartError, StepStatus, Value,
@@ -10,6 +11,7 @@ const SOURCE: usize = 0;
 const ACTIVE: usize = 1;
 const STACK: usize = 2;
 const CODE: usize = 3;
+const NATIVE: usize = 4;
 
 const LEX: u8 = 0;
 const COMPILE: u8 = 1;
@@ -17,6 +19,9 @@ const RUN: u8 = 2;
 const COMPLETE: u8 = 3;
 const SYNTAX: u8 = 4;
 const THROW: u8 = 5;
+const REFERENCE: u8 = 6;
+const INCOMPATIBLE: u8 = 7;
+const WORK_LIMIT: u8 = 8;
 
 const NORMAL: u8 = 0;
 const FINISH_COLLECTION: u8 = 1;
@@ -35,7 +40,7 @@ impl Interpreter<'_> {
 		{
 			return Err(StartError::Busy);
 		}
-		let source = syntax::store_source(&mut self.heap, source)?;
+		let source = syntax::store_source(&mut self.heap, source, 2)?;
 		let mut job = Record::new(Kind::Evaluation);
 		job.edges[SOURCE] = source;
 		job.edges[ACTIVE] = self.heap.allocate(syntax::start(source))?;
@@ -45,8 +50,23 @@ impl Interpreter<'_> {
 	}
 
 	/// Drives the current evaluation with at most the supplied logical work.
-	pub fn step(&mut self, mut budget: u64) -> StepStatus {
-		let id = self.heap.read(self.root).edges[JOB];
+	pub fn step(&mut self, budget: u64) -> StepStatus {
+		self.step_with(budget, &mut (), &[])
+	}
+
+	/// Drives evaluation with a context and a registry borrowed for this tick.
+	///
+	/// Supply bindings sorted by ascending stable ID. The interpreter keeps
+	/// only the ID and saved continuation between evaluation ticks.
+	pub fn step_with<C>(
+		&mut self,
+		mut budget: u64,
+		context: &mut C,
+		bindings: &[NativeBinding<C>],
+	) -> StepStatus {
+		let root = self.heap.read(self.root);
+		let id = root.edges[JOB];
+		let globals = root.edges[native::GLOBALS];
 		if id == Id::NONE {
 			return StepStatus::Idle;
 		}
@@ -58,15 +78,24 @@ impl Interpreter<'_> {
 			if budget == 0 {
 				return StepStatus::BudgetExhausted;
 			}
-			budget -= 1;
-			match job.data[1] {
+			let work = match job.data[1] {
 				FINISH_COLLECTION | COLLECT => {
 					if self.heap.collect_step() {
 						job.data[1] += 1;
 					}
+					1
 				}
-				recovery => match advance(&mut self.heap, &mut job) {
-					Ok(()) => job.data[1] = NORMAL,
+				recovery => match advance(
+					&mut self.heap,
+					&mut job,
+					globals,
+					context,
+					bindings,
+				) {
+					Ok(work) => {
+						job.data[1] = NORMAL;
+						work
+					}
 					Err(_) if recovery == RETRY => {
 						return StepStatus::MemoryExhausted;
 					}
@@ -76,10 +105,12 @@ impl Interpreter<'_> {
 						} else {
 							COLLECT
 						};
+						1
 					}
 				},
-			}
+			};
 			self.heap.write(id, job);
+			budget = budget.saturating_sub(work);
 		}
 	}
 }
@@ -93,11 +124,26 @@ fn status(job: &Record) -> Option<StepStatus> {
 		THROW => {
 			StepStatus::Failed(ScriptError::Thrown(Value::decode(job).unwrap()))
 		}
+		REFERENCE => StepStatus::Failed(ScriptError::Reference {
+			offset: job.word(4),
+		}),
+		INCOMPATIBLE => StepStatus::Failed(ScriptError::NativeContinuation(
+			native::BindingId(job.number(8)),
+		)),
+		WORK_LIMIT => StepStatus::Failed(ScriptError::NativeWorkLimit(
+			native::BindingId(job.number(8)),
+		)),
 		_ => return None,
 	})
 }
 
-fn advance(heap: &mut Heap<'_>, job: &mut Record) -> Result<(), MemoryError> {
+fn advance<C>(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	globals: Id,
+	context: &mut C,
+	bindings: &[NativeBinding<C>],
+) -> Result<u64, MemoryError> {
 	match job.data[0] {
 		LEX => match syntax::step(heap, job.edges[ACTIVE])? {
 			LexStep::Running => {}
@@ -116,10 +162,28 @@ fn advance(heap: &mut Heap<'_>, job: &mut Record) -> Result<(), MemoryError> {
 			}
 			CompileStep::Syntax(offset) => syntax_error(job, offset),
 		},
-		RUN => execute(heap, job)?,
+		RUN => {
+			if job.edges[ACTIVE] == Id::NONE {
+				job.data[0] = COMPLETE;
+				return Ok(1);
+			}
+			let instruction = heap.read(job.edges[ACTIVE]);
+			let op = Op::decode(instruction.data[0]).unwrap();
+			if matches!(op, Op::CallNative | Op::ResolveNative) {
+				return invoke(
+					heap,
+					job,
+					(op == Op::ResolveNative).then_some(globals),
+					context,
+					bindings,
+					instruction,
+				);
+			}
+			execute(heap, job, instruction, op)?;
+		}
 		_ => unreachable!(),
 	}
-	Ok(())
+	Ok(1)
 }
 
 fn syntax_error(job: &mut Record, offset: u32) {
@@ -128,13 +192,72 @@ fn syntax_error(job: &mut Record, offset: u32) {
 	job.edges[ACTIVE] = Id::NONE;
 }
 
-fn execute(heap: &mut Heap<'_>, job: &mut Record) -> Result<(), MemoryError> {
-	if job.edges[ACTIVE] == Id::NONE {
-		job.data[0] = COMPLETE;
-		return Ok(());
+fn invoke<C>(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	globals: Option<Id>,
+	context: &mut C,
+	bindings: &[NativeBinding<C>],
+	instruction: Record,
+) -> Result<u64, MemoryError> {
+	let frame = job.edges[NATIVE];
+	if frame == Id::NONE {
+		job.edges[NATIVE] = native::start(heap, instruction, globals)?;
+		return Ok(1);
 	}
-	let instruction = heap.read(job.edges[ACTIVE]);
-	let op = Op::decode(instruction.data[0]).unwrap();
+	let (outcome, work) = native::step(
+		heap,
+		frame,
+		&mut job.edges[STACK],
+		instruction,
+		context,
+		bindings,
+	);
+	match outcome {
+		Outcome::Pending => return Ok(work),
+		Outcome::Resolved(binding) => {
+			job.edges[STACK] =
+				native::push_callable(heap, frame, job.edges[STACK], binding);
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
+		Outcome::Return(value) => {
+			job.edges[STACK] =
+				native::push_result(heap, frame, job.edges[STACK], value);
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
+		Outcome::Throw(value) => {
+			stop(job, THROW);
+			value.encode(job);
+		}
+		Outcome::UnknownName => {
+			stop(job, REFERENCE);
+			job.set_word(4, instruction.word(24));
+		}
+		Outcome::Incompatible(id) => {
+			stop(job, INCOMPATIBLE);
+			job.set_number(8, id.0);
+		}
+		Outcome::WorkLimit(id) => {
+			stop(job, WORK_LIMIT);
+			job.set_number(8, id.0);
+		}
+	}
+	job.edges[NATIVE] = Id::NONE;
+	Ok(work)
+}
+
+fn stop(job: &mut Record, phase: u8) {
+	job.data[0] = phase;
+	job.edges[ACTIVE] = Id::NONE;
+	job.edges[STACK] = Id::NONE;
+}
+
+fn execute(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	instruction: Record,
+	op: Op,
+) -> Result<(), MemoryError> {
 	let mut next = instruction.edges[0];
 
 	match op {
@@ -153,9 +276,8 @@ fn execute(heap: &mut Heap<'_>, job: &mut Record) -> Result<(), MemoryError> {
 			match op {
 				Op::Drop => job.edges[STACK] = operand.edges[0],
 				Op::Throw => {
-					job.data[0] = THROW;
+					stop(job, THROW);
 					value.encode(job);
-					job.edges[STACK] = Id::NONE;
 					next = Id::NONE;
 				}
 				Op::JumpFalse => {
@@ -217,7 +339,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				LEX => is(active, Kind::Lexer),
 				COMPILE => is(active, Kind::Compiler),
 				RUN => optional(active, Kind::Instruction),
-				COMPLETE | SYNTAX | THROW => active == Id::NONE,
+				COMPLETE | SYNTAX | THROW | REFERENCE | INCOMPATIBLE
+				| WORK_LIMIT => active == Id::NONE,
 				_ => false,
 			};
 			correct_phase
@@ -226,6 +349,15 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& optional(record.edges[SOURCE], Kind::Source)
 				&& optional(record.edges[STACK], Kind::Operand)
 				&& optional(record.edges[CODE], Kind::Instruction)
+				&& (record.edges[NATIVE] == Id::NONE
+					|| (record.data[0] == RUN
+						&& is(record.edges[NATIVE], Kind::Native)
+						&& heap.get(active).is_some_and(|entry| {
+							matches!(
+								Op::decode(entry.data[0]),
+								Some(Op::CallNative | Op::ResolveNative)
+							)
+						})))
 		}
 		Kind::Operand => {
 			Value::decode(&record).is_some()

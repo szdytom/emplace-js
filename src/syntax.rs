@@ -62,10 +62,11 @@ pub(crate) enum Token {
 	True,
 	False,
 	Null,
+	Comma,
 }
 
 impl Token {
-	const ALL: [Self; 29] = [
+	const ALL: [Self; 30] = [
 		Self::End,
 		Self::Name,
 		Self::Number,
@@ -95,6 +96,7 @@ impl Token {
 		Self::True,
 		Self::False,
 		Self::Null,
+		Self::Comma,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -124,10 +126,11 @@ pub(crate) enum LexStep {
 pub(crate) fn store_source(
 	heap: &mut Heap<'_>,
 	source: &str,
+	reserve: u32,
 ) -> Result<Id, MemoryError> {
 	let length = u32::try_from(source.len())
 		.map_err(|_| MemoryError::UnsupportedCapacity)?;
-	heap.require(length.div_ceil(CHUNK_BYTES as u32) + 2)?;
+	heap.require(length.div_ceil(CHUNK_BYTES as u32) + reserve)?;
 	let mut next = Id::NONE;
 	for bytes in source.as_bytes().rchunks(CHUNK_BYTES) {
 		let mut chunk = Record::new(Kind::Source);
@@ -137,6 +140,26 @@ pub(crate) fn store_source(
 		next = heap.allocate(chunk)?;
 	}
 	Ok(next)
+}
+
+pub(crate) fn read_source(heap: &Heap<'_>, id: Id, offset: u8) -> (u8, Id, u8) {
+	let chunk = heap.read(id);
+	let byte = chunk.data[1 + offset as usize];
+	if offset + 1 == chunk.data[0] {
+		(byte, chunk.edges[0], 0)
+	} else {
+		(byte, id, offset + 1)
+	}
+}
+
+pub(crate) fn valid_cursor(heap: &Heap<'_>, id: Id, offset: u8) -> bool {
+	if id == Id::NONE {
+		offset == 0
+	} else {
+		heap.get(id).is_some_and(|chunk| {
+			chunk.kind == Kind::Source && offset < chunk.data[0]
+		})
+	}
 }
 
 pub(crate) fn start(source: Id) -> Record {
@@ -247,6 +270,7 @@ pub(crate) fn step(
 					b'{' => Token::LeftBrace,
 					b'}' => Token::RightBrace,
 					b';' => Token::Semicolon,
+					b',' => Token::Comma,
 					b'*' => Token::Multiply,
 					b'%' => Token::Remainder,
 					b'+' => Token::Plus,

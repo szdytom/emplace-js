@@ -7,9 +7,15 @@ use core::sync::atomic::{AtomicU64, Ordering};
 mod compiler;
 mod evaluation;
 mod heap;
+mod native;
 mod syntax;
 
 use heap::{Heap, Id, Kind, Record, SLOT_BYTES};
+
+pub use native::{
+	BindingId, DefineNativeError, NativeAction, NativeBinding, NativeFrame,
+	NativeState, NativeStep,
+};
 
 /// Failure to supply a memory region usable by the interpreter.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -92,7 +98,10 @@ impl Value {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ScriptError {
 	Syntax { offset: u32 },
+	Reference { offset: u32 },
 	Thrown(Value),
+	NativeContinuation(BindingId),
+	NativeWorkLimit(BindingId),
 }
 
 /// Result of advancing the interpreter for one host tick.
@@ -436,6 +445,19 @@ impl<'mem> Interpreter<'mem> {
 			remaining -= 1;
 			next = entry.edges[1];
 		}
+		remaining = count - 1;
+		next = record.edges[native::GLOBALS];
+		while next != Id::NONE {
+			let entry = heap.read(next);
+			if remaining == 0
+				|| entry.kind != Kind::Global
+				|| !native::valid(&heap, entry)
+			{
+				return Err(SnapshotError::Malformed);
+			}
+			remaining -= 1;
+			next = entry.edges[0];
+		}
 		for index in 2..=count {
 			let id = Id::new(index);
 			if let Some(record) = heap.get(id) {
@@ -447,6 +469,7 @@ impl<'mem> Interpreter<'mem> {
 					Kind::Compiler | Kind::Task | Kind::Instruction => {
 						compiler::valid(&heap, record)
 					}
+					Kind::Global | Kind::Native => native::valid(&heap, record),
 					Kind::Evaluation | Kind::Operand => {
 						evaluation::valid(&heap, record)
 					}

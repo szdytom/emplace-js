@@ -1,0 +1,351 @@
+use core::num::NonZeroU64;
+
+use crate::heap::{Heap, Id, Kind, Record};
+use crate::{Interpreter, MemoryError, Value, syntax};
+
+pub(crate) const GLOBALS: usize = 2;
+const ARGUMENTS: usize = 0;
+const GLOBAL: usize = 1;
+const NAME_CURSOR: usize = 2;
+const GLOBAL_CURSOR: usize = 3;
+const RESULT: usize = 4;
+
+const PHASE: usize = 0;
+const NAME_OFFSET: usize = 1;
+const GLOBAL_OFFSET: usize = 2;
+const LEFT: usize = 4;
+const BINDING: usize = 8;
+const STATE: usize = 16;
+
+const GATHER: u8 = 0;
+const FIND: u8 = 1;
+const COMPARE: u8 = 2;
+const INVOKE: u8 = 3;
+
+/// Stable identifier of a native implementation.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct BindingId(pub u64);
+
+/// Native continuation state, encoded by the binding in portable bytes.
+pub type NativeState = [u8; 16];
+
+/// A guest-visible name could not be installed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DefineNativeError {
+	InvalidName,
+	Memory(MemoryError),
+}
+
+impl From<MemoryError> for DefineNativeError {
+	fn from(error: MemoryError) -> Self {
+		Self::Memory(error)
+	}
+}
+
+/// The action taken by a completed native step.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NativeAction {
+	Continue(NativeState),
+	Return(Value),
+	Throw(Value),
+	IncompatibleContinuation,
+}
+
+/// Result and logical cost of one atomic native step.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NativeStep {
+	pub action: NativeAction,
+	pub work: NonZeroU64,
+}
+
+/// A bounded native function implementation.
+///
+/// `max_step_work` declares the largest logical cost reported in one step.
+/// The implementation must also bound the actual work it performs per step.
+/// Continuations must use the binding's portable encoding across all targets
+/// it supports. The first invocation receives zero-filled continuation bytes.
+pub struct NativeBinding<C> {
+	pub id: BindingId,
+	pub max_step_work: NonZeroU64,
+	pub step: fn(&mut C, NativeFrame<'_, '_>) -> NativeStep,
+}
+
+/// The arguments and saved continuation of a native invocation.
+pub struct NativeFrame<'view, 'mem> {
+	heap: &'view Heap<'mem>,
+	record: Record,
+}
+
+impl NativeFrame<'_, '_> {
+	pub fn state(&self) -> NativeState {
+		self.record.data[STATE..STATE + 16].try_into().unwrap()
+	}
+
+	/// Reads one argument per iterator advance, in source order.
+	pub fn arguments(&self) -> impl Iterator<Item = Value> + '_ {
+		let mut next = self.record.edges[ARGUMENTS];
+		core::iter::from_fn(move || {
+			let record = self.heap.get(next)?;
+			next = record.edges[0];
+			Value::decode(&record)
+		})
+	}
+}
+
+impl Interpreter<'_> {
+	/// Installs a guest-visible name for a native binding.
+	///
+	/// Implementations are lent to each evaluation tick via
+	/// [`Self::step_with`]. The guest name and binding ID survive snapshots.
+	pub fn define_native(
+		&mut self,
+		name: &str,
+		binding: BindingId,
+	) -> Result<(), DefineNativeError> {
+		if !identifier_name(name) {
+			return Err(DefineNativeError::InvalidName);
+		}
+		let mut root = self.heap.read(self.root);
+		let mut next = root.edges[GLOBALS];
+		while let Some(mut global) = self.heap.get(next) {
+			if same_name(&self.heap, &global, name) {
+				global.set_number(BINDING, binding.0);
+				self.heap.write(next, global);
+				return Ok(());
+			}
+			next = global.edges[0];
+		}
+
+		let source = syntax::store_source(&mut self.heap, name, 1)?;
+		let mut global = Record::new(Kind::Global);
+		global.edges[0] = root.edges[GLOBALS];
+		global.edges[1] = source;
+		global.set_word(LEFT, name.len() as u32);
+		global.set_number(BINDING, binding.0);
+		root.edges[GLOBALS] = self.heap.allocate(global)?;
+		self.heap.write(self.root, root);
+		Ok(())
+	}
+}
+
+fn identifier_name(name: &str) -> bool {
+	fn start(byte: u8) -> bool {
+		byte.is_ascii_alphabetic() || matches!(byte, b'_' | b'$')
+	}
+	let mut bytes = name.bytes();
+	bytes.next().is_some_and(start)
+		&& bytes.all(|byte| start(byte) || byte.is_ascii_digit())
+}
+
+fn same_name(heap: &Heap<'_>, global: &Record, name: &str) -> bool {
+	if global.word(LEFT) as usize != name.len() {
+		return false;
+	}
+	let mut cursor = global.edges[1];
+	let mut offset = 0;
+	for byte in name.bytes() {
+		let (actual, next, next_offset) =
+			syntax::read_source(heap, cursor, offset);
+		if byte != actual {
+			return false;
+		}
+		cursor = next;
+		offset = next_offset;
+	}
+	true
+}
+
+pub(crate) enum Outcome {
+	Pending,
+	Resolved(BindingId),
+	Return(Value),
+	Throw(Value),
+	Incompatible(BindingId),
+	WorkLimit(BindingId),
+	UnknownName,
+}
+
+pub(crate) fn start(
+	heap: &mut Heap<'_>,
+	instruction: Record,
+	globals: Option<Id>,
+) -> Result<Id, MemoryError> {
+	heap.require(2)?;
+	let mut frame = Record::new(Kind::Native);
+	frame.edges[RESULT] = heap.allocate(Record::new(Kind::Operand))?;
+	if let Some(globals) = globals {
+		frame.edges[GLOBAL] = globals;
+		frame.data[PHASE] = FIND;
+	} else {
+		frame.set_word(LEFT, instruction.word(20));
+	}
+	heap.allocate(frame)
+}
+
+pub(crate) fn step<C>(
+	heap: &mut Heap<'_>,
+	frame_id: Id,
+	stack: &mut Id,
+	instruction: Record,
+	context: &mut C,
+	bindings: &[NativeBinding<C>],
+) -> (Outcome, u64) {
+	let mut frame = heap.read(frame_id);
+	match frame.data[PHASE] {
+		GATHER if frame.word(LEFT) != 0 => {
+			let mut operand = heap.read(*stack);
+			let next = operand.edges[0];
+			operand.edges[0] = frame.edges[ARGUMENTS];
+			heap.write(*stack, operand);
+			frame.edges[ARGUMENTS] = *stack;
+			*stack = next;
+			frame.set_word(LEFT, frame.word(LEFT) - 1);
+		}
+		GATHER => {
+			let function = heap.read(*stack);
+			*stack = function.edges[0];
+			frame.set_number(BINDING, function.number(16));
+			frame.data[PHASE] = INVOKE;
+		}
+		FIND => {
+			let Some(global) = heap.get(frame.edges[GLOBAL]) else {
+				return (Outcome::UnknownName, 1);
+			};
+			if global.word(LEFT) == instruction.word(16) {
+				frame.edges[NAME_CURSOR] = instruction.edges[1];
+				frame.edges[GLOBAL_CURSOR] = global.edges[1];
+				frame.data[NAME_OFFSET] = instruction.data[1];
+				frame.data[GLOBAL_OFFSET] = 0;
+				frame.set_word(LEFT, instruction.word(16));
+				frame.set_number(BINDING, global.number(BINDING));
+				frame.data[PHASE] = COMPARE;
+			} else {
+				frame.edges[GLOBAL] = global.edges[0];
+			}
+		}
+		COMPARE => {
+			let (name_byte, name_next, name_offset) = syntax::read_source(
+				heap,
+				frame.edges[NAME_CURSOR],
+				frame.data[NAME_OFFSET],
+			);
+			let (global_byte, global_next, global_offset) = syntax::read_source(
+				heap,
+				frame.edges[GLOBAL_CURSOR],
+				frame.data[GLOBAL_OFFSET],
+			);
+			if name_byte != global_byte {
+				frame.edges[GLOBAL] = heap.read(frame.edges[GLOBAL]).edges[0];
+				frame.data[PHASE] = FIND;
+			} else if frame.word(LEFT) == 1 {
+				return (
+					Outcome::Resolved(BindingId(frame.number(BINDING))),
+					1,
+				);
+			} else {
+				frame.edges[NAME_CURSOR] = name_next;
+				frame.edges[GLOBAL_CURSOR] = global_next;
+				frame.data[NAME_OFFSET] = name_offset;
+				frame.data[GLOBAL_OFFSET] = global_offset;
+				frame.set_word(LEFT, frame.word(LEFT) - 1);
+			}
+		}
+		INVOKE => {
+			let id = BindingId(frame.number(BINDING));
+			let Some(binding) = bindings
+				.binary_search_by_key(&id, |binding| binding.id)
+				.ok()
+				.map(|index| &bindings[index])
+			else {
+				return (Outcome::Return(Value::Undefined), 1);
+			};
+			let input = NativeFrame {
+				heap,
+				record: frame,
+			};
+			let result = (binding.step)(context, input);
+			let work = result.work.get();
+			if result.work > binding.max_step_work {
+				return (Outcome::WorkLimit(id), work);
+			}
+			let outcome = match result.action {
+				NativeAction::Continue(saved) => {
+					frame.data[STATE..STATE + 16].copy_from_slice(&saved);
+					heap.write(frame_id, frame);
+					Outcome::Pending
+				}
+				NativeAction::Return(value) => Outcome::Return(value),
+				NativeAction::Throw(value) => Outcome::Throw(value),
+				NativeAction::IncompatibleContinuation => {
+					Outcome::Incompatible(id)
+				}
+			};
+			return (outcome, work);
+		}
+		_ => unreachable!(),
+	}
+	heap.write(frame_id, frame);
+	(Outcome::Pending, 1)
+}
+
+pub(crate) fn push_callable(
+	heap: &mut Heap<'_>,
+	frame: Id,
+	stack: Id,
+	binding: BindingId,
+) -> Id {
+	let id = heap.read(frame).edges[RESULT];
+	let mut record = Record::new(Kind::Operand);
+	record.edges[0] = stack;
+	record.set_number(16, binding.0);
+	heap.write(id, record);
+	id
+}
+
+pub(crate) fn push_result(
+	heap: &mut Heap<'_>,
+	frame: Id,
+	stack: Id,
+	value: Value,
+) -> Id {
+	let id = heap.read(frame).edges[RESULT];
+	let mut record = Record::new(Kind::Operand);
+	value.encode(&mut record);
+	record.edges[0] = stack;
+	heap.write(id, record);
+	id
+}
+
+pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
+	let is = |id, kind| heap.get(id).is_some_and(|entry| entry.kind == kind);
+	let optional = |id, kind| id == Id::NONE || is(id, kind);
+	match record.kind {
+		Kind::Global => {
+			record.word(LEFT) != 0
+				&& optional(record.edges[0], Kind::Global)
+				&& is(record.edges[1], Kind::Source)
+		}
+		Kind::Native => {
+			record.data[PHASE] <= INVOKE
+				&& optional(record.edges[ARGUMENTS], Kind::Operand)
+				&& optional(record.edges[GLOBAL], Kind::Global)
+				&& syntax::valid_cursor(
+					heap,
+					record.edges[NAME_CURSOR],
+					record.data[NAME_OFFSET],
+				)
+				&& syntax::valid_cursor(
+					heap,
+					record.edges[GLOBAL_CURSOR],
+					record.data[GLOBAL_OFFSET],
+				)
+				&& (record.data[PHASE] != COMPARE
+					|| (record.word(LEFT) != 0
+						&& record.edges[GLOBAL] != Id::NONE
+						&& record.edges[NAME_CURSOR] != Id::NONE
+						&& record.edges[GLOBAL_CURSOR] != Id::NONE))
+				&& is(record.edges[RESULT], Kind::Operand)
+		}
+		_ => unreachable!(),
+	}
+}

@@ -30,10 +30,12 @@ pub(crate) enum Op {
 	GreaterEqual,
 	StrictEqual,
 	StrictNotEqual,
+	CallNative,
+	ResolveNative,
 }
 
 impl Op {
-	const ALL: [Self; 20] = [
+	const ALL: [Self; 22] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -54,6 +56,8 @@ impl Op {
 		Self::GreaterEqual,
 		Self::StrictEqual,
 		Self::StrictNotEqual,
+		Self::CallNative,
+		Self::ResolveNative,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -75,10 +79,12 @@ enum Task {
 	Group,
 	Emit,
 	Terminator,
+	CallStart,
+	CallArgument,
 }
 
 impl Task {
-	const ALL: [Self; 11] = [
+	const ALL: [Self; 13] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -90,6 +96,8 @@ impl Task {
 		Self::Group,
 		Self::Emit,
 		Self::Terminator,
+		Self::CallStart,
+		Self::CallArgument,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -218,6 +226,22 @@ impl Compiler<'_, '_> {
 		self.heap.write(branch, instruction);
 	}
 
+	fn finish_call(
+		&mut self,
+		id: Id,
+		task: Record,
+		arg: u8,
+		count: u32,
+	) -> Result<(), CompileError> {
+		self.expect(Token::RightParen)?;
+		let call = self.append(Op::CallNative)?;
+		let mut instruction = self.heap.read(call);
+		instruction.set_word(20, count);
+		self.heap.write(call, instruction);
+		self.replace(id, task, Task::Infix, arg);
+		Ok(())
+	}
+
 	fn advance(&mut self) -> Result<(), CompileError> {
 		let id = self.state.edges[TOP];
 		let mut task = self.heap.read(id);
@@ -319,6 +343,13 @@ impl Compiler<'_, '_> {
 						self.push(Task::Expression, 0)?;
 						self.replace(id, task, Task::Group, arg);
 					}
+					Token::Name => {
+						task.edges[3] = token.edges[1];
+						task.data[3] = token.data[2];
+						task.set_word(4, token.word(8));
+						task.set_word(12, token.word(4));
+						self.replace(id, task, Task::CallStart, arg);
+					}
 					Token::Plus | Token::Minus | Token::Not => {
 						let op = match symbol {
 							Token::Plus => Op::Positive,
@@ -348,6 +379,42 @@ impl Compiler<'_, '_> {
 					}
 				}
 				self.consume(token);
+			}
+			Task::CallStart => {
+				self.expect(Token::LeftParen)?;
+				self.heap.require(2)?;
+				let resolve = self.emit(
+					Op::ResolveNative,
+					task.edges[3],
+					Value::Undefined,
+				)?;
+				let mut instruction = self.heap.read(resolve);
+				instruction.data[1] = task.data[3];
+				instruction.set_word(16, task.word(4));
+				instruction.set_word(24, task.word(12));
+				self.heap.write(resolve, instruction);
+				task.edges[3] = Id::NONE;
+				if self.token().data[0] == Token::RightParen as u8 {
+					self.finish_call(id, task, arg, 0)?;
+				} else {
+					self.push(Task::Expression, 0)?;
+					task.set_word(8, 1);
+					self.replace(id, task, Task::CallArgument, arg);
+				}
+			}
+			Task::CallArgument if symbol == Token::Comma => {
+				self.consume(token);
+				let count = task.word(8);
+				if self.token().data[0] == Token::RightParen as u8 {
+					self.finish_call(id, task, arg, count)?;
+				} else {
+					self.push(Task::Expression, 0)?;
+					task.set_word(8, count + 1);
+					self.heap.write(id, task);
+				}
+			}
+			Task::CallArgument => {
+				self.finish_call(id, task, arg, task.word(8))?;
 			}
 			Task::Group => {
 				self.expect(Token::RightParen)?;
@@ -424,7 +491,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				}
 				_ => {}
 			}
-			optional(record.edges[0], Kind::Task)
+			optional(record.edges[3], Kind::Source)
+				&& optional(record.edges[0], Kind::Task)
 				&& optional(record.edges[1], Kind::Instruction)
 				&& optional(record.edges[2], Kind::Instruction)
 		}
@@ -432,7 +500,17 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			Op::decode(record.data[0]).is_some()
 				&& Value::decode(&record).is_some()
 				&& optional(record.edges[0], Kind::Instruction)
-				&& optional(record.edges[1], Kind::Instruction)
+				&& if record.data[0] == Op::ResolveNative as u8 {
+					record.word(16) != 0
+						&& record.edges[1] != Id::NONE
+						&& crate::syntax::valid_cursor(
+							heap,
+							record.edges[1],
+							record.data[1],
+						)
+				} else {
+					optional(record.edges[1], Kind::Instruction)
+				}
 		}
 		_ => unreachable!(),
 	}

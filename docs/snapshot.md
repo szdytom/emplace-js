@@ -33,7 +33,7 @@ All payload integers are unsigned unless otherwise specified.
 
 | Kind | Name | References in order | Payload |
 | ---: | --- | --- | --- |
-| 1 | Root | Snapshot registration list, entry evaluation | |
+| 1 | Root | Snapshot registration list, entry evaluation, native names | |
 | 2 | Host handle | Object | 64-bit handle serial |
 | 3 | Snapshot registration | Object, next registration | 64-bit snapshot key |
 | 4 | Object | | |
@@ -43,9 +43,11 @@ All payload integers are unsigned unless otherwise specified.
 | 8 | Token | Next token, source cursor | Token state |
 | 9 | Compiler | Current token, first instruction, last instruction, top task | |
 | 10 | Compiler task | Next task, pending branch, loop start | Task state |
-| 11 | Instruction | Next instruction, branch target | Opcode at 0, value |
-| 12 | Evaluation | Full source, active phase, operand stack, entry instruction | Phase at 0, memory recovery phase at 1, error offset at 4 or thrown value |
-| 13 | Operand | Next operand | Value |
+| 11 | Instruction | Next instruction, branch target or name cursor | Opcode at 0, value or call metadata |
+| 12 | Evaluation | Full source, active phase, operand stack, entry instruction, active native frame | Phase at 0, memory recovery phase at 1, error offset at 4 or thrown value |
+| 13 | Operand | Next operand | Value or callable |
+| 14 | Native name | Next name, name source | 32-bit length at 4, 64-bit binding ID at 8 |
+| 15 | Native frame | Argument list, candidate name, source cursor, candidate cursor, reserved result operand | Native frame state |
 
 ## Evaluation state
 
@@ -65,8 +67,11 @@ A compiler task has its discriminant at byte 0 and arguments at bytes 1
 and 2. Task discriminants and instruction opcodes are listed in the
 `Task` and `Op` enumerations in `src/compiler.rs`.
 
-Evaluation phases 0 through 5 represent lexing, compilation, execution,
-normal completion, a syntax error and an uncaught throw, respectively.
+Evaluation phases 0 through 8 represent lexing, compilation, execution,
+normal completion, a syntax error, an uncaught throw, an unresolved global
+reference, an incompatible native continuation and a native work limit
+violation, respectively. A reference error records the 32-bit source
+position at byte 4. Native errors store the 64-bit binding ID at byte 8.
 Recovery phases 0 through 3 represent normal allocation, finishing a
 previous collection cycle, starting and finishing a new collection
 cycle, and retrying the pending operation.
@@ -75,6 +80,25 @@ A value has a one-byte tag at payload byte 7 and an eight-byte numeric
 payload at byte 8. Tags 0 through 4 mean undefined, null, false, true
 and Number, respectively. Numbers use IEEE 754 binary64 bits. In an evaluation record, the phase determines whether the payload
 stores a syntax error offset or a thrown value.
+
+## Native calls
+
+The native name resolution opcode stores a chunk offset at byte 1,
+a 32-bit name length at byte 16 and a 32-bit source position at byte 24.
+Its result is a callable operand containing the 64-bit binding ID at byte
+16. The call opcode stores a 32-bit argument count at byte 20.
+
+Native frame phases 0 through 3 represent gathering arguments, finding a
+candidate name, comparing the names, and running the bound implementation.
+The phase occupies byte 0. Bytes 1 and 2 hold source chunk offsets, byte
+4 holds a 32-bit count of remaining arguments or name bytes, and byte 8
+holds the 64-bit binding ID. Bytes 16 through 31 hold portable continuation
+bytes supplied by the native implementation. All active arguments are
+represented as operand slots. The result slot is reserved before invoking
+the native implementation, so committing a returned value requires no
+additional allocation.
+
+## Restoration
 
 Restoration validates the header, lengths, kinds, reference targets and
 snapshot registration list. The destination must have room for all slots.

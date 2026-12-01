@@ -35,6 +35,8 @@ pub(crate) enum Kind {
 	Instruction = 11,
 	Evaluation = 12,
 	Operand = 13,
+	Global = 14,
+	Native = 15,
 }
 
 impl Kind {
@@ -53,6 +55,8 @@ impl Kind {
 			11 => Self::Instruction,
 			12 => Self::Evaluation,
 			13 => Self::Operand,
+			14 => Self::Global,
+			15 => Self::Native,
 			_ => return None,
 		})
 	}
