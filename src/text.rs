@@ -648,10 +648,29 @@ pub(crate) fn start_access(
 }
 
 pub(crate) fn access(heap: &mut Heap<'_>, id: Id) -> Option<u16> {
+	access_unit(heap, id).map(|(unit, _, _)| unit)
+}
+
+pub(crate) fn access_code_point(heap: &mut Heap<'_>, id: Id) -> Option<u32> {
+	let (first, next, offset) = access_unit(heap, id)?;
+	if (0xd800..=0xdbff).contains(&first) && next != Id::NONE {
+		let (second, _, _) = read_unit(heap, next, offset);
+		if (0xdc00..=0xdfff).contains(&second) {
+			return Some(
+				0x10000
+					+ (u32::from(first - 0xd800) << 10)
+					+ u32::from(second - 0xdc00),
+			);
+		}
+	}
+	Some(u32::from(first))
+}
+
+fn access_unit(heap: &mut Heap<'_>, id: Id) -> Option<(u16, Id, u8)> {
 	let mut access = heap.read(id);
 	let (unit, next, offset) = read_unit(heap, access.edges[0], access.data[0]);
 	if access.word(4) == 0 {
-		return Some(unit);
+		return Some((unit, next, offset));
 	}
 	access.edges[0] = next;
 	access.data[0] = offset;

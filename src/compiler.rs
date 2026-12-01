@@ -252,10 +252,11 @@ pub(crate) enum Op {
 	ClassElementResult,
 	AddClassStaticBlock,
 	InitializeInstanceElements,
+	StringIndexValue,
 }
 
 impl Op {
-	const ALL: [Self; 142] = [
+	const ALL: [Self; 143] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -398,6 +399,7 @@ impl Op {
 		Self::ClassElementResult,
 		Self::AddClassStaticBlock,
 		Self::InitializeInstanceElements,
+		Self::StringIndexValue,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -5872,6 +5874,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					}
 					Some(Op::ImportMeta) => is(record.edges[2], Kind::Code),
 					Some(Op::OpenSuperProperty) => record.data[1] <= 1,
+					Some(Op::StringIndexValue) => {
+						is(record.edges[2], Kind::StringIndex)
+					}
 					Some(Op::Call | Op::Construct) => {
 						optional(record.edges[2], Kind::Code)
 							&& record.data[SUPER_CALL]
@@ -6049,6 +6054,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							| Op::ArrayLikeValue
 							| Op::ArrayJoinString
 							| Op::ArrayTraversalResult
+							| Op::StringIndexValue
 							| Op::OwnValueResult
 							| Op::ObjectTagResult
 							| Op::BulkDescriptorValue

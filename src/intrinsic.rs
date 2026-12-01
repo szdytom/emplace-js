@@ -143,6 +143,10 @@ pub(crate) enum Builtin {
 	ArrayFindIndex,
 	ArrayFindLast,
 	ArrayFindLastIndex,
+	StringAt,
+	StringCharAt,
+	StringCharCodeAt,
+	StringCodePointAt,
 }
 
 impl Builtin {
@@ -261,12 +265,16 @@ impl Builtin {
 			111 => Self::ArrayFindIndex,
 			112 => Self::ArrayFindLast,
 			113 => Self::ArrayFindLastIndex,
+			114 => Self::StringAt,
+			115 => Self::StringCharAt,
+			116 => Self::StringCharCodeAt,
+			117 => Self::StringCodePointAt,
 			_ => return None,
 		})
 	}
 
 	pub(crate) fn object_receiver(self) -> bool {
-		if self.array_traversal() {
+		if self.array_traversal() || self.string_index() {
 			return true;
 		}
 		matches!(
@@ -296,6 +304,16 @@ impl Builtin {
 				| Self::StringIteratorNext
 				| Self::IteratorIdentity
 				| Self::TypedArrayValues
+		)
+	}
+
+	pub(crate) fn string_index(self) -> bool {
+		matches!(
+			self,
+			Self::StringAt
+				| Self::StringCharAt
+				| Self::StringCharCodeAt
+				| Self::StringCodePointAt
 		)
 	}
 
@@ -383,6 +401,10 @@ impl Builtin {
 				("[Symbol.iterator]", 0.0)
 			}
 			Self::ArrayIteratorNext | Self::StringIteratorNext => ("next", 0.0),
+			Self::StringAt => ("at", 1.0),
+			Self::StringCharAt => ("charAt", 1.0),
+			Self::StringCharCodeAt => ("charCodeAt", 1.0),
+			Self::StringCodePointAt => ("codePointAt", 1.0),
 			_ => return None,
 		})
 	}

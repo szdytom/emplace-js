@@ -417,6 +417,12 @@ pub(crate) enum Outcome {
 		arguments: Id,
 	},
 	StepArrayTraversal(Id),
+	StartStringIndex {
+		method: Builtin,
+		receiver: Id,
+		argument: Id,
+	},
+	StepStringIndex(Id),
 	StepStringify(Id),
 	StartPropertyDefinition {
 		arguments: Id,
@@ -1190,6 +1196,35 @@ pub(crate) fn step<C>(
 					.filter(|value| value.data[0] == intrinsic::TEXT)
 					.map_or(Outcome::NotCallable, Outcome::Resolved);
 				return (outcome, 1);
+			}
+			method @ (Builtin::StringAt
+			| Builtin::StringCharAt
+			| Builtin::StringCharCodeAt
+			| Builtin::StringCodePointAt) => {
+				if frame.edges[NAME_CURSOR] != Id::NONE {
+					return (
+						Outcome::StepStringIndex(frame.edges[NAME_CURSOR]),
+						1,
+					);
+				}
+				let receiver = frame.edges[GLOBAL];
+				if heap.get(receiver).is_none_or(|value| {
+					value.data[0] == intrinsic::PRIMITIVE
+						&& matches!(
+							Value::decode(&value),
+							Some(Value::Undefined | Value::Null)
+						)
+				}) {
+					return (Outcome::NotCallable, 1);
+				}
+				return (
+					Outcome::StartStringIndex {
+						method,
+						receiver,
+						argument: frame.edges[ARGUMENTS],
+					},
+					1,
+				);
 			}
 			builtin @ (Builtin::ArrayValues
 			| Builtin::ArrayKeys
@@ -2886,6 +2921,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							record.edges[NAME_CURSOR],
 							Kind::ArrayTraversal,
 						)
+					}
+					INVOKE_BUILTIN
+						if builtin.is_some_and(Builtin::string_index) =>
+					{
+						optional(record.edges[NAME_CURSOR], Kind::StringIndex)
 					}
 					INVOKE_BUILTIN
 						if matches!(

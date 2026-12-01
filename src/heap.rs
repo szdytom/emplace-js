@@ -134,6 +134,7 @@ pub(crate) enum Kind {
 	SuperReference = 106,
 	ClassElement = 107,
 	ClassElementState = 108,
+	StringIndex = 109,
 }
 
 impl Kind {
@@ -247,6 +248,7 @@ impl Kind {
 			106 => Self::SuperReference,
 			107 => Self::ClassElement,
 			108 => Self::ClassElementState,
+			109 => Self::StringIndex,
 			_ => return None,
 		})
 	}

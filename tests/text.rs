@@ -40,6 +40,70 @@ fn string_conversion_uses_live_methods_and_the_original_receiver() {
 }
 
 #[test]
+fn string_index_methods_use_utf16_and_distinguish_out_of_range_results() {
+	let source = r#"
+		const string = 'A😀Z';
+		if (string.length !== 4 || string.at(-1) !== 'Z' || string.at(-5) !== undefined) throw 1;
+		if (string.at(1) !== '\ud83d' || string.at(-2) !== '\ude00' || string.at(-0.9) !== 'A') throw 2;
+		if (string.charAt(1.8) !== '\ud83d' || string.charAt(4) !== '' || string.charAt(-1) !== '') throw 3;
+		if (string.charCodeAt(1) !== 0xd83d || string.charCodeAt(2) !== 0xde00 || string.charCodeAt(4) === string.charCodeAt(4)) throw 4;
+		if (string.codePointAt(1) !== 0x1f600 || string.codePointAt(2) !== 0xde00 || string.codePointAt(4) !== undefined) throw 5;
+		if ('\ud800X'.codePointAt(0) !== 0xd800 || '\ud800'.codePointAt(0) !== 0xd800) throw 6;
+		if (new String('42').charAt(1) !== '2' || String.prototype.at.call(42) !== '4') throw 7;
+		if (string.at(Infinity) !== undefined || string.charAt(-Infinity) !== '' || string.charCodeAt(NaN) !== 65) throw 8;
+		const long = 'abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ😀';
+		if (long.charAt(61) !== 'Z' || long.codePointAt(62) !== 0x1f600) throw 9;
+		throw 42;
+	"#;
+	let mut memory = [0; 96 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	assert_eq!(
+		drive(&mut interpreter),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
+fn string_index_coercions_resume_without_replaying_receiver_or_index() {
+	let source = r#"
+		let order = '';
+		const receiver = { [Symbol.toPrimitive](hint) { order += hint; return 'AZ'; } };
+		const index = { get valueOf() { order += 'g'; return () => { order += 'v'; return '-1'; }; } };
+		if (String.prototype.at.call(receiver, index) !== 'Z' || order !== 'stringgv') throw 1;
+		try { String.prototype.charAt.call(null, index); throw 2; }
+		catch (error) { if (!(error instanceof TypeError) || order !== 'stringgv') throw error; }
+		try { String.prototype.charAt.call(Symbol(), index); throw 3; }
+		catch (error) { if (!(error instanceof TypeError) || order !== 'stringgv') throw error; }
+		try { ''.at(Symbol()); throw 4; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		throw 42;
+	"#;
+	let mut memory = [0; 96 * 1024];
+	let mut destination = [0; 96 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..2000 {
+		let status = interpreter.step(7);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}");
+			});
+	}
+	panic!("string indexing did not finish");
+}
+
+#[test]
 fn suspended_string_conversion_preserves_lookup_order_and_callback_results() {
 	let source = r#"
 		let count = 0;

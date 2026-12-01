@@ -124,8 +124,11 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		                       Object.defineProperty(Array.prototype, '0', { configurable: true, get() {
 		                         let conversions = 0;
 		                         const length = { valueOf() {
-		                           if (++conversions === 1) checkpoint();
-		                           return 1;
+		                           const position = { valueOf() {
+		                             if (++conversions === 1) checkpoint();
+		                             return 0;
+		                           } };
+		                           return Number('1'.at(position));
 		                         } };
 		                         Object.defineProperty(parts, 'length', { value: length });
 		                         return key;

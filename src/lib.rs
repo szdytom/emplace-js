@@ -46,6 +46,7 @@ mod promise;
 mod property_definition;
 mod property_keys;
 mod reaction;
+mod string_index;
 mod symbol;
 mod syntax;
 mod text;
@@ -271,7 +272,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 122;
+const VERSION: u32 = 123;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -690,6 +691,7 @@ impl<'mem> Interpreter<'mem> {
 					| Kind::TextBuilder
 					| Kind::TextCompare
 					| Kind::TextAccess => text::valid(&heap, record),
+					Kind::StringIndex => string_index::valid(&heap, record),
 					Kind::Generated => generated::valid(&heap, record),
 					Kind::Evaluation
 					| Kind::Operand
