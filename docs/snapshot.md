@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 174 |
+| 8 | 4 | Format version, currently 175 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -107,7 +107,7 @@ All payload integers are unsigned unless otherwise specified.
 | 73 | Realm | Shared `Object.prototype`, optional global object, optional `String.prototype`, optional `Function.prototype`, optional additional intrinsic prototypes | |
 | 74 | Iterable collection | Iterator protocol state, destination array | Iterator acquired flag at 0 |
 | 75 | Own-key enumeration | Optional owner, result array, current array item or property, lowest remaining index property, optional key builder | Phase at 0, key mode at 1 (enumerable names, all names, symbols, or all keys), virtual name kind at 2, next index at 4, UTF-16 length of a string input or element count of a typed array at 8 |
-| 76 | JSON serialization | Output text builder, top traversal frame | |
+| 76 | JSON serialization | Output text builder, top traversal frame, optional replacer operand, optional root holder | |
 | 77 | JSON traversal frame | Parent, optional value operand, property key text or ancestor or next own key, optional hook operand or array-like reader or key enumeration, string source chunk | Phase at 0, quote offset at 1, index or comma state at 4, remaining UTF-16 units at 8 |
 | 78 | Property definition | Target, key text or symbol, descriptor object or existing property or next prepared definition, supplied value operand or accessor, lookup or byte access cursor | Phase at 0, supplied fields at 1, enabled attributes at 2, next descriptor field at 3, collect-only flag at 4. Typed-array element definition records the 32-bit index at 8 and the converted binary64 value at 16. |
 | 79 | Module namespace keys | Root module, active visit or name, visited modules or optional result array, sorted names, pending insertion, export resolution, or text builder | Phase at 0, binding check mode at 1 (none, enumeration, sealing, or freezing), include `Symbol.toStringTag` flag at 2 |
@@ -187,7 +187,9 @@ JSON serialization reads properties and calls `toJSON` through the
 evaluation stack. The JSON value continuation keeps the serialization
 state in its third reference. Array elements use an array-like reader that
 captures the length and refreshes its cursor after writes. Each value
-applies its hook before the serializer writes its property name.
+applies its hook and optional replacer before the serializer writes its
+property name. The replacer receives the containing object or array. A
+wrapper object serves as the holder for the top-level value.
 
 `StartIteration` stores the key enumeration flag at payload byte 1 and
 the asynchronous iteration flag at byte 2. The asynchronous protocol

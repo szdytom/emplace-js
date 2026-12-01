@@ -5106,8 +5106,8 @@ fn invoke<C>(
 				native::push_operand(heap, frame, job.edges[STACK], result);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
-		Outcome::StartStringify(value) => {
-			let cursor = crate::json_stringify::start(heap, value)?;
+		Outcome::StartStringify { value, replacer } => {
+			let cursor = crate::json_stringify::start(heap, value, replacer)?;
 			native::set_builtin_cursor(heap, frame, cursor);
 			return Ok(work);
 		}
@@ -5784,18 +5784,24 @@ fn invoke<C>(
 					method,
 					receiver,
 					key,
+					value,
 				} => {
 					let mut resume = Record::new(Kind::Instruction);
 					resume.data[0] = Op::JsonStringifyValue as u8;
 					resume.edges[1] = frame;
 					resume.edges[2] = cursor;
+					let arguments = [
+						key,
+						value.unwrap_or_else(|| Record::new(Kind::Operand)),
+					];
+					let count = 1 + usize::from(value.is_some());
 					call_with_arguments(
 						heap,
 						job,
 						resume,
 						method,
 						receiver,
-						&[key],
+						&arguments[..count],
 					)?;
 					return Ok(work);
 				}

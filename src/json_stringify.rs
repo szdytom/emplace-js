@@ -1,11 +1,14 @@
 use crate::apply_arguments::{self, Mode, Request, Sequence};
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::{
-	MemoryError, Value, array, intrinsic, object, property_keys, syntax, text,
+	MemoryError, Value, array, intrinsic, linking, object, property_keys,
+	syntax, text,
 };
 
 const OUTPUT: usize = 0;
 const STACK: usize = 1;
+const REPLACER: usize = 2;
+const ROOT_HOLDER: usize = 3;
 
 const PARENT: usize = 0;
 const VALUE: usize = 1;
@@ -27,6 +30,7 @@ const OBJECT_KEYS: u8 = 7;
 const OBJECT_VALUE: u8 = 8;
 const QUOTED_STRING: u8 = 9;
 const QUOTED_KEY: u8 = 10;
+const REPLACE: u8 = 11;
 
 pub(crate) enum Step {
 	Pending,
@@ -39,6 +43,7 @@ pub(crate) enum Step {
 		method: Record,
 		receiver: Record,
 		key: Record,
+		value: Option<Record>,
 	},
 	Circular,
 	Done(Record),
@@ -72,13 +77,24 @@ fn frame(
 pub(crate) fn start(
 	heap: &mut Heap<'_>,
 	mut value: Record,
+	replacer: Option<Record>,
 ) -> Result<Id, MemoryError> {
-	heap.require(7)?;
+	let replacer = replacer.filter(|value| intrinsic::callable(*value));
+	heap.require(7 + 3 * u32::from(replacer.is_some()))?;
 	let mut state = Record::new(Kind::JsonStringify);
 	state.edges[OUTPUT] = text::start_output(heap)?;
 	value.edges[0] = Id::NONE;
 	intrinsic::detach_receiver(&mut value);
 	let key = text::ascii(heap, "")?;
+	if let Some(mut replacer) = replacer {
+		replacer.edges[0] = Id::NONE;
+		intrinsic::detach_receiver(&mut replacer);
+		state.edges[REPLACER] = heap.allocate(replacer)?;
+		let holder = object::wrap(heap, None)?.edges[1];
+		let name = linking::Name::from_text(heap, text::operand(key)).unwrap();
+		object::set_property(heap, holder, Id::NONE, name, value)?;
+		state.edges[ROOT_HOLDER] = holder;
+	}
 	let value = heap.allocate(value)?;
 	state.edges[STACK] = frame(heap, Id::NONE, key, value)?;
 	heap.allocate(state)
@@ -101,10 +117,14 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, value: Id) -> Id {
 			entry.edges[SUBTASK] = value;
 			entry.data[0] = CALL_HOOK;
 		}
-		GET_HOOK => entry.data[0] = PREFIX,
+		GET_HOOK => entry.data[0] = REPLACE,
 		CALL_HOOK => {
 			entry.edges[VALUE] = value;
 			entry.edges[SUBTASK] = Id::NONE;
+			entry.data[0] = REPLACE;
+		}
+		REPLACE => {
+			entry.edges[VALUE] = value;
 			entry.data[0] = PREFIX;
 		}
 		_ => unreachable!(),
@@ -207,14 +227,32 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 					name: "toJSON",
 				}));
 			}
-			entry.data[0] = PREFIX;
+			entry.data[0] = REPLACE;
 		}
 		CALL_HOOK => {
 			return Ok(Step::Call {
 				method: heap.read(entry.edges[SUBTASK]),
 				receiver: value,
 				key: text::operand(cursor),
+				value: None,
 			});
+		}
+		REPLACE => {
+			if let Some(method) = heap.get(state.edges[REPLACER]) {
+				let receiver =
+					if let Some(parent) = heap.get(entry.edges[PARENT]) {
+						heap.read(parent.edges[VALUE])
+					} else {
+						object::ordinary(state.edges[ROOT_HOLDER])
+					};
+				return Ok(Step::Call {
+					method,
+					receiver,
+					key: text::operand(cursor),
+					value: Some(value),
+				});
+			}
+			entry.data[0] = PREFIX;
 		}
 		PREFIX => {
 			let parent = entry.edges[PARENT];
@@ -372,7 +410,15 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	let optional = |id, kind| id == Id::NONE || is(id, kind);
 	if record.kind == Kind::JsonStringify {
 		return is(record.edges[OUTPUT], Kind::TextBuilder)
-			&& optional(record.edges[STACK], Kind::JsonFrame);
+			&& optional(record.edges[STACK], Kind::JsonFrame)
+			&& if let Some(replacer) = heap.get(record.edges[REPLACER]) {
+				replacer.kind == Kind::Operand
+					&& intrinsic::callable(replacer)
+					&& is(record.edges[ROOT_HOLDER], Kind::Object)
+			} else {
+				record.edges[REPLACER] == Id::NONE
+					&& record.edges[ROOT_HOLDER] == Id::NONE
+			};
 	}
 	let cursor = record.edges[CURSOR];
 	let subtask = record.edges[SUBTASK];
@@ -385,7 +431,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			is(value, Kind::Operand)
 		}
 		&& match record.data[0] {
-			READ_VALUE | GET_HOOK | PREFIX => {
+			READ_VALUE | GET_HOOK | REPLACE | PREFIX => {
 				is(cursor, Kind::Text) && subtask == Id::NONE
 			}
 			CALL_HOOK => {

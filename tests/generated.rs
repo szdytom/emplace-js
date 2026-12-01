@@ -381,6 +381,47 @@ fn json_stringify_resumes_getters_and_to_json_hooks() {
 		catch (error) { if (error !== sentinel) throw error; }
 		throw 42;
 	"#;
+	check_json_serialization_snapshots(source);
+}
+
+#[test]
+fn json_stringify_replaces_values_using_their_original_holders() {
+	let source = r#"
+		const source = {date: new Date(0), hidden: 0, nested: [1, undefined]};
+		let calls = '';
+		function replace(key, value) {
+			calls += '[' + key + ']';
+			if (key === '') {
+				if (value !== source || this[''] !== source ||
+				    Object.getPrototypeOf(this) !== Object.prototype) throw 1;
+				return value;
+			}
+			if (key === 'date') {
+				if (this !== source || value !== '1970-01-01T00:00:00.000Z') throw 2;
+				return 42;
+			}
+			if (key === 'hidden') return undefined;
+			if (key === '1' && this === source.nested && value === undefined) return 2;
+			return value;
+		}
+		if (JSON.stringify(source, replace) !== '{"date":42,"nested":[1,2]}' ||
+		    calls !== '[][date][hidden][nested][0][1]') throw 3;
+		if (JSON.stringify(undefined, () => 42) !== '42' ||
+		    JSON.stringify(42, () => undefined) !== undefined) throw 4;
+		const sentinel = {};
+		try { JSON.stringify(0, () => { throw sentinel; }); throw 5; }
+		catch (error) { if (error !== sentinel) throw error; }
+		const cycle = { x: 0 };
+		try {
+			JSON.stringify(cycle, (key, value) => key === 'x' ? cycle : value);
+			throw 6;
+		} catch (error) { if (!(error instanceof TypeError)) throw error; }
+		throw 42;
+	"#;
+	check_json_serialization_snapshots(source);
+}
+
+fn check_json_serialization_snapshots(source: &str) {
 	let mut memory = vec![0; 256 * 1024];
 	let mut destination = vec![0; 256 * 1024];
 	let mut interpreter = Interpreter::new(&mut memory).unwrap();
@@ -402,5 +443,5 @@ fn json_stringify_resumes_getters_and_to_json_hooks() {
 				panic!("restore at boundary {boundary}: {error:?}")
 			});
 	}
-	panic!("JSON hooks did not finish");
+	panic!("JSON serialization did not finish");
 }
