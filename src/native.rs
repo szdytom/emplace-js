@@ -618,6 +618,8 @@ pub(crate) fn step<C>(
 				}
 				if function.data[0] != intrinsic::SCRIPT_FUNCTION
 					&& !intrinsic::is_bound(function)
+					&& !(function.data[0] == intrinsic::BUILTIN_FUNCTION
+						&& function.data[1] == Builtin::DataView as u8)
 				{
 					return (Outcome::NotCallable, 1);
 				}
@@ -1835,6 +1837,14 @@ pub(crate) fn step<C>(
 				};
 				return (result, 1);
 			}
+			Builtin::ArrayBufferIsView => {
+				let view =
+					heap.get(frame.edges[ARGUMENTS]).is_some_and(|input| {
+						input.data[0] == intrinsic::TYPED_ARRAY
+							|| crate::data_view::view(heap, input).is_some()
+					});
+				return (Outcome::Return(Value::Boolean(view)), 1);
+			}
 			Builtin::FinalizationRegistry => {
 				let Some(callback) = heap
 					.get(frame.edges[ARGUMENTS])
@@ -2105,6 +2115,15 @@ pub(crate) fn step<C>(
 						Outcome::ConstructFromPrototype(frame.edges[GLOBAL]),
 						1,
 					);
+				}
+				if parent.data[0] == intrinsic::BUILTIN_FUNCTION
+					&& parent.data[1] == Builtin::DataView as u8
+				{
+					frame.data[BUILTIN] = Builtin::DataView as u8;
+					frame.edges[NAME_CURSOR] = Id::NONE;
+					frame.data[PHASE] = INVOKE_BUILTIN;
+					heap.write(frame_id, frame);
+					return (Outcome::Pending, 1);
 				}
 				return (Outcome::NotCallable, 1);
 			}
@@ -3040,6 +3059,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							optional(record.edges[GLOBAL], Kind::Function)
 						} else if object_method {
 							optional(record.edges[GLOBAL], Kind::Operand)
+						} else if phase == INVOKE_BUILTIN
+							&& matches!(builtin, Some(Builtin::DataView))
+						{
+							record.edges[GLOBAL] == Id::NONE
+								|| record.data[CONSTRUCT] == 1
+									&& is(record.edges[GLOBAL], Kind::Function)
 						} else if phase == INVOKE_BUILTIN {
 							optional(record.edges[GLOBAL], Kind::DateObject)
 								|| is(record.edges[GLOBAL], Kind::Weak)

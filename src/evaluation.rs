@@ -4925,7 +4925,8 @@ fn invoke<C>(
 		}
 		Outcome::StepDataView(cursor) => {
 			use crate::data_view::Step;
-			match crate::data_view::step(heap, cursor)? {
+			let target = native::construction_target(heap, frame);
+			match crate::data_view::step(heap, cursor, target)? {
 				Step::Pending => return Ok(work),
 				Step::Convert(value) => {
 					let mut resume = Record::new(Kind::Instruction);

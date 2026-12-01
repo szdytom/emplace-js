@@ -161,6 +161,7 @@ pub(crate) enum Builtin {
 	StringRepeat,
 	DataView,
 	DataViewMethod,
+	ArrayBufferIsView,
 }
 
 impl Builtin {
@@ -297,6 +298,7 @@ impl Builtin {
 			129 => Self::StringRepeat,
 			130 => Self::DataView,
 			131 => Self::DataViewMethod,
+			132 => Self::ArrayBufferIsView,
 			_ => return None,
 		})
 	}
@@ -459,6 +461,7 @@ impl Builtin {
 			Self::StringRepeat => ("repeat", 1.0),
 			Self::DataView => ("DataView", 1.0),
 			Self::DataViewMethod => return crate::data_view::signature(method),
+			Self::ArrayBufferIsView => ("isView", 1.0),
 			Self::StringRaw => ("raw", 1.0),
 			_ => return None,
 		})
@@ -615,6 +618,9 @@ pub(crate) fn property(
 			return Ok(Some(object::ordinary(object::data_view_prototype(
 				heap,
 			)?)));
+		}
+		if owner.data[1] == Builtin::ArrayBuffer as u8 && name == b"isView" {
+			return Ok(Some(callable_value(Builtin::ArrayBufferIsView)));
 		}
 		if owner.data[1] == Builtin::Symbol as u8 {
 			if name == b"prototype" {

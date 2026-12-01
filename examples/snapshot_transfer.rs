@@ -126,7 +126,8 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		                         let conversions = 0;
 		                         const length = { valueOf() {
 		                           const position = { valueOf() {
-		                             const view = new DataView(new ArrayBuffer(40));
+		                             class View extends DataView {}
+		                             const view = new View(new ArrayBuffer(40));
 		                             view.setUint32(31, 1);
 		                             view.setUint32(31, {valueOf() {
 		                               return Array.prototype.at.call({length: 1, get 0() {

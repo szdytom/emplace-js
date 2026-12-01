@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 129 |
+| 8 | 4 | Format version, currently 130 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -326,7 +326,9 @@ stores a syntax error offset or a thrown value.
 ## Native calls
 
 A DataView constructor or numeric method retains pending arguments and
-the converted position during coercion. Numeric reads and writes walk
+the converted position during coercion. A derived DataView construction
+retains its original constructor in the native frame's second reference.
+Numeric reads and writes walk
 the shared buffer pages under the evaluation budget. The final transfer
 copies at most eight bytes across at most two adjacent pages and applies
 the saved byte order.

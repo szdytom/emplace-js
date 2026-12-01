@@ -207,3 +207,61 @@ fn data_view_saves_numeric_conversion_and_page_access_progress() {
 	}
 	panic!("data view did not finish");
 }
+
+#[test]
+fn subclasses_keep_data_view_state_and_the_new_target_prototype() {
+	let mut bytes = [0; 96 * 1024];
+	let mut destination = [0; 96 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter
+		.start_module(
+			"
+		let calls = 0;
+		class Base extends DataView {
+			constructor(buffer) {
+				super(buffer, {valueOf() {calls++; return 1;}}, 8);
+				this.setInt16(0, 40);
+			}
+			read() { return super.getInt16(0); }
+		}
+		class Derived extends Base {}
+		class WithField extends DataView {
+			tail = 2;
+		}
+		class Plain extends DataView {}
+		const buffer = new ArrayBuffer(16);
+		const value = new Derived(buffer);
+		const other = new WithField(buffer, 2);
+		const plain = new Plain(buffer, 3);
+		const direct = new (DataView.bind(null, buffer, 1, 8))();
+		const view = ArrayBuffer.isView;
+		if (Object.getPrototypeOf(value) !== Derived.prototype ||
+		    !(value instanceof Base && value instanceof DataView) ||
+		    value.byteOffset !== 1 || value.byteLength !== 8 || calls !== 1 ||
+		    other.byteOffset !== 2 || other.byteLength !== 14 ||
+		    plain.byteOffset !== 3 || !(plain instanceof Plain) ||
+		    direct.byteOffset !== 1 || direct.byteLength !== 8 ||
+		    !view(value) || !view(other) || !view(new Uint8Array(buffer)) ||
+		    view(buffer) || view(Object.create(DataView.prototype)) || view(null) ||
+		    view() || view.name !== 'isView' || view.length !== 1) throw 900;
+		throw value.read() + other.tail;
+	",
+		)
+		.unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in 0..1800 {
+		let status = interpreter.step(19);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		let mut restored = Interpreter::restore(&mut destination, &image)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+		assert_eq!(drive(&mut restored, 2), expected);
+	}
+	panic!("derived DataView did not finish");
+}

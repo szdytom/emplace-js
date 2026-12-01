@@ -140,7 +140,11 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, value: Record) {
 	heap.write(id, state);
 }
 
-pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
+pub(crate) fn step(
+	heap: &mut Heap<'_>,
+	id: Id,
+	new_target: Id,
+) -> Result<Step, MemoryError> {
 	let mut state = heap.read(id);
 	let operation = operation(state);
 	let target = heap.read(state.edges[TARGET]);
@@ -209,7 +213,21 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 				if position + length > u64::from(buffer::byte_length(target)) {
 					return Ok(Step::RangeError);
 				}
-				let prototype = object::data_view_prototype(heap)?;
+				let inherited = if new_target == Id::NONE {
+					Id::NONE
+				} else {
+					let value = object::function_prototype(heap, new_target)?;
+					if object::stores_properties(value) {
+						value.edges[1]
+					} else {
+						Id::NONE
+					}
+				};
+				let prototype = if inherited == Id::NONE {
+					object::data_view_prototype(heap)?
+				} else {
+					inherited
+				};
 				heap.require(2)?;
 				let mut view = Record::new(Kind::DataView);
 				view.edges[0] = state.edges[TARGET];
