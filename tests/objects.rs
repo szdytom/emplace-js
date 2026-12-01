@@ -1092,6 +1092,67 @@ fn static_fields_run_in_source_order_after_keys_and_methods_are_installed() {
 }
 
 #[test]
+fn static_blocks_share_the_ordered_class_initialization_sequence() {
+	let source = r#"
+		let events = '';
+		let counter = 1;
+		class Base { static offset(value) { return this.seed + value; } }
+		class Derived extends Base {
+			static first = (events += 'f', 2);
+			static {
+				events += 'b';
+				if (local !== undefined || Derived !== this || new.target !== undefined) throw 1;
+				var local = 19;
+				{ var nested = 21; }
+				let counter = 0;
+				while (true) {
+					counter++;
+					if (counter === 1) continue;
+					break;
+				}
+				const compute = () => { return super.offset(local + nested); };
+				this.seed = counter;
+				this.answer = compute();
+				this.argument = (function () { return arguments[0]; })(42);
+				try { eval('arguments'); throw 2; }
+				catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+			}
+			static [(events += 'k', 'last')] = (events += 'l', this.answer);
+			static { events += 'z'; }
+		}
+		if (events !== 'kfblz' || Derived.last !== 42 || Derived.argument !== 42) throw 3;
+		if (counter !== 1 || typeof local !== 'undefined' || typeof nested !== 'undefined') throw 4;
+		try {
+			class Aborted { static { throw 12; } static { events += 'x'; } }
+			throw 5;
+		} catch (error) { if (error !== 12 || events !== 'kfblz') throw error; }
+		throw Derived.last;
+	"#;
+	let mut memory = vec![0; 256 * 1024];
+	let mut destination = vec![0; 256 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1500 {
+		let status = interpreter.step(23);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter =
+			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}");
+			});
+	}
+	panic!("static block evaluation did not finish");
+}
+
+#[test]
 fn new_target_requires_a_function_context_and_the_literal_property_name() {
 	for source in [
 		"new.target;",
@@ -1153,6 +1214,11 @@ fn base_classes_construct_instances_with_hidden_methods_and_private_name_binding
 		"class C { static value = {arguments}; }",
 		"class C { static value = await 0; }",
 		"class C { static value = 1 static another = 2; }",
+		"class C { static { await 0; } }",
+		"class C { static { () => arguments; } }",
+		"class C extends Object { static { super(); } }",
+		"function f() { class C { static { return 1; } } }",
+		"while (false) { class C { static { break; } } }",
 		"class C { constructor() { super(); } }",
 		"class C extends Object { constructor() { function f() { super(); } } }",
 		"class C extends Object { static f() { super(); } }",

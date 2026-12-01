@@ -271,7 +271,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 120;
+const VERSION: u32 = 121;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -578,10 +578,10 @@ impl<'mem> Interpreter<'mem> {
 				let valid = match record.kind {
 					Kind::Root => false,
 					Kind::Realm => object::valid_realm(&heap, record),
-					Kind::ClassHeritage | Kind::ClassField => {
+					Kind::ClassHeritage | Kind::ClassElement => {
 						class::valid(&heap, record)
 					}
-					Kind::SuperReference | Kind::StaticFieldState => {
+					Kind::SuperReference | Kind::StaticElementState => {
 						evaluation::valid(&heap, record)
 					}
 					Kind::LexicalReceiver => {

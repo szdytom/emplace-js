@@ -5,7 +5,7 @@ use crate::{
 
 const PROTOTYPE: usize = 0;
 const SUPERCLASS: usize = 1;
-const STATIC_FIELDS: usize = 2;
+const STATIC_ELEMENTS: usize = 2;
 const FIELD_NEXT: usize = 0;
 const FIELD_KEY: usize = 1;
 const FIELD_INITIALIZER: usize = 2;
@@ -37,30 +37,30 @@ fn ensure_metadata(heap: &mut Heap<'_>, id: Id) -> Result<Id, MemoryError> {
 	Ok(metadata)
 }
 
-pub(crate) fn add_static_field(
+pub(crate) fn add_static_element(
 	heap: &mut Heap<'_>,
 	class: Id,
 	key: Id,
 	initializer: Id,
 ) -> Result<(), MemoryError> {
 	let metadata = ensure_metadata(heap, class)?;
-	let key_record = heap.read(key);
-	let key = if key_record.kind == Kind::Instruction {
-		key
-	} else {
+	let key = if let Some(mut record) =
+		heap.get(key).filter(|entry| entry.kind == Kind::Operand)
+	{
 		heap.require(2)?;
-		let mut key = key_record;
-		key.edges[0] = Id::NONE;
-		intrinsic::detach_receiver(&mut key);
-		heap.allocate(key)?
+		record.edges[0] = Id::NONE;
+		intrinsic::detach_receiver(&mut record);
+		heap.allocate(record)?
+	} else {
+		key
 	};
-	let mut field = Record::new(Kind::ClassField);
+	let mut field = Record::new(Kind::ClassElement);
 	field.edges[FIELD_KEY] = key;
 	field.edges[FIELD_INITIALIZER] = initializer;
 	let field = heap.allocate(field)?;
 	let mut record = heap.read(metadata);
-	if let Some(mut first) = heap.get(record.edges[STATIC_FIELDS]) {
-		let head = record.edges[STATIC_FIELDS];
+	if let Some(mut first) = heap.get(record.edges[STATIC_ELEMENTS]) {
+		let head = record.edges[STATIC_ELEMENTS];
 		let tail = first.edges[FIELD_TAIL];
 		if let Some(mut last) = heap.get(tail) {
 			last.edges[FIELD_NEXT] = field;
@@ -71,25 +71,25 @@ pub(crate) fn add_static_field(
 		first.edges[FIELD_TAIL] = field;
 		heap.write(head, first);
 	} else {
-		record.edges[STATIC_FIELDS] = field;
+		record.edges[STATIC_ELEMENTS] = field;
 		heap.write(metadata, record);
 	}
 	Ok(())
 }
 
-pub(crate) fn static_fields(heap: &Heap<'_>, class: Id) -> Id {
+pub(crate) fn static_elements(heap: &Heap<'_>, class: Id) -> Id {
 	metadata(heap, heap.read(class))
-		.map_or(Id::NONE, |record| record.edges[STATIC_FIELDS])
+		.map_or(Id::NONE, |record| record.edges[STATIC_ELEMENTS])
 }
 
-pub(crate) fn clear_static_fields(heap: &mut Heap<'_>, class: Id) {
+pub(crate) fn clear_static_elements(heap: &mut Heap<'_>, class: Id) {
 	let metadata = heap.read(class).edges[lexical::FUNCTION_PROTOTYPE];
 	let mut record = heap.read(metadata);
-	record.edges[STATIC_FIELDS] = Id::NONE;
+	record.edges[STATIC_ELEMENTS] = Id::NONE;
 	heap.write(metadata, record);
 }
 
-pub(crate) fn field_parts(field: Record) -> (Id, Id, Id) {
+pub(crate) fn element_parts(field: Record) -> (Id, Id, Id) {
 	(
 		field.edges[FIELD_NEXT],
 		field.edges[FIELD_KEY],
@@ -172,13 +172,15 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	let optional = |id, kind| {
 		id == Id::NONE || heap.get(id).is_some_and(|entry| entry.kind == kind)
 	};
-	if record.kind == Kind::ClassField {
-		return optional(record.edges[FIELD_NEXT], Kind::ClassField)
+	if record.kind == Kind::ClassElement {
+		return optional(record.edges[FIELD_NEXT], Kind::ClassElement)
 			&& optional(record.edges[FIELD_INITIALIZER], Kind::Function)
-			&& optional(record.edges[FIELD_TAIL], Kind::ClassField)
-			&& heap
-				.get(record.edges[FIELD_KEY])
-				.is_some_and(|key| field_key(heap, key).is_some())
+			&& optional(record.edges[FIELD_TAIL], Kind::ClassElement)
+			&& (record.edges[FIELD_KEY] == Id::NONE
+				&& record.edges[FIELD_INITIALIZER] != Id::NONE
+				|| heap
+					.get(record.edges[FIELD_KEY])
+					.is_some_and(|key| field_key(heap, key).is_some()))
 			&& record.edges[4] == Id::NONE;
 	}
 	record.data[EXPLICIT_CONSTRUCTOR] <= 1
@@ -192,6 +194,6 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					&& (is_null(operand)
 						|| intrinsic::constructable(heap, operand))
 			}))
-		&& optional(record.edges[STATIC_FIELDS], Kind::ClassField)
+		&& optional(record.edges[STATIC_ELEMENTS], Kind::ClassElement)
 		&& record.edges[3..].iter().all(|&id| id == Id::NONE)
 }

@@ -21,6 +21,7 @@ const LOOP_DEPTH: usize = 8;
 const ASYNC_CONTEXT: usize = 12;
 const PARAMETER_CONTEXT: usize = 13;
 const FUNCTION_CONTEXT: usize = 15;
+const NO_RETURN: usize = 16;
 const EXPONENT_PRECEDENCE: u8 = 20;
 const UNARY_PRECEDENCE: u8 = 21;
 const CONSTRUCTOR_HEAD: u8 = 23;
@@ -39,9 +40,9 @@ pub(crate) const EVAL_CONTEXT: usize = 2;
 pub(crate) const HAS_NEW_TARGET: u8 = 1;
 pub(crate) const HAS_SUPER_CALL: u8 = 2;
 pub(crate) const HAS_SUPER_PROPERTY: u8 = 4;
-pub(crate) const IN_FIELD_INITIALIZER: u8 = 8;
+pub(crate) const IN_CLASS_INITIALIZER: u8 = 8;
 pub(crate) const MAX_EVAL_CONTEXT: u8 =
-	HAS_NEW_TARGET | HAS_SUPER_CALL | HAS_SUPER_PROPERTY | IN_FIELD_INITIALIZER;
+	HAS_NEW_TARGET | HAS_SUPER_CALL | HAS_SUPER_PROPERTY | IN_CLASS_INITIALIZER;
 pub(crate) const STATIC_METHOD: usize = 2;
 pub(crate) const ACCESSOR_MODE: usize = 3;
 pub(crate) const SETTER: u8 = 2;
@@ -74,6 +75,7 @@ const FUNCTION_METHOD: usize = 34;
 const PARAMETER_DEFAULTS: usize = 35;
 const ENCLOSING_PARAMETER_CONTEXT: usize = 14;
 const ENCLOSING_FUNCTION_CONTEXT: usize = 16;
+const ENCLOSING_NO_RETURN: usize = 17;
 const CLASS_DECLARATION: usize = 33;
 const CLASS_HAS_CONSTRUCTOR: usize = 2;
 const CLASS_STATIC: usize = 3;
@@ -81,7 +83,8 @@ const CLASS_CONSTRUCTOR_METHOD: usize = 4;
 const CLASS_STACK_KEY: usize = 5;
 const CLASS_METHOD_ASYNC: usize = 6;
 const CLASS_DERIVED: usize = 7;
-const CLASS_HAS_STATIC_FIELDS: usize = 23;
+const CLASS_HAS_STATIC_ELEMENTS: usize = 23;
+const CLASS_INITIALIZER_BLOCK: usize = 3;
 const FUNCTION_SUPER_CALL: usize = 7;
 const CALL_SUPER: usize = 15;
 const COMPUTED_SUPER: usize = 17;
@@ -243,12 +246,13 @@ pub(crate) enum Op {
 	ResolveSuperProperty,
 	AddClassField,
 	AddClassFieldIndex,
-	InitializeStaticFields,
-	StaticFieldResult,
+	InitializeStaticElements,
+	StaticElementResult,
+	AddClassStaticBlock,
 }
 
 impl Op {
-	const ALL: [Self; 140] = [
+	const ALL: [Self; 141] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -387,8 +391,9 @@ impl Op {
 		Self::ResolveSuperProperty,
 		Self::AddClassField,
 		Self::AddClassFieldIndex,
-		Self::InitializeStaticFields,
-		Self::StaticFieldResult,
+		Self::InitializeStaticElements,
+		Self::StaticElementResult,
+		Self::AddClassStaticBlock,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -521,12 +526,13 @@ enum Task {
 	AssignmentBindingDefault,
 	AssignmentBindingReference,
 	ClassFieldStart,
-	ClassFieldInitializer,
+	ClassInitializer,
 	ClassField,
+	ClassStaticBlock,
 }
 
 impl Task {
-	const ALL: [Self; 124] = [
+	const ALL: [Self; 125] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -649,8 +655,9 @@ impl Task {
 		Self::AssignmentBindingDefault,
 		Self::AssignmentBindingReference,
 		Self::ClassFieldStart,
-		Self::ClassFieldInitializer,
+		Self::ClassInitializer,
 		Self::ClassField,
+		Self::ClassStaticBlock,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -1243,6 +1250,8 @@ impl Compiler<'_, '_> {
 		task.set_word(8, 0);
 		task.set_word(ENCLOSING_LOOPS, self.state.word(LOOP_DEPTH));
 		self.state.set_word(LOOP_DEPTH, 0);
+		task.data[ENCLOSING_NO_RETURN] = self.state.data[NO_RETURN];
+		self.state.data[NO_RETURN] = 0;
 		task.data[ENCLOSING_ASYNC] = self.state.data[ASYNC_CONTEXT];
 		self.state.data[ASYNC_CONTEXT] = task.data[FUNCTION_ASYNC];
 		task.data[ENCLOSING_FUNCTION_CONTEXT] =
@@ -1301,7 +1310,7 @@ impl Compiler<'_, '_> {
 			task.edges[4] = declaration;
 		}
 		task.data[CLASS_HAS_CONSTRUCTOR] = 0;
-		task.data[CLASS_HAS_STATIC_FIELDS] = 0;
+		task.data[CLASS_HAS_STATIC_ELEMENTS] = 0;
 		task.data[CLASS_DERIVED] = u8::from(derived);
 		if derived {
 			self.consume(token);
@@ -1468,11 +1477,57 @@ impl Compiler<'_, '_> {
 		Ok(())
 	}
 
-	fn check_field_reference(&self, token: Record) -> Result<(), CompileError> {
-		if self.state.data[FUNCTION_CONTEXT] & IN_FIELD_INITIALIZER != 0
+	fn check_initializer_reference(
+		&self,
+		token: Record,
+	) -> Result<(), CompileError> {
+		if self.state.data[FUNCTION_CONTEXT] & IN_CLASS_INITIALIZER != 0
 			&& syntax::matches_text(self.heap, token, b"arguments")
 		{
 			return Err(CompileError::Syntax(token.word(4)));
+		}
+		Ok(())
+	}
+
+	fn begin_class_initializer(
+		&mut self,
+		parent: Id,
+		block: bool,
+	) -> Result<(), MemoryError> {
+		self.heap.require(4)?;
+		self.consume(self.token());
+		let mut initializer = Record::new(Kind::Task);
+		initializer.data[0] = Task::ClassInitializer as u8;
+		initializer.data[CLASS_INITIALIZER_BLOCK] = u8::from(block);
+		initializer.edges[0] = parent;
+		initializer.edges[1] = self.append(Op::Jump)?;
+		initializer.edges[2] = self.append(Op::OpenScope)?;
+		let outer = self.current_scope();
+		initializer.edges[3] = outer;
+		self.set_scope(initializer.edges[2]);
+		initializer.data[ENCLOSING_ASYNC] = self.state.data[ASYNC_CONTEXT];
+		initializer.data[ENCLOSING_PARAMETER_CONTEXT] =
+			self.state.data[PARAMETER_CONTEXT];
+		initializer.data[ENCLOSING_FUNCTION_CONTEXT] =
+			self.state.data[FUNCTION_CONTEXT];
+		initializer.data[ENCLOSING_NO_RETURN] = self.state.data[NO_RETURN];
+		initializer.set_word(ENCLOSING_LOOPS, self.state.word(LOOP_DEPTH));
+		self.state.data[ASYNC_CONTEXT] = 0;
+		self.state.data[PARAMETER_CONTEXT] = 0;
+		self.state.data[NO_RETURN] = u8::from(block);
+		self.state.set_word(LOOP_DEPTH, 0);
+		self.state.data[FUNCTION_CONTEXT] =
+			HAS_NEW_TARGET | HAS_SUPER_PROPERTY | IN_CLASS_INITIALIZER;
+		self.next_function_depth(true);
+		self.state.edges[TOP] = self.heap.allocate(initializer)?;
+		if block {
+			self.push(Task::Statements, FUNCTION_BODY)?;
+			let body = self.state.edges[TOP];
+			let mut record = self.heap.read(body);
+			record.edges[1] = outer;
+			self.heap.write(body, record);
+		} else {
+			self.push(Task::Expression, 0)?;
 		}
 		Ok(())
 	}
@@ -3108,7 +3163,9 @@ impl Compiler<'_, '_> {
 				_ => {
 					match symbol {
 						Token::Return => {
-							if self.state.word(FUNCTION_DEPTH) == 0 {
+							if self.state.word(FUNCTION_DEPTH) == 0
+								|| self.state.data[NO_RETURN] != 0
+							{
 								return Err(CompileError::Syntax(
 									token.word(4),
 								));
@@ -4278,7 +4335,7 @@ impl Compiler<'_, '_> {
 						return Ok(());
 					}
 					Token::Name => {
-						self.check_field_reference(token)?;
+						self.check_initializer_reference(token)?;
 						let name = self.state.edges[TOKEN];
 						let next = self.heap.read(token.edges[0]);
 						let async_arrow = arg == 0
@@ -4619,6 +4676,7 @@ impl Compiler<'_, '_> {
 				}
 				self.next_function_depth(false);
 				self.state.set_word(LOOP_DEPTH, task.word(ENCLOSING_LOOPS));
+				self.state.data[NO_RETURN] = task.data[ENCLOSING_NO_RETURN];
 				self.state.data[ASYNC_CONTEXT] = task.data[ENCLOSING_ASYNC];
 				self.state.data[FUNCTION_CONTEXT] =
 					task.data[ENCLOSING_FUNCTION_CONTEXT];
@@ -4685,7 +4743,7 @@ impl Compiler<'_, '_> {
 						1 + u32::from(task.edges[1] != Id::NONE)
 							+ 2 * u32::from(task.edges[4] != Id::NONE)
 							+ u32::from(
-								task.data[CLASS_HAS_STATIC_FIELDS] != 0,
+								task.data[CLASS_HAS_STATIC_ELEMENTS] != 0,
 							),
 					)?;
 					if task.edges[4] != Id::NONE {
@@ -4697,8 +4755,8 @@ impl Compiler<'_, '_> {
 						)?;
 						task.edges[4] = Id::NONE;
 					}
-					if task.data[CLASS_HAS_STATIC_FIELDS] != 0 {
-						self.append(Op::InitializeStaticFields)?;
+					if task.data[CLASS_HAS_STATIC_ELEMENTS] != 0 {
+						self.append(Op::InitializeStaticElements)?;
 					}
 					self.emit(
 						Op::CloseScope,
@@ -4720,6 +4778,14 @@ impl Compiler<'_, '_> {
 					}
 				}
 				Token::Semicolon => self.consume(token),
+				_ if syntax::matches_text(self.heap, token, b"static")
+					&& self.heap.read(token.edges[0]).data[0]
+						== Token::LeftBrace as u8 =>
+				{
+					self.consume(token);
+					self.begin_class_initializer(id, true)?;
+					self.replace(id, task, Task::ClassStaticBlock, arg);
+				}
 				symbol
 					if symbol.identifier_name()
 						|| matches!(
@@ -4760,39 +4826,23 @@ impl Compiler<'_, '_> {
 			}
 			Task::ClassFieldStart => {
 				if symbol == Token::Assign {
-					self.heap.require(4)?;
-					self.consume(token);
-					let mut initializer = Record::new(Kind::Task);
-					initializer.data[0] = Task::ClassFieldInitializer as u8;
-					initializer.edges[0] = id;
-					initializer.edges[1] = self.append(Op::Jump)?;
-					initializer.edges[2] = self.append(Op::OpenScope)?;
-					initializer.edges[3] = self.current_scope();
-					self.set_scope(initializer.edges[2]);
-					initializer.data[ENCLOSING_ASYNC] =
-						self.state.data[ASYNC_CONTEXT];
-					initializer.data[ENCLOSING_PARAMETER_CONTEXT] =
-						self.state.data[PARAMETER_CONTEXT];
-					initializer.data[ENCLOSING_FUNCTION_CONTEXT] =
-						self.state.data[FUNCTION_CONTEXT];
-					self.state.data[ASYNC_CONTEXT] = 0;
-					self.state.data[PARAMETER_CONTEXT] = 0;
-					self.state.data[FUNCTION_CONTEXT] = HAS_NEW_TARGET
-						| HAS_SUPER_PROPERTY
-						| IN_FIELD_INITIALIZER;
-					self.next_function_depth(true);
-					self.state.edges[TOP] = self.heap.allocate(initializer)?;
-					self.push(Task::Expression, 0)?;
+					self.begin_class_initializer(id, false)?;
 				} else {
 					self.append(Op::Push)?;
 				}
 				self.replace(id, task, Task::ClassField, arg);
 			}
-			Task::ClassFieldInitializer => {
+			Task::ClassInitializer => {
 				self.heap.require(2)?;
-				self.append(Op::Return)?;
+				self.append(if task.data[CLASS_INITIALIZER_BLOCK] != 0 {
+					Op::ReturnUndefined
+				} else {
+					Op::Return
+				})?;
 				self.next_function_depth(false);
 				self.set_scope(task.edges[3]);
+				self.state.set_word(LOOP_DEPTH, task.word(ENCLOSING_LOOPS));
+				self.state.data[NO_RETURN] = task.data[ENCLOSING_NO_RETURN];
 				self.state.data[ASYNC_CONTEXT] = task.data[ENCLOSING_ASYNC];
 				self.state.data[PARAMETER_CONTEXT] =
 					task.data[ENCLOSING_PARAMETER_CONTEXT];
@@ -4808,6 +4858,11 @@ impl Compiler<'_, '_> {
 				self.heap.write(function, entry);
 				self.patch(task.edges[1], function);
 				self.pop(task);
+			}
+			Task::ClassStaticBlock => {
+				self.append(Op::AddClassStaticBlock)?;
+				task.data[CLASS_HAS_STATIC_ELEMENTS] = 1;
+				self.replace(id, task, Task::ClassBody, arg);
 			}
 			Task::ClassField => {
 				if !matches!(symbol, Token::Semicolon | Token::RightBrace)
@@ -4827,7 +4882,7 @@ impl Compiler<'_, '_> {
 					self.consume(token);
 				}
 				task.edges[3] = Id::NONE;
-				task.data[CLASS_HAS_STATIC_FIELDS] = 1;
+				task.data[CLASS_HAS_STATIC_ELEMENTS] = 1;
 				self.replace(id, task, Task::ClassBody, arg);
 			}
 			Task::ClassMethod => {
@@ -4969,7 +5024,7 @@ impl Compiler<'_, '_> {
 					&& task.data[ACCESSOR_METHOD] == 0
 					&& matches!(next, Token::Comma | Token::RightBrace)
 				{
-					self.check_field_reference(token)?;
+					self.check_initializer_reference(token)?;
 					self.emit_name(Op::ResolveName, token)?;
 				} else {
 					self.object_property_value(task)?;
@@ -5427,6 +5482,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& record.data[ASYNC_CONTEXT] <= 1
 				&& record.data[PARAMETER_CONTEXT] <= 1
 				&& record.data[FUNCTION_CONTEXT] <= MAX_EVAL_CONTEXT
+				&& record.data[NO_RETURN] <= 1
 				&& is(record.edges[CONTEXT], Kind::CompilerContext)
 				&& optional(record.edges[FIRST], Kind::Instruction)
 				&& optional(record.edges[LAST], Kind::Instruction)
@@ -5673,6 +5729,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				| Task::ClassMethod
 				| Task::ClassComputed
 				| Task::ClassString
+				| Task::ClassStaticBlock
 				| Task::ClassFieldStart
 				| Task::ClassField => {
 					optional(record.edges[1], Kind::Declaration)
@@ -5680,7 +5737,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						&& optional(record.edges[4], Kind::Declaration)
 						&& record.data[CLASS_STACK_KEY] <= 1
 						&& record.data[CLASS_METHOD_ASYNC] <= 1
-						&& record.data[CLASS_HAS_STATIC_FIELDS] <= 1
+						&& record.data[CLASS_HAS_STATIC_ELEMENTS] <= 1
 						&& record.data[ACCESSOR_METHOD] <= SETTER
 						&& if task == Task::ClassString {
 							is(record.edges[3], Kind::TextBuilder)
@@ -5697,11 +5754,13 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							record.edges[3] == Id::NONE
 						}
 				}
-				Task::ClassFieldInitializer => {
+				Task::ClassInitializer => {
 					is(record.edges[1], Kind::Instruction)
 						&& is(record.edges[2], Kind::Instruction)
 						&& is(record.edges[3], Kind::Instruction)
 						&& record.edges[4] == Id::NONE
+						&& record.data[CLASS_INITIALIZER_BLOCK] <= 1
+						&& record.data[ENCLOSING_NO_RETURN] <= 1
 				}
 				Task::QuotedModuleName => {
 					record.data[1] <= QUOTED_EXPORT_NAMESPACE
@@ -5946,8 +6005,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					is(record.edges[1], Kind::Declaration)
 				} else if record.data[0] == Op::AccessorResult as u8 {
 					is(record.edges[1], Kind::Operand)
-				} else if record.data[0] == Op::StaticFieldResult as u8 {
-					is(record.edges[1], Kind::StaticFieldState)
+				} else if record.data[0] == Op::StaticElementResult as u8 {
+					is(record.edges[1], Kind::StaticElementState)
 				} else if matches!(
 					Op::decode(record.data[0]),
 					Some(
