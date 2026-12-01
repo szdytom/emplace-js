@@ -3969,6 +3969,23 @@ fn invoke<C>(
 			native::set_builtin_cursor(heap, frame, cursor);
 			return Ok(work);
 		}
+		Outcome::ArrayPop(receiver) => {
+			let running = crate::array_pop::start(
+				heap,
+				job.edges[STACK],
+				frame,
+				instruction.edges[0],
+				receiver,
+			)?;
+			if let Some(running) = running {
+				job.edges[STACK] = running.stack;
+				job.edges[ACTIVE] = running.instruction;
+				job.edges[NATIVE] = Id::NONE;
+			} else {
+				raise_runtime(heap, job, TYPE);
+			}
+			return Ok(work);
+		}
 		Outcome::StepArrayJoin(cursor) => {
 			let result = match crate::array_join::step(heap, cursor)? {
 				crate::array_join::Step::Pending => return Ok(work),
@@ -4821,6 +4838,24 @@ fn execute(
 				guard.edges[0],
 				result,
 			);
+		}
+		Op::ArrayPopContinue => {
+			use crate::array_pop::{self, Step};
+			match array_pop::step(heap, job.edges[STACK], instruction)? {
+				Step::Run(running) => {
+					job.edges[STACK] = running.stack;
+					job.edges[ACTIVE] = running.instruction;
+					return Ok(());
+				}
+				Step::Done { stack, value } => {
+					job.edges[STACK] = native::push_operand(
+						heap,
+						instruction.edges[1],
+						stack,
+						value,
+					);
+				}
+			}
 		}
 		Op::BulkDescriptorValue => {
 			let value = heap.read(job.edges[STACK]);

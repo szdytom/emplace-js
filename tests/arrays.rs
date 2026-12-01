@@ -239,6 +239,70 @@ fn array_indices_search_prototypes_and_keep_the_original_receiver() {
 	panic!("inherited array access did not finish");
 }
 
+#[test]
+fn pop_reads_the_element_then_deletes_and_sets_length_across_restores() {
+	let source = r#"
+		const pop = Array.prototype.pop;
+		let order = "";
+		const object = {
+			get length() {
+				order += "L";
+				return {valueOf() { order += "C"; return "2.9"; }};
+			},
+			set length(value) {
+				if (this !== object || value !== 1 || 1 in this) throw 1;
+				order += "S";
+			},
+			get 1() { order += "G"; return 11; }
+		};
+		const first = pop.call(object);
+		if (order !== "LCGS" || Object.hasOwn(object, "1")) throw 2;
+		const large = {length: 4294967297, "4294967296": 9};
+		const second = pop.call(large);
+		if (large.length !== 4294967296 || "4294967296" in large) throw 3;
+
+		const array = [5, 0];
+		Object.defineProperty(array, "1", {
+			configurable: true,
+			get() { array[2] = 99; return 22; }
+		});
+		const third = array.pop();
+		if (array.length !== 1 || 2 in array || array[0] !== 5) throw 4;
+		Object.defineProperty(Array.prototype, "0", {value: 12, configurable: true});
+		const inherited = new Array(1);
+		if (inherited.pop() !== 12 || inherited.length !== 0) throw 5;
+		delete Array.prototype[0];
+		try { pop.call("abc"); throw 6; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		try { pop.call(null); throw 7; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		if (pop.call(3) !== undefined) throw 8;
+		throw first + second + third;
+	"#;
+	let mut memory = vec![0; 192 * 1024];
+	let mut destination = vec![0; 192 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1200 {
+		let status = interpreter.step(31);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("array pop did not finish");
+}
+
 fn run(interpreter: &mut Interpreter<'_>) -> StepStatus {
 	for _ in 0..20_000 {
 		match interpreter.step(1) {

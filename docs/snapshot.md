@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 95 |
+| 8 | 4 | Format version, currently 96 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -135,6 +135,10 @@ All payload integers are unsigned unless otherwise specified.
 | 101 | Array length change | Array, optional original length operand | Conversion or application phase at 0, requested attribute flags at 1, converted 32-bit length at 4 |
 
 ## Evaluation state
+
+`ArrayPopContinue` keeps the native call frame and the source span for
+`length`. Payload byte 1 selects the next phase and the retained index
+occupies eight bytes starting at byte 8.
 
 Destructuring assignment target receivers and computed keys are ordinary
 operand slots. `RotateBindingInputs` records the target width at payload

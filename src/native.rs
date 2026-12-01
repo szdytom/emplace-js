@@ -405,6 +405,7 @@ pub(crate) enum Outcome {
 		separator: Record,
 	},
 	StepArrayJoin(Id),
+	ArrayPop(Record),
 	StepStringify(Id),
 	StartPropertyDefinition {
 		arguments: Id,
@@ -642,7 +643,6 @@ pub(crate) fn step<C>(
 									| Builtin::Register
 									| Builtin::Unregister
 									| Builtin::ArrayPush
-									| Builtin::ArrayPop
 									| Builtin::PromiseThen
 									| Builtin::PromiseCatch
 									| Builtin::PromiseFinally
@@ -1496,15 +1496,10 @@ pub(crate) fn step<C>(
 				return (Outcome::Return(Value::Boolean(result)), 1);
 			}
 			Builtin::ArrayPop => {
-				let receiver = frame.edges[GLOBAL];
-				if receiver == Id::NONE {
-					return (Outcome::NotCallable, 1);
-				}
-				return (
-					array::pop(heap, receiver)
-						.map_or(Outcome::NotCallable, Outcome::Resolved),
-					1,
-				);
+				let receiver = heap
+					.get(frame.edges[GLOBAL])
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				return (Outcome::ArrayPop(receiver), 1);
 			}
 			Builtin::ArrayJoin => {
 				let cursor = frame.edges[NAME_CURSOR];

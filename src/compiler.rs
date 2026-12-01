@@ -207,10 +207,11 @@ pub(crate) enum Op {
 	RotateBindingInputs,
 	ArrayLengthValue,
 	ArrayIteratorValue,
+	ArrayPopContinue,
 }
 
 impl Op {
-	const ALL: [Self; 119] = [
+	const ALL: [Self; 120] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -330,6 +331,7 @@ impl Op {
 		Self::RotateBindingInputs,
 		Self::ArrayLengthValue,
 		Self::ArrayIteratorValue,
+		Self::ArrayPopContinue,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -5412,6 +5414,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						record.data[ENUMERATE_KEYS] == 0
 					}
 					Some(Op::ReadParameter) => record.data[PARAMETER_REST] <= 1,
+					Some(Op::ArrayPopContinue) => {
+						crate::array_pop::valid(heap, record)
+					}
 					Some(Op::RotateBindingInputs) => {
 						(1..=2).contains(&record.data[BINDING_SOURCE_SLOTS])
 							&& (1..=2)
@@ -5521,6 +5526,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(
 						Op::DescriptorField
 							| Op::ArrayIteratorValue
+							| Op::ArrayPopContinue
 							| Op::OwnValueResult
 							| Op::ObjectTagResult
 							| Op::BulkDescriptorValue

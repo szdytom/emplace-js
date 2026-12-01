@@ -70,7 +70,7 @@ pub(crate) fn start_sequence(
 	heap.allocate(list)
 }
 
-fn list_length(number: f64) -> u64 {
+pub(crate) fn to_length(number: f64) -> u64 {
 	number.clamp(0.0, 9_007_199_254_740_991.0) as u64
 }
 
@@ -178,7 +178,7 @@ fn read(heap: &mut Heap<'_>, list: &mut Record) -> Result<Read, MemoryError> {
 				list.set_number(
 					LENGTH,
 					Value::decode(&value)
-						.map_or(0, |value| list_length(value.numeric())),
+						.map_or(0, |value| to_length(value.numeric())),
 				);
 				list.edges[CURSOR] = Id::NONE;
 				list.data[0] = FIND_INDEX;
@@ -190,7 +190,7 @@ fn read(heap: &mut Heap<'_>, list: &mut Record) -> Result<Read, MemoryError> {
 			syntax::NumericStep::Invalid => 0.0,
 			syntax::NumericStep::Done(number) => number,
 		};
-		list.set_number(LENGTH, list_length(number));
+		list.set_number(LENGTH, to_length(number));
 		list.edges[CURSOR] = Id::NONE;
 		list.data[0] = FIND_INDEX;
 	} else if index == list.number(LENGTH) {

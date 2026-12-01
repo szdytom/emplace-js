@@ -218,31 +218,6 @@ pub(crate) fn remove_item(heap: &mut Heap<'_>, owner: Id, item: Id) {
 	heap.write(owner, array);
 }
 
-pub(crate) fn pop(heap: &mut Heap<'_>, id: Id) -> Option<Record> {
-	let mut array = heap.read(id);
-	let length = array.word(0);
-	let mut value = Record::new(Kind::Operand);
-	if length == 0 {
-		return length_writable(array).then_some(value);
-	}
-	if let Some(tail) = heap
-		.get(array.edges[TAIL])
-		.filter(|tail| tail.word(INDEX) == length - 1)
-	{
-		if object::attributes(tail) & object::CONFIGURABLE == 0 {
-			return None;
-		}
-		value = operand(tail);
-		unlink(heap, &mut array, tail);
-	}
-	let writable = length_writable(array);
-	if writable {
-		array.set_word(0, length - 1);
-	}
-	heap.write(id, array);
-	writable.then_some(value)
-}
-
 pub(crate) enum Resize {
 	Pending,
 	Done,

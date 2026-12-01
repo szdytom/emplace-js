@@ -257,6 +257,7 @@ impl Builtin {
 				| Self::ArrayValues
 				| Self::ArrayKeys
 				| Self::ArrayEntries
+				| Self::ArrayPop
 				| Self::StringIterator
 				| Self::ArrayIteratorNext
 				| Self::StringIteratorNext
@@ -784,10 +785,7 @@ pub(crate) fn detach_receiver(value: &mut Record) {
 
 pub(crate) fn uses_array_receiver(value: Record) -> bool {
 	value.data[0] == BUILTIN_FUNCTION
-		&& matches!(
-			Builtin::decode(value.data[1]),
-			Some(Builtin::ArrayPush | Builtin::ArrayPop)
-		)
+		&& matches!(Builtin::decode(value.data[1]), Some(Builtin::ArrayPush))
 }
 
 pub(crate) fn uses_object_receiver(value: Record) -> bool {
@@ -855,7 +853,7 @@ pub(crate) fn bind_explicit_receiver(
 		Builtin::DateMethod => DATE_OBJECT,
 		Builtin::WeakDeref => WEAK_REFERENCE,
 		Builtin::Register | Builtin::Unregister => REGISTRY,
-		Builtin::ArrayPush | Builtin::ArrayPop => ARRAY,
+		Builtin::ArrayPush => ARRAY,
 		Builtin::PromiseThen
 		| Builtin::PromiseCatch
 		| Builtin::PromiseFinally => PROMISE,
@@ -1030,7 +1028,7 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 					operand.edges[2] == Id::NONE
 						&& error::Class::decode(operand.data[3]).is_some()
 				}
-				Some(Builtin::ArrayPush | Builtin::ArrayPop) => {
+				Some(Builtin::ArrayPush) => {
 					operand.edges[2] == Id::NONE
 						|| heap.get(operand.edges[2]).is_some_and(|array| {
 							array.kind == crate::heap::Kind::Array

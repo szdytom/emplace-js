@@ -8,6 +8,7 @@ mod apply_arguments;
 mod array;
 mod array_join;
 mod array_length;
+mod array_pop;
 mod binding_object;
 mod bound;
 mod buffer;
@@ -268,7 +269,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 95;
+const VERSION: u32 = 96;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
