@@ -4,7 +4,10 @@
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
+mod compiler;
+mod evaluation;
 mod heap;
+mod syntax;
 
 use heap::{Heap, Id, Kind, Record, SLOT_BYTES};
 
@@ -17,6 +20,89 @@ pub enum MemoryError {
 	Exhausted,
 	/// A replacement region must provide more usable capacity than the old one.
 	ReplacementNotLarger,
+}
+
+/// Failure to schedule a module for evaluation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StartError {
+	/// A previous evaluation is still in progress.
+	Busy,
+	/// The source and its initial state could not fit in the region.
+	Memory(MemoryError),
+}
+
+impl From<MemoryError> for StartError {
+	fn from(error: MemoryError) -> Self {
+		Self::Memory(error)
+	}
+}
+
+/// A JavaScript primitive value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Value {
+	Undefined,
+	Null,
+	Boolean(bool),
+	Number(f64),
+}
+
+impl Value {
+	fn encode(self, record: &mut Record) {
+		let (tag, bits) = match self {
+			Self::Undefined => (0, 0),
+			Self::Null => (1, 0),
+			Self::Boolean(false) => (2, 0),
+			Self::Boolean(true) => (3, 0),
+			Self::Number(number) => (4, number.to_bits()),
+		};
+		record.data[7] = tag;
+		record.set_number(8, bits);
+	}
+
+	fn decode(record: &Record) -> Option<Self> {
+		Some(match record.data[7] {
+			0 => Self::Undefined,
+			1 => Self::Null,
+			2 => Self::Boolean(false),
+			3 => Self::Boolean(true),
+			4 => Self::Number(f64::from_bits(record.number(8))),
+			_ => return None,
+		})
+	}
+
+	fn numeric(self) -> f64 {
+		match self {
+			Self::Undefined => f64::NAN,
+			Self::Null | Self::Boolean(false) => 0.0,
+			Self::Boolean(true) => 1.0,
+			Self::Number(number) => number,
+		}
+	}
+
+	fn truthy(self) -> bool {
+		match self {
+			Self::Undefined | Self::Null => false,
+			Self::Boolean(value) => value,
+			Self::Number(number) => number != 0.0 && !number.is_nan(),
+		}
+	}
+}
+
+/// A JavaScript parse failure or an uncaught exception.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ScriptError {
+	Syntax { offset: u32 },
+	Thrown(Value),
+}
+
+/// Result of advancing the interpreter for one host tick.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum StepStatus {
+	Idle,
+	BudgetExhausted,
+	MemoryExhausted,
+	Complete,
+	Failed(ScriptError),
 }
 
 /// Failure to decode or store a snapshot.
@@ -327,7 +413,12 @@ impl<'mem> Interpreter<'mem> {
 		let mut heap = Heap::restore(memory, image, count)?;
 		let root = Id::new(1);
 		let record = heap.get(root).ok_or(SnapshotError::Malformed)?;
-		if record.kind != Kind::Root {
+		if record.kind != Kind::Root
+			|| (record.edges[evaluation::JOB] != Id::NONE
+				&& heap
+					.get(record.edges[evaluation::JOB])
+					.is_none_or(|job| job.kind != Kind::Evaluation))
+		{
 			return Err(SnapshotError::Malformed);
 		}
 		let mut remaining = count - 1;
@@ -348,6 +439,22 @@ impl<'mem> Interpreter<'mem> {
 		for index in 2..=count {
 			let id = Id::new(index);
 			if let Some(record) = heap.get(id) {
+				let valid = match record.kind {
+					Kind::Root => false,
+					Kind::Source | Kind::Lexer | Kind::Token => {
+						syntax::valid(&heap, record)
+					}
+					Kind::Compiler | Kind::Task | Kind::Instruction => {
+						compiler::valid(&heap, record)
+					}
+					Kind::Evaluation | Kind::Operand => {
+						evaluation::valid(&heap, record)
+					}
+					_ => true,
+				};
+				if !valid {
+					return Err(SnapshotError::Malformed);
+				}
 				if record.kind == Kind::Handle {
 					heap.write(id, Record::new(Kind::Handle));
 				}

@@ -27,6 +27,14 @@ pub(crate) enum Kind {
 	SnapshotKey = 3,
 	Object = 4,
 	Weak = 5,
+	Source = 6,
+	Lexer = 7,
+	Token = 8,
+	Compiler = 9,
+	Task = 10,
+	Instruction = 11,
+	Evaluation = 12,
+	Operand = 13,
 }
 
 impl Kind {
@@ -37,6 +45,14 @@ impl Kind {
 			3 => Self::SnapshotKey,
 			4 => Self::Object,
 			5 => Self::Weak,
+			6 => Self::Source,
+			7 => Self::Lexer,
+			8 => Self::Token,
+			9 => Self::Compiler,
+			10 => Self::Task,
+			11 => Self::Instruction,
+			12 => Self::Evaluation,
+			13 => Self::Operand,
 			_ => return None,
 		})
 	}
@@ -60,6 +76,14 @@ impl Record {
 			edges: [Id::NONE; EDGE_COUNT],
 			data: [0; DATA_BYTES],
 		}
+	}
+
+	pub(crate) fn word(&self, offset: usize) -> u32 {
+		read_word(&self.data, offset)
+	}
+
+	pub(crate) fn set_word(&mut self, offset: usize, word: u32) {
+		write_word(&mut self.data, offset, word);
 	}
 
 	pub(crate) fn number(&self, offset: usize) -> u64 {
@@ -272,6 +296,10 @@ impl<'mem> Heap<'mem> {
 		slot.fill(0);
 		write_word(slot, 4, previous.0);
 		self.free = id;
+	}
+
+	pub(crate) fn is_collecting(&self) -> bool {
+		self.phase != Phase::Idle
 	}
 
 	/// Inspects at most one slot and its fixed set of edges.

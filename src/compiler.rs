@@ -1,0 +1,439 @@
+use crate::heap::{Heap, Id, Kind, Record};
+use crate::syntax::Token;
+use crate::{MemoryError, Value};
+
+const TOKEN: usize = 0;
+const FIRST: usize = 1;
+const LAST: usize = 2;
+const TOP: usize = 3;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub(crate) enum Op {
+	Nop = 0,
+	Push,
+	Drop,
+	Throw,
+	Jump,
+	JumpFalse,
+	Positive,
+	Negative,
+	Not,
+	Add,
+	Subtract,
+	Multiply,
+	Divide,
+	Remainder,
+	Less,
+	LessEqual,
+	Greater,
+	GreaterEqual,
+	StrictEqual,
+	StrictNotEqual,
+}
+
+impl Op {
+	const ALL: [Self; 20] = [
+		Self::Nop,
+		Self::Push,
+		Self::Drop,
+		Self::Throw,
+		Self::Jump,
+		Self::JumpFalse,
+		Self::Positive,
+		Self::Negative,
+		Self::Not,
+		Self::Add,
+		Self::Subtract,
+		Self::Multiply,
+		Self::Divide,
+		Self::Remainder,
+		Self::Less,
+		Self::LessEqual,
+		Self::Greater,
+		Self::GreaterEqual,
+		Self::StrictEqual,
+		Self::StrictNotEqual,
+	];
+
+	pub(crate) fn decode(byte: u8) -> Option<Self> {
+		Self::ALL.get(byte as usize).copied()
+	}
+}
+
+#[derive(Clone, Copy, PartialEq)]
+#[repr(u8)]
+enum Task {
+	Statements = 0,
+	Statement,
+	ControlStart,
+	ControlTest,
+	ControlBody,
+	Alternate,
+	Expression,
+	Infix,
+	Group,
+	Emit,
+	Terminator,
+}
+
+impl Task {
+	const ALL: [Self; 11] = [
+		Self::Statements,
+		Self::Statement,
+		Self::ControlStart,
+		Self::ControlTest,
+		Self::ControlBody,
+		Self::Alternate,
+		Self::Expression,
+		Self::Infix,
+		Self::Group,
+		Self::Emit,
+		Self::Terminator,
+	];
+
+	fn decode(byte: u8) -> Option<Self> {
+		Self::ALL.get(byte as usize).copied()
+	}
+}
+
+pub(crate) enum CompileStep {
+	Running,
+	Finished(Id),
+	Syntax(u32),
+}
+
+enum CompileError {
+	Syntax(u32),
+	Memory(MemoryError),
+}
+
+impl From<MemoryError> for CompileError {
+	fn from(value: MemoryError) -> Self {
+		Self::Memory(value)
+	}
+}
+
+pub(crate) fn start(
+	heap: &mut Heap<'_>,
+	tokens: Id,
+) -> Result<Id, MemoryError> {
+	heap.require(2)?;
+	let mut compiler = Record::new(Kind::Compiler);
+	compiler.edges[TOKEN] = tokens;
+	compiler.edges[TOP] = heap.allocate(Record::new(Kind::Task))?;
+	heap.allocate(compiler)
+}
+
+pub(crate) fn step(
+	heap: &mut Heap<'_>,
+	id: Id,
+) -> Result<CompileStep, MemoryError> {
+	let state = heap.read(id);
+	if state.edges[TOP] == Id::NONE {
+		return Ok(CompileStep::Finished(state.edges[FIRST]));
+	}
+	let mut compiler = Compiler { heap, state };
+	match compiler.advance() {
+		Ok(()) => {
+			compiler.heap.write(id, compiler.state);
+			Ok(CompileStep::Running)
+		}
+		Err(CompileError::Syntax(offset)) => Ok(CompileStep::Syntax(offset)),
+		Err(CompileError::Memory(error)) => Err(error),
+	}
+}
+
+struct Compiler<'a, 'mem> {
+	heap: &'a mut Heap<'mem>,
+	state: Record,
+}
+
+impl Compiler<'_, '_> {
+	fn token(&self) -> Record {
+		self.heap.read(self.state.edges[TOKEN])
+	}
+
+	fn consume(&mut self, token: Record) {
+		self.state.edges[TOKEN] = token.edges[0];
+	}
+
+	fn expect(&mut self, expected: Token) -> Result<(), CompileError> {
+		let token = self.token();
+		if token.data[0] != expected as u8 {
+			return Err(CompileError::Syntax(token.word(4)));
+		}
+		self.consume(token);
+		Ok(())
+	}
+
+	fn push(&mut self, task: Task, arg: u8) -> Result<(), MemoryError> {
+		let mut record = Record::new(Kind::Task);
+		record.edges[0] = self.state.edges[TOP];
+		record.data[0] = task as u8;
+		record.data[1] = arg;
+		self.state.edges[TOP] = self.heap.allocate(record)?;
+		Ok(())
+	}
+
+	fn pop(&mut self, record: Record) {
+		self.state.edges[TOP] = record.edges[0];
+	}
+
+	fn replace(&mut self, id: Id, mut record: Record, task: Task, arg: u8) {
+		record.data[0] = task as u8;
+		record.data[1] = arg;
+		self.heap.write(id, record);
+	}
+
+	fn emit(
+		&mut self,
+		op: Op,
+		argument: Id,
+		value: Value,
+	) -> Result<Id, MemoryError> {
+		let mut instruction = Record::new(Kind::Instruction);
+		instruction.edges[1] = argument;
+		instruction.data[0] = op as u8;
+		value.encode(&mut instruction);
+		let id = self.heap.allocate(instruction)?;
+		if self.state.edges[LAST] == Id::NONE {
+			self.state.edges[FIRST] = id;
+		} else {
+			let mut previous = self.heap.read(self.state.edges[LAST]);
+			previous.edges[0] = id;
+			self.heap.write(self.state.edges[LAST], previous);
+		}
+		self.state.edges[LAST] = id;
+		Ok(id)
+	}
+
+	fn append(&mut self, op: Op) -> Result<Id, MemoryError> {
+		self.emit(op, Id::NONE, Value::Undefined)
+	}
+
+	fn patch(&mut self, branch: Id, target: Id) {
+		let mut instruction = self.heap.read(branch);
+		instruction.edges[1] = target;
+		self.heap.write(branch, instruction);
+	}
+
+	fn advance(&mut self) -> Result<(), CompileError> {
+		let id = self.state.edges[TOP];
+		let mut task = self.heap.read(id);
+		let token = self.token();
+		let symbol = Token::decode(token.data[0]).unwrap();
+		let arg = task.data[1];
+
+		match Task::decode(task.data[0]).unwrap() {
+			Task::Statements if arg == 0 && symbol == Token::End => {
+				self.pop(task)
+			}
+			Task::Statements if arg != 0 && symbol == Token::RightBrace => {
+				self.consume(token);
+				self.pop(task);
+			}
+			Task::Statements => self.push(Task::Statement, 0)?,
+			Task::Statement => match symbol {
+				Token::Semicolon => {
+					self.consume(token);
+					self.pop(task);
+				}
+				Token::LeftBrace => {
+					self.consume(token);
+					self.replace(id, task, Task::Statements, 1);
+				}
+				Token::While | Token::If => {
+					if symbol == Token::While {
+						task.edges[2] = self.append(Op::Nop)?;
+					}
+					self.consume(token);
+					self.replace(id, task, Task::ControlStart, 0);
+				}
+				_ => {
+					let op = if symbol == Token::Throw {
+						self.consume(token);
+						if self.token().data[1] != 0 {
+							return Err(CompileError::Syntax(
+								self.token().word(4),
+							));
+						}
+						Op::Throw
+					} else {
+						Op::Drop
+					};
+					self.push(Task::Expression, 0)?;
+					self.replace(id, task, Task::Terminator, op as u8);
+				}
+			},
+			Task::ControlStart => {
+				self.expect(Token::LeftParen)?;
+				self.push(Task::Expression, 0)?;
+				self.replace(id, task, Task::ControlTest, 0);
+			}
+			Task::ControlTest => {
+				self.expect(Token::RightParen)?;
+				self.heap.require(2)?;
+				task.edges[1] = self.append(Op::JumpFalse)?;
+				self.push(Task::Statement, 0)?;
+				self.replace(id, task, Task::ControlBody, 0);
+			}
+			Task::ControlBody if task.edges[2] != Id::NONE => {
+				self.heap.require(2)?;
+				self.emit(Op::Jump, task.edges[2], Value::Undefined)?;
+				let end = self.append(Op::Nop)?;
+				self.patch(task.edges[1], end);
+				self.pop(task);
+			}
+			Task::ControlBody if symbol == Token::Else => {
+				self.heap.require(3)?;
+				let jump = self.append(Op::Jump)?;
+				let start = self.append(Op::Nop)?;
+				self.patch(task.edges[1], start);
+				task.edges[1] = jump;
+				self.consume(token);
+				self.push(Task::Statement, 0)?;
+				self.replace(id, task, Task::Alternate, 0);
+			}
+			Task::ControlBody | Task::Alternate => {
+				let end = self.append(Op::Nop)?;
+				self.patch(task.edges[1], end);
+				self.pop(task);
+			}
+			Task::Terminator => {
+				if symbol != Token::Semicolon
+					&& !matches!(symbol, Token::End | Token::RightBrace)
+					&& token.data[1] == 0
+				{
+					return Err(CompileError::Syntax(token.word(4)));
+				}
+				self.append(Op::decode(arg).unwrap())?;
+				if symbol == Token::Semicolon {
+					self.consume(token);
+				}
+				self.pop(task);
+			}
+			Task::Expression => {
+				match symbol {
+					Token::LeftParen => {
+						self.push(Task::Expression, 0)?;
+						self.replace(id, task, Task::Group, arg);
+					}
+					Token::Plus | Token::Minus | Token::Not => {
+						let op = match symbol {
+							Token::Plus => Op::Positive,
+							Token::Minus => Op::Negative,
+							_ => Op::Not,
+						};
+						self.push(Task::Expression, 9)?;
+						task.data[2] = op as u8;
+						self.replace(id, task, Task::Emit, arg);
+					}
+					_ => {
+						let value = match symbol {
+							Token::Number => {
+								Value::Number(f64::from_bits(token.number(16)))
+							}
+							Token::True => Value::Boolean(true),
+							Token::False => Value::Boolean(false),
+							Token::Null => Value::Null,
+							_ => {
+								return Err(CompileError::Syntax(
+									token.word(4),
+								));
+							}
+						};
+						self.emit(Op::Push, Id::NONE, value)?;
+						self.replace(id, task, Task::Infix, arg);
+					}
+				}
+				self.consume(token);
+			}
+			Task::Group => {
+				self.expect(Token::RightParen)?;
+				self.replace(id, task, Task::Infix, arg);
+			}
+			Task::Infix => {
+				if let Some((op, precedence)) = infix(symbol)
+					&& precedence >= arg
+				{
+					self.push(Task::Expression, precedence + 1)?;
+					self.consume(token);
+					task.data[2] = op as u8;
+					self.replace(id, task, Task::Emit, arg);
+				} else {
+					self.pop(task);
+				}
+			}
+			Task::Emit => {
+				self.append(Op::decode(task.data[2]).unwrap())?;
+				self.replace(id, task, Task::Infix, arg);
+			}
+		}
+		Ok(())
+	}
+}
+
+fn infix(token: Token) -> Option<(Op, u8)> {
+	Some(match token {
+		Token::StrictEqual => (Op::StrictEqual, 1),
+		Token::StrictNotEqual => (Op::StrictNotEqual, 1),
+		Token::Less => (Op::Less, 3),
+		Token::LessEqual => (Op::LessEqual, 3),
+		Token::Greater => (Op::Greater, 3),
+		Token::GreaterEqual => (Op::GreaterEqual, 3),
+		Token::Plus => (Op::Add, 5),
+		Token::Minus => (Op::Subtract, 5),
+		Token::Multiply => (Op::Multiply, 7),
+		Token::Divide => (Op::Divide, 7),
+		Token::Remainder => (Op::Remainder, 7),
+		_ => return None,
+	})
+}
+
+pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
+	let is = |id, kind| heap.get(id).is_some_and(|entry| entry.kind == kind);
+	let optional = |id, kind| id == Id::NONE || is(id, kind);
+	match record.kind {
+		Kind::Compiler => {
+			is(record.edges[TOKEN], Kind::Token)
+				&& optional(record.edges[FIRST], Kind::Instruction)
+				&& optional(record.edges[LAST], Kind::Instruction)
+				&& optional(record.edges[TOP], Kind::Task)
+		}
+		Kind::Task => {
+			let Some(task) = Task::decode(record.data[0]) else {
+				return false;
+			};
+			match task {
+				Task::Emit if Op::decode(record.data[2]).is_none() => {
+					return false;
+				}
+				Task::Terminator
+					if !matches!(
+						Op::decode(record.data[1]),
+						Some(Op::Drop | Op::Throw)
+					) =>
+				{
+					return false;
+				}
+				Task::ControlBody | Task::Alternate
+					if !is(record.edges[1], Kind::Instruction) =>
+				{
+					return false;
+				}
+				_ => {}
+			}
+			optional(record.edges[0], Kind::Task)
+				&& optional(record.edges[1], Kind::Instruction)
+				&& optional(record.edges[2], Kind::Instruction)
+		}
+		Kind::Instruction => {
+			Op::decode(record.data[0]).is_some()
+				&& Value::decode(&record).is_some()
+				&& optional(record.edges[0], Kind::Instruction)
+				&& optional(record.edges[1], Kind::Instruction)
+		}
+		_ => unreachable!(),
+	}
+}

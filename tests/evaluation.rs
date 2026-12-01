@@ -1,0 +1,129 @@
+use emplace_js::{Interpreter, ScriptError, StartError, StepStatus, Value};
+
+fn run(interpreter: &mut Interpreter<'_>, budget: u64) -> StepStatus {
+	for _ in 0..20_000 {
+		let outcome = interpreter.step(budget);
+		if outcome != StepStatus::BudgetExhausted {
+			return outcome;
+		}
+	}
+	panic!("evaluation did not finish");
+}
+
+#[test]
+fn expression_and_control_flow_use_primitive_javascript_semantics() {
+	let cases = [
+		("", StepStatus::Complete),
+		(
+			"while (false) throw 10; if (0) throw 11; else {};",
+			StepStatus::Complete,
+		),
+		(
+			"if (1 + 3 * 4 === 13) throw -(1 + 2) * 4;",
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(-12.0))),
+		),
+		(
+			"if (1 < 2) { if (false) throw 10; } else throw 11;",
+			StepStatus::Complete,
+		),
+		(
+			"if (false) ; else if (true) throw !null;",
+			StepStatus::Failed(ScriptError::Thrown(Value::Boolean(true))),
+		),
+		(
+			"throw\n1;",
+			StepStatus::Failed(ScriptError::Syntax { offset: 6 }),
+		),
+		(
+			"throw /*\n*/1;",
+			StepStatus::Failed(ScriptError::Syntax { offset: 11 }),
+		),
+		(
+			"throw 012;",
+			StepStatus::Failed(ScriptError::Syntax { offset: 6 }),
+		),
+		(
+			"throw 1; 2 3",
+			StepStatus::Failed(ScriptError::Syntax { offset: 11 }),
+		),
+	];
+
+	for (source, expected) in cases {
+		let mut memory = [0; 64 * 256];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert_eq!(run(&mut interpreter, 1), expected, "{source:?}");
+	}
+}
+
+#[test]
+fn snapshot_resumes_from_each_budget_boundary_before_completion() {
+	let source = "/* the lexer crosses more than one caller memory slot */ if (true) { throw 6 * (7 + 1); }";
+	let mut memory = [0; 64 * 256];
+	let mut destination = [0; 64 * 256];
+	let mut machine = Interpreter::new(&mut memory).unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(48.0)));
+	machine.start_module(source).unwrap();
+
+	for boundary in 0..1024 {
+		let mut snapshot = vec![0; machine.snapshot_size()];
+		machine.capture(&mut snapshot).unwrap();
+		let mut restored =
+			Interpreter::restore(&mut destination, &snapshot).unwrap();
+		assert_eq!(run(&mut restored, 7), expected, "boundary {boundary}");
+
+		match machine.step(1) {
+			StepStatus::BudgetExhausted => {}
+			outcome => {
+				assert_eq!(outcome, expected);
+				assert!(boundary > source.len());
+				return;
+			}
+		}
+	}
+	panic!("original evaluation did not finish");
+}
+
+#[test]
+fn an_infinite_loop_can_be_snapshotted_after_execution_starts() {
+	let mut memory = [0; 64 * 24];
+	let mut destination = [0; 64 * 24];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module("while (true) {}").unwrap();
+	assert_eq!(interpreter.step(0), StepStatus::BudgetExhausted);
+	for _ in 0..10 {
+		assert_eq!(interpreter.step(200), StepStatus::BudgetExhausted);
+	}
+	assert_eq!(interpreter.start_module(""), Err(StartError::Busy));
+
+	let mut snapshot = vec![0; interpreter.snapshot_size()];
+	interpreter.capture(&mut snapshot).unwrap();
+	let mut restored =
+		Interpreter::restore(&mut destination, &snapshot).unwrap();
+	for _ in 0..10 {
+		assert_eq!(restored.step(200), StepStatus::BudgetExhausted);
+	}
+}
+
+#[test]
+fn a_pending_allocation_retries_in_larger_memory() {
+	let mut first = [0; 64 * 10];
+	let mut second = [0; 64 * 15];
+	let mut third = [0; 64 * 128];
+	let mut interpreter = Interpreter::new(&mut first).unwrap();
+	interpreter
+		.start_module("if (4 * 3 === 12) throw 42;")
+		.unwrap();
+	assert_eq!(run(&mut interpreter, 3), StepStatus::MemoryExhausted);
+
+	let mut interpreter = interpreter.replace_memory(&mut second).unwrap();
+	first.fill(0xff);
+	assert_eq!(run(&mut interpreter, 3), StepStatus::MemoryExhausted);
+
+	let mut interpreter = interpreter.replace_memory(&mut third).unwrap();
+	second.fill(0xff);
+	assert_eq!(
+		run(&mut interpreter, 3),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
