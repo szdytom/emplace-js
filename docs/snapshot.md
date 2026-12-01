@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 106 |
+| 8 | 4 | Format version, currently 107 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -127,7 +127,7 @@ All payload integers are unsigned unless otherwise specified.
 | 93 | Symbol string conversion | Output builder, current description chunk | Chunk offset at 0, remaining UTF-16 units at 4 |
 | 94 | Object string tag | Receiver operand, optional `Symbol.toStringTag` key, optional property search, optional output builder, current tag chunk | Phase at 0, chunk offset at 1, remaining UTF-16 units at 4 |
 | 95 | Iterator prototypes | Shared iterator prototype, array iterator prototype, string iterator prototype | |
-| 96 | Iterator protocol | Input operand, iteration result, or yielded value, iterator operand, cached `next` operand, optional iterator or cleanup method operand, optional iterator symbol | Phase at 0, active loop body flag at 1, asynchronous iterator flag at 2 |
+| 96 | Iterator protocol | Input operand, iteration result, or yielded value, iterator operand, cached `next` operand, optional iterator or cleanup method operand | Phase at 0, active loop body flag at 1, iterator kind at 2 (synchronous, asynchronous, or adapted synchronous), pending result done flag at 3, pending adapted cleanup flag at 4 |
 | 97 | Bulk property definitions | Target object, descriptor source operand, current enumeration state or key item or ordered descriptor list, collected descriptor list, active lookup or definition | Phase at 0 |
 | 98 | Object property copying | Target operand, current source operand, key enumerator or current key, own-property lookup, pending write value | Phase at 0, object spread flag at 1 |
 | 99 | Object binding pattern | Previous stack slot, source operand, excluded-property object | |
@@ -139,7 +139,9 @@ All payload integers are unsigned unless otherwise specified.
 
 `StartIteration` stores the key enumeration flag at payload byte 1 and
 the asynchronous iteration flag at byte 2. The asynchronous protocol
-retains each result operand while awaiting `next` or `return`.
+retains each result operand while awaiting `next` or `return`. A
+synchronous fallback retains the value and done flag while it waits for
+the value and the continuation of the asynchronous loop.
 
 `ArrayPopContinue` keeps the native call frame and the source span for
 `length`. Payload byte 1 selects the next phase and the retained index

@@ -2496,7 +2496,13 @@ fn drive_iterator_protocol(
 			request_conversion(heap, job, resume, Op::Await, value)?;
 		}
 		Step::Get { mut receiver, key } => {
-			heap.require(4)?;
+			let symbol_slots = match key {
+				Key::Symbol(index) => {
+					crate::symbol::well_known_slots(heap, index)
+				}
+				Key::Name(_) => 0,
+			};
+			heap.require(4 + symbol_slots)?;
 			resume.edges[0] = job.edges[ACTIVE];
 			let mut get = Record::new(Kind::Instruction);
 			get.edges[0] = heap.allocate(resume)?;
@@ -2513,7 +2519,8 @@ fn drive_iterator_protocol(
 					get = name_instruction(get, name);
 					get.data[0] = Op::GetProperty as u8;
 				}
-				Key::Symbol(symbol) => {
+				Key::Symbol(index) => {
+					let symbol = crate::symbol::well_known(heap, index)?;
 					let mut key = crate::symbol::operand(symbol);
 					key.edges[0] = stack;
 					stack = heap.allocate(key)?;

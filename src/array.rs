@@ -1,7 +1,5 @@
 use crate::heap::{Heap, Id, Kind, Record};
-use crate::{
-	MemoryError, Value, iterator_protocol, linking, object, symbol, text,
-};
+use crate::{MemoryError, Value, iterator_protocol, linking, object, text};
 
 const HEAD: usize = 0;
 const TAIL: usize = 1;
@@ -102,10 +100,7 @@ pub(crate) fn start_spread(
 	input: Id,
 	target: Id,
 ) -> Result<Id, MemoryError> {
-	heap.require(
-		2 + u32::from(target == Id::NONE)
-			+ symbol::well_known_slots(heap, symbol::ITERATOR),
-	)?;
+	heap.require(2 + u32::from(target == Id::NONE))?;
 	let protocol = iterator_protocol::start(heap, input)?;
 	create_spread(heap, protocol, target, false)
 }

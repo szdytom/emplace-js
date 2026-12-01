@@ -264,6 +264,70 @@ fn for_await_waits_for_async_next_and_return_across_snapshots() {
 }
 
 #[test]
+fn for_await_adapts_synchronous_iterators_and_unwraps_their_values() {
+	let source = r#"
+		let sum = 0;
+		let async;
+		for await (async of [18, Promise.resolve(24)]) sum += async;
+		if (sum !== 42 || async !== 24) throw 1;
+
+		let log = '';
+		const input = {
+			get [Symbol.asyncIterator]() { log += 'async;'; return null; },
+			get [Symbol.iterator]() { log += 'sync;'; return function () { return iterator; }; }
+		};
+		const iterator = {
+			next() {
+				log += 'next;';
+				return {
+					get done() { log += 'done;'; return false; },
+					get value() { log += 'value;'; return Promise.resolve(42); }
+				};
+			},
+			return() {
+				log += 'return;';
+				return {
+					get done() { log += 'return done;'; return true; },
+					get value() {
+						log += 'return value;';
+						return Promise.resolve().then(() => { log += 'closed;'; });
+					}
+				};
+			}
+		};
+		for await (const value of input) {
+			if (value !== 42) throw 2;
+			log += 'body;';
+			break;
+		}
+		if (log !== 'async;sync;next;done;value;body;return;return done;return value;closed;') throw 3;
+
+		let closed = 0;
+		const rejected = {
+			[Symbol.iterator]() { return this; },
+			next() { return { value: Promise.reject(9) }; },
+			return() { closed++; return {get value() { throw 4; }}; }
+		};
+		try { for await (const value of rejected) throw 5; throw 6; }
+		catch (error) { if (error !== 9 || closed !== 1) throw error; }
+		const finished = {
+			[Symbol.iterator]() { return this; },
+			next() { return { done: true, get value() { return Promise.reject(8); } }; },
+			return() { closed++; }
+		};
+		try { for await (const value of finished) throw 7; throw 10; }
+		catch (error) { if (error !== 8 || closed !== 1) throw error; }
+
+		try {
+			for await (const value of { [Symbol.asyncIterator]: 0, [Symbol.iterator]() { throw 11; } }) {}
+			throw 12;
+		} catch (error) { if (!(error instanceof TypeError)) throw error; }
+		throw 42;
+	"#;
+	assert_snapshot_result(source);
+}
+
+#[test]
 fn for_await_rejects_synchronous_contexts_and_non_of_headers() {
 	for source in [
 		"function f() { for await (const x of []) {} }",
