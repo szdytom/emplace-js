@@ -1216,6 +1216,105 @@ fn typescript_emitted_modules_run_with_a_small_shared_budget() {
 }
 
 #[test]
+fn a_static_sibling_runs_while_a_cyclic_dependency_waits() {
+	let mut memory = [0; 128 * 1024];
+	let mut destination = [0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.define_native("mark", BindingId(1)).unwrap();
+	interpreter
+		.start_named_module(
+			ModuleId(1),
+			"import './a.js'; import './b.js'; mark(6);",
+		)
+		.unwrap();
+	let mut effects = Vec::new();
+	for (name, id, source) in [
+		(
+			"./a.js",
+			2,
+			"import './entry.js'; import './c.js'; mark(5);",
+		),
+		("./entry.js", 1, ""),
+		("./c.js", 3, "mark(1); await import('./gate.js'); mark(4);"),
+		("./b.js", 4, "mark(2);"),
+	] {
+		let request = waiting(run(&mut interpreter, &mut effects, 1));
+		assert!(
+			interpreter
+				.pending_module_load()
+				.unwrap()
+				.specifier_bytes()
+				.eq(name.bytes())
+		);
+		interpreter
+			.provide_module(request, ModuleId(id), source)
+			.unwrap();
+	}
+	let gate = waiting(run(&mut interpreter, &mut effects, 1));
+	assert!(
+		interpreter
+			.pending_module_load()
+			.unwrap()
+			.specifier_bytes()
+			.eq("./gate.js".bytes())
+	);
+	assert_eq!(effects, [Value::Number(1.0), Value::Number(2.0)]);
+
+	let mut snapshot = vec![0; interpreter.snapshot_size()];
+	interpreter.capture(&mut snapshot).unwrap();
+	let mut restored =
+		Interpreter::restore(&mut destination, &snapshot).unwrap();
+	restored
+		.provide_module(gate, ModuleId(5), "mark(3);")
+		.unwrap();
+	assert_eq!(run(&mut restored, &mut effects, 1), StepStatus::Complete);
+	assert_eq!(effects, [1.0, 2.0, 3.0, 4.0, 5.0, 6.0].map(Value::Number));
+}
+
+#[test]
+fn a_rejected_sibling_propagates_while_another_dependency_is_pending() {
+	let mut memory = [0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.define_native("mark", BindingId(1)).unwrap();
+	interpreter
+		.start_module(
+			"try { await import('./parent.js'); } catch (reason) { mark(reason); }",
+		)
+		.unwrap();
+	let mut effects = Vec::new();
+	for (name, id, source) in [
+		(
+			"./parent.js",
+			2,
+			"import './slow.js'; import './bad.js'; mark(900);",
+		),
+		(
+			"./slow.js",
+			3,
+			"mark(1); await import('./gate.js'); mark(4);",
+		),
+		("./bad.js", 4, "mark(2); await 0; throw 3;"),
+	] {
+		let request = waiting(run(&mut interpreter, &mut effects, 1));
+		assert!(
+			interpreter
+				.pending_module_load()
+				.unwrap()
+				.specifier_bytes()
+				.eq(name.bytes())
+		);
+		interpreter
+			.provide_module(request, ModuleId(id), source)
+			.unwrap();
+	}
+	let gate = waiting(run(&mut interpreter, &mut effects, 1));
+	assert_eq!(effects, [1.0, 2.0, 3.0].map(Value::Number));
+	interpreter.provide_module(gate, ModuleId(5), "").unwrap();
+	assert_eq!(run(&mut interpreter, &mut effects, 1), StepStatus::Complete);
+	assert_eq!(effects, [1.0, 2.0, 3.0, 4.0].map(Value::Number));
+}
+
+#[test]
 fn a_blocked_background_module_does_not_hold_up_a_ready_await_continuation() {
 	let mut memory = [0; 64 * 1024];
 	let mut other = [0; 64 * 1024];

@@ -46,8 +46,14 @@ const RETURN_COMPLETION: u8 = 20;
 const BREAK_COMPLETION: u8 = 21;
 const CONTINUE_COMPLETION: u8 = 22;
 const EXPORT_PREPARE: u8 = 23;
+const DEPENDENCY_CHECK: u8 = 24;
+const DEPENDENCY_WAIT: u8 = 25;
 const EXCEPTION: usize = 3;
 const ASYNC_JOB: usize = 2;
+const DEPENDENCY_TASK: usize = 16;
+const HAS_PENDING_DEPENDENCY: usize = 20;
+const COMPLETION_NOTIFIED: usize = 21;
+const DEPENDENCY_REVISION: usize = 24;
 
 const CATCH_HANDLER: u8 = 0;
 const FINALLY_HANDLER: u8 = 1;
@@ -177,18 +183,40 @@ impl Interpreter<'_> {
 			let id = task.edges[module::CURRENT];
 			let mut job = self.heap.read(id);
 			let result = with_recovery(&mut self.heap, job.data[1], |heap| {
-				if blocked(heap, job) {
-					module::park(heap, &mut graph);
+				if blocked(heap, job, &graph) {
+					if job.data[0] == DEPENDENCY_WAIT
+						&& has_evaluation_parent(&task)
+					{
+						module::detach_evaluation(heap, &mut graph, &mut task)?;
+					} else {
+						module::park(heap, &mut graph);
+					}
 					return Ok(1);
 				}
 				if terminal(job) || job.data[0] == LINKED {
+					let module_task = matches!(
+						task.data[0],
+						module::EVALUATION_TASK | module::DETACHED_EVALUATION
+					);
+					if module_task
+						&& terminal(job)
+						&& job.data[COMPLETION_NOTIFIED] == 0
+					{
+						job.data[COMPLETION_NOTIFIED] = 1;
+						let revision =
+							graph.number(module::EVALUATION_REVISION);
+						graph.set_number(
+							module::EVALUATION_REVISION,
+							revision.wrapping_add(1),
+						);
+					}
 					if task.data[0] != module::ASYNC_TASK
 						|| task.edges[module::PARENTS] == Id::NONE
 					{
 						task.edges[module::KEPT_OBJECTS] = Id::NONE;
 					}
 					if !terminal(job)
-						|| task.data[0] != module::EVALUATION_TASK
+						|| !module_task
 						|| !module::settle_one_subscriber(heap, job)
 					{
 						return_to_parent(
@@ -357,15 +385,23 @@ fn allocate_callback_job(
 	heap.allocate(job)
 }
 
-pub(crate) fn blocked(heap: &Heap<'_>, job: Record) -> bool {
+pub(crate) fn blocked(heap: &Heap<'_>, job: Record, graph: &Record) -> bool {
 	match job.data[0] {
 		LINK => heap
 			.get(job.edges[ACTIVE])
 			.is_some_and(|import| module::state(&import) == module::WAITING),
-		DEPENDENCIES => await_dependency(heap, job),
+		DEPENDENCY_WAIT => {
+			job.number(DEPENDENCY_REVISION)
+				== graph.number(module::EVALUATION_REVISION)
+		}
 		AWAIT => job.data[EXCEPTION] == 0,
 		_ => false,
 	}
+}
+
+fn has_evaluation_parent(task: &Record) -> bool {
+	task.data[0] == module::EVALUATION_TASK
+		&& task.edges[module::PARENTS] != Id::NONE
 }
 
 fn return_to_parent(
@@ -425,6 +461,8 @@ pub(crate) fn is_active(job: Record) -> bool {
 			| EXPORT_PREPARE
 			| LINK
 			| DEPENDENCIES
+			| DEPENDENCY_CHECK
+			| DEPENDENCY_WAIT
 			| RUN
 			| AWAIT
 			| UNWIND
@@ -449,7 +487,7 @@ pub(crate) fn is_error(phase: u8) -> bool {
 
 fn start_dependencies(heap: &Heap<'_>, job: &mut Record, task_id: Id) {
 	job.data[0] = DEPENDENCIES;
-	job.set_word(16, task_id.get());
+	job.set_word(DEPENDENCY_TASK, task_id.get());
 	job.edges[ACTIVE] = heap.read(job.edges[CODE]).edges[module::FIRST_IMPORT];
 }
 
@@ -473,7 +511,8 @@ fn link_step(
 				LEX | COMPILE | LINK_PREPARE | EXPORT_PREPARE => {
 					module::push(heap, task, target)?
 				}
-				LINK | LINKED | DEPENDENCIES | RUN | AWAIT | COMPLETE => {
+				LINK | LINKED | DEPENDENCIES | DEPENDENCY_CHECK
+				| DEPENDENCY_WAIT | RUN | AWAIT | COMPLETE => {
 					match linking::link_step(
 						heap,
 						module_scope(heap, &dependency),
@@ -516,30 +555,60 @@ fn evaluate_dependencies(
 	job: &mut Record,
 	task: &mut Record,
 	task_id: Id,
+	graph: &Record,
 ) -> Result<(), MemoryError> {
-	let Some(import) = heap.get(job.edges[ACTIVE]) else {
-		job.data[0] = RUN;
-		let scope = heap.read(job.edges[CODE]).edges[1];
-		job.edges[ACTIVE] = heap.read(scope).edges[0];
+	if job.data[0] == DEPENDENCY_WAIT {
+		job.data[0] = DEPENDENCY_CHECK;
+		job.data[HAS_PENDING_DEPENDENCY] = 0;
+		job.edges[ACTIVE] =
+			heap.read(job.edges[CODE]).edges[module::FIRST_IMPORT];
+		return Ok(());
+	}
+	let import_id = job.edges[ACTIVE];
+	let Some(mut import) = heap.get(import_id) else {
+		if job.data[HAS_PENDING_DEPENDENCY] != 0 {
+			job.data[0] = DEPENDENCY_WAIT;
+			job.set_number(
+				DEPENDENCY_REVISION,
+				graph.number(module::EVALUATION_REVISION),
+			);
+		} else {
+			job.data[0] = RUN;
+			let scope = heap.read(job.edges[CODE]).edges[1];
+			job.edges[ACTIVE] = heap.read(scope).edges[0];
+		}
 		return Ok(());
 	};
 	let target = import.edges[module::TARGET];
 	let mut dependency = heap.read(target);
 	match dependency.data[0] {
-		LINKED => {
+		LINKED if job.data[0] == DEPENDENCIES => {
 			module::push(heap, task, target)?;
 			start_dependencies(heap, &mut dependency, task_id);
 			heap.write(target, dependency);
+			return Ok(());
 		}
-		DEPENDENCIES | COMPLETE => {
-			job.edges[ACTIVE] = import.edges[module::NEXT_IMPORT]
+		DEPENDENCIES
+			if job.word(DEPENDENCY_TASK)
+				== dependency.word(DEPENDENCY_TASK)
+				&& job.data[0] == DEPENDENCIES =>
+		{
+			import.data[module::EVALUATION_BACK_EDGE] = 1;
+			heap.write(import_id, import);
 		}
-		error => {
+		_ if import.data[module::EVALUATION_BACK_EDGE] != 0 => {}
+		COMPLETE => {}
+		error if is_error(error) => {
 			stop(job, error);
 			job.data[4..16].copy_from_slice(&dependency.data[4..16]);
 			job.edges[NATIVE] = dependency.edges[NATIVE];
+			return Ok(());
+		}
+		_ => {
+			job.data[HAS_PENDING_DEPENDENCY] = 1;
 		}
 	}
+	job.edges[ACTIVE] = import.edges[module::NEXT_IMPORT];
 	Ok(())
 }
 
@@ -849,7 +918,9 @@ fn advance<C>(
 			}
 		}
 		LINK => link_step(heap, job, task, graph)?,
-		DEPENDENCIES => evaluate_dependencies(heap, job, task, task_id)?,
+		DEPENDENCIES | DEPENDENCY_CHECK | DEPENDENCY_WAIT => {
+			evaluate_dependencies(heap, job, task, task_id, graph)?;
+		}
 		AWAIT => resume_await(heap, job),
 		UNWIND => unwind(heap, job)?,
 		RUN => {
@@ -894,7 +965,13 @@ fn advance<C>(
 			}
 			if op == Op::Await {
 				let awaited = heap.read(job.edges[STACK]);
-				reaction::wait(heap, task_id, awaited)?;
+				let continuation = if has_evaluation_parent(task) {
+					reaction::reserve_queue(heap, 2)?;
+					module::detach_evaluation(heap, graph, task)?
+				} else {
+					task_id
+				};
+				reaction::wait(heap, continuation, awaited)?;
 				if task.data[0] != module::ASYNC_TASK
 					|| task.edges[module::PARENTS] == Id::NONE
 				{
@@ -1546,23 +1623,6 @@ fn namespace_property(
 	job.edges[ACTIVE] = instruction.edges[0];
 	job.edges[NATIVE] = Id::NONE;
 	Ok(())
-}
-
-fn await_dependency(heap: &Heap<'_>, job: Record) -> bool {
-	if job.data[0] != DEPENDENCIES {
-		return false;
-	}
-	let Some(import) = heap.get(job.edges[ACTIVE]) else {
-		return false;
-	};
-	let dependency = heap.read(import.edges[module::TARGET]);
-	match dependency.data[0] {
-		LEX | COMPILE | LINK_PREPARE | EXPORT_PREPARE | LINK | RUN | AWAIT => {
-			true
-		}
-		DEPENDENCIES => job.word(16) != dependency.word(16),
-		_ => false,
-	}
 }
 
 pub(crate) fn release_await(heap: &mut Heap<'_>, task: Id) {
@@ -2691,7 +2751,13 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						&& (record.data[EXCEPTION] != THROW
 							|| is(record.edges[NATIVE], Kind::Operand))
 				}
-				LINK | DEPENDENCIES => optional(active, Kind::Import),
+				LINK | DEPENDENCIES | DEPENDENCY_CHECK => {
+					optional(active, Kind::Import)
+				}
+				DEPENDENCY_WAIT => {
+					active == Id::NONE
+						&& record.data[HAS_PENDING_DEPENDENCY] == 1
+				}
 				LINK_PREPARE => heap.get(active).is_some_and(|entry| {
 					entry.kind == Kind::Instruction
 						&& entry.data[0] == Op::OpenScope as u8
@@ -2704,6 +2770,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				_ => false,
 			};
 			correct_phase
+				&& record.data[HAS_PENDING_DEPENDENCY] <= 1
+				&& record.data[COMPLETION_NOTIFIED] <= 1
 				&& record.data[ASYNC_JOB] <= 1
 				&& record.data[1] <= RETRY
 				&& (record.data[0] != THROW || Value::decode(&record).is_some())

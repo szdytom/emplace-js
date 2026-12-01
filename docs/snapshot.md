@@ -44,20 +44,20 @@ All payload integers are unsigned unless otherwise specified.
 | 9 | Compiler | Current token, first instruction, last instruction, top task, compiler context | 32-bit function, finally, and loop nesting depths at 0, 4, and 8 |
 | 10 | Compiler task | Next task, pending branch, loop start | Task state |
 | 11 | Instruction | Next instruction, opcode-specific target, lexical code owner or export aliases, persistent module environment, compiler block metadata or cached import.meta object | Opcode at 0, value or call metadata |
-| 12 | Evaluation | Code instance, active phase, operand stack, JavaScript activation, native frame or completion operand | Phase at 0, memory recovery phase at 1, async job flag at 2, exception or await state at 3, error offset at 4 or thrown value |
+| 12 | Evaluation | Code instance, active phase, operand stack, JavaScript activation, native frame or completion operand | Phase at 0, memory recovery phase at 1, async job flag at 2, exception or await state at 3, error offset at 4 or thrown value, dependency task slot at 16, pending dependency and completion flags at 20 and 21, dependency revision at 24 |
 | 13 | Operand | Next operand, referenced value | Value or callable |
 | 14 | Global name | Next name, name source, optional object | Global binding state |
 | 15 | Native frame | Argument list, candidate name or reserved host completion, source or argument cursor, candidate cursor, reserved result operand | Native frame state |
 | 16 | Code instance | Full source, entry instruction, module subscribers, first import, last import | Identity-present flag at 0, 64-bit module identity at 8 |
 | 17 | JavaScript activation | Previous activation, saved operand stack, saved instruction, suspended native frame or async arguments, lexical environment or promise under construction | Activation type at 0, with root (0), function call (1), promise executor (2), and async function entry (3) |
-| 18 | Module graph | Active task, first parked task, identity cache, load queues, last parked task | 64-bit request ID counter at 0, 32-bit parked and checked counts at 8 and 12, memory recovery phase at 16 |
+| 18 | Module graph | Active task, first parked task, identity cache, load queues, last parked task | 64-bit request ID counter at 0, 32-bit parked and checked counts at 8 and 12, memory recovery phase at 16, 64-bit evaluation revision at 24 |
 | 19 | Cached module | Next module, evaluation | 64-bit module identity at 0 |
 | 20 | Parent module frame | Previous parent frame, parent evaluation | |
-| 21 | Import | Next static import, decoded specifier string or attribute list, resolved evaluation, referring code, import names or dynamic promise | Import state at 0 and unsupported attribute rejection flag at 1 |
+| 21 | Import | Next static import, decoded specifier string or attribute list, resolved evaluation, referring code, import names or dynamic promise | Import state at 0, unsupported attribute rejection flag at 1, evaluation back edge at 25 |
 | 22 | Load queues | First pending node, last pending node, first ready node, last ready node | |
 | 23 | Load node | Next node, import | |
 | 24 | Promise | Settled value reference, first pending reaction, last pending reaction | State at 0, rejection phase at 1, encoded value or error payload |
-| 25 | Module task | Current evaluation, static dependency stack or suspended caller, dynamic import, promise reaction or async result promise, next parked task, kept-object list | Task type at 0, with evaluation (0), cleanup (1), promise reaction (2), and async function (3) |
+| 25 | Module task | Current evaluation, static dependency stack or suspended caller, dynamic import, promise reaction or async result promise, next parked task, kept-object list | Task type at 0, with evaluation (0), cleanup (1), promise reaction (2), async function (3), and detached module evaluation (4) |
 | 26 | Host completion | Next completion, pending promise | 64-bit completion ID at 0 |
 | 27 | Compiler context | Code instance, current lexical scope instruction, pending constructor body tokens, scope being checked for a declaration | Compilation mode at 0 |
 | 28 | Declaration | Next declaration, name source cursor, import or hoisted function entry, remote name source cursor, linked binding | Declaration state, variable declaration flag at 24 |

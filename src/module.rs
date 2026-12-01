@@ -19,10 +19,12 @@ pub(crate) const EVALUATION_TASK: u8 = 0;
 const CLEANUP_TASK: u8 = 1;
 pub(crate) const REACTION_TASK: u8 = 2;
 pub(crate) const ASYNC_TASK: u8 = 3;
+pub(crate) const DETACHED_EVALUATION: u8 = 4;
 
 const PARKED_COUNT: usize = 8;
 const CHECKED: usize = 12;
 pub(crate) const RECOVERY: usize = 16;
+pub(crate) const EVALUATION_REVISION: usize = 24;
 pub(crate) const CACHE: usize = 2;
 const QUEUES: usize = 3;
 const PENDING: usize = 0;
@@ -45,6 +47,7 @@ const REFERRER: usize = 3;
 const PROMISE: usize = 4;
 pub(crate) const IMPORT_NAMES: usize = 4;
 const DYNAMIC: usize = 24;
+pub(crate) const EVALUATION_BACK_EDGE: usize = 25;
 
 const IMPORT_STATE: usize = 0;
 const UNSUPPORTED_ATTRIBUTES: usize = 1;
@@ -782,6 +785,26 @@ fn enqueue_task(heap: &mut Heap<'_>, graph: &mut Record, id: Id) {
 	graph.edges[PARKED_TAIL] = id;
 }
 
+pub(crate) fn detach_evaluation(
+	heap: &mut Heap<'_>,
+	graph: &mut Record,
+	task: &mut Record,
+) -> Result<Id, MemoryError> {
+	let mut child = Record::new(Kind::ModuleTask);
+	child.data[0] = DETACHED_EVALUATION;
+	child.edges[CURRENT] = task.edges[CURRENT];
+	let id = heap.allocate(child)?;
+	pop(heap, task).unwrap();
+	enqueue_parked(heap, graph, id);
+	Ok(id)
+}
+
+fn enqueue_parked(heap: &mut Heap<'_>, graph: &mut Record, id: Id) {
+	enqueue_task(heap, graph, id);
+	graph.set_word(PARKED_COUNT, graph.word(PARKED_COUNT) + 1);
+	reset_scan(graph);
+}
+
 pub(crate) fn park(heap: &mut Heap<'_>, graph: &mut Record) {
 	let id = graph.edges[ACTIVE_TASK];
 	let mut task = heap.read(id);
@@ -793,9 +816,7 @@ pub(crate) fn park(heap: &mut Heap<'_>, graph: &mut Record) {
 	} else {
 		graph.edges[ACTIVE_TASK] = Id::NONE;
 	}
-	enqueue_task(heap, graph, id);
-	graph.set_word(PARKED_COUNT, graph.word(PARKED_COUNT) + 1);
-	reset_scan(graph);
+	enqueue_parked(heap, graph, id);
 }
 
 pub(crate) fn reset_scan(graph: &mut Record) {
@@ -823,7 +844,7 @@ pub(crate) fn scan_task(
 	}
 	let job = heap.read(task.edges[CURRENT]);
 	let ready = if priority == Id::NONE {
-		!evaluation::blocked(heap, job)
+		!evaluation::blocked(heap, job, graph)
 	} else {
 		id == priority
 	};
@@ -1136,8 +1157,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& record.data[RECOVERY] <= 3
 		}
 		Kind::ModuleTask => {
-			record.data[0] <= ASYNC_TASK
+			record.data[0] <= DETACHED_EVALUATION
 				&& is(record.edges[CURRENT], Kind::Evaluation)
+				&& (record.data[0] != DETACHED_EVALUATION
+					|| record.edges[PARENTS] == Id::NONE
+						&& record.edges[TASK_IMPORT] == Id::NONE)
 				&& optional(
 					record.edges[PARENTS],
 					if record.data[0] == ASYNC_TASK {
@@ -1185,6 +1209,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		}
 		Kind::Import => {
 			state(&record) <= FAILED
+				&& record.data[EVALUATION_BACK_EDGE] <= 1
 				&& record.data[UNSUPPORTED_ATTRIBUTES]
 					<= u8::from(state(&record) == FAILED)
 				&& record.data[LOAD_MODE] <= 1
