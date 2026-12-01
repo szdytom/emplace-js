@@ -33,10 +33,11 @@ ANNEX_B_FEATURES = frozenset({"IsHTMLDDA", "__getter__", "__setter__"})
 DO_NOT_EVALUATE = re.compile(r"(?m)^\s*\$DONOTEVALUATE\s*\(\s*\)")
 ASSERTION_PROPERTIES = re.compile(r"\bassert\s*\.\s*([A-Za-z_$][\w$]*)")
 ADDITIONAL_HARNESS = re.compile(r"\$262\b|\$DONOTEVALUATE\b|\bprint\b")
+DETACH_HOOK = re.compile(r"\$262\s*\.\s*detachArrayBuffer\b")
 ASYNC_DONE = re.compile(r"\$DONE\b")
 ASYNC_TEST = re.compile(r"\basyncTest\s*\(")
 BASIC_ASSERTIONS = {"_formatIdentityFreeValue", "_isSameValue", "_toString", "sameValue", "notSameValue", "throws"}
-SUPPORTED_INCLUDES = {"asyncHelpers.js", "compareArray.js", "propertyHelper.js"}
+SUPPORTED_INCLUDES = {"asyncHelpers.js", "compareArray.js", "detachArrayBuffer.js", "propertyHelper.js"}
 RUNTIME_ERROR_TYPES = {"RangeError", "ReferenceError", "TypeError"}
 EXPRESSION_GROUPS = frozenset({
     "addition",
@@ -106,6 +107,7 @@ def check_source(engine, file, content, metadata, harness_directory):
     runtime_negative = (phase == "runtime" and "async" not in flags
                         and negative.get("type") in RUNTIME_ERROR_TYPES)
     source = FRONTMATTER.sub("", content, count=1)
+    detach = "detachArrayBuffer.js" in includes or bool(DETACH_HOOK.search(source))
     async_completion = bool(ASYNC_DONE.search(source) or
                             "asyncHelpers.js" in includes and ASYNC_TEST.search(source))
     if phase in {"parse", "resolution"} and DO_NOT_EVALUATE.search(source):
@@ -117,7 +119,7 @@ def check_source(engine, file, content, metadata, harness_directory):
     elif phase in {"parse", "resolution"}:
         return {"result": "unrun", "reason": "missing-early-error-sentinel"}
     elif ("raw" not in flags and (not negative or runtime_negative) and includes <= SUPPORTED_INCLUDES
-          and not ADDITIONAL_HARNESS.search(source)
+          and not ADDITIONAL_HARNESS.search(DETACH_HOOK.sub("", source))
           and ("async" in flags) == async_completion
           and set(ASSERTION_PROPERTIES.findall(source)) <= assertion_methods):
         expected = f"runtime:{negative['type']}" if runtime_negative else "complete"
@@ -128,6 +130,8 @@ def check_source(engine, file, content, metadata, harness_directory):
             harness += "+property-helper"
         if "asyncHelpers.js" in includes:
             harness += "+async-helpers"
+        if detach:
+            harness += "+detach-buffer"
     else:
         return {"result": "unrun", "reason": "requires-runtime-harness"}
 

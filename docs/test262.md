@@ -65,6 +65,9 @@ Asynchronous cases use the pinned `doneprintHandle.js`. The driver
 checks its completion message and rejects duplicate signals. Tests that
 request `asyncHelpers.js` can call `asyncTest` and
 `assert.throwsAsync`. [Pinned async completion handler](https://github.com/tc39/test262/blob/6a73fa8f114611269ce4442e8f19a31239cb3827/harness/doneprintHandle.js), [pinned async helpers](https://github.com/tc39/test262/blob/6a73fa8f114611269ce4442e8f19a31239cb3827/harness/asyncHelpers.js)
+The runner provides `$262.detachArrayBuffer` through the interpreter's
+buffer transfer operation and loads the pinned detachment helper for
+cases that request it. [Pinned detachment helper](https://github.com/tc39/test262/blob/6a73fa8f114611269ce4442e8f19a31239cb3827/harness/detachArrayBuffer.js)
 The runner also checks synchronous runtime negatives for `RangeError`,
 `ReferenceError`, and `TypeError`. It compares the uncaught error class
 against the test metadata.
