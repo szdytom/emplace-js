@@ -67,6 +67,7 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		"throw 100 + bridge(function () { checkpoint(); throw 83; });"
 	} else {
 		"const root = globalThis.Object.prototype;
+		 const functionPrototype = Object.getPrototypeOf(bridge);
 		 class Box {
 		   constructor(...values) { this.value = values[0]; }
 		   ['read']() { return this.value; }
@@ -78,8 +79,9 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		   for (const value of [object]) {
 		     checkpoint();
 		     if (!(saved instanceof Box) || !('value' in object) || Object.getPrototypeOf(Box.prototype) !== root
+		         || functionPrototype !== Function.prototype
 		         || Object.getOwnPropertyNames(Box.prototype)[1] !== 'read' || value !== object) throw 0;
-		     return value?.['read']?.();
+		     return value?.['read']?.call(value);
 		   }
 		 }) + Math.random();"
 	};

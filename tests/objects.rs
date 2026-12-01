@@ -289,6 +289,36 @@ fn object_prototype_conversion_uses_the_explicit_receiver() {
 }
 
 #[test]
+fn callable_function_prototype_is_shared_by_guest_and_builtin_functions() {
+	let source = "
+		const proto = Function.prototype;
+		function read(n) { return this.value + n; }
+		if (typeof proto !== 'function' || proto() !== undefined
+			|| Object.getPrototypeOf(proto) !== Object.prototype
+			|| Object.getPrototypeOf(read) !== proto || Object.getPrototypeOf(Math.random) !== proto
+			|| Object.getPrototypeOf(Object) !== proto || proto instanceof Function
+			|| !(read instanceof Function) || !(Math.random instanceof Function)
+			|| !(read instanceof Object) || proto.constructor !== Function) throw 1;
+		const name = Object.getOwnPropertyDescriptor(proto, 'name');
+		if (name.value !== '' || name.writable || name.enumerable || !name.configurable
+			|| proto.length !== 0 || Object.hasOwn(read, 'call') || !('call' in read)
+			|| read.call !== proto.call || proto.call.call(read, {value: 40}, 2) !== 42) throw 2;
+		proto.extra = function () { return this === read; };
+		if (!read.extra()) throw 3;
+		try { new proto(); } catch (error) {
+			if (error instanceof TypeError) throw 42;
+		}
+	";
+	let mut memory = [0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	assert_eq!(
+		drive(&mut interpreter),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
 fn string_conversion_and_prototype_methods_use_primitive_and_boxed_receivers() {
 	let source = "
 		if (String() !== '' || String(undefined) !== 'undefined' || String(null) !== 'null'

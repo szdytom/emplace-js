@@ -1839,15 +1839,6 @@ fn object_property(
 			object::function_prototype(heap, target.edges[1])?
 		} else if let Some(property) = heap.get(property) {
 			object::operand(property)
-		} else if target.data[0] == intrinsic::SCRIPT_FUNCTION
-			&& syntax::span_matches(
-				heap,
-				name.cursor,
-				name.offset,
-				name.length,
-				b"call",
-			) {
-			intrinsic::callable_value(intrinsic::Builtin::FunctionCall)
 		} else if target.data[0] == intrinsic::ARRAY {
 			let (name, length) =
 				intrinsic::read_name(heap, name_instruction(instruction, name));
@@ -2239,10 +2230,8 @@ fn has_property(
 				));
 			}
 			if !own
-				&& (is_array
-					&& (name_is(heap, b"push") || name_is(heap, b"pop"))
-					|| owner.data[0] == intrinsic::SCRIPT_FUNCTION
-						&& name_is(heap, b"call"))
+				&& is_array
+				&& (name_is(heap, b"push") || name_is(heap, b"pop"))
 			{
 				return Ok(Present(empty, 0));
 			}
@@ -2415,8 +2404,10 @@ fn instance_of(
 				raise_runtime(heap, job, TYPE);
 				return Ok(());
 			};
-			if left.data[0] == intrinsic::ORDINARY_OBJECT
-				&& requested != Id::NONE
+			if matches!(
+				left.data[0],
+				intrinsic::ORDINARY_OBJECT | intrinsic::SCRIPT_FUNCTION
+			) && requested != Id::NONE
 			{
 				let cursor = job.edges[NATIVE];
 				let owner = heap.read(if cursor == Id::NONE {
@@ -2431,7 +2422,8 @@ fn instance_of(
 				}
 				next == requested
 			} else {
-				false
+				intrinsic::callable(left)
+					&& object::is_object_prototype(heap, requested)
 			}
 		};
 	write_scalar(heap, top, left.edges[0], Value::Boolean(found));
@@ -2722,7 +2714,7 @@ fn invoke<C>(
 					heap,
 					frame,
 					job.edges[STACK],
-					object::ordinary(prototype),
+					object::from_id(heap, prototype).unwrap(),
 				)
 			};
 			job.edges[ACTIVE] = instruction.edges[0];
@@ -2731,6 +2723,16 @@ fn invoke<C>(
 			let prototype = object::ordinary(object::string_prototype(heap)?);
 			job.edges[STACK] =
 				native::push_operand(heap, frame, job.edges[STACK], prototype);
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
+		Outcome::GetFunctionPrototype => {
+			let prototype = object::function_prototype_intrinsic(heap)?;
+			job.edges[STACK] = native::push_operand(
+				heap,
+				frame,
+				job.edges[STACK],
+				object::from_id(heap, prototype).unwrap(),
+			);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
 		Outcome::ConvertString { input, boxed } => {
@@ -4476,6 +4478,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		}
 		Kind::Function => {
 			record.data[0] <= 1
+				&& (record.data[lexical::FUNCTION_INTRINSIC] == 0
+					|| record.data[lexical::FUNCTION_INTRINSIC] == 1
+						&& record.data[0] == 0
+						&& record.data[lexical::METHOD_CLOSURE] == 1
+						&& record.data[lexical::ARROW_CLOSURE] == 0)
 				&& record.data[object::NON_EXTENSIBLE] <= 1
 				&& record.data[lexical::ARROW_CLOSURE] <= 1
 				&& record.data[lexical::METHOD_CLOSURE] <= 1

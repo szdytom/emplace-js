@@ -304,6 +304,10 @@ pub(crate) fn property(
 		if owner.data[1] == Builtin::String as u8 && name == b"prototype" {
 			return Ok(Some(object::ordinary(object::string_prototype(heap)?)));
 		}
+		if owner.data[1] == Builtin::Function as u8 && name == b"prototype" {
+			let id = object::function_prototype_intrinsic(heap)?;
+			return Ok(object::from_id(heap, id));
+		}
 		if owner.data[1] == Builtin::Number as u8
 			&& let Some(value) = number_constant(name)
 		{
@@ -477,11 +481,17 @@ pub(crate) fn builtin_instance(
 		Builtin::Object if !matches_tag(ORDINARY_OBJECT) => {
 			!matches_tag(MODULE_NAMESPACE)
 		}
-		Builtin::Function => callable(instance),
 		Builtin::Array => matches_tag(ARRAY),
 		Builtin::ArrayBuffer => matches_tag(ARRAY_BUFFER),
 		Builtin::WeakRef => matches_tag(WEAK_REFERENCE),
 		Builtin::FinalizationRegistry => matches_tag(REGISTRY),
+		Builtin::Function => {
+			callable(instance)
+				&& (instance.data[0] != SCRIPT_FUNCTION
+					|| heap.read(instance.edges[1]).data
+						[crate::lexical::FUNCTION_INTRINSIC]
+						== 0)
+		}
 		Builtin::Number => {
 			object::boxed_value(heap, instance).is_some_and(|number| {
 				number.data[0] == PRIMITIVE

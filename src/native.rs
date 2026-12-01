@@ -327,6 +327,7 @@ pub(crate) enum Outcome {
 	CreateWithPrototype(Id),
 	GetObjectPrototype(Record),
 	GetStringPrototype,
+	GetFunctionPrototype,
 	HasProperty {
 		owner: Id,
 		key: Id,
@@ -921,9 +922,16 @@ pub(crate) fn step<C>(
 			Builtin::ObjectGetPrototypeOf => {
 				let outcome = match heap.get(frame.edges[ARGUMENTS]) {
 					Some(value)
-						if value.data[0] == intrinsic::ORDINARY_OBJECT =>
+						if matches!(
+							value.data[0],
+							intrinsic::ORDINARY_OBJECT
+								| intrinsic::SCRIPT_FUNCTION
+						) =>
 					{
 						Outcome::GetObjectPrototype(heap.read(value.edges[1]))
+					}
+					Some(value) if intrinsic::callable(value) => {
+						Outcome::GetFunctionPrototype
 					}
 					Some(value) if value.data[0] == intrinsic::TEXT => {
 						Outcome::GetStringPrototype
