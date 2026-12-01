@@ -162,3 +162,14 @@ pub(crate) fn valid(heap: &Heap<'_>, context: Record) -> bool {
 		_ => false,
 	}
 }
+
+pub(crate) fn valid_method(heap: &Heap<'_>, method: Record) -> bool {
+	let prototype = method.edges[lexical::GENERATOR_METHOD_PROTOTYPE];
+	let home = method.edges[lexical::GENERATOR_METHOD_HOME];
+	(prototype == Id::NONE
+		|| heap
+			.get(prototype)
+			.is_some_and(|record| record.kind == Kind::Operand))
+		&& (home == Id::NONE || object::from_id(heap, home).is_some())
+		&& method.edges[2..].iter().all(|&edge| edge == Id::NONE)
+}

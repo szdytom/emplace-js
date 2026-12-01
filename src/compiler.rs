@@ -69,6 +69,7 @@ const BINDING_ASSIGNMENT: usize = 27;
 const BINDING_SHORTHAND: usize = 28;
 const VAR_STATEMENT: usize = 26;
 const ASYNC_METHOD: usize = 27;
+const OBJECT_GENERATOR: usize = 26;
 const LOOP_CLONES: usize = 24;
 const FOR_IN: usize = 25;
 const FOR_PATTERN: usize = 26;
@@ -94,6 +95,7 @@ const CLASS_STACK_KEY: usize = 5;
 const CLASS_METHOD_ASYNC: usize = 6;
 const CLASS_DERIVED: usize = 7;
 const CLASS_HAS_STATIC_ELEMENTS: usize = 23;
+const CLASS_GENERATOR: usize = 24;
 const CLASS_INITIALIZER_BLOCK: usize = 3;
 const FUNCTION_SUPER_CALL: usize = 7;
 const FUNCTION_GENERATOR: usize = 27;
@@ -1472,23 +1474,25 @@ impl Compiler<'_, '_> {
 			self.state.edges[TOKEN]
 		};
 		let mut name = self.heap.read(name_id);
-		let asynchronous = self.async_method_prefix(name);
-		let accessor = if asynchronous {
+		let generator = name.data[0] == Token::Multiply as u8;
+		let asynchronous = !generator && self.async_method_prefix(name);
+		let accessor = if generator || asynchronous {
 			0
 		} else {
 			self.accessor_prefix(name)
 		};
-		let name_id = if asynchronous || accessor != 0 {
+		let name_id = if generator || asynchronous || accessor != 0 {
 			name.edges[0]
 		} else {
 			name_id
 		};
-		if asynchronous || accessor != 0 {
+		if generator || asynchronous || accessor != 0 {
 			name = self.heap.read(name_id);
 		}
 		let symbol = Token::decode(name.data[0]).unwrap();
 		task.data[CLASS_STATIC] = u8::from(static_method);
 		task.data[CLASS_METHOD_ASYNC] = u8::from(asynchronous);
+		task.data[CLASS_GENERATOR] = u8::from(generator);
 		task.data[ACCESSOR_METHOD] = accessor;
 		task.data[CLASS_CONSTRUCTOR_METHOD] = 0;
 		task.data[CLASS_STACK_KEY] = 1;
@@ -1538,6 +1542,7 @@ impl Compiler<'_, '_> {
 			self.start_class_method(id, task, arg)?;
 		} else if task.data[CLASS_METHOD_ASYNC] == 0
 			&& task.data[ACCESSOR_METHOD] == 0
+			&& task.data[CLASS_GENERATOR] == 0
 		{
 			self.replace(id, task, Task::ClassFieldStart, arg);
 		} else {
@@ -1574,6 +1579,7 @@ impl Compiler<'_, '_> {
 			if task.data[CLASS_METHOD_ASYNC] != 0
 				|| task.data[CLASS_HAS_CONSTRUCTOR] != 0
 				|| task.data[ACCESSOR_METHOD] != 0
+				|| task.data[CLASS_GENERATOR] != 0
 			{
 				return Err(CompileError::Syntax(offset));
 			}
@@ -1650,6 +1656,7 @@ impl Compiler<'_, '_> {
 		self.start_method(
 			task.data[CLASS_METHOD_ASYNC],
 			task.data[ACCESSOR_METHOD],
+			task.data[CLASS_GENERATOR],
 		)?;
 		if task.data[CLASS_DERIVED] != 0
 			&& task.data[CLASS_CONSTRUCTOR_METHOD] != 0
@@ -1667,12 +1674,14 @@ impl Compiler<'_, '_> {
 		&mut self,
 		asynchronous: u8,
 		accessor: u8,
+		generator: u8,
 	) -> Result<(), MemoryError> {
 		self.push(Task::FunctionStart, 0)?;
 		let id = self.state.edges[TOP];
 		let mut function = self.heap.read(id);
 		function.data[FUNCTION_ASYNC] = asynchronous;
 		function.data[FUNCTION_METHOD] = 1;
+		function.data[FUNCTION_GENERATOR] = generator;
 		function.data[ACCESSOR_METHOD] = accessor;
 		self.heap.write(id, function);
 		Ok(())
@@ -2089,9 +2098,10 @@ impl Compiler<'_, '_> {
 		let token = self.token();
 		let asynchronous = task.data[ASYNC_METHOD];
 		let accessor = task.data[ACCESSOR_METHOD];
+		let generator = task.data[OBJECT_GENERATOR];
 		if token.data[0] == Token::LeftParen as u8 {
-			self.start_method(asynchronous, accessor)?;
-		} else if asynchronous != 0 || accessor != 0 {
+			self.start_method(asynchronous, accessor, generator)?;
+		} else if asynchronous != 0 || accessor != 0 || generator != 0 {
 			return Err(CompileError::Syntax(token.word(4)));
 		} else {
 			self.expect(Token::Colon)?;
@@ -5262,7 +5272,10 @@ impl Compiler<'_, '_> {
 					if symbol.identifier_name()
 						|| matches!(
 							symbol,
-							Token::LeftBracket | Token::String | Token::Number
+							Token::LeftBracket
+								| Token::String
+								| Token::Number
+								| Token::Multiply
 						) =>
 				{
 					self.class_method(id, task, arg, token)?
@@ -5416,8 +5429,19 @@ impl Compiler<'_, '_> {
 				self.replace(id, task, next, arg);
 			}
 			Task::ObjectKey
+				if symbol == Token::Multiply
+					&& task.data[ASYNC_METHOD] == 0
+					&& task.data[ACCESSOR_METHOD] == 0
+					&& task.data[OBJECT_GENERATOR] == 0 =>
+			{
+				self.consume(token);
+				task.data[OBJECT_GENERATOR] = 1;
+				self.heap.write(id, task);
+			}
+			Task::ObjectKey
 				if symbol == Token::RightBrace
 					&& task.data[ASYNC_METHOD] == 0
+					&& task.data[OBJECT_GENERATOR] == 0
 					&& task.data[ACCESSOR_METHOD] == 0 =>
 			{
 				self.consume(token);
@@ -5426,6 +5450,7 @@ impl Compiler<'_, '_> {
 			Task::ObjectKey
 				if symbol == Token::Name
 					&& task.data[ASYNC_METHOD] == 0
+					&& task.data[OBJECT_GENERATOR] == 0
 					&& task.data[ACCESSOR_METHOD] == 0
 					&& self.async_method_prefix(token) =>
 			{
@@ -5436,6 +5461,7 @@ impl Compiler<'_, '_> {
 			Task::ObjectKey
 				if symbol == Token::Name
 					&& task.data[ACCESSOR_METHOD] == 0
+					&& task.data[OBJECT_GENERATOR] == 0
 					&& task.data[ASYNC_METHOD] == 0
 					&& self.accessor_prefix(token) != 0 =>
 			{
@@ -5466,6 +5492,7 @@ impl Compiler<'_, '_> {
 			Task::ObjectKey
 				if symbol == Token::Ellipsis
 					&& task.data[ASYNC_METHOD] == 0
+					&& task.data[OBJECT_GENERATOR] == 0
 					&& task.data[ACCESSOR_METHOD] == 0 =>
 			{
 				self.push(Task::Expression, 0)?;
@@ -5499,6 +5526,7 @@ impl Compiler<'_, '_> {
 				let next = Token::decode(self.token().data[0]).unwrap();
 				if symbol == Token::Name
 					&& task.data[ASYNC_METHOD] == 0
+					&& task.data[OBJECT_GENERATOR] == 0
 					&& task.data[ACCESSOR_METHOD] == 0
 					&& matches!(next, Token::Comma | Token::RightBrace)
 				{
@@ -5535,6 +5563,7 @@ impl Compiler<'_, '_> {
 				self.heap.write(instruction_id, instruction);
 				task.edges[3] = Id::NONE;
 				task.data[ASYNC_METHOD] = 0;
+				task.data[OBJECT_GENERATOR] = 0;
 				task.data[ACCESSOR_METHOD] = 0;
 				self.consume(token);
 				let next = if symbol == Token::Comma {

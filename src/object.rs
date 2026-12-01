@@ -891,10 +891,10 @@ pub(crate) fn function_prototype(
 	heap: &mut Heap<'_>,
 	id: Id,
 ) -> Result<Record, MemoryError> {
-	let mut function = heap.read(id);
-	if let Some(prototype) =
-		heap.get(function.edges[lexical::FUNCTION_PROTOTYPE])
-	{
+	let function = heap.read(id);
+	let (storage, slot) = function_prototype_storage(id, function);
+	let mut record = heap.read(storage);
+	if let Some(prototype) = heap.get(record.edges[slot]) {
 		if prototype.kind == Kind::ClassHeritage {
 			return Ok(crate::class::instance_prototype(heap, prototype));
 		}
@@ -904,9 +904,8 @@ pub(crate) fn function_prototype(
 		let parent = crate::generator::instance_prototype(heap)?;
 		heap.require(2)?;
 		let prototype = ordinary(with_prototype(heap, parent)?);
-		function.edges[lexical::FUNCTION_PROTOTYPE] =
-			heap.allocate(prototype)?;
-		heap.write(id, function);
+		record.edges[slot] = heap.allocate(prototype)?;
+		heap.write(storage, record);
 		return Ok(prototype);
 	}
 	heap.require(4)?;
@@ -918,8 +917,8 @@ pub(crate) fn function_prototype(
 		from_id(heap, id).unwrap(),
 		WRITABLE | CONFIGURABLE,
 	)?;
-	function.edges[lexical::FUNCTION_PROTOTYPE] = heap.allocate(prototype)?;
-	heap.write(id, function);
+	record.edges[slot] = heap.allocate(prototype)?;
+	heap.write(storage, record);
 	Ok(prototype)
 }
 
@@ -928,17 +927,29 @@ pub(crate) fn assign_function_prototype(
 	id: Id,
 	mut value: Record,
 ) -> Result<(), MemoryError> {
-	let mut function = heap.read(id);
-	let prototype = function.edges[lexical::FUNCTION_PROTOTYPE];
+	let (storage, slot) = function_prototype_storage(id, heap.read(id));
+	let mut record = heap.read(storage);
+	let prototype = record.edges[slot];
 	value.edges[0] = Id::NONE;
 	intrinsic::detach_receiver(&mut value);
 	if prototype == Id::NONE {
-		function.edges[lexical::FUNCTION_PROTOTYPE] = heap.allocate(value)?;
-		heap.write(id, function);
+		record.edges[slot] = heap.allocate(value)?;
+		heap.write(storage, record);
 	} else {
 		heap.write(prototype, value);
 	}
 	Ok(())
+}
+
+fn function_prototype_storage(id: Id, function: Record) -> (Id, usize) {
+	if lexical::generator_method(function) {
+		(
+			function.edges[lexical::FUNCTION_PROTOTYPE],
+			lexical::GENERATOR_METHOD_PROTOTYPE,
+		)
+	} else {
+		(id, lexical::FUNCTION_PROTOTYPE)
+	}
 }
 
 pub(crate) fn prototype(

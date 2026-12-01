@@ -7346,20 +7346,25 @@ fn execute(
 					instruction.edges[3],
 				)?
 			} else {
+				let method = instruction.data[compiler::METHOD] != 0;
+				let entry = instruction.edges[1];
+				let slots = 2 + u32::from(
+					method && lexical::generator_entry(heap.read(entry)),
+				);
 				let receiver = if instruction.data[compiler::LEXICAL_THIS] != 0
 				{
-					Some(capture_receiver(heap, job, 2)?)
+					Some(capture_receiver(heap, job, slots)?)
 				} else {
-					heap.require(2)?;
+					heap.require(slots)?;
 					None
 				};
 				lexical::closure(
 					heap,
-					instruction.edges[1],
+					entry,
 					current_scope(heap, job),
 					instruction.data[2] != 0,
 					receiver,
-					instruction.data[compiler::METHOD] != 0,
+					method,
 				)?
 			};
 			if op == Op::CreateClass {
@@ -8453,7 +8458,6 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					|| record.data[lexical::GENERATOR_CLOSURE] == 1
 						&& record.data[0] == 0
 						&& record.data[lexical::ARROW_CLOSURE] == 0
-						&& record.data[lexical::METHOD_CLOSURE] == 0
 						&& record.data[lexical::FUNCTION_INTRINSIC] == 0)
 				&& record.data[lexical::CLASS_CLOSURE]
 					<= u8::from(lexical::is_constructor(record))
@@ -8467,6 +8471,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					lexical::is_receiver(
 						heap,
 						record.edges[lexical::CAPTURED_THIS],
+					)
+				} else if lexical::generator_method(record) {
+					is(
+						record.edges[lexical::FUNCTION_PROTOTYPE],
+						Kind::GeneratorMethod,
 					)
 				} else if lexical::has_own_prototype(record) {
 					optional(

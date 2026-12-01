@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 151 |
+| 8 | 4 | Format version, currently 152 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -63,7 +63,7 @@ All payload integers are unsigned unless otherwise specified.
 | 29 | Lexical environment | Parent environment, first binding | |
 | 30 | Binding | Next binding, declaration, referenced value or remaining arguments, optional arguments object under construction | Value payload and initialized flag at 32. A pending arguments binding stores the number of copied arguments at 8. |
 | 31 | Scope setup | Next declaration or binding, environment or initializing declaration, argument list or next enclosing environment, argument or parameter binding cursor, partial rest array | Operation at 0, with scope opening (0), binding initialization (1), and per-iteration cloning (2), followed by parameter lookup state |
-| 32 | JavaScript function | Entry instruction, captured environment, optional generated code owner, first own property, captured arrow receiver, method home object, constructor or generator prototype operand, or class heritage | Async, arrow, method, and class flags at 0 through 3, shared function prototype flag at 4, read-only prototype flag at 5, generator flag at 6, non-extensible flag at 31 |
+| 32 | JavaScript function | Entry instruction, captured environment, optional generated code owner, first own property, captured arrow receiver, method home object, constructor or generator prototype operand, generator method record, or class heritage | Async, arrow, method, and class flags at 0 through 3, shared function prototype flag at 4, read-only prototype flag at 5, generator flag at 6, non-extensible flag at 31 |
 | 33 | Import name | Next import name, declaration | |
 | 34 | Explicit export lookup | Candidate binding or alias, original name source, two comparison cursors | Lookup state |
 | 35 | Own property | Next property in insertion order, name source or symbol, referenced value or accessor, last property on the first entry | Value payload, 32-bit name length at 24, chunk offset at 28, disabled writable, enumerable, and configurable flags at 29, accessor flag at 30, symbol-key flag at 31, canonical array index or maximum 32-bit value at 32 |
@@ -160,6 +160,7 @@ All payload integers are unsigned unless otherwise specified.
 | 126 | Typed array range | Source view, optional unprocessed arguments, constructor operand or result view, optional source and destination pages | Phase at byte 0, length-tracking flag at 1, slice flag at 2, forward overlap flag at 3. The 32-bit captured length, start index, element count and copy position are at 4, 8, 12, and 16. The 32-bit source and destination pages to skip are at 20 and 24 and their offsets at 28 and 29. Completion retains the result view. |
 | 127 | Typed array copy within | View, optional unprocessed arguments, optional source and destination pages | Phase at 0, backward copy flag at 1, source and destination byte offsets at 2 and 3. The 32-bit captured element count, target, start and end indices, and remaining bytes are at 4, 8, 12, 16 and 20. The 32-bit source and destination pages to skip are at 24 and 28. Completion retains the view. |
 | 128 | Generator context | Suspended instruction, suspended operand stack, suspended lexical environment, captured receiver, arguments | State at 0, with suspended-start (0), suspended-yield (1), executing (2) and completed (3). The active job holds the first three references during execution. Completion clears all references. |
+| 129 | Generator method | Optional prototype operand, optional method home object | |
 
 ## Evaluation state
 

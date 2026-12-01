@@ -79,6 +79,49 @@ fn generators_resume_with_values_and_abrupt_completions_across_snapshots() {
 }
 
 #[test]
+fn generator_methods_preserve_their_receiver_home_and_own_prototype() {
+	assert_snapshot_result(
+		r#"
+		const key = Symbol.iterator;
+		const input = {
+			amount: 38,
+			*[key]([add] = [2]) { yield this.amount + add; yield 2; },
+			*get() { yield 9; }
+		};
+		const values = [...input];
+		if (values.length !== 2 || values[0] !== 40 || values[1] !== 2 ||
+		    input.get().next().value !== 9) throw 1;
+		class Parent {
+			get amount() { return this.n; }
+			static total(x) { return x + 30; }
+		}
+		class Child extends Parent {
+			n = 40;
+			*['parts']() { yield super.amount; yield 2; }
+			static *sum(value) { yield super.total(value); }
+			*3() { yield 42; }
+			*'words'() { yield 'text'; }
+		}
+		const child = new Child();
+		const method = Child.prototype.parts;
+		const old = method.prototype;
+		const custom = Object.create(old);
+		method.prototype = custom;
+		const parts = method.call(child);
+		if (Object.getPrototypeOf(parts) !== custom || parts.next().value !== 40 ||
+		    parts.next().value !== 2 || !parts.next().done ||
+		    child[3]().next().value !== 42 || child.words().next().value !== 'text') throw 2;
+		const description = Object.getOwnPropertyDescriptor(method, 'prototype');
+		if (description.value !== custom || !description.writable ||
+		    description.configurable || description.enumerable) throw 3;
+		const detached = Child.sum;
+		try { new detached(12); throw 4; } catch (e) { if (e.constructor !== TypeError) throw e; }
+		throw detached(12).next().value;
+	"#,
+	);
+}
+
+#[test]
 fn array_and_string_iterator_objects_resume_with_live_positions() {
 	let source = r#"
 		const iterate = Symbol.iterator;

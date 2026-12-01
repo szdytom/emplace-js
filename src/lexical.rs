@@ -33,6 +33,8 @@ pub(crate) const GENERATOR_CLOSURE: usize = 6;
 pub(crate) const CAPTURED_THIS: usize = 4;
 pub(crate) const FUNCTION_PROTOTYPE: usize = CAPTURED_THIS;
 const HOME_OBJECT: usize = 4;
+pub(crate) const GENERATOR_METHOD_PROTOTYPE: usize = 0;
+pub(crate) const GENERATOR_METHOD_HOME: usize = 1;
 
 pub(crate) fn is_constructor(function: Record) -> bool {
 	function.data[0] == 0
@@ -43,6 +45,15 @@ pub(crate) fn is_constructor(function: Record) -> bool {
 
 pub(crate) fn has_own_prototype(function: Record) -> bool {
 	is_constructor(function) || function.data[GENERATOR_CLOSURE] != 0
+}
+
+pub(crate) fn generator_entry(entry: Record) -> bool {
+	entry.data[0] == crate::compiler::Op::OpenScope as u8
+		&& entry.data[crate::compiler::GENERATOR_ENTRY] != 0
+}
+
+pub(crate) fn generator_method(function: Record) -> bool {
+	function.data[GENERATOR_CLOSURE] != 0 && function.data[METHOD_CLOSURE] != 0
 }
 
 pub(crate) fn prototype_writable(function: Record) -> bool {
@@ -83,10 +94,12 @@ pub(crate) fn closure(
 	let mut function = Record::new(Kind::Function);
 	function.data[0] = u8::from(asynchronous);
 	function.data[METHOD_CLOSURE] = u8::from(method);
-	let entry_code = heap.read(entry);
-	if entry_code.data[0] == crate::compiler::Op::OpenScope as u8 {
-		function.data[GENERATOR_CLOSURE] =
-			entry_code.data[crate::compiler::GENERATOR_ENTRY];
+	function.data[GENERATOR_CLOSURE] =
+		u8::from(generator_entry(heap.read(entry)));
+	if generator_method(function) {
+		heap.require(2)?;
+		function.edges[HOME_OBJECT] =
+			heap.allocate(Record::new(Kind::GeneratorMethod))?;
 	}
 	function.edges[0] = entry;
 	function.edges[1] = scope;
@@ -196,7 +209,11 @@ pub(crate) fn method_home(heap: &Heap<'_>, function: Record) -> Id {
 		);
 	}
 	if function.data[METHOD_CLOSURE] != 0 {
-		function.edges[HOME_OBJECT]
+		if generator_method(function) {
+			heap.read(function.edges[HOME_OBJECT]).edges[GENERATOR_METHOD_HOME]
+		} else {
+			function.edges[HOME_OBJECT]
+		}
 	} else {
 		Id::NONE
 	}
@@ -208,12 +225,19 @@ pub(crate) fn assign_method_home(
 	owner: Id,
 ) {
 	if method.data[0] == intrinsic::SCRIPT_FUNCTION {
-		let mut function = heap.read(method.edges[1]);
-		if function.data[METHOD_CLOSURE] != 0
-			&& function.edges[HOME_OBJECT] == Id::NONE
-		{
-			function.edges[HOME_OBJECT] = owner;
-			heap.write(method.edges[1], function);
+		let id = method.edges[1];
+		let function = heap.read(id);
+		if function.data[METHOD_CLOSURE] != 0 {
+			let (storage, slot) = if generator_method(function) {
+				(function.edges[HOME_OBJECT], GENERATOR_METHOD_HOME)
+			} else {
+				(id, HOME_OBJECT)
+			};
+			let mut record = heap.read(storage);
+			if record.edges[slot] == Id::NONE {
+				record.edges[slot] = owner;
+				heap.write(storage, record);
+			}
 		}
 	}
 }
