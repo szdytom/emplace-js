@@ -965,3 +965,84 @@ fn loop_head_patterns_enforce_declaration_rules() {
 		StepStatus::Failed(ScriptError::Reference { .. })
 	));
 }
+
+#[test]
+fn destructuring_assignments_update_existing_names_and_return_the_source() {
+	let source = r#"
+		let first = 0;
+		let second = 1;
+		let tail;
+		let rest;
+		let calls = 0;
+		function key() { calls++; return "other"; }
+		const source = {pair: [, 10, 20], extra: 5};
+		const result = ({pair: [first = 7, ...tail], [key()]: second = first + 7, ...rest} = source);
+		if (result !== source || Object.keys(rest).length !== 1) throw 1;
+		const list = [4];
+		if (([first, second = second] = list) !== list) throw 2;
+		throw first + second + tail[0] + tail.length + rest.extra + calls + 6;
+	"#;
+	let mut memory = vec![0; 192 * 1024];
+	let mut destination = vec![0; 192 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1000 {
+		let status = interpreter.step(19);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("destructuring assignment did not finish");
+}
+
+#[test]
+fn destructuring_assignments_enforce_strict_writes_and_rest_syntax() {
+	for source in [
+		"([eval] = [1]);",
+		"({arguments} = {});",
+		"let x; ([...x = []] = []);",
+		"let x; ({...x,} = {});",
+		"let x; ([...x,] = []);",
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		let status = drive(&mut interpreter);
+		assert!(
+			matches!(status, StepStatus::Failed(ScriptError::Syntax { .. })),
+			"{source}: {status:?}"
+		);
+	}
+	let mut memory = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter
+		.start_module("try { const x = 0; [x] = [42]; } catch (error) { if (error instanceof TypeError) throw 42; }")
+		.unwrap();
+	assert_eq!(
+		drive(&mut interpreter),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
+fn nested_literals_reuse_matching_delimiters_during_lookahead() {
+	let source = format!("{}0{}; throw 42;", "[".repeat(256), "]".repeat(256));
+	let mut memory = vec![0; 512 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(&source).unwrap();
+	assert_eq!(
+		interpreter.step(24_000),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}

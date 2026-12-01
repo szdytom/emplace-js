@@ -72,7 +72,8 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		     };
 		   } };
 		   function fail() { throw 83; }
-		   const [, value = fail()] = iterable;
+		   let value;
+		   [, value = fail()] = iterable;
 		 });"
 	} else {
 		"const root = globalThis.Object.prototype;
@@ -89,7 +90,7 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		 globalThis.saved = object;
 		 Math.random();
 		 throw 100 + bridge(function () {
-		   for (const value of [object]) {
+		   for (const [value] of [[object]]) {
 		     const read = value?.['read']?.bind(value, undefined);
 		     if (iterator.next().value !== 0) throw 0;
 		     const descriptor = {

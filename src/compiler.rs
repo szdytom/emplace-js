@@ -46,6 +46,7 @@ const CHECKING_BLOCK_VARS: usize = 25;
 const CHECKING_FORMALS: usize = 23;
 const BINDING_ELEMENT: usize = 18;
 const BINDING_CONTINUATION: usize = 19;
+const BINDING_ASSIGNMENT: usize = 27;
 const VAR_STATEMENT: usize = 26;
 const ASYNC_METHOD: usize = 27;
 const LOOP_CLONES: usize = 24;
@@ -446,11 +447,12 @@ enum Task {
 	ArrayBindingRestEnd,
 	ParameterBinding,
 	ParameterBindingEnd,
-	ForPatternLookahead,
+	AssignmentBindingName,
+	AssignmentBindingDefault,
 }
 
 impl Task {
-	const ALL: [Self; 118] = [
+	const ALL: [Self; 119] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -568,7 +570,8 @@ impl Task {
 		Self::ArrayBindingRestEnd,
 		Self::ParameterBinding,
 		Self::ParameterBindingEnd,
-		Self::ForPatternLookahead,
+		Self::AssignmentBindingName,
+		Self::AssignmentBindingDefault,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -2235,13 +2238,14 @@ impl Compiler<'_, '_> {
 				self.consume(token);
 				(require, binding_task, Task::NestedBindingInitializer)
 			} else {
-				(Id::NONE, Task::DeclarationName, after)
+				(Id::NONE, Self::binding_name_task(task), after)
 			};
 		self.push(binding_task, flags)?;
 		let child = self.state.edges[TOP];
 		let mut binding = self.heap.read(child);
 		binding.edges[2] = require;
 		binding.data[VAR_STATEMENT] = task.data[VAR_STATEMENT];
+		binding.data[BINDING_ASSIGNMENT] = task.data[BINDING_ASSIGNMENT];
 		binding.data[BINDING_ELEMENT] = if pattern.is_some() {
 			0
 		} else if after == Task::ArrayBindingRestEnd {
@@ -2251,6 +2255,49 @@ impl Compiler<'_, '_> {
 		};
 		self.heap.write(child, binding);
 		self.replace(id, task, continuation, flags);
+		Ok(())
+	}
+
+	fn binding_name_task(task: Record) -> Task {
+		if task.data[BINDING_ASSIGNMENT] != 0 {
+			Task::AssignmentBindingName
+		} else {
+			Task::DeclarationName
+		}
+	}
+
+	fn start_binding_pattern(
+		&mut self,
+		id: Id,
+		mut task: Record,
+		token: Record,
+		flags: u8,
+	) -> Result<(), MemoryError> {
+		self.heap.require(2)?;
+		task.edges[1] = self.append(Op::Jump)?;
+		let (operation, pattern) = if token.data[0] == Token::LeftBrace as u8 {
+			(Op::RequireBindingObject, Task::ObjectBindingKey)
+		} else {
+			(Op::StartBindingIteration, Task::ArrayBindingValue)
+		};
+		task.edges[2] = self.append(operation)?;
+		self.consume(token);
+		self.replace(id, task, pattern, flags);
+		Ok(())
+	}
+
+	fn finish_binding_assignment(
+		&mut self,
+		task: Record,
+		name: Record,
+	) -> Result<(), MemoryError> {
+		self.heap.require(2)?;
+		self.emit_name(Op::SetName, name)?;
+		if task.edges[2] != Id::NONE {
+			self.patch(task.edges[2], self.state.edges[LAST]);
+		}
+		self.append(Op::Drop)?;
+		self.pop(task);
 		Ok(())
 	}
 
@@ -2886,40 +2933,6 @@ impl Compiler<'_, '_> {
 					enumeration,
 				)?;
 			}
-			Task::ForPatternLookahead => {
-				let probe = self.heap.read(task.edges[3]);
-				let depth = task.word(8);
-				let kind = Token::decode(probe.data[0]).unwrap();
-				if depth == 0 {
-					if self.iteration_separator(probe) {
-						self.start_iteration_header(
-							id,
-							task,
-							token,
-							token.edges[0],
-							kind == Token::In,
-						)?;
-					} else {
-						self.start_for_declaration(id, task, token)?;
-					}
-				} else {
-					let depth = match kind {
-						Token::LeftParen
-						| Token::LeftBrace
-						| Token::LeftBracket => depth + 1,
-						Token::RightParen
-						| Token::RightBrace
-						| Token::RightBracket => depth - 1,
-						Token::End => {
-							return Err(CompileError::Syntax(probe.word(4)));
-						}
-						_ => depth,
-					};
-					task.set_word(8, depth);
-					task.edges[3] = probe.edges[0];
-					self.heap.write(id, task);
-				}
-			}
 			Task::IterationHead => {
 				let pattern = task.data[FOR_PATTERN] != 0;
 				self.heap.require(1 + 2 * u32::from(pattern))?;
@@ -2950,13 +2963,17 @@ impl Compiler<'_, '_> {
 				if matches!(symbol, Token::Let | Token::Const | Token::Var) =>
 			{
 				let binding = self.heap.read(token.edges[0]);
-				if matches!(
-					Token::decode(binding.data[0]),
-					Some(Token::LeftBrace | Token::LeftBracket)
-				) {
-					task.set_word(8, 1);
-					task.edges[3] = binding.edges[0];
-					self.replace(id, task, Task::ForPatternLookahead, 0);
+				if let Some(delimiter) =
+					syntax::after_delimiter(self.heap, binding)
+					&& self.iteration_separator(delimiter)
+				{
+					self.start_iteration_header(
+						id,
+						task,
+						token,
+						token.edges[0],
+						delimiter.data[0] == Token::In as u8,
+					)?;
 				} else {
 					self.start_for_declaration(id, task, token)?;
 				}
@@ -3385,18 +3402,38 @@ impl Compiler<'_, '_> {
 					&& task.data[DEFAULT_EXPORT] == 0
 					&& task.data[FOR_HEADER] != 2 =>
 			{
-				self.heap.require(2)?;
-				task.edges[1] = self.append(Op::Jump)?;
-				let (operation, pattern) = if symbol == Token::LeftBrace {
-					(Op::RequireBindingObject, Task::ObjectBindingKey)
-				} else {
-					(Op::StartBindingIteration, Task::ArrayBindingValue)
-				};
-				task.edges[2] = self.append(operation)?;
-				self.consume(token);
-				self.replace(id, task, pattern, arg);
+				self.start_binding_pattern(id, task, token, arg)?;
 			}
 			Task::DeclarationName => self.declare_name(id, task, token, arg)?,
+			Task::AssignmentBindingName => {
+				if symbol != Token::Name
+					|| syntax::matches_text(self.heap, token, b"eval")
+					|| syntax::matches_text(self.heap, token, b"arguments")
+				{
+					return Err(CompileError::Syntax(token.word(4)));
+				}
+				let initializer = self.heap.read(token.edges[0]);
+				if initializer.data[0] == Token::Assign as u8 {
+					if task.data[BINDING_ELEMENT] == 2 {
+						return Err(CompileError::Syntax(initializer.word(4)));
+					}
+					self.heap.require(2)?;
+					task.edges[1] = self.state.edges[TOKEN];
+					task.edges[2] = self.append(Op::BindingDefault)?;
+					self.consume(initializer);
+					self.push(Task::Expression, 0)?;
+					self.replace(id, task, Task::AssignmentBindingDefault, arg);
+				} else {
+					self.finish_binding_assignment(task, token)?;
+					self.consume(token);
+				}
+			}
+			Task::AssignmentBindingDefault => {
+				self.finish_binding_assignment(
+					task,
+					self.heap.read(task.edges[1]),
+				)?;
+			}
 			Task::ObjectBindingKey => match symbol {
 				Token::RightBrace => {
 					self.finish_binding_pattern(id, task, arg, false)?
@@ -3412,7 +3449,7 @@ impl Compiler<'_, '_> {
 					require.data[1] = 1;
 					self.heap.write(task.edges[2], require);
 					self.append(Op::BindingRestValue)?;
-					self.push(Task::DeclarationName, arg)?;
+					self.push(Self::binding_name_task(task), arg)?;
 					let child = self.state.edges[TOP];
 					let mut binding = self.heap.read(child);
 					binding.data[VAR_STATEMENT] = task.data[VAR_STATEMENT];
@@ -3578,12 +3615,21 @@ impl Compiler<'_, '_> {
 				self.replace(id, task, after, arg);
 			}
 			Task::BindingPatternSource => {
-				self.heap.require(2)?;
+				let assignment = task.data[BINDING_ASSIGNMENT] != 0;
+				self.heap.require(2 + 2 * u32::from(assignment))?;
+				if assignment {
+					self.append(Op::GetValue)?;
+					self.append(Op::Duplicate)?;
+				}
 				self.emit(Op::Jump, task.edges[2], Value::Undefined)?;
 				let end = self.append(Op::Nop)?;
 				self.patch(task.edges[3], end);
-				task.edges[1..].fill(Id::NONE);
-				self.finish_declaration(id, task, arg, false)?;
+				if assignment {
+					self.pop(task);
+				} else {
+					task.edges[1..].fill(Id::NONE);
+					self.finish_declaration(id, task, arg, false)?;
+				}
 			}
 			Task::DeclarationCheck => self.check_declaration(id, task, arg)?,
 			Task::DeclarationCompare => {
@@ -3736,6 +3782,17 @@ impl Compiler<'_, '_> {
 					Token::This => {
 						self.append(Op::This)?;
 						self.replace(id, task, Task::Infix, arg);
+					}
+					Token::LeftBracket | Token::LeftBrace
+						if arg == 0
+							&& syntax::after_delimiter(self.heap, token)
+								.is_some_and(|after| {
+									after.data[0] == Token::Assign as u8
+								}) =>
+					{
+						task.data[BINDING_ASSIGNMENT] = 1;
+						self.start_binding_pattern(id, task, token, arg)?;
+						return Ok(());
 					}
 					Token::LeftBracket => {
 						self.append(Op::CreateArray)?;
@@ -4925,12 +4982,18 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				Task::BindingPatternSource => record.edges[1..4]
 					.iter()
 					.all(|&edge| is(edge, Kind::Instruction)),
-				Task::BindingDefaultEnd => {
-					is(record.edges[1], Kind::Declaration)
-						&& heap.get(record.edges[2]).is_some_and(|gate| {
-							gate.kind == Kind::Instruction
-								&& gate.data[0] == Op::BindingDefault as u8
-						})
+				Task::BindingDefaultEnd | Task::AssignmentBindingDefault => {
+					is(
+						record.edges[1],
+						if task == Task::BindingDefaultEnd {
+							Kind::Declaration
+						} else {
+							Kind::Token
+						},
+					) && heap.get(record.edges[2]).is_some_and(|gate| {
+						gate.kind == Kind::Instruction
+							&& gate.data[0] == Op::BindingDefault as u8
+					})
 				}
 				Task::Assignment
 				| Task::PropertyAssignment
@@ -5086,7 +5149,6 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							_ => false,
 						}
 				}
-				Task::ForPatternLookahead => is(record.edges[3], Kind::Token),
 				Task::IterationBody => {
 					record.data[1] <= FOR_ITERATION_CONST
 						&& is(record.edges[1], Kind::Instruction)

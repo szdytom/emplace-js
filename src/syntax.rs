@@ -2,6 +2,9 @@ use crate::MemoryError;
 use crate::heap::{DATA_BYTES, Heap, Id, Kind, Record};
 
 pub(crate) const CHUNK_BYTES: usize = DATA_BYTES - 1;
+const MATCHING_DELIMITER: usize = 2;
+const ENCLOSING_DELIMITER: usize = 3;
+const ACTIVE_DELIMITER: usize = 4;
 
 // The lexer stores its cursor and the current token's starting location.
 const INPUT: usize = 0;
@@ -263,6 +266,15 @@ impl Token {
 		Self::ALL.get(byte as usize).copied()
 	}
 
+	fn closing_delimiter(self) -> Option<Self> {
+		Some(match self {
+			Self::LeftParen => Self::RightParen,
+			Self::LeftBrace => Self::RightBrace,
+			Self::LeftBracket => Self::RightBracket,
+			_ => return None,
+		})
+	}
+
 	fn compound_assignment(first: u8, size: u32) -> Option<Self> {
 		Some(match (first, size) {
 			(b'+', 1) => Self::AddAssign,
@@ -364,6 +376,14 @@ impl Token {
 			_ => Self::Name,
 		}
 	}
+}
+
+pub(crate) fn after_delimiter(
+	heap: &Heap<'_>,
+	opening: Record,
+) -> Option<Record> {
+	let closing = heap.get(opening.edges[MATCHING_DELIMITER])?;
+	heap.get(closing.edges[0])
 }
 
 pub(crate) enum LexStep {
@@ -888,8 +908,36 @@ fn finish_token(
 	state: &mut Record,
 	token: Token,
 ) -> Result<(), MemoryError> {
+	let last_id = state.edges[LAST];
+	let last = heap.get(last_id);
+	let opening = last.map_or(Id::NONE, |last| {
+		if Token::decode(last.data[0])
+			.unwrap()
+			.closing_delimiter()
+			.is_some()
+		{
+			last_id
+		} else {
+			last.edges[ACTIVE_DELIMITER]
+		}
+	});
+	let matched = match token {
+		Token::RightParen | Token::RightBrace | Token::RightBracket => {
+			heap.get(opening).filter(|open| {
+				Token::decode(open.data[0]).unwrap().closing_delimiter()
+					== Some(token)
+			})
+		}
+		_ => None,
+	};
 	let mut record = Record::new(Kind::Token);
 	record.edges[1] = state.edges[START];
+	if token.closing_delimiter().is_some() {
+		record.edges[ENCLOSING_DELIMITER] = opening;
+	} else if token != Token::End {
+		record.edges[ACTIVE_DELIMITER] =
+			matched.map_or(opening, |open| open.edges[ENCLOSING_DELIMITER]);
+	}
 	record.data[0] = token as u8;
 	record.data[1] = state.data[LINE_BREAK];
 	record.data[2] = state.data[START_OFFSET];
@@ -897,12 +945,18 @@ fn finish_token(
 	record.set_word(8, length(state));
 	record.set_number(16, state.number(NUMBER));
 	let id = heap.allocate(record)?;
-	if state.edges[LAST] == Id::NONE {
-		state.edges[FIRST] = id;
-	} else {
-		let mut last = heap.read(state.edges[LAST]);
+	if let Some(mut last) = last {
 		last.edges[0] = id;
-		heap.write(state.edges[LAST], last);
+		last.edges[ACTIVE_DELIMITER] = Id::NONE;
+		heap.write(last_id, last);
+	} else {
+		state.edges[FIRST] = id;
+	}
+	if matched.is_some() {
+		let mut open = heap.read(opening);
+		open.edges[MATCHING_DELIMITER] = id;
+		open.edges[ENCLOSING_DELIMITER] = Id::NONE;
+		heap.write(opening, open);
 	}
 	state.edges[LAST] = id;
 	state.data[MODE] = SCAN;
@@ -1286,8 +1340,38 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				Some(_) => record.word(8) != 0,
 				None => false,
 			};
+			let opening = |id| {
+				id == Id::NONE
+					|| heap.get(id).is_some_and(|open| {
+						open.kind == Kind::Token
+							&& Token::decode(open.data[0])
+								.and_then(Token::closing_delimiter)
+								.is_some()
+					})
+			};
+			let matching = record.edges[MATCHING_DELIMITER];
 			length_valid
 				&& optional(record.edges[0], Kind::Token)
+				&& if let Some(closer) =
+					token.and_then(Token::closing_delimiter)
+				{
+					record.edges[ACTIVE_DELIMITER] == Id::NONE
+						&& if matching == Id::NONE {
+							opening(record.edges[ENCLOSING_DELIMITER])
+						} else {
+							record.edges[ENCLOSING_DELIMITER] == Id::NONE
+								&& heap.get(matching).is_some_and(|close| {
+									close.kind == Kind::Token
+										&& close.data[0] == closer as u8
+								})
+						}
+				} else {
+					let active = record.edges[ACTIVE_DELIMITER];
+					matching == Id::NONE
+						&& record.edges[ENCLOSING_DELIMITER] == Id::NONE
+						&& (active == Id::NONE
+							|| record.edges[0] == Id::NONE && opening(active))
+				}
 				&& cursor(record.edges[1], record.data[2])
 				&& has_span(
 					heap,
