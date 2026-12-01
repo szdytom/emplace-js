@@ -172,6 +172,55 @@ fn a_string_range_copies_across_chunks_after_restoration() {
 }
 
 #[test]
+fn trimming_scans_utf16_whitespace_across_snapshots() {
+	let source = r#"
+		const whitespace = '\t\n\v\f\r \u00a0\u1680\u2000\u200a\u2028\u2029\u202f\u205f\u3000\ufeff';
+		const padding = whitespace.repeat(15);
+		const payload = '\u0085\u180e\u200b\ud800a😀 \udc00';
+		let calls = 0;
+		const input = {
+			[Symbol.toPrimitive](hint) {
+				if (hint !== 'string') throw 1;
+				calls++;
+				return padding + payload + padding;
+			}
+		};
+		if (String.prototype.trim.call(input) !== payload ||
+		    String.prototype.trimStart.call(input) !== payload + padding ||
+		    String.prototype.trimEnd.call(input) !== padding + payload ||
+		    calls !== 3) throw 2;
+		if (padding.trim() !== '' || padding.trimStart() !== '' ||
+		    padding.trimEnd() !== '' || ''.trim() !== '' || 'abc'.trim() !== 'abc') throw 3;
+		if (String.prototype.trim.call(42) !== '42' || String.prototype.trimEnd.length !== 0) throw 4;
+		try { String.prototype.trimStart.call(null); throw 5; }
+		catch (e) { if (e.constructor !== TypeError) throw e; }
+		try { String.prototype.trimEnd.call(Symbol()); throw 6; }
+		catch (e) { if (e.constructor !== TypeError) throw e; }
+		throw 42;
+	"#;
+	let mut bytes = [0; 192 * 1024];
+	let mut destination = [0; 192 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter.start_module(source).unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in 0..900 {
+		let status = interpreter.step(73);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		let mut restored = Interpreter::restore(&mut destination, &image)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+		assert_eq!(drive(&mut restored), expected);
+	}
+	panic!("string trimming did not finish");
+}
+
+#[test]
 fn string_concat_and_repeat_use_ordered_conversions_and_range_errors() {
 	let mut bytes = [0; 64 * 1024];
 	let mut interpreter = Interpreter::new(&mut bytes).unwrap();

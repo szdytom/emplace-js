@@ -21,6 +21,8 @@ const ACCESS: u8 = 3;
 const CONVERT_END: u8 = 4;
 const START_RANGE: u8 = 5;
 const COPY_RANGE: u8 = 6;
+const START_TRIM: u8 = 7;
+const SCAN_TRIM: u8 = 8;
 
 pub(crate) enum Step {
 	Convert(Op, Record),
@@ -37,21 +39,28 @@ pub(crate) fn start(
 	let mut state = Record::new(Kind::StringIndex);
 	state.data[0] = method as u8;
 	state.edges[SOURCE] = receiver;
-	state.edges[ARGUMENT] = argument;
+	state.edges[ARGUMENT] = if trims(method) { Id::NONE } else { argument };
 	let input = heap.read(receiver);
 	if input.data[0] == intrinsic::TEXT {
-		state.data[PHASE] = CONVERT_INDEX;
-		state.edges[SOURCE] = input.edges[1];
+		store_receiver(&mut state, input.edges[1]);
 	}
 	heap.allocate(state)
+}
+
+fn store_receiver(state: &mut Record, string: Id) {
+	state.data[PHASE] = if trims(Builtin::decode(state.data[0]).unwrap()) {
+		START_TRIM
+	} else {
+		CONVERT_INDEX
+	};
+	state.edges[SOURCE] = string;
 }
 
 pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, value: Record) {
 	let mut state = heap.read(id);
 	match state.data[PHASE] {
 		CONVERT_RECEIVER => {
-			state.data[PHASE] = CONVERT_INDEX;
-			state.edges[SOURCE] = value.edges[1];
+			store_receiver(&mut state, value.edges[1]);
 		}
 		CONVERT_INDEX => {
 			state.set_number(
@@ -164,17 +173,44 @@ pub(crate) fn advance(
 			} else {
 				(start, end)
 			};
-			if start == 0 && end == source.word(0) {
-				return Ok(Step::Done(text::operand(state.edges[SOURCE])));
+			begin_range(heap, id, state, source, start, end)
+		}
+		START_TRIM => {
+			state.edges[RANGE_SOURCE] = heap.read(state.edges[SOURCE]).edges[0];
+			state.data[PHASE] = SCAN_TRIM;
+			heap.write(id, state);
+			Ok(Step::Pending)
+		}
+		SCAN_TRIM => {
+			let source = heap.read(state.edges[SOURCE]);
+			let start = state.word(SKIP_UNITS);
+			let end = state.word(END);
+			let cursor = state.edges[RANGE_SOURCE];
+			if cursor == Id::NONE {
+				return begin_range(heap, id, state, source, start, end);
 			}
-			if end <= start {
-				return Ok(Step::Done(text::operand(text::ascii(heap, "")?)));
+			let (unit, next, offset) =
+				text::read_unit(heap, cursor, state.data[RANGE_OFFSET]);
+			let index = state.word(POSITION) + 1;
+			if whitespace(unit) {
+				if end == 0 && !matches!(method, Builtin::StringTrimEnd) {
+					state.set_word(SKIP_UNITS, index);
+				}
+			} else if matches!(method, Builtin::StringTrimStart) {
+				return begin_range(
+					heap,
+					id,
+					state,
+					source,
+					start,
+					source.word(0),
+				);
+			} else {
+				state.set_word(END, index);
 			}
-			state.edges[CURSOR] = text::start_output(heap)?;
-			state.edges[RANGE_SOURCE] = source.edges[0];
-			state.set_word(SKIP_UNITS, start);
-			state.set_word(COPY_UNITS, end - start);
-			state.data[PHASE] = COPY_RANGE;
+			state.set_word(POSITION, index);
+			state.edges[RANGE_SOURCE] = next;
+			state.data[RANGE_OFFSET] = offset;
 			heap.write(id, state);
 			Ok(Step::Pending)
 		}
@@ -205,6 +241,45 @@ pub(crate) fn advance(
 	}
 }
 
+fn begin_range(
+	heap: &mut Heap<'_>,
+	id: Id,
+	mut state: Record,
+	source: Record,
+	start: u32,
+	end: u32,
+) -> Result<Step, MemoryError> {
+	if start == 0 && end == source.word(0) {
+		return Ok(Step::Done(text::operand(state.edges[SOURCE])));
+	}
+	if end <= start {
+		return Ok(Step::Done(text::operand(text::ascii(heap, "")?)));
+	}
+	state.edges[CURSOR] = text::start_output(heap)?;
+	state.edges[RANGE_SOURCE] = source.edges[0];
+	state.data[RANGE_OFFSET] = 0;
+	state.set_word(SKIP_UNITS, start);
+	state.set_word(COPY_UNITS, end - start);
+	state.data[PHASE] = COPY_RANGE;
+	heap.write(id, state);
+	Ok(Step::Pending)
+}
+
+fn trims(method: Builtin) -> bool {
+	matches!(
+		method,
+		Builtin::StringTrim | Builtin::StringTrimStart | Builtin::StringTrimEnd
+	)
+}
+
+fn whitespace(unit: u16) -> bool {
+	matches!(
+		unit,
+		0x0009..=0x000d | 0x0020 | 0x00a0 | 0x1680 | 0x2000..=0x200a
+			| 0x2028..=0x2029 | 0x202f | 0x205f | 0x3000 | 0xfeff
+	)
+}
+
 fn uses_range(method: Builtin) -> bool {
 	matches!(method, Builtin::StringSlice | Builtin::StringSubstring)
 }
@@ -232,12 +307,19 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		return false;
 	};
 	let phase = record.data[PHASE];
-	let supported_phase = phase <= CONVERT_INDEX
-		|| if uses_range(method) {
-			(CONVERT_END..=COPY_RANGE).contains(&phase)
-		} else {
-			(START_ACCESS..=ACCESS).contains(&phase)
-		};
+	let supported_phase = if trims(method) {
+		matches!(
+			phase,
+			CONVERT_RECEIVER | START_TRIM | SCAN_TRIM | COPY_RANGE
+		)
+	} else {
+		phase <= CONVERT_INDEX
+			|| if uses_range(method) {
+				(CONVERT_END..=COPY_RANGE).contains(&phase)
+			} else {
+				(START_ACCESS..=ACCESS).contains(&phase)
+			}
+	};
 	supported_phase
 		&& is(
 			record.edges[SOURCE],
@@ -248,6 +330,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			},
 		)
 		&& match phase {
+			_ if trims(method) => record.edges[ARGUMENT] == Id::NONE,
 			CONVERT_RECEIVER | CONVERT_INDEX => {
 				record.edges[ARGUMENT] == Id::NONE
 					|| is(record.edges[ARGUMENT], Kind::Operand)
@@ -260,14 +343,24 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			COPY_RANGE => is(record.edges[CURSOR], Kind::TextBuilder),
 			_ => record.edges[CURSOR] == Id::NONE,
 		}
-		&& if phase == COPY_RANGE {
+		&& if matches!(phase, COPY_RANGE | SCAN_TRIM) {
 			let cursor = record.edges[RANGE_SOURCE];
-			(record.word(COPY_UNITS) == 0 || cursor != Id::NONE)
+			(phase == SCAN_TRIM
+				|| record.word(COPY_UNITS) == 0
+				|| cursor != Id::NONE)
 				&& crate::syntax::valid_cursor(
 					heap,
 					cursor,
 					record.data[RANGE_OFFSET],
 				)
+				&& (phase != SCAN_TRIM || {
+					let index = record.word(POSITION);
+					let length = heap.read(record.edges[SOURCE]).word(0);
+					record.word(SKIP_UNITS) <= index
+						&& record.word(END) <= index
+						&& index <= length
+						&& (index == length) == (cursor == Id::NONE)
+				})
 		} else {
 			record.edges[RANGE_SOURCE] == Id::NONE
 				&& record.data[RANGE_OFFSET] == 0

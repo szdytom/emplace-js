@@ -1315,6 +1315,9 @@ pub(crate) fn step<C>(
 			| Builtin::StringCodePointAt
 			| Builtin::StringSlice
 			| Builtin::StringSubstring
+			| Builtin::StringTrim
+			| Builtin::StringTrimStart
+			| Builtin::StringTrimEnd
 			| Builtin::StringConcat
 			| Builtin::StringRepeat) => {
 				let assembly = method.string_assembly();

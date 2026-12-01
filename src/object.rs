@@ -43,7 +43,7 @@ const BUILTIN_INSTANCE: usize = 3;
 const BUILTIN_CODE: usize = 4;
 const BUILTIN_VARIANT: usize = 5;
 const OBJECT_PROTOTYPE_SLOTS: u32 = 14;
-const STRING_PROTOTYPE_SLOTS: u32 = 25;
+const STRING_PROTOTYPE_SLOTS: u32 = 31;
 const FUNCTION_PROTOTYPE_SLOTS: u32 = 23;
 const ARRAY_PROTOTYPE_SLOTS: u32 = 50;
 const PROMISE_PROTOTYPE_SLOTS: u32 = 12;
@@ -336,6 +336,9 @@ pub(crate) fn string_prototype(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 		("substring", intrinsic::Builtin::StringSubstring),
 		("concat", intrinsic::Builtin::StringConcat),
 		("repeat", intrinsic::Builtin::StringRepeat),
+		("trim", intrinsic::Builtin::StringTrim),
+		("trimStart", intrinsic::Builtin::StringTrimStart),
+		("trimEnd", intrinsic::Builtin::StringTrimEnd),
 	] {
 		add_intrinsic_property(
 			heap,

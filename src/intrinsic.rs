@@ -189,6 +189,9 @@ pub(crate) enum Builtin {
 	AsyncGeneratorNext,
 	AsyncGeneratorReturn,
 	AsyncGeneratorThrow,
+	StringTrim,
+	StringTrimStart,
+	StringTrimEnd,
 }
 
 impl Builtin {
@@ -353,6 +356,9 @@ impl Builtin {
 			157 => Self::AsyncGeneratorNext,
 			158 => Self::AsyncGeneratorReturn,
 			159 => Self::AsyncGeneratorThrow,
+			160 => Self::StringTrim,
+			161 => Self::StringTrimStart,
+			162 => Self::StringTrimEnd,
 			_ => return None,
 		})
 	}
@@ -427,6 +433,9 @@ impl Builtin {
 				| Self::StringCodePointAt
 				| Self::StringSlice
 				| Self::StringSubstring
+				| Self::StringTrim
+				| Self::StringTrimStart
+				| Self::StringTrimEnd
 		)
 	}
 
@@ -546,6 +555,9 @@ impl Builtin {
 			Self::StringSubstring => ("substring", 2.0),
 			Self::StringConcat => ("concat", 1.0),
 			Self::StringRepeat => ("repeat", 1.0),
+			Self::StringTrim => ("trim", 0.0),
+			Self::StringTrimStart => ("trimStart", 0.0),
+			Self::StringTrimEnd => ("trimEnd", 0.0),
 			Self::DataView => ("DataView", 1.0),
 			Self::DataViewMethod => return crate::data_view::signature(method),
 			Self::TypedArray => {
