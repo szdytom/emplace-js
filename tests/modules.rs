@@ -102,6 +102,97 @@ fn namespace_and_import_meta_report_null_prototypes() {
 }
 
 #[test]
+fn dynamic_import_resolves_a_callable_namespace_export_across_snapshots() {
+	struct ThenLoader;
+	impl ModuleLoader for ThenLoader {
+		fn load(&mut self, request: ModuleRequest<'_, '_>) -> ModuleLoad<'_> {
+			if request.specifier_bytes().eq(b"./base.js".iter().copied()) {
+				ModuleLoad::Ready {
+					id: ModuleId(2),
+					source: "export const n = 14; export async function then(resolve) { await 0; resolve(this.n); }",
+				}
+			} else {
+				assert!(
+					request.specifier_bytes().eq(b"./star.js".iter().copied())
+				);
+				ModuleLoad::Ready {
+					id: ModuleId(3),
+					source: "export * from './base.js';",
+				}
+			}
+		}
+	}
+	let mut memory = [0; 128 * 1024];
+	let mut destination = [0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter
+		.start_module(
+			"import * as ns from './base.js';
+		const a = await import('./star.js');
+		const b = await import('./star.js');
+		throw a + b + await Promise.resolve(ns);",
+		)
+		.unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in 0..1000 {
+		if boundary % 5 == 0 {
+			let mut snapshot = vec![0; interpreter.snapshot_size()];
+			interpreter.capture(&mut snapshot).unwrap();
+			let mut restored =
+				Interpreter::restore(&mut destination, &snapshot)
+					.unwrap_or_else(|error| {
+						panic!("restore at boundary {boundary}: {error:?}")
+					});
+			loop {
+				match run(&mut restored, &mut Vec::new(), 20) {
+					StepStatus::WaitingForModule(_) => assert!(
+						restored.dispatch_module_load(&mut ThenLoader).unwrap()
+					),
+					status => {
+						assert_eq!(status, expected, "boundary {boundary}");
+						break;
+					}
+				}
+			}
+		}
+		match interpreter.step(7) {
+			StepStatus::BudgetExhausted => {}
+			StepStatus::WaitingForModule(_) => assert!(
+				interpreter.dispatch_module_load(&mut ThenLoader).unwrap()
+			),
+			status => {
+				assert_eq!(status, expected);
+				return;
+			}
+		}
+	}
+	panic!("dynamic import did not settle");
+}
+
+#[test]
+fn dynamic_import_rejects_when_the_exported_then_throws() {
+	let mut memory = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter
+		.start_module(
+			"try { await import('./dep.js'); } catch (error) { throw error; }",
+		)
+		.unwrap();
+	let request = waiting(run(&mut interpreter, &mut Vec::new(), 1));
+	interpreter
+		.provide_module(
+			request,
+			ModuleId(2),
+			"export function then() { throw 42; }",
+		)
+		.unwrap();
+	assert_eq!(
+		run(&mut interpreter, &mut Vec::new(), 1),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
 fn json_modules_share_their_default_value_between_static_and_dynamic_imports() {
 	struct JsonLoader;
 	impl ModuleLoader for JsonLoader {

@@ -1,5 +1,8 @@
 use crate::heap::{Heap, Id, Kind, Record};
-use crate::{MemoryError, intrinsic, object, promise, reaction, syntax};
+use crate::{
+	MemoryError, evaluation, export_resolution, intrinsic, lexical, linking,
+	object, promise, reaction, syntax,
+};
 
 const TARGET: usize = 0;
 const RECEIVER: usize = 1;
@@ -8,6 +11,9 @@ const OWNER: usize = 3;
 
 pub(crate) fn probe(heap: &Heap<'_>, value: Record) -> Option<(Id, Id)> {
 	let receiver = object::operand_id(value)?;
+	if value.data[0] == intrinsic::MODULE_NAMESPACE {
+		return Some((receiver, Id::NONE));
+	}
 	let owner = heap.read(receiver);
 	let property = object::first_property(owner);
 	(property != Id::NONE || object::known_prototype(heap, owner) != Id::NONE)
@@ -65,6 +71,15 @@ pub(crate) fn step(
 		return Ok(Some(target));
 	}
 	let receiver = lookup.edges[RECEIVER];
+	if heap.read(receiver).kind == Kind::Evaluation {
+		if !resolve_namespace(heap, &mut lookup)? {
+			heap.write(id, lookup);
+			return Ok(None);
+		}
+		lookup.data[0] = 1;
+		heap.write(id, lookup);
+		return Ok(Some(target));
+	}
 	if let Some(property) = heap.get(lookup.edges[PROPERTY]) {
 		let name = object::property_name(property);
 		if !syntax::span_matches(
@@ -101,6 +116,68 @@ pub(crate) fn step(
 	Ok(Some(target))
 }
 
+fn resolve_namespace(
+	heap: &mut Heap<'_>,
+	lookup: &mut Record,
+) -> Result<bool, MemoryError> {
+	let receiver = lookup.edges[RECEIVER];
+	let target = lookup.edges[TARGET];
+	let resolution = lookup.edges[PROPERTY];
+	if resolution == Id::NONE {
+		heap.require(4)?;
+		let name = linking::Name {
+			cursor: syntax::store_source(heap, "then", 0)?,
+			offset: 0,
+			length: 4,
+		};
+		lookup.edges[PROPERTY] =
+			export_resolution::start(heap, receiver, name, Id::NONE)?;
+		return Ok(false);
+	}
+	match export_resolution::step(heap, resolution)? {
+		export_resolution::Step::Pending | export_resolution::Step::Waiting => {
+			return Ok(false);
+		}
+		export_resolution::Step::Found(binding) => {
+			match lexical::read_binding(heap, binding) {
+				lexical::BindingRead::Value(callable)
+					if intrinsic::callable(callable) =>
+				{
+					reaction::enqueue_thenable(
+						heap, target, receiver, callable,
+					)?;
+					return Ok(true);
+				}
+				lexical::BindingRead::Value(_) => {}
+				lexical::BindingRead::Indirect(binding) => {
+					export_resolution::follow_binding(
+						heap, resolution, binding,
+					);
+					return Ok(false);
+				}
+				lexical::BindingRead::Uninitialized => {
+					promise::reject_phase(
+						heap,
+						target,
+						evaluation::REFERENCE,
+						Record::new(Kind::Evaluation),
+					);
+					return Ok(true);
+				}
+			}
+		}
+		export_resolution::Step::Missing
+		| export_resolution::Step::Ambiguous => {}
+	}
+	promise::settle_value(
+		heap,
+		target,
+		crate::module::namespace(receiver),
+		false,
+	);
+	Ok(true)
+}
+
 pub(crate) fn valid(heap: &Heap<'_>, lookup: Record) -> bool {
 	let is = |id, kind| heap.get(id).is_some_and(|record| record.kind == kind);
 	is(lookup.edges[TARGET], Kind::Promise)
@@ -109,5 +186,12 @@ pub(crate) fn valid(heap: &Heap<'_>, lookup: Record) -> bool {
 		&& (lookup.edges[OWNER] == lookup.edges[RECEIVER]
 			|| is(lookup.edges[OWNER], Kind::Object))
 		&& (lookup.edges[PROPERTY] == Id::NONE
-			|| is(lookup.edges[PROPERTY], Kind::Property))
+			|| is(
+				lookup.edges[PROPERTY],
+				if is(lookup.edges[RECEIVER], Kind::Evaluation) {
+					Kind::ExportResolution
+				} else {
+					Kind::Property
+				},
+			))
 }

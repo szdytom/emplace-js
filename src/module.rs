@@ -2,7 +2,7 @@ use crate::heap::{Heap, Id, Kind, Record};
 use crate::{
 	HostValue, Interpreter, MemoryError, ObjectError, SnapshotError,
 	StartError, StepStatus, Value, evaluation, export_resolution, intrinsic,
-	lexical, object, promise, syntax, text,
+	lexical, object, promise, syntax, text, thenable,
 };
 
 pub(crate) const GRAPH: usize = 3;
@@ -41,6 +41,7 @@ pub(crate) const ATTRIBUTE_KEY: usize = 1;
 pub(crate) const ATTRIBUTE_VALUE: usize = 2;
 
 pub(crate) const NEXT_IMPORT: usize = 0;
+const THENABLE_LOOKUP: usize = 0;
 const SPECIFIER: usize = 1;
 pub(crate) const TARGET: usize = 2;
 const REFERRER: usize = 3;
@@ -1011,7 +1012,9 @@ pub(crate) fn run_ready(
 		let target = import.edges[TARGET];
 		let job = heap.read(target);
 		if evaluation::terminal(job) {
-			settle_import(heap, request, job);
+			if !settle_import(heap, request, job)? {
+				return Ok(());
+			}
 		} else if evaluation::is_active(job) {
 			let code_id = job.edges[evaluation::CODE];
 			let mut code = heap.read(code_id);
@@ -1031,18 +1034,27 @@ pub(crate) fn run_ready(
 	Ok(())
 }
 
-pub(crate) fn settle_import(heap: &mut Heap<'_>, id: Id, job: Record) {
-	let import = heap.read(id);
-	if evaluation::completed(job) {
-		promise::settle_value(
-			heap,
-			import.edges[PROMISE],
-			namespace(import.edges[TARGET]),
-			false,
-		);
-	} else {
+pub(crate) fn settle_import(
+	heap: &mut Heap<'_>,
+	id: Id,
+	job: Record,
+) -> Result<bool, MemoryError> {
+	let mut import = heap.read(id);
+	if !evaluation::completed(job) {
 		reject_import(heap, import, job.data[0], Some(job));
+		return Ok(true);
 	}
+	let finished = thenable::resolve(
+		heap,
+		import.edges[PROMISE],
+		namespace(import.edges[TARGET]),
+		&mut import.edges[THENABLE_LOOKUP],
+	)?;
+	if finished {
+		import.edges[THENABLE_LOOKUP] = Id::NONE;
+	}
+	heap.write(id, import);
+	Ok(finished)
 }
 
 pub(crate) fn namespace(target: Id) -> Record {
@@ -1067,16 +1079,20 @@ fn reject_import(
 	}
 }
 
-pub(crate) fn settle_one_subscriber(heap: &mut Heap<'_>, job: Record) -> bool {
+pub(crate) fn settle_one_subscriber(
+	heap: &mut Heap<'_>,
+	job: Record,
+) -> Result<bool, MemoryError> {
 	let code_id = job.edges[evaluation::CODE];
 	let mut code = heap.read(code_id);
 	let Some(node) = heap.get(code.edges[SUBSCRIBERS]) else {
-		return false;
+		return Ok(false);
 	};
-	code.edges[SUBSCRIBERS] = node.edges[0];
-	heap.write(code_id, code);
-	settle_import(heap, node.edges[1], job);
-	true
+	if settle_import(heap, node.edges[1], job)? {
+		code.edges[SUBSCRIBERS] = node.edges[0];
+		heap.write(code_id, code);
+	}
+	Ok(true)
 }
 
 pub(crate) fn state(import: &Record) -> u8 {
@@ -1301,11 +1317,21 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					<= u8::from(state(&record) == FAILED)
 				&& record.data[LOAD_MODE] <= 1
 				&& record.data[DISPATCHED] <= 1
-				&& optional(record.edges[NEXT_IMPORT], Kind::Import)
 				&& is(record.edges[REFERRER], Kind::Code)
 				&& match record.data[DYNAMIC] {
-					0 => optional(record.edges[IMPORT_NAMES], Kind::ImportName),
-					1 => is(record.edges[PROMISE], Kind::Promise),
+					0 => {
+						optional(record.edges[IMPORT_NAMES], Kind::ImportName)
+							&& optional(record.edges[NEXT_IMPORT], Kind::Import)
+					}
+					1 => {
+						is(record.edges[PROMISE], Kind::Promise)
+							&& (record.edges[THENABLE_LOOKUP] == Id::NONE
+								|| state(&record) == LOADED
+									&& is(
+										record.edges[THENABLE_LOOKUP],
+										Kind::ThenableLookup,
+									))
+					}
 					_ => false,
 				}
 				&& (is(record.edges[SPECIFIER], Kind::Text)

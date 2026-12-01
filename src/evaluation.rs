@@ -32,7 +32,7 @@ const RUN: u8 = 2;
 const COMPLETE: u8 = 3;
 const SYNTAX: u8 = 4;
 pub(crate) const THROW: u8 = 5;
-const REFERENCE: u8 = 6;
+pub(crate) const REFERENCE: u8 = 6;
 const INCOMPATIBLE: u8 = 7;
 const WORK_LIMIT: u8 = 8;
 pub(crate) const TYPE: u8 = 9;
@@ -224,7 +224,7 @@ impl Interpreter<'_> {
 					}
 					if !terminal(job)
 						|| !module_task
-						|| !module::settle_one_subscriber(heap, job)
+						|| !module::settle_one_subscriber(heap, job)?
 					{
 						return_to_parent(
 							heap, &mut graph, &mut task, &mut job, task_id,
@@ -508,8 +508,10 @@ fn return_to_parent(
 			if job.data[0] != COMPLETE {
 				reaction::fail(heap, request, *job);
 			}
-		} else if request != Id::NONE {
-			module::settle_import(heap, request, *job);
+		} else if request != Id::NONE
+			&& !module::settle_import(heap, request, *job)?
+		{
+			return Ok(());
 		}
 		graph.edges[module::ACTIVE_TASK] = Id::NONE;
 	}

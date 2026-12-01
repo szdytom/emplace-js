@@ -1,6 +1,6 @@
 # Snapshot format
 
-Version 12 is an implementation format for this development version of Emplace
+Version 13 is an implementation format for this development version of Emplace
 JS. A snapshot contains an explicit little-endian encoding of state. All
 offsets below are byte offsets. Reserved bytes must be zero.
 
@@ -9,7 +9,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 12 |
+| 8 | 4 | Format version, currently 13 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -53,7 +53,7 @@ All payload integers are unsigned unless otherwise specified.
 | 18 | Module graph | Active task, first parked task, identity cache, load queues, last parked task | 64-bit request ID counter at 0, 32-bit parked and checked counts at 8 and 12, memory recovery phase at 16, 64-bit evaluation revision at 24 |
 | 19 | Cached module | Next module, evaluation | 64-bit module identity at 0 |
 | 20 | Parent module frame | Previous parent frame, parent evaluation | |
-| 21 | Import | Next static import, decoded specifier string or attribute list, resolved evaluation, referring code, import names or dynamic promise | Import state at 0, unsupported attribute rejection flag at 1, evaluation back edge at 25, star re-export at 26 |
+| 21 | Import | Next static import or dynamic thenable lookup, decoded specifier string or attribute list, resolved evaluation, referring code, import names or dynamic promise | Import state at 0, unsupported attribute rejection flag at 1, evaluation back edge at 25, star re-export at 26 |
 | 22 | Load queues | First pending node, last pending node, first ready node, last ready node | |
 | 23 | Load node | Next node, import | |
 | 24 | Promise | Settled value reference, first pending reaction, last pending reaction | State at 0, rejection phase at 1, encoded value or error payload |
@@ -104,7 +104,7 @@ All payload integers are unsigned unless otherwise specified.
 | 69 | Export resolution frame | Parent frame, module evaluation, explicit export lookup, visit or star import cursor, name comparison or candidate binding | Frame phase at 0 |
 | 70 | Visited export pair | Next visit, frame with module and requested name | |
 | 71 | Promise resolving-function cell | Target promise | Shared claimed flag at 0 |
-| 72 | Thenable lookup | Target promise, receiver object, current property, current property owner | Completion flag at 0 |
+| 72 | Thenable lookup | Target promise, receiver object, current property or namespace export resolution, current property owner | Completion flag at 0 |
 | 73 | Realm | Shared `Object.prototype` | |
 
 ## Evaluation state
