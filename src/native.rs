@@ -7,7 +7,7 @@ use crate::{
 	HostCompletionId, HostValue, Interpreter, MemoryError, ObjectHandle, Value,
 	object, promise, syntax,
 };
-use crate::{compiler::Op, date};
+use crate::{buffer, compiler::Op, date};
 use crate::{finalizer, generated};
 
 pub(crate) const GLOBALS: usize = 2;
@@ -301,6 +301,8 @@ pub(crate) enum Outcome {
 		held: Record,
 		token: Id,
 	},
+	Buffer(buffer::Request),
+	BufferStep(Id),
 	Binding(Id),
 	Call {
 		code: Id,
@@ -382,12 +384,16 @@ pub(crate) fn step<C>(
 								Builtin::Function
 									| Builtin::WeakRef
 									| Builtin::FinalizationRegistry
+									| Builtin::ArrayBuffer
+									| Builtin::TypedArray
 							)
 						) {
 						return (Outcome::NotCallable, 1);
 					}
 					if method == Builtin::DateMethod as u8 {
 						frame.edges[GLOBAL] = function.edges[2];
+						frame.data[BUILTIN_DIRECT] = function.data[3];
+					} else if method == Builtin::TypedArray as u8 {
 						frame.data[BUILTIN_DIRECT] = function.data[3];
 					} else if matches!(
 						Builtin::decode(method),
@@ -529,6 +535,37 @@ pub(crate) fn step<C>(
 			Builtin::Now => {
 				return (
 					Outcome::Return(Value::Number((host.clock)() as f64)),
+					1,
+				);
+			}
+			Builtin::F16Round => {
+				let value = heap
+					.get(frame.edges[ARGUMENTS])
+					.and_then(|value| Value::decode(&value))
+					.unwrap_or(Value::Undefined);
+				return (
+					Outcome::Return(Value::Number(buffer::f16_round(
+						value.numeric(),
+					))),
+					1,
+				);
+			}
+			Builtin::ArrayBuffer | Builtin::TypedArray => {
+				if frame.data[CONSTRUCT] == 0 {
+					return (Outcome::NotCallable, 1);
+				}
+				let builder = frame.edges[NAME_CURSOR];
+				if builder != Id::NONE {
+					return (Outcome::BufferStep(builder), 1);
+				}
+				let element =
+					buffer::Element::decode(frame.data[BUILTIN_DIRECT]);
+				return (
+					Outcome::Buffer(buffer::request(
+						heap,
+						frame.edges[ARGUMENTS],
+						element,
+					)),
 					1,
 				);
 			}
@@ -882,6 +919,16 @@ pub(crate) fn invoke_generated(heap: &mut Heap<'_>, frame: Id, function: Id) {
 	heap.write(frame, native);
 }
 
+pub(crate) fn store_buffer_builder(
+	heap: &mut Heap<'_>,
+	frame: Id,
+	builder: Id,
+) {
+	let mut record = heap.read(frame);
+	record.edges[NAME_CURSOR] = builder;
+	heap.write(frame, record);
+}
+
 pub(crate) fn js_arguments(heap: &Heap<'_>, frame: Id) -> Id {
 	heap.get(frame)
 		.filter(|record| record.data[PHASE] == INVOKE_SCRIPT)
@@ -1007,6 +1054,19 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						if matches!(builtin, Some(Builtin::Unregister)) =>
 					{
 						optional(record.edges[NAME_CURSOR], Kind::RegistryLink)
+					}
+					INVOKE_BUILTIN
+						if matches!(
+							builtin,
+							Some(Builtin::ArrayBuffer | Builtin::TypedArray)
+						) =>
+					{
+						optional(record.edges[NAME_CURSOR], Kind::BufferBuilder)
+							&& (!matches!(builtin, Some(Builtin::TypedArray))
+								|| buffer::Element::decode(
+									record.data[BUILTIN_DIRECT],
+								)
+								.is_some())
 					}
 					INVOKE_BUILTIN => {
 						builtin.is_some()

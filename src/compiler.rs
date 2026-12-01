@@ -59,10 +59,12 @@ pub(crate) enum Op {
 	LogicalGate,
 	LooseEqual,
 	LooseNotEqual,
+	GetIndex,
+	SetIndex,
 }
 
 impl Op {
-	const ALL: [Self; 42] = [
+	const ALL: [Self; 44] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -105,6 +107,8 @@ impl Op {
 		Self::LogicalGate,
 		Self::LooseEqual,
 		Self::LooseNotEqual,
+		Self::GetIndex,
+		Self::SetIndex,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -151,10 +155,12 @@ enum Task {
 	LogicalEnd,
 	ConditionalThen,
 	ConditionalElse,
+	Index,
+	IndexAssignment,
 }
 
 impl Task {
-	const ALL: [Self; 36] = [
+	const ALL: [Self; 38] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -191,6 +197,8 @@ impl Task {
 		Self::LogicalEnd,
 		Self::ConditionalThen,
 		Self::ConditionalElse,
+		Self::Index,
+		Self::IndexAssignment,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -1119,6 +1127,26 @@ impl Compiler<'_, '_> {
 			Task::Group => {
 				self.expect(Token::RightParen)?;
 				self.replace(id, task, Task::Infix, arg);
+			}
+			Task::Infix if symbol == Token::LeftBracket => {
+				self.push(Task::Expression, 0)?;
+				self.consume(token);
+				self.replace(id, task, Task::Index, arg);
+			}
+			Task::Index => {
+				self.expect(Token::RightBracket)?;
+				if arg == 0 && self.token().data[0] == Token::Assign as u8 {
+					self.push(Task::Expression, 0)?;
+					self.consume(self.token());
+					self.replace(id, task, Task::IndexAssignment, arg);
+				} else {
+					self.append(Op::GetIndex)?;
+					self.replace(id, task, Task::Infix, arg);
+				}
+			}
+			Task::IndexAssignment => {
+				self.append(Op::SetIndex)?;
+				self.pop(task);
 			}
 			Task::Infix if symbol == Token::Dot => {
 				self.consume(token);

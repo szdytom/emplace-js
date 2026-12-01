@@ -72,6 +72,11 @@ pub(crate) enum Kind {
 	Registration = 44,
 	RegistryLink = 45,
 	CleanupQueue = 46,
+	ArrayBuffer = 47,
+	Bytes = 48,
+	TypedArray = 49,
+	BufferBuilder = 50,
+	ByteAccess = 51,
 }
 
 impl Kind {
@@ -123,6 +128,11 @@ impl Kind {
 			44 => Self::Registration,
 			45 => Self::RegistryLink,
 			46 => Self::CleanupQueue,
+			47 => Self::ArrayBuffer,
+			48 => Self::Bytes,
+			49 => Self::TypedArray,
+			50 => Self::BufferBuilder,
+			51 => Self::ByteAccess,
 			_ => return None,
 		})
 	}

@@ -13,6 +13,8 @@ pub(crate) const TEXT: u8 = 8;
 pub(crate) const DATE_OBJECT: u8 = 9;
 pub(crate) const WEAK_REFERENCE: u8 = 10;
 pub(crate) const REGISTRY: u8 = 11;
+pub(crate) const ARRAY_BUFFER: u8 = 12;
+pub(crate) const TYPED_ARRAY: u8 = 13;
 
 const MATH: u8 = 1;
 pub(crate) const DATE: u8 = 2;
@@ -33,6 +35,9 @@ pub(crate) enum Builtin {
 	FinalizationRegistry,
 	Register,
 	Unregister,
+	ArrayBuffer,
+	TypedArray,
+	F16Round,
 }
 
 impl Builtin {
@@ -51,6 +56,9 @@ impl Builtin {
 			11 => Self::FinalizationRegistry,
 			12 => Self::Register,
 			13 => Self::Unregister,
+			14 => Self::ArrayBuffer,
+			15 => Self::TypedArray,
+			16 => Self::F16Round,
 			_ => return None,
 		})
 	}
@@ -105,7 +113,16 @@ pub(crate) fn global(heap: &Heap<'_>, instruction: Record) -> Option<Record> {
 		b"undefined" => Value::Undefined.encode(&mut operand),
 		b"Infinity" => Value::Number(f64::INFINITY).encode(&mut operand),
 		b"NaN" => Value::Number(f64::NAN).encode(&mut operand),
-		_ => return None,
+		b"ArrayBuffer" => {
+			operand.data[0] = BUILTIN_FUNCTION;
+			operand.data[1] = Builtin::ArrayBuffer as u8;
+		}
+		name => {
+			let element = crate::buffer::Element::lookup(name)?;
+			operand.data[0] = BUILTIN_FUNCTION;
+			operand.data[1] = Builtin::TypedArray as u8;
+			operand.data[3] = element as u8;
+		}
 	}
 	Some(operand)
 }
@@ -123,6 +140,7 @@ pub(crate) fn property(
 		(MATH, b"random") => Some(Builtin::Random),
 		(MATH, b"max") => Some(Builtin::Max),
 		(MATH, b"min") => Some(Builtin::Min),
+		(MATH, b"f16round") => Some(Builtin::F16Round),
 		(DATE, b"now") => Some(Builtin::Now),
 		_ => None,
 	}
@@ -204,6 +222,8 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 		DATE_OBJECT => Some(crate::heap::Kind::DateObject),
 		WEAK_REFERENCE => Some(crate::heap::Kind::Weak),
 		REGISTRY => Some(crate::heap::Kind::Registry),
+		ARRAY_BUFFER => Some(crate::heap::Kind::ArrayBuffer),
+		TYPED_ARRAY => Some(crate::heap::Kind::TypedArray),
 		_ => None,
 	};
 	if let Some(kind) = target_kind {
@@ -234,6 +254,11 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 						|| heap.get(operand.edges[2]).is_some_and(|object| {
 							object.kind == crate::heap::Kind::Registry
 						})
+				}
+				Some(Builtin::TypedArray) => {
+					operand.edges[2] == Id::NONE
+						&& crate::buffer::Element::decode(operand.data[3])
+							.is_some()
 				}
 				Some(_) => operand.edges[2] == Id::NONE,
 				None => false,

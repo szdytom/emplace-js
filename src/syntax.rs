@@ -79,10 +79,12 @@ pub(crate) enum Token {
 	Question,
 	LooseEqual,
 	LooseNotEqual,
+	LeftBracket,
+	RightBracket,
 }
 
 impl Token {
-	const ALL: [Self; 46] = [
+	const ALL: [Self; 48] = [
 		Self::End,
 		Self::Name,
 		Self::Number,
@@ -129,6 +131,8 @@ impl Token {
 		Self::Question,
 		Self::LooseEqual,
 		Self::LooseNotEqual,
+		Self::LeftBracket,
+		Self::RightBracket,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -386,6 +390,8 @@ pub(crate) fn step(
 					b'(' => Token::LeftParen,
 					b')' => Token::RightParen,
 					b'{' => Token::LeftBrace,
+					b'[' => Token::LeftBracket,
+					b']' => Token::RightBracket,
 					b'}' => Token::RightBrace,
 					b';' => Token::Semicolon,
 					b',' => Token::Comma,

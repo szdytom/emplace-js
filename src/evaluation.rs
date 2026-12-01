@@ -11,7 +11,7 @@ use crate::syntax::{self, LexStep};
 use crate::{
 	Interpreter, MemoryError, ScriptError, StartError, StepStatus, Value,
 };
-use crate::{date, finalizer, generated};
+use crate::{buffer, date, finalizer, generated};
 use crate::{text, weak};
 
 pub(crate) const JOB: usize = 1;
@@ -562,6 +562,10 @@ fn advance<C>(
 				job.data[0] = AWAIT;
 				return Ok(1);
 			}
+			if matches!(op, Op::GetIndex | Op::SetIndex) {
+				index_property(heap, job, instruction, op)?;
+				return Ok(1);
+			}
 			if op == Op::CreateObject {
 				job.edges[STACK] = object::create(heap, job.edges[STACK])?;
 				job.edges[ACTIVE] = instruction.edges[0];
@@ -616,6 +620,63 @@ fn advance<C>(
 		_ => unreachable!(),
 	}
 	Ok(1)
+}
+
+fn index_property(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	instruction: Record,
+	op: Op,
+) -> Result<(), MemoryError> {
+	let top = job.edges[STACK];
+	let value = heap.read(top);
+	let write = op == Op::SetIndex;
+	let index = if write {
+		heap.read(value.edges[0])
+	} else {
+		value
+	};
+	let base = heap.read(index.edges[0]);
+	if base.data[0] == intrinsic::PRIMITIVE
+		&& matches!(Value::decode(&base), Some(Value::Undefined | Value::Null))
+	{
+		stop(job, TYPE);
+		return Ok(());
+	}
+	let frame = job.edges[NATIVE];
+	let result = if base.data[0] != intrinsic::TYPED_ARRAY {
+		if write {
+			stop(job, TYPE);
+			return Ok(());
+		}
+		Value::Undefined
+	} else if frame == Id::NONE {
+		let access = buffer::start_access(heap, base.edges[1], index)?;
+		if access != Id::NONE {
+			job.edges[NATIVE] = access;
+			return Ok(());
+		}
+		Value::Undefined
+	} else if let Some(result) = buffer::access(
+		heap,
+		frame,
+		write.then(|| Value::decode(&value).unwrap().numeric()),
+	) {
+		result
+	} else {
+		return Ok(());
+	};
+
+	if write {
+		let mut value = value;
+		value.edges[0] = base.edges[0];
+		heap.write(top, value);
+	} else {
+		write_scalar(heap, top, base.edges[0], result);
+	}
+	job.edges[ACTIVE] = instruction.edges[0];
+	job.edges[NATIVE] = Id::NONE;
+	Ok(())
 }
 
 fn concat_text(
@@ -899,6 +960,33 @@ fn invoke<C>(
 			job.edges[ACTIVE] = code;
 			job.edges[NATIVE] = Id::NONE;
 			return Ok(work);
+		}
+		Outcome::Buffer(request) => match request {
+			buffer::Request::Allocate { length, element } => {
+				let builder = buffer::start(heap, length, element)?;
+				native::store_buffer_builder(heap, frame, builder);
+				return Ok(work);
+			}
+			buffer::Request::View(view) => {
+				let operand = buffer::create_view(heap, view)?;
+				job.edges[STACK] = native::push_operand(
+					heap,
+					frame,
+					job.edges[STACK],
+					operand,
+				);
+				job.edges[ACTIVE] = instruction.edges[0];
+			}
+			buffer::Request::Range => stop(job, RANGE),
+			buffer::Request::Type => stop(job, TYPE),
+		},
+		Outcome::BufferStep(builder) => {
+			let Some(operand) = buffer::step(heap, builder)? else {
+				return Ok(work);
+			};
+			job.edges[STACK] =
+				native::push_operand(heap, frame, job.edges[STACK], operand);
+			job.edges[ACTIVE] = instruction.edges[0];
 		}
 		Outcome::FinalizationRegistry(callback) => {
 			let id = finalizer::registry(heap, callback, job.edges[CODE])?;
@@ -1196,7 +1284,14 @@ fn execute(
 			}
 			let mut property = Record::new(Kind::Operand);
 			property.edges[0] = operand.edges[0];
-			if operand.data[0] == intrinsic::REGISTRY {
+			if matches!(
+				operand.data[0],
+				intrinsic::ARRAY_BUFFER | intrinsic::TYPED_ARRAY
+			) {
+				let (name, length) = intrinsic::read_name(heap, instruction);
+				property = buffer::property(heap, operand, &name[..length]);
+				property.edges[0] = operand.edges[0];
+			} else if operand.data[0] == intrinsic::REGISTRY {
 				let (name, length) = intrinsic::read_name(heap, instruction);
 				let method = match &name[..length] {
 					b"register" => Some(intrinsic::Builtin::Register),
@@ -1381,7 +1476,9 @@ fn equal(left: &Record, right: &Record) -> bool {
 		| intrinsic::ORDINARY_OBJECT
 		| intrinsic::DATE_OBJECT
 		| intrinsic::WEAK_REFERENCE
-		| intrinsic::REGISTRY => left.edges[1] == right.edges[1],
+		| intrinsic::REGISTRY
+		| intrinsic::ARRAY_BUFFER
+		| intrinsic::TYPED_ARRAY => left.edges[1] == right.edges[1],
 		_ => unreachable!(),
 	}
 }
@@ -1474,6 +1571,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								}
 								Some(Op::Add) => {
 									is(record.edges[NATIVE], Kind::TextBuilder)
+								}
+								Some(Op::GetIndex | Op::SetIndex) => {
+									is(record.edges[NATIVE], Kind::ByteAccess)
 								}
 								_ => false,
 							}

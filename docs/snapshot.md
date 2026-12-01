@@ -79,6 +79,11 @@ All payload integers are unsigned unless otherwise specified.
 | 44 | Finalization registration | Weak target or next queued registration, weak unregister token, registration link, owning registry, held operand | Registration state at 0 |
 | 45 | Registration link | Previous link, next link, registration | |
 | 46 | Cleanup queue | First queued registration, last queued registration | |
+| 47 | ArrayBuffer | First buffer page, last buffer page | 32-bit byte length at 0 and committed page count at 4 |
+| 48 | Buffer page | Next buffer page | 32 bytes at 0 |
+| 49 | Typed array | Backing buffer | 32-bit element count and byte offset at 0 and 4, element kind at 8 |
+| 50 | Buffer builder | Partially allocated buffer | 32-bit remaining page count at 0, optional view element kind at 8 |
+| 51 | Buffer access | Current page | 32-bit remaining page count and in-page byte offset at 0 and 4, element kind at 8 |
 
 ## Evaluation state
 
@@ -143,7 +148,7 @@ The name resolution, assignment, and property lookup opcodes store a chunk offse
 byte 1, a 32-bit name length at byte 16 and a 32-bit source position at
 byte 24. Operand byte 0 identifies a scalar, native function, built-in
 namespace, built-in function, JavaScript function, promise, or module
-namespace, ordinary object, string, Date object, weak reference, or finalization registry with tags 0 through 11. A native function stores its 64-bit binding ID at byte 16. A built-in
+namespace, ordinary object, string, Date object, weak reference, or finalization registry, ArrayBuffer, or typed array with tags 0 through 13. A native function stores its 64-bit binding ID at byte 16. A built-in
 namespace or function uses byte 1 for its discriminant, defined in
 `src/intrinsic.rs`. The call opcode stores a 32-bit argument count at
 byte 20.
@@ -242,6 +247,14 @@ becomes the queue link. The pinned cleanup queue owns eligible work
 until a normal evaluation tick schedules the callback. An unregister
 operation can remove an entry before the scheduler invokes it. A
 removed entry can remain in the queue with only its next link.
+
+## Array buffers
+
+Typed arrays share their backing buffer's page chain. Multi-byte
+elements use little-endian bytes. Element discriminants are defined by
+`Element` in `src/buffer.rs`. Buffer creation and indexed access keep
+their current page and offsets in resumable records. A buffer becomes
+visible to JavaScript after its pages have been allocated.
 
 ## Restoration
 

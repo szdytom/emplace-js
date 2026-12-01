@@ -4,6 +4,7 @@
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
+mod buffer;
 mod compiler;
 mod date;
 mod evaluation;
@@ -553,6 +554,11 @@ impl<'mem> Interpreter<'mem> {
 					| Kind::Binding
 					| Kind::ScopeSetup => lexical::valid(&heap, record),
 					Kind::ExportSearch => linking::valid(&heap, record),
+					Kind::ArrayBuffer
+					| Kind::Bytes
+					| Kind::TypedArray
+					| Kind::BufferBuilder
+					| Kind::ByteAccess => buffer::valid(&heap, record),
 					Kind::DateObject => date::valid(record),
 					Kind::Object | Kind::Property | Kind::PropertySearch => {
 						object::valid(&heap, record)
