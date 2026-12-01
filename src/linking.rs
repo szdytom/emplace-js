@@ -263,16 +263,35 @@ pub(crate) fn validate_alias(
 	let token =
 		heap.read(alias.edges[if stage == VALIDATE_LOCAL { 1 } else { 2 }]);
 	let name = Name::from_token(token);
+	if stage == VALIDATE_LOCAL
+		&& alias.edges[4] == Id::NONE
+		&& token.data[0] != syntax::Token::Name as u8
+	{
+		return Ok(Validation::Syntax(token.word(4)));
+	}
 
 	if let Some(candidate) = heap.get(record.edges[CANDIDATE]) {
-		if record.data[1] == 0 {
+		if stage == VALIDATE_LOCAL && alias.edges[4] != Id::NONE {
+			if candidate.edges[lexical::DEFINITION] == alias.edges[4] {
+				link_local_alias(
+					heap,
+					alias_id,
+					&mut alias,
+					&mut record,
+					bindings,
+				);
+			} else {
+				record.edges[CANDIDATE] = candidate.edges[0];
+			}
+		} else if record.data[1] == 0 {
 			let other = if stage == VALIDATE_ALIAS {
 				Some(Name::from_token(heap.read(candidate.edges[2])))
 			} else {
 				let definition =
 					heap.read(candidate.edges[lexical::DEFINITION]);
-				(stage == VALIDATE_LOCAL
-					|| definition.data[0] & lexical::EXPORTED != 0)
+				(definition.data[lexical::HIDDEN_EXPORT] == 0
+					&& (stage == VALIDATE_LOCAL
+						|| definition.data[0] & lexical::EXPORTED != 0))
 					.then(|| Name::from_declaration(definition))
 			};
 			if let Some(other) =
@@ -308,11 +327,13 @@ pub(crate) fn validate_alias(
 				record.data[3] = offset_right;
 				record.set_word(4, record.word(4) - 1);
 			} else if stage == VALIDATE_LOCAL {
-				alias.edges[3] = record.edges[CANDIDATE];
-				heap.write(alias_id, alias);
-				record.edges[CANDIDATE] = bindings;
-				record.data[0] = VALIDATE_DIRECT;
-				clear_validation_comparison(&mut record);
+				link_local_alias(
+					heap,
+					alias_id,
+					&mut alias,
+					&mut record,
+					bindings,
+				);
 			} else {
 				return Ok(Validation::Syntax(token.word(4)));
 			}
@@ -332,6 +353,20 @@ pub(crate) fn validate_alias(
 	Ok(Validation::Pending)
 }
 
+fn link_local_alias(
+	heap: &mut Heap<'_>,
+	id: Id,
+	alias: &mut Record,
+	validation: &mut Record,
+	bindings: Id,
+) {
+	alias.edges[3] = validation.edges[CANDIDATE];
+	heap.write(id, *alias);
+	validation.edges[CANDIDATE] = bindings;
+	validation.data[0] = VALIDATE_DIRECT;
+	clear_validation_comparison(validation);
+}
+
 fn clear_validation_comparison(record: &mut Record) {
 	record.data[1] = 0;
 	record.edges[VALIDATION_LEFT] = Id::NONE;
@@ -344,10 +379,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	};
 	let is = |id, kind| heap.get(id).is_some_and(|entry| entry.kind == kind);
 	if record.kind == Kind::ExportAlias {
-		return optional(record.edges[0], Kind::ExportAlias)
+		return record.data[0] <= 1
+			&& optional(record.edges[0], Kind::ExportAlias)
 			&& is(record.edges[1], Kind::Token)
 			&& is(record.edges[2], Kind::Token)
-			&& optional(record.edges[3], Kind::Binding);
+			&& optional(record.edges[3], Kind::Binding)
+			&& optional(record.edges[4], Kind::Declaration);
 	}
 	if record.kind == Kind::ExportValidation {
 		return record.data[0] <= VALIDATE_ALIAS

@@ -92,7 +92,7 @@ All payload integers are unsigned unless otherwise specified.
 | 57 | Promise reaction | Next reaction, source promise, destination promise or awaiting task, fulfillment callback, rejection callback | Reaction type at 0, with callback (0), await (1), forwarding (2), and adoption (3) |
 | 58 | Promise reaction queue | First ready reaction, last ready reaction, selected awaiting task | |
 | 59 | String index access | Current text chunk | Chunk offset at 0 and remaining UTF-16 units at 4 |
-| 60 | Local export alias | Next alias, local name token, exported name token, resolved local binding | |
+| 60 | Export alias | Next alias, local or imported name token, exported name token, resolved local binding, hidden import declaration | Namespace re-export flag at 0 |
 | 61 | Export alias validation | Candidate binding or alias, left and right comparison cursors | Validation stage at 0, comparison flag at 1, cursor offsets at 2 and 3, remaining name length at 4 |
 
 ## Evaluation state
@@ -257,7 +257,8 @@ declaration also stores the remote chunk offset at byte 2 and the remote
 name's 32-bit length and position at bytes 12 and 16. Its linked binding
 is the same mutable cell accessed by the exporting module. A namespace
 import has zero remote-name length and obtains its namespace from the
-import record's target. A parameter
+import record's target. Byte 3 marks a hidden re-export declaration.
+A parameter
 stores its 32-bit argument index at byte 20. The scope setup frame stores
 the operation at byte 0, a lookup-active flag at byte 1, and a 32-bit
 remaining argument count at byte 4.

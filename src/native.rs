@@ -490,7 +490,10 @@ pub(crate) fn step<C>(
 				} else {
 					candidate
 				};
-				if name.word(LEFT) == instruction.word(16) {
+				if (candidate.kind != Kind::Binding
+					|| name.data[lexical::HIDDEN_EXPORT] == 0)
+					&& name.word(LEFT) == instruction.word(16)
+				{
 					frame.edges[NAME_CURSOR] = instruction.edges[1];
 					frame.edges[GLOBAL_CURSOR] = name.edges[1];
 					frame.data[NAME_OFFSET] = instruction.data[1];

@@ -531,6 +531,61 @@ fn circular_import_aliases_fail_during_linking() {
 }
 
 #[test]
+fn named_and_namespace_reexports_forward_values_without_local_bindings() {
+	let mut bytes = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	let mut effects = Vec::new();
+	interpreter.define_native("mark", BindingId(1)).unwrap();
+	interpreter
+		.start_named_module(
+			ModuleId(1),
+			"
+		import { current, touch, source } from './bridge.js';
+		if (current !== 40 || source.default !== current) throw 900;
+		touch();
+		throw current;
+	",
+		)
+		.unwrap();
+	let result = loop {
+		match run(&mut interpreter, &mut effects, 1) {
+			StepStatus::WaitingForModule(id) => {
+				let specifier = interpreter
+					.pending_module_load()
+					.unwrap()
+					.specifier_bytes()
+					.collect::<Vec<_>>();
+				let (module, source) = match specifier.as_slice() {
+					b"./bridge.js" => (
+						ModuleId(2),
+						"
+						export { default as current, advance as touch } from './origin.js';
+						export * as source from './origin.js';
+						export {} from './side.js';
+						const advance = 1;
+						if (typeof source === 'undefined') mark(advance);
+					",
+					),
+					b"./origin.js" => (
+						ModuleId(3),
+						"let n = 40; export { n as default }; export function advance() { n = n + 2; }",
+					),
+					b"./side.js" => (ModuleId(4), "mark(2);"),
+					_ => panic!("unexpected module"),
+				};
+				interpreter.provide_module(id, module, source).unwrap();
+			}
+			status => break status,
+		}
+	};
+	assert_eq!(
+		result,
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+	assert_eq!(effects, [Value::Number(2.0), Value::Number(1.0)]);
+}
+
+#[test]
 fn linking_loads_the_graph_before_running_any_module_body() {
 	let mut memory = [0; 32 * 1024];
 	let mut other = [0; 32 * 1024];

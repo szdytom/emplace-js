@@ -9,6 +9,7 @@ pub(crate) const CATCH: u8 = 16;
 pub(crate) const HOISTED_FUNCTION: u8 = 32;
 pub(crate) const FUNCTION_VAR: u8 = 64;
 pub(crate) const INITIALIZED: usize = 32;
+pub(crate) const HIDDEN_EXPORT: usize = 3;
 
 pub(crate) const PARENT_SCOPE: usize = 0;
 pub(crate) const BINDINGS: usize = 1;
@@ -239,6 +240,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					| HOISTED_FUNCTION
 					| FUNCTION_VAR)
 				== 0
+				&& record.data[HIDDEN_EXPORT] <= 1
+				&& (record.data[HIDDEN_EXPORT] == 0
+					|| record.data[0] & IMPORTED != 0)
 				&& record.word(4) != 0
 				&& syntax::has_span(
 					heap,

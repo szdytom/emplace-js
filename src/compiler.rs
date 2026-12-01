@@ -238,10 +238,12 @@ enum Task {
 	PrefixName,
 	UpdatedName,
 	ExportList,
+	ExportFinish,
+	ExportFrom,
 }
 
 impl Task {
-	const ALL: [Self; 68] = [
+	const ALL: [Self; 70] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -310,6 +312,8 @@ impl Task {
 		Self::PrefixName,
 		Self::UpdatedName,
 		Self::ExportList,
+		Self::ExportFinish,
+		Self::ExportFrom,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -703,13 +707,86 @@ impl Compiler<'_, '_> {
 	) -> Result<(), MemoryError> {
 		let scope = self.current_scope();
 		let mut entry = self.heap.read(scope);
-		let mut alias = Record::new(Kind::ExportAlias);
-		alias.edges[0] = entry.edges[2];
-		alias.edges[1] = local;
-		alias.edges[2] = exported;
-		entry.edges[2] = self.heap.allocate(alias)?;
+		entry.edges[2] = self.export_alias(entry.edges[2], local, exported)?;
 		self.heap.write(scope, entry);
 		Ok(())
+	}
+
+	fn export_alias(
+		&mut self,
+		next: Id,
+		local: Id,
+		exported: Id,
+	) -> Result<Id, MemoryError> {
+		let mut alias = Record::new(Kind::ExportAlias);
+		alias.edges[0] = next;
+		alias.edges[1] = local;
+		alias.edges[2] = exported;
+		self.heap.allocate(alias)
+	}
+
+	fn queue_export(
+		&mut self,
+		task: &mut Record,
+		exported: Id,
+	) -> Result<(), MemoryError> {
+		let alias =
+			self.export_alias(task.edges[2], task.edges[3], exported)?;
+		task.edges[2] = alias;
+		if task.edges[4] == Id::NONE {
+			task.edges[4] = alias;
+		}
+		task.edges[3] = Id::NONE;
+		Ok(())
+	}
+
+	fn attach_exports(&mut self, head: Id, tail: Id) {
+		if head != Id::NONE {
+			let scope = self.current_scope();
+			let mut entry = self.heap.read(scope);
+			let mut last = self.heap.read(tail);
+			last.edges[0] = entry.edges[2];
+			entry.edges[2] = head;
+			self.heap.write(tail, last);
+			self.heap.write(scope, entry);
+		}
+	}
+
+	fn declare_reexport(
+		&mut self,
+		import: Id,
+		alias_id: Id,
+	) -> Result<Id, MemoryError> {
+		let mut alias = self.heap.read(alias_id);
+		let namespace = alias.data[0] != 0;
+		self.heap.require(1 + u32::from(!namespace))?;
+		let scope = self.current_scope();
+		let mut entry = self.heap.read(scope);
+		let remote = self.heap.read(alias.edges[1]);
+		let mut declaration = Record::new(Kind::Declaration);
+		declaration.data[0] = lexical::CONSTANT | lexical::IMPORTED;
+		declaration.data[lexical::HIDDEN_EXPORT] = 1;
+		declaration.data[1] = remote.data[2];
+		declaration.edges[0] = entry.edges[1];
+		declaration.edges[1] = remote.edges[1];
+		declaration.edges[2] = import;
+		declaration.set_word(4, remote.word(8));
+		declaration.set_word(8, remote.word(4));
+		if !namespace {
+			declaration.edges[3] = remote.edges[1];
+			declaration.data[2] = remote.data[2];
+			declaration.set_word(12, remote.word(8));
+			declaration.set_word(16, remote.word(4));
+		}
+		let declaration = self.heap.allocate(declaration)?;
+		if !namespace {
+			crate::module::add_binding(self.heap, import, declaration)?;
+		}
+		entry.edges[1] = declaration;
+		alias.edges[4] = declaration;
+		self.heap.write(scope, entry);
+		self.heap.write(alias_id, alias);
+		Ok(alias.edges[0])
 	}
 
 	fn next_function_depth(&mut self, increase: bool) {
@@ -819,7 +896,9 @@ impl Compiler<'_, '_> {
 		let declaration = self.heap.read(task.edges[1]);
 		if let Some(candidate) = self.heap.get(task.edges[2]) {
 			let len = declaration.word(4);
-			if len == candidate.word(4) {
+			if candidate.data[lexical::HIDDEN_EXPORT] == 0
+				&& len == candidate.word(4)
+			{
 				task.edges[3] = declaration.edges[1];
 				task.edges[4] = candidate.edges[1];
 				task.data[2] = declaration.data[1];
@@ -1517,6 +1596,26 @@ impl Compiler<'_, '_> {
 					self.consume(following);
 				}
 			}
+			Task::ModuleExport if symbol == Token::Multiply => {
+				self.consume(token);
+				let alias = self.token();
+				if !syntax::matches_text(self.heap, alias, b"as") {
+					return Err(CompileError::Syntax(alias.word(4)));
+				}
+				self.consume(alias);
+				let name = self.token();
+				if !Token::decode(name.data[0]).unwrap().identifier_name() {
+					return Err(CompileError::Syntax(name.word(4)));
+				}
+				let name_id = self.state.edges[TOKEN];
+				task.edges[3] = name_id;
+				self.queue_export(&mut task, name_id)?;
+				let mut pending = self.heap.read(task.edges[2]);
+				pending.data[0] = 1;
+				self.heap.write(task.edges[2], pending);
+				self.consume(name);
+				self.replace(id, task, Task::ExportFinish, 1);
+			}
 			Task::ModuleExport => {
 				self.expect(Token::LeftBrace)?;
 				self.replace(id, task, Task::ExportList, 0);
@@ -1524,10 +1623,9 @@ impl Compiler<'_, '_> {
 			Task::ExportList => match (arg, symbol) {
 				(0 | 3, Token::RightBrace) => {
 					self.consume(token);
-					self.module_terminator()?;
-					self.pop(task);
+					self.replace(id, task, Task::ExportFinish, 0);
 				}
-				(0, Token::Name) => {
+				(0, symbol) if symbol.identifier_name() => {
 					task.edges[3] = self.state.edges[TOKEN];
 					self.consume(token);
 					self.replace(id, task, Task::ExportList, 1);
@@ -1539,17 +1637,13 @@ impl Compiler<'_, '_> {
 					self.replace(id, task, Task::ExportList, 2);
 				}
 				(1, _) => {
-					self.add_export_alias(task.edges[3], task.edges[3])?;
-					task.edges[3] = Id::NONE;
+					let exported = task.edges[3];
+					self.queue_export(&mut task, exported)?;
 					self.replace(id, task, Task::ExportList, 3);
 				}
 				(2, symbol) if symbol.identifier_name() => {
-					self.add_export_alias(
-						task.edges[3],
-						self.state.edges[TOKEN],
-					)?;
+					self.queue_export(&mut task, self.state.edges[TOKEN])?;
 					self.consume(token);
-					task.edges[3] = Id::NONE;
 					self.replace(id, task, Task::ExportList, 3);
 				}
 				(3, Token::Comma) => {
@@ -1558,6 +1652,38 @@ impl Compiler<'_, '_> {
 				}
 				_ => return Err(CompileError::Syntax(token.word(4))),
 			},
+			Task::ExportFinish
+				if symbol == Token::Name
+					&& syntax::matches_text(self.heap, token, b"from") =>
+			{
+				task.edges[1] = task.edges[2];
+				task.edges[3] = crate::module::prepare_import(
+					self.heap,
+					self.scope_context().edges[OWNER],
+				)?;
+				self.consume(token);
+				self.replace(id, task, Task::ExportFrom, 0);
+			}
+			Task::ExportFinish => {
+				if arg != 0 {
+					return Err(CompileError::Syntax(token.word(4)));
+				}
+				self.module_terminator()?;
+				self.attach_exports(task.edges[2], task.edges[4]);
+				self.pop(task);
+			}
+			Task::ExportFrom if task.edges[1] != Id::NONE => {
+				task.edges[1] =
+					self.declare_reexport(task.edges[3], task.edges[1])?;
+				self.heap.write(id, task);
+			}
+			Task::ExportFrom => {
+				self.heap.require(2)?;
+				self.attach_exports(task.edges[2], task.edges[4]);
+				task.edges[2] = task.edges[3];
+				task.edges[3] = Id::NONE;
+				self.start_import_specifier(id, task)?;
+			}
 			Task::DeclarationName => self.declare_name(id, task, token, arg)?,
 			Task::DeclarationCheck => self.check_declaration(id, task, arg)?,
 			Task::DeclarationCompare => {
@@ -2229,11 +2355,22 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					is(record.edges[2], Kind::Import)
 						&& is(record.edges[4], Kind::TextBuilder)
 				}
-				Task::ExportList => match record.data[1] {
-					0 | 3 => record.edges[3] == Id::NONE,
-					1 | 2 => is(record.edges[3], Kind::Token),
-					_ => false,
-				},
+				Task::ExportList | Task::ExportFinish | Task::ExportFrom => {
+					optional(record.edges[2], Kind::ExportAlias)
+						&& optional(record.edges[4], Kind::ExportAlias)
+						&& match task {
+							Task::ExportList => match record.data[1] {
+								0 | 3 => record.edges[3] == Id::NONE,
+								1 | 2 => is(record.edges[3], Kind::Token),
+								_ => false,
+							},
+							Task::ExportFrom => {
+								optional(record.edges[1], Kind::ExportAlias)
+									&& is(record.edges[3], Kind::Import)
+							}
+							_ => true,
+						}
+				}
 				Task::FunctionStart
 				| Task::FunctionParameters
 				| Task::FunctionBody => {
