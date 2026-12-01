@@ -423,6 +423,8 @@ pub(crate) enum Outcome {
 		argument: Id,
 	},
 	StepStringIndex(Id),
+	StartStringRaw(Id),
+	StepStringRaw(Id),
 	StepStringify(Id),
 	StartPropertyDefinition {
 		arguments: Id,
@@ -1196,6 +1198,16 @@ pub(crate) fn step<C>(
 					.filter(|value| value.data[0] == intrinsic::TEXT)
 					.map_or(Outcome::NotCallable, Outcome::Resolved);
 				return (outcome, 1);
+			}
+			Builtin::StringRaw => {
+				return (
+					if frame.edges[NAME_CURSOR] == Id::NONE {
+						Outcome::StartStringRaw(frame.edges[ARGUMENTS])
+					} else {
+						Outcome::StepStringRaw(frame.edges[NAME_CURSOR])
+					},
+					1,
+				);
 			}
 			method @ (Builtin::StringAt
 			| Builtin::StringCharAt
@@ -2929,6 +2941,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						if builtin.is_some_and(Builtin::string_index) =>
 					{
 						optional(record.edges[NAME_CURSOR], Kind::StringIndex)
+					}
+					INVOKE_BUILTIN
+						if matches!(builtin, Some(Builtin::StringRaw)) =>
+					{
+						optional(record.edges[NAME_CURSOR], Kind::StringRaw)
 					}
 					INVOKE_BUILTIN
 						if matches!(

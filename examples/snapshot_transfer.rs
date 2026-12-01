@@ -8,8 +8,9 @@ use emplace_js::{
 	NativeResume, NativeStep, ScriptError, StepStatus, Value,
 };
 
-const MEMORY_BYTES: usize = 96 * 1024;
+const MEMORY_BYTES: usize = 128 * 1024;
 const SNAPSHOT_BYTES: usize = MEMORY_BYTES + 16;
+const TICK_LIMIT: usize = 64;
 const BRIDGE: BindingId = BindingId(1);
 const CHECKPOINT: BindingId = BindingId(2);
 const CHECKPOINT_COST: NonZeroU64 = NonZeroU64::new(2000).unwrap();
@@ -130,7 +131,7 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		                               return 0;
 		                             }}, 0);
 		                           } };
-		                           return Number(`${'1'.at(position)}`);
+		                           return Number(`${String.raw({raw: [{toString() { return '1'.at(position); }}]})}`);
 		                         } };
 		                         Object.defineProperty(parts, 'length', { value: length });
 		                         return key;
@@ -173,7 +174,7 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 	};
 	interpreter.start_module(source).unwrap();
 	let mut calls = 0;
-	let status = (0..32).find_map(|_| {
+	let status = (0..TICK_LIMIT).find_map(|_| {
 		let status = interpreter.step_with(1800, &mut calls, &BINDINGS);
 		(status != StepStatus::BudgetExhausted || calls == 2).then_some(status)
 	});
@@ -195,7 +196,7 @@ fn verify(throws: bool, snapshot: &[u8]) {
 	} else {
 		142.0 + f64::from_bits(0x3fc0_9930_b59a_ab28)
 	};
-	let result = (0..64)
+	let result = (0..TICK_LIMIT)
 		.map(|_| interpreter.step_with(1000, &mut calls, &BINDINGS))
 		.find(|&status| status != StepStatus::BudgetExhausted);
 	assert_eq!(

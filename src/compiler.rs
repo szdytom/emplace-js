@@ -257,10 +257,11 @@ pub(crate) enum Op {
 	AppendTemplate,
 	FinishTemplate,
 	TemplateObject,
+	StringRawValue,
 }
 
 impl Op {
-	const ALL: [Self; 147] = [
+	const ALL: [Self; 148] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -408,6 +409,7 @@ impl Op {
 		Self::AppendTemplate,
 		Self::FinishTemplate,
 		Self::TemplateObject,
+		Self::StringRawValue,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -6122,6 +6124,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::StringIndexValue) => {
 						is(record.edges[2], Kind::StringIndex)
 					}
+					Some(Op::StringRawValue) => {
+						is(record.edges[2], Kind::StringRaw)
+					}
 					Some(Op::Call | Op::Construct) => {
 						optional(record.edges[2], Kind::Code)
 							&& record.data[SUPER_CALL]
@@ -6300,6 +6305,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							| Op::ArrayJoinString
 							| Op::ArrayTraversalResult
 							| Op::StringIndexValue
+							| Op::StringRawValue
 							| Op::OwnValueResult
 							| Op::ObjectTagResult
 							| Op::BulkDescriptorValue

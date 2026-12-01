@@ -150,6 +150,7 @@ pub(crate) enum Builtin {
 	ArrayAt,
 	ArrayMap,
 	ArrayFilter,
+	StringRaw,
 }
 
 impl Builtin {
@@ -275,6 +276,7 @@ impl Builtin {
 			118 => Self::ArrayAt,
 			119 => Self::ArrayMap,
 			120 => Self::ArrayFilter,
+			121 => Self::StringRaw,
 			_ => return None,
 		})
 	}
@@ -417,6 +419,7 @@ impl Builtin {
 			Self::StringCharAt => ("charAt", 1.0),
 			Self::StringCharCodeAt => ("charCodeAt", 1.0),
 			Self::StringCodePointAt => ("codePointAt", 1.0),
+			Self::StringRaw => ("raw", 1.0),
 			_ => return None,
 		})
 	}
@@ -654,6 +657,12 @@ fn property_method(
 	object: Record,
 	instruction: Record,
 ) -> Option<Builtin> {
+	if object.data[0] == BUILTIN_FUNCTION
+		&& object.data[1] == Builtin::String as u8
+	{
+		let (name, length) = read_name(heap, instruction);
+		return (&name[..length] == b"raw").then_some(Builtin::StringRaw);
+	}
 	if is_symbol_constructor(object) {
 		let (name, length) = read_name(heap, instruction);
 		return match &name[..length] {

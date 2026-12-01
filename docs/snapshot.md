@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 127 |
+| 8 | 4 | Format version, currently 128 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -145,6 +145,7 @@ All payload integers are unsigned unless otherwise specified.
 | 111 | Template frame | Previous stack slot, text builder | Active fragment copy flag at 0 |
 | 112 | Tagged template site | First fragment, last fragment, cooked array, raw array under construction, current fragment | Cached-object flag at 0 |
 | 113 | Tagged template fragment | Next fragment, optional cooked string, raw string | |
+| 114 | Raw string assembly | Template or raw operand, next substitution operand, optional pending length or segment operand, text builder | Phase at 0, 64-bit segment index at 8 and captured length at 16 |
 
 ## Evaluation state
 
@@ -201,6 +202,9 @@ A tagged template site builds the raw and cooked arrays one pair of entries
 at a time. An invalid escape has a raw string and an undefined cooked entry.
 The site retains the frozen cooked array after construction. Its `raw`
 property retains the frozen raw array.
+`String.raw` retains the result of reading `raw` and captures its length before
+reading segments. Its builder resumes copying each converted segment and
+substitution before proceeding to the next indexed property.
 
 String indexing converts the receiver and position in separate steps.
 The access cursor advances by one UTF-16 code unit per step. `codePointAt`

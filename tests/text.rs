@@ -252,6 +252,52 @@ fn optional_chains_cannot_be_used_directly_as_template_tags() {
 }
 
 #[test]
+fn string_raw_reads_fragments_and_converts_substitutions_in_order() {
+	let source = r#"
+		let order = '';
+		const raw = {
+			get length() { order += 'l'; return { valueOf() { order += 'n'; return 2; } }; },
+			get 0() { order += 'a'; return { toString() { order += 'x'; return 'left'; } }; },
+			get 1() { order += 'b'; return 'right'; },
+		};
+		const template = { get raw() { if (this !== template) throw 1; order += 'r'; return raw; } };
+		const substitution = { [Symbol.toPrimitive](hint) { order += hint; return 42; } };
+		if (String.raw(template, substitution, Symbol()) !== 'left42right' || order !== 'rlnaxstringb') throw 2;
+		if (String.raw`raw\n${42}\u{1F600}` !== 'raw\\n42\\u{1F600}') throw 3;
+		if (String.raw`\8` !== '\\8' || String['raw']({raw: 'abc'}, '_') !== 'a_bc') throw 4;
+		if (String.raw({raw: [undefined, null]}, false) !== 'undefinedfalsenull') throw 5;
+		if (String.raw({raw: []}, Symbol()) !== '' || String.raw({raw: ['one']}, Symbol()) !== 'one') throw 6;
+		for (const input of [undefined, null, {}, {raw: null}, {raw: [Symbol()]}]) {
+			try { String.raw(input); throw 7; }
+			catch (error) { if (!(error instanceof TypeError)) throw error; }
+		}
+		throw 42;
+	"#;
+	let mut memory = [0; 128 * 1024];
+	let mut destination = [0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..2500 {
+		let status = interpreter.step(13);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}");
+			});
+	}
+	panic!("string raw evaluation did not finish");
+}
+
+#[test]
 fn suspended_string_conversion_preserves_lookup_order_and_callback_results() {
 	let source = r#"
 		let count = 0;
