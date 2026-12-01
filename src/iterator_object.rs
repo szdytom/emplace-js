@@ -43,7 +43,16 @@ pub(crate) enum Step {
 		iterator: Id,
 		index: u32,
 	},
+	ReadLength {
+		iterator: Id,
+		receiver: Record,
+	},
 	Invalid,
+}
+
+pub(crate) enum LengthStep {
+	Result(Record),
+	Read { receiver: Record, index: u64 },
 }
 
 fn prototypes(heap: &mut Heap<'_>) -> Result<Record, MemoryError> {
@@ -107,12 +116,9 @@ pub(crate) fn create(
 	mode: Mode,
 ) -> Result<Option<Record>, MemoryError> {
 	let mut value = object::boxed_value(heap, input).unwrap_or(input);
-	let valid = if mode.string() {
-		value.data[0] == intrinsic::TEXT
-	} else {
-		matches!(value.data[0], intrinsic::ARRAY | intrinsic::TYPED_ARRAY)
-	};
-	if !valid {
+	if mode.string() && value.data[0] != intrinsic::TEXT
+		|| !mode.string() && object::is_nullish(input)
+	{
 		return Ok(None);
 	}
 	let prototypes = prototypes(heap)?;
@@ -121,9 +127,22 @@ pub(crate) fn create(
 	} else {
 		ARRAY_PROTOTYPE
 	};
-	heap.require(2)?;
-	value.edges[0] = Id::NONE;
-	let cursor = iteration::start(heap, value)?.unwrap();
+	let builtin = mode.string()
+		|| matches!(value.data[0], intrinsic::ARRAY | intrinsic::TYPED_ARRAY);
+	let cursor = if builtin {
+		heap.require(2)?;
+		value.edges[0] = Id::NONE;
+		iteration::start(heap, value)?.unwrap()
+	} else {
+		let slots = object::wrapper_slots(heap, input);
+		heap.require(3 + slots)?;
+		let receiver = if slots == 0 {
+			input
+		} else {
+			object::wrap(heap, Some(input))?
+		};
+		iteration::start_array_like(heap, receiver)?
+	};
 	let object = object::with_prototype(heap, prototypes.edges[slot])?;
 	let mut record = heap.read(object);
 	record.data[ITERATOR_MODE] = mode as u8;
@@ -152,6 +171,15 @@ pub(crate) fn next(
 	if cursor == Id::NONE {
 		return iterator_result(heap, None).map(Step::Done);
 	}
+	if let Some((receiver, _)) = iteration::array_like(heap, cursor) {
+		heap.require(6)?;
+		record.data[RUNNING] = 1;
+		heap.write(object, record);
+		return Ok(Step::ReadLength {
+			iterator: object,
+			receiver,
+		});
+	}
 	if matches!(mode, Mode::Keys) {
 		heap.require(5)?;
 		let key = iteration::step_index(heap, cursor);
@@ -172,9 +200,12 @@ pub(crate) fn next(
 			heap.write(object, record);
 			None
 		}
-		iteration::Step::Value(slot) => {
-			Some(iterator_element(heap, mode, index, heap.read(slot))?)
-		}
+		iteration::Step::Value(slot) => Some(iterator_element(
+			heap,
+			mode,
+			u64::from(index),
+			heap.read(slot),
+		)?),
 		iteration::Step::ReadGetter { getter, receiver } => {
 			record.data[RUNNING] = 1;
 			heap.write(object, record);
@@ -193,12 +224,12 @@ pub(crate) fn next(
 fn iterator_element(
 	heap: &mut Heap<'_>,
 	mode: Mode,
-	index: u32,
+	index: u64,
 	value: Record,
 ) -> Result<Record, MemoryError> {
 	if matches!(mode, Mode::Entries) {
 		let mut key = Record::new(Kind::Operand);
-		Value::Number(f64::from(index)).encode(&mut key);
+		Value::Number(index as f64).encode(&mut key);
 		let pair = array::allocate(heap, 0)?;
 		array::append(heap, pair, Some(key))?;
 		array::append(heap, pair, Some(value))?;
@@ -211,7 +242,7 @@ fn iterator_element(
 pub(crate) fn finish_getter(
 	heap: &mut Heap<'_>,
 	iterator: Id,
-	index: u32,
+	index: u64,
 	value: Record,
 ) -> Result<Record, MemoryError> {
 	let mut record = heap.read(iterator);
@@ -219,9 +250,36 @@ pub(crate) fn finish_getter(
 	heap.require(if matches!(mode, Mode::Entries) { 8 } else { 5 })?;
 	let element = iterator_element(heap, mode, index, value)?;
 	let result = iterator_result(heap, Some(element))?;
+	let cursor = record.edges[CURSOR];
+	if iteration::array_like(heap, cursor).is_some() {
+		iteration::advance_array_like(heap, cursor);
+	}
 	record.data[RUNNING] = 0;
 	heap.write(iterator, record);
 	Ok(result)
+}
+
+pub(crate) fn receive_length(
+	heap: &mut Heap<'_>,
+	iterator: Id,
+	number: f64,
+) -> Result<LengthStep, MemoryError> {
+	let record = heap.read(iterator);
+	let (receiver, index) =
+		iteration::array_like(heap, record.edges[CURSOR]).unwrap();
+	if index >= crate::apply_arguments::to_length(number) {
+		let result = iterator_result(heap, None)?;
+		abort_getter(heap, iterator);
+		Ok(LengthStep::Result(result))
+	} else if record.data[ITERATOR_MODE] == Mode::Keys as u8 {
+		let mut key = Record::new(Kind::Operand);
+		Value::Number(index as f64).encode(&mut key);
+		Ok(LengthStep::Result(finish_getter(
+			heap, iterator, index, key,
+		)?))
+	} else {
+		Ok(LengthStep::Read { receiver, index })
+	}
 }
 
 pub(crate) fn abort_getter(heap: &mut Heap<'_>, iterator: Id) {
@@ -270,7 +328,9 @@ pub(crate) fn valid_object(heap: &Heap<'_>, record: Record) -> bool {
 		record.data[RUNNING] <= 1
 			&& (record.data[RUNNING] == 0
 				|| cursor != Id::NONE
-					&& matches!(mode, Mode::Values | Mode::Entries))
+					&& !mode.string()
+					&& (!matches!(mode, Mode::Keys)
+						|| iteration::array_like(heap, cursor).is_some()))
 			&& (cursor == Id::NONE
 				|| iteration::valid_object_cursor(heap, cursor, mode.string()))
 	})

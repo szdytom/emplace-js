@@ -477,6 +477,67 @@ fn arrays_stringify_through_live_join_methods_and_release_recursive_guards() {
 	panic!("array stringification did not finish");
 }
 
+#[test]
+fn generic_array_iterators_read_live_lengths_and_suspend_in_callbacks() {
+	let source = r#"
+		let reads = 0, lengths = 0, coercions = 0, bound = 2;
+		let active;
+		const proto = {get 0() { if (this !== source) throw 1; reads++; return 20; }};
+		const source = Object.create(proto);
+		source[1] = 22;
+		Object.defineProperty(source, "length", {get() {
+			lengths++;
+			if (active) {
+				try { active.next(); throw 2; }
+				catch (error) { if (!(error instanceof TypeError)) throw error; }
+			}
+			return {valueOf() { coercions++; return bound; }};
+		}});
+		const keys = Array.prototype.keys.call(source);
+		active = keys;
+		if (keys.next().value !== 0 || reads !== 0) throw 3;
+		active = undefined;
+		bound = 1;
+		if (!keys.next().done) throw 4;
+		bound = 2;
+		if (!keys.next().done || lengths !== 2 || coercions !== 2) throw 5;
+		const entries = Array.prototype.entries.call(source);
+		const first = entries.next().value;
+		const second = entries.next().value;
+		if (first[0] !== 0 || first[1] !== 20 || second[0] !== 1 || second[1] !== 22 ||
+		    !entries.next().done || reads !== 1 || lengths !== 5) throw 6;
+		const text = Array.prototype.values.call("\uD83D\uDE00");
+		if (text.next().value !== "\uD83D" || text.next().value !== "\uDE00" || !text.next().done) throw 7;
+		const failing = Array.prototype.keys.call({get length() { throw 90; }});
+		try { failing.next(); throw 8; }
+		catch (error) { if (error !== 90) throw error; }
+		if (!failing.next().done) throw 9;
+		throw first[1] + second[1];
+	"#;
+	let mut memory = vec![0; 192 * 1024];
+	let mut destination = vec![0; 192 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1200 {
+		let status = interpreter.step(31);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("array-like iteration did not finish");
+}
+
 fn run(interpreter: &mut Interpreter<'_>) -> StepStatus {
 	for _ in 0..20_000 {
 		match interpreter.step(1) {

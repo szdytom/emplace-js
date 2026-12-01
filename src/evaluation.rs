@@ -1855,14 +1855,24 @@ fn request_array_like(
 	sequence: Id,
 	request: crate::apply_arguments::Request,
 ) -> Result<(), MemoryError> {
-	use crate::apply_arguments::Request;
 	let mut resume = Record::new(Kind::Instruction);
 	resume.data[0] = Op::ArrayLikeValue as u8;
 	resume.edges[0] = job.edges[ACTIVE];
 	resume.edges[1] = frame;
 	resume.edges[2] = sequence;
+	let resume = heap.allocate(resume)?;
+	schedule_array_like_request(heap, job, resume, request)
+}
+
+fn schedule_array_like_request(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	resume: Id,
+	request: crate::apply_arguments::Request,
+) -> Result<(), MemoryError> {
+	use crate::apply_arguments::Request;
 	let mut read = Record::new(Kind::Instruction);
-	read.edges[0] = heap.allocate(resume)?;
+	read.edges[0] = resume;
 	let (mut receiver, op, index) = match request {
 		Request::Length(receiver) => {
 			let name = linking::Name {
@@ -1892,6 +1902,18 @@ fn request_array_like(
 	job.edges[ACTIVE] = next;
 	job.edges[NATIVE] = Id::NONE;
 	Ok(())
+}
+
+fn guard_array_iterator(
+	heap: &mut Heap<'_>,
+	stack: Id,
+	iterator: Id,
+) -> Result<Id, MemoryError> {
+	let mut guard = Record::new(Kind::Handler);
+	guard.data[0] = ARRAY_ITERATOR_HANDLER;
+	guard.edges[0] = stack;
+	guard.edges[1] = iterator;
+	heap.allocate(guard)
 }
 
 fn array_index(
@@ -3510,18 +3532,34 @@ fn invoke<C>(
 					iterator,
 					index,
 				} => {
-					let mut guard = Record::new(Kind::Handler);
-					guard.data[0] = ARRAY_ITERATOR_HANDLER;
-					guard.edges[0] = job.edges[STACK];
-					guard.edges[1] = iterator;
-					receiver.edges[0] = heap.allocate(guard)?;
+					receiver.edges[0] =
+						guard_array_iterator(heap, job.edges[STACK], iterator)?;
 					let mut resume = Record::new(Kind::Instruction);
 					resume.data[0] = Op::ArrayIteratorValue as u8;
 					resume.edges[0] = instruction.edges[0];
 					resume.edges[1] = frame;
-					resume.set_word(20, index);
+					resume.set_number(8, u64::from(index));
 					let resume = heap.allocate(resume)?;
 					call_getter(heap, job, getter, receiver, resume, false)?;
+					return Ok(work);
+				}
+				Step::ReadLength { iterator, receiver } => {
+					let mut resume = Record::new(Kind::Instruction);
+					resume.data[0] = Op::ArrayIteratorLength as u8;
+					resume.edges[0] = instruction.edges[0];
+					resume.edges[1] = frame;
+					let mut number = Record::new(Kind::Instruction);
+					number.data[0] = Op::Positive as u8;
+					number.edges[0] = heap.allocate(resume)?;
+					let number = heap.allocate(number)?;
+					job.edges[STACK] =
+						guard_array_iterator(heap, job.edges[STACK], iterator)?;
+					schedule_array_like_request(
+						heap,
+						job,
+						number,
+						crate::apply_arguments::Request::Length(receiver),
+					)?;
 					return Ok(work);
 				}
 				Step::Done(result) => {
@@ -4958,7 +4996,7 @@ fn execute(
 			let result = crate::iterator_object::finish_getter(
 				heap,
 				guard.edges[1],
-				instruction.word(20),
+				instruction.number(8),
 				value,
 			)?;
 			job.edges[STACK] = native::push_operand(
@@ -4967,6 +5005,41 @@ fn execute(
 				guard.edges[0],
 				result,
 			);
+		}
+		Op::ArrayIteratorLength => {
+			use crate::iterator_object::{self, LengthStep};
+			let value = heap.read(job.edges[STACK]);
+			let guard = heap.read(value.edges[0]);
+			let number = Value::decode(&value).unwrap().numeric();
+			match iterator_object::receive_length(heap, guard.edges[1], number)?
+			{
+				LengthStep::Result(result) => {
+					job.edges[STACK] = native::push_operand(
+						heap,
+						instruction.edges[1],
+						guard.edges[0],
+						result,
+					);
+				}
+				LengthStep::Read { receiver, index } => {
+					heap.require(4)?;
+					let mut resume = instruction;
+					resume.data[0] = Op::ArrayIteratorValue as u8;
+					resume.set_number(8, index);
+					let resume = heap.allocate(resume)?;
+					job.edges[STACK] = value.edges[0];
+					schedule_array_like_request(
+						heap,
+						job,
+						resume,
+						crate::apply_arguments::Request::Element {
+							receiver,
+							index,
+						},
+					)?;
+					return Ok(());
+				}
+			}
 		}
 		Op::ArrayPopContinue => {
 			use crate::array_pop::{self, Step};

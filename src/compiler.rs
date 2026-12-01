@@ -212,10 +212,11 @@ pub(crate) enum Op {
 	ToString,
 	ArrayJoinString,
 	ArrayToStringMethod,
+	ArrayIteratorLength,
 }
 
 impl Op {
-	const ALL: [Self; 124] = [
+	const ALL: [Self; 125] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -340,6 +341,7 @@ impl Op {
 		Self::ToString,
 		Self::ArrayJoinString,
 		Self::ArrayToStringMethod,
+		Self::ArrayIteratorLength,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -5540,6 +5542,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(
 						Op::DescriptorField
 							| Op::ArrayIteratorValue
+							| Op::ArrayIteratorLength
 							| Op::ArrayPopContinue
 							| Op::ArrayLikeValue
 							| Op::ArrayJoinString

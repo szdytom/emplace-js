@@ -115,7 +115,9 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		                         Object.defineProperty(parts, 'length', { value: length });
 		                         return key;
 		                       } });
-		                       const part = parts.values().next().value;
+		                       const view = Object.create(parts);
+		                       view.length = 2;
+		                       const part = Array.prototype.values.call(view).next().value;
 		                       delete Array.prototype[0];
 		                       return part;
 		                     } }].join();

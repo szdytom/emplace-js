@@ -11,6 +11,7 @@ const OFFSET: usize = 0;
 const INDEX: usize = 4;
 const REVISION: usize = 8;
 const PROTOCOL: u8 = 2;
+const ARRAY_LIKE: u8 = 3;
 
 pub(crate) fn attach_protocol(
 	heap: &mut Heap<'_>,
@@ -61,15 +62,48 @@ pub(crate) fn valid_object_cursor(
 	heap.get(id).is_some_and(|entry| {
 		entry.kind == Kind::Iteration
 			&& entry.edges[REST] == Id::NONE
-			&& entry.data[crate::for_in::MODE] == 0
-			&& heap.get(entry.edges[SOURCE]).is_some_and(|input| {
-				if string {
-					input.kind == Kind::Text
-				} else {
-					matches!(input.kind, Kind::Array | Kind::TypedArray)
-				}
-			})
+			&& if entry.data[crate::for_in::MODE] == ARRAY_LIKE {
+				!string
+			} else {
+				entry.data[crate::for_in::MODE] == 0
+					&& heap.get(entry.edges[SOURCE]).is_some_and(|input| {
+						if string {
+							input.kind == Kind::Text
+						} else {
+							matches!(input.kind, Kind::Array | Kind::TypedArray)
+						}
+					})
+			}
 	})
+}
+
+pub(crate) fn start_array_like(
+	heap: &mut Heap<'_>,
+	mut receiver: Record,
+) -> Result<Id, MemoryError> {
+	heap.require(2)?;
+	receiver.edges[0] = Id::NONE;
+	intrinsic::detach_receiver(&mut receiver);
+	let mut iteration = Record::new(Kind::Iteration);
+	iteration.data[crate::for_in::MODE] = ARRAY_LIKE;
+	iteration.edges[SOURCE] = heap.allocate(receiver)?;
+	heap.allocate(iteration)
+}
+
+pub(crate) fn array_like(heap: &Heap<'_>, id: Id) -> Option<(Record, u64)> {
+	let entry = heap.get(id)?;
+	if entry.kind != Kind::Iteration
+		|| entry.data[crate::for_in::MODE] != ARRAY_LIKE
+	{
+		return None;
+	}
+	Some((heap.get(entry.edges[SOURCE])?, entry.number(REVISION)))
+}
+
+pub(crate) fn advance_array_like(heap: &mut Heap<'_>, id: Id) {
+	let mut entry = heap.read(id);
+	entry.set_number(REVISION, entry.number(REVISION) + 1);
+	heap.write(id, entry);
 }
 
 pub(crate) enum Step {
@@ -240,6 +274,15 @@ pub(crate) fn valid(heap: &Heap<'_>, entry: Record) -> bool {
 				heap.get(entry.edges[SOURCE])
 					.is_some_and(|state| state.kind == Kind::IteratorProtocol)
 					&& entry.edges[2..].iter().all(|&edge| edge == Id::NONE)
+			}
+			ARRAY_LIKE => {
+				entry.edges[REST] == Id::NONE
+					&& entry.edges[2..].iter().all(|&edge| edge == Id::NONE)
+					&& entry.number(REVISION) <= 9_007_199_254_740_991
+					&& heap.get(entry.edges[SOURCE]).is_some_and(|source| {
+						source.kind == Kind::Operand
+							&& !crate::coercion::is_primitive(source)
+					})
 			}
 			0 => {
 				entry.edges[4] == Id::NONE
