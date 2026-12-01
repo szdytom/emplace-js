@@ -194,10 +194,12 @@ pub(crate) enum Op {
 	StartBindingIteration,
 	NextBindingValue,
 	EndBindingIteration,
+	SkipBindingValue,
+	TakeBindingRest,
 }
 
 impl Op {
-	const ALL: [Self; 113] = [
+	const ALL: [Self; 115] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -311,6 +313,8 @@ impl Op {
 		Self::StartBindingIteration,
 		Self::NextBindingValue,
 		Self::EndBindingIteration,
+		Self::SkipBindingValue,
+		Self::TakeBindingRest,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -435,10 +439,11 @@ enum Task {
 	NestedBindingDefault,
 	ArrayBindingValue,
 	ArrayBindingAfter,
+	ArrayBindingRestEnd,
 }
 
 impl Task {
-	const ALL: [Self; 114] = [
+	const ALL: [Self; 115] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -553,6 +558,7 @@ impl Task {
 		Self::NestedBindingDefault,
 		Self::ArrayBindingValue,
 		Self::ArrayBindingAfter,
+		Self::ArrayBindingRestEnd,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -2154,7 +2160,13 @@ impl Compiler<'_, '_> {
 		let mut binding = self.heap.read(child);
 		binding.edges[2] = require;
 		binding.data[VAR_STATEMENT] = task.data[VAR_STATEMENT];
-		binding.data[BINDING_ELEMENT] = u8::from(pattern.is_none());
+		binding.data[BINDING_ELEMENT] = if pattern.is_some() {
+			0
+		} else if after == Task::ArrayBindingRestEnd {
+			2
+		} else {
+			1
+		};
 		self.heap.write(child, binding);
 		self.replace(id, task, continuation, flags);
 		Ok(())
@@ -3352,6 +3364,16 @@ impl Compiler<'_, '_> {
 			Task::ArrayBindingValue if symbol == Token::RightBracket => {
 				self.finish_binding_pattern(id, task, arg, true)?;
 			}
+			Task::ArrayBindingValue if symbol == Token::Comma => {
+				self.append(Op::SkipBindingValue)?;
+				self.consume(token);
+			}
+			Task::ArrayBindingValue if symbol == Token::Ellipsis => {
+				self.heap.require(4)?;
+				self.append(Op::TakeBindingRest)?;
+				self.consume(token);
+				self.binding_value(id, task, arg, Task::ArrayBindingRestEnd)?;
+			}
 			Task::ArrayBindingValue => {
 				self.heap.require(4)?;
 				self.append(Op::NextBindingValue)?;
@@ -3367,9 +3389,17 @@ impl Compiler<'_, '_> {
 				}
 				_ => return Err(CompileError::Syntax(token.word(4))),
 			},
+			Task::ArrayBindingRestEnd => {
+				self.finish_binding_pattern(id, task, arg, true)?
+			}
 			Task::NestedBindingInitializer => {
 				let start = task.edges[3];
 				if symbol == Token::Assign {
+					if task.data[BINDING_CONTINUATION]
+						== Task::ArrayBindingRestEnd as u8
+					{
+						return Err(CompileError::Syntax(token.word(4)));
+					}
 					self.heap.require(3)?;
 					task.edges[3] = self.append(Op::Jump)?;
 					let gate = self.emit(
@@ -4692,7 +4722,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							record.edges[4] == Id::NONE
 						}
 				}
-				Task::ArrayBindingValue | Task::ArrayBindingAfter => {
+				Task::ArrayBindingValue
+				| Task::ArrayBindingAfter
+				| Task::ArrayBindingRestEnd => {
 					optional(record.edges[1], Kind::Instruction)
 						&& is(record.edges[2], Kind::Instruction)
 				}
@@ -4700,7 +4732,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					matches!(
 						Task::decode(record.data[BINDING_CONTINUATION]),
 						Some(
-							Task::ObjectBindingAfter | Task::ArrayBindingAfter
+							Task::ObjectBindingAfter
+								| Task::ArrayBindingAfter
+								| Task::ArrayBindingRestEnd
 						)
 					) && optional(record.edges[1], Kind::Instruction)
 						&& record.edges[2..]
@@ -4927,7 +4961,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						is(record.edges[2], Kind::ObjectTag)
 					}
 					Some(Op::IteratorProtocolResult | Op::CloseIteration) => {
-						is(record.edges[2], Kind::IteratorProtocol)
+						record.data[1] <= 1
+							&& is(record.edges[2], Kind::IteratorProtocol)
 					}
 					Some(Op::BulkDescriptorValue) => {
 						is(record.edges[2], Kind::BulkDefinitions)

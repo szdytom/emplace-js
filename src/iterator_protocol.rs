@@ -19,6 +19,14 @@ const DONE: u8 = 7;
 const INVALID: u8 = 8;
 const GET_RETURN: u8 = 9;
 const CALL_RETURN: u8 = 10;
+const SKIPPED: u8 = 11;
+
+#[derive(Clone, Copy)]
+pub(crate) enum Mode {
+	Acquire,
+	Read,
+	Skip,
+}
 
 pub(crate) enum Key {
 	Name(&'static str),
@@ -30,6 +38,7 @@ pub(crate) enum Step {
 	Call { receiver: Record, method: Record },
 	Ready,
 	Value,
+	Skipped,
 	Done,
 	Invalid,
 }
@@ -42,14 +51,14 @@ pub(crate) fn start(heap: &mut Heap<'_>, input: Id) -> Result<Id, MemoryError> {
 	heap.allocate(state)
 }
 
-pub(crate) fn step(heap: &Heap<'_>, id: Id, acquiring: bool) -> Step {
+pub(crate) fn step(heap: &Heap<'_>, id: Id, mode: Mode) -> Step {
 	let state = heap.read(id);
 	match state.data[0] {
 		GET_ITERATOR => Step::Get {
 			receiver: heap.read(state.edges[SOURCE]),
 			key: Key::Symbol(state.edges[KEY]),
 		},
-		NEXT_READY if acquiring => Step::Ready,
+		NEXT_READY if matches!(mode, Mode::Acquire) => Step::Ready,
 		CALL_ITERATOR | NEXT_READY | CALL_RETURN => {
 			let (receiver, method) = match state.data[0] {
 				CALL_ITERATOR => (SOURCE, METHOD),
@@ -83,13 +92,14 @@ pub(crate) fn step(heap: &Heap<'_>, id: Id, acquiring: bool) -> Step {
 			}),
 		},
 		VALUE => Step::Value,
+		SKIPPED => Step::Skipped,
 		DONE => Step::Done,
 		INVALID => Step::Invalid,
 		_ => unreachable!(),
 	}
 }
 
-pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
+pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id, skip: bool) -> Id {
 	let mut state = heap.read(id);
 	let mut value = heap.read(slot);
 	let rest = value.edges[0];
@@ -123,6 +133,10 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
 		GET_DONE if evaluation::truthy(heap, &value) => {
 			state.edges[SOURCE] = Id::NONE;
 			DONE
+		}
+		GET_DONE if skip => {
+			state.edges[SOURCE] = Id::NONE;
+			SKIPPED
 		}
 		GET_DONE => GET_VALUE,
 		GET_VALUE => {
@@ -160,7 +174,7 @@ pub(crate) fn value(heap: &Heap<'_>, id: Id) -> Record {
 	heap.read(heap.read(id).edges[SOURCE])
 }
 
-pub(crate) fn take_value(heap: &mut Heap<'_>, id: Id, loop_body: bool) -> Id {
+pub(crate) fn take_element(heap: &mut Heap<'_>, id: Id, loop_body: bool) -> Id {
 	let mut state = heap.read(id);
 	let slot = state.edges[SOURCE];
 	state.edges[SOURCE] = Id::NONE;
@@ -217,7 +231,9 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 					})
 			}
 			CALL_ITERATOR => operand(SOURCE) && operand(METHOD),
-			GET_NEXT | NEXT_READY | DONE | GET_RETURN => absent(SOURCE),
+			GET_NEXT | NEXT_READY | DONE | GET_RETURN | SKIPPED => {
+				absent(SOURCE)
+			}
 			CALL_RETURN => absent(SOURCE) && operand(METHOD),
 			GET_DONE | GET_VALUE => object(SOURCE),
 			VALUE => operand(SOURCE),
@@ -225,7 +241,7 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 			_ => false,
 		})
 		&& if (GET_NEXT..=DONE).contains(&phase)
-			|| matches!(phase, GET_RETURN | CALL_RETURN)
+			|| matches!(phase, GET_RETURN | CALL_RETURN | SKIPPED)
 		{
 			object(ITERATOR)
 				&& (phase == CALL_RETURN || absent(METHOD))

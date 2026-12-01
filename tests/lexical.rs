@@ -686,6 +686,32 @@ fn array_binding_patterns_close_iterators_after_initialization_or_failure() {
 		if (first + second !== value || unit !== '🎮') throw 10;
 		try { const [x] = 5; throw 11; }
 		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		log = '';
+		const sequence = {
+			[symbol]() {
+				let index = 0;
+				return {
+					next() {
+						const item = index++;
+						return {
+							get done() { log += 'd'; return item >= 3; },
+							get value() {
+								if (item === 0) throw 12;
+								log += 'v';
+								return item === 1 ? 20 : 22;
+							}
+						};
+					},
+					get return() { throw 13; }
+				};
+			}
+		};
+		const [, head, ...tail] = sequence;
+		if (log !== 'ddvdvd' || tail.length !== 1 || head + tail[0] !== 42) throw 14;
+		const [...{ length, 0: entry }] = [42, 0];
+		if (length !== 2 || entry !== 42) throw 15;
+		const [...[codePoint]] = '🎮';
+		if (codePoint !== '🎮') throw 16;
 		throw first + second;
 	"#;
 	let mut memory = vec![0; 256 * 1024];
@@ -710,4 +736,26 @@ fn array_binding_patterns_close_iterators_after_initialization_or_failure() {
 			});
 	}
 	panic!("array binding evaluation did not finish");
+}
+
+#[test]
+fn binding_rest_rejects_initializers_and_trailing_commas() {
+	for source in [
+		"const [...tail,] = [];",
+		"const [...tail = []] = [];",
+		"const [...{} = {}] = [];",
+		"const {...rest,} = {};",
+		"const {...rest = {}} = {};",
+	] {
+		let mut memory = [0; 16 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert!(
+			matches!(
+				interpreter.step(20_000),
+				StepStatus::Failed(ScriptError::Syntax { .. })
+			),
+			"{source}"
+		);
+	}
 }

@@ -78,8 +78,27 @@ pub(crate) fn start_spread(
 		2 + u32::from(target == Id::NONE)
 			+ symbol::well_known_slots(heap, symbol::ITERATOR),
 	)?;
+	let protocol = iterator_protocol::start(heap, input)?;
+	create_spread(heap, protocol, target, false)
+}
+
+pub(crate) fn start_rest(
+	heap: &mut Heap<'_>,
+	protocol: Id,
+) -> Result<Id, MemoryError> {
+	heap.require(2)?;
+	create_spread(heap, protocol, Id::NONE, true)
+}
+
+fn create_spread(
+	heap: &mut Heap<'_>,
+	protocol: Id,
+	target: Id,
+	acquired: bool,
+) -> Result<Id, MemoryError> {
 	let mut spread = Record::new(Kind::ArraySpread);
-	spread.edges[SPREAD_PROTOCOL] = iterator_protocol::start(heap, input)?;
+	spread.edges[SPREAD_PROTOCOL] = protocol;
+	spread.data[SPREAD_ITERATING] = u8::from(acquired);
 	spread.edges[SPREAD_TARGET] = if target == Id::NONE {
 		allocate(heap, 0)?
 	} else {

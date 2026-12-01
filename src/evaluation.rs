@@ -1549,8 +1549,6 @@ fn spread_array(
 	instruction: Record,
 	op: Op,
 ) -> Result<(), MemoryError> {
-	use crate::iterator_protocol::{self, Step};
-
 	let top = job.edges[STACK];
 	let source = heap.read(top);
 	let frame = job.edges[NATIVE];
@@ -1563,33 +1561,9 @@ fn spread_array(
 		job.edges[NATIVE] = array::start_spread(heap, top, target)?;
 		return Ok(());
 	}
-	let (state, destination, acquiring) = array::spread_state(heap.read(frame));
-	match drive_iterator_protocol(heap, job, state, frame, acquiring)? {
-		None => return Ok(()),
-		Some(Step::Ready) => {
-			array::spread_begin(heap, frame);
-			return Ok(());
-		}
-		Some(Step::Value) => {
-			if array::length(heap, destination) == u32::MAX {
-				raise_runtime(heap, job, RANGE);
-				return Ok(());
-			}
-			array::append(
-				heap,
-				destination,
-				Some(iterator_protocol::value(heap, state)),
-			)?;
-			iterator_protocol::take_value(heap, state, false);
-			return Ok(());
-		}
-		Some(Step::Invalid) => {
-			raise_runtime(heap, job, TYPE);
-			return Ok(());
-		}
-		Some(Step::Done) => {}
-		_ => unreachable!(),
-	}
+	let Some(destination) = collect_iterator_values(heap, job, frame)? else {
+		return Ok(());
+	};
 	if op == Op::SpreadArray {
 		job.edges[STACK] = source.edges[0];
 	} else {
@@ -1601,6 +1575,40 @@ fn spread_array(
 	job.edges[ACTIVE] = instruction.edges[0];
 	job.edges[NATIVE] = Id::NONE;
 	Ok(())
+}
+
+fn collect_iterator_values(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	frame: Id,
+) -> Result<Option<Id>, MemoryError> {
+	use crate::iterator_protocol::{self, Mode, Step};
+	let (state, destination, acquiring) = array::spread_state(heap.read(frame));
+	let mode = if acquiring { Mode::Acquire } else { Mode::Read };
+	if !acquiring {
+		iterator_protocol::leave_body(heap, state);
+	}
+	match drive_iterator_protocol(heap, job, state, frame, mode)? {
+		None => {}
+		Some(Step::Ready) => array::spread_begin(heap, frame),
+		Some(Step::Value) => {
+			if array::length(heap, destination) == u32::MAX {
+				iterator_protocol::take_element(heap, state, true);
+				raise_runtime(heap, job, RANGE);
+				return Ok(None);
+			}
+			array::append(
+				heap,
+				destination,
+				Some(iterator_protocol::value(heap, state)),
+			)?;
+			iterator_protocol::take_element(heap, state, false);
+		}
+		Some(Step::Invalid) => raise_runtime(heap, job, TYPE),
+		Some(Step::Done) => return Ok(Some(destination)),
+		Some(_) => unreachable!(),
+	}
+	Ok(None)
 }
 
 fn index_property(
@@ -2272,12 +2280,13 @@ fn drive_iterator_protocol(
 	job: &mut Record,
 	state: Id,
 	frame: Id,
-	acquiring: bool,
+	mode: crate::iterator_protocol::Mode,
 ) -> Result<Option<crate::iterator_protocol::Step>, MemoryError> {
 	use crate::iterator_protocol::{self, Key, Step};
-	let action = iterator_protocol::step(heap, state, acquiring);
+	let action = iterator_protocol::step(heap, state, mode);
 	let mut resume = Record::new(Kind::Instruction);
 	resume.data[0] = Op::IteratorProtocolResult as u8;
+	resume.data[1] = u8::from(matches!(mode, iterator_protocol::Mode::Skip));
 	resume.edges[1] = frame;
 	resume.edges[2] = state;
 	match action {
@@ -4720,6 +4729,7 @@ fn execute(
 				heap,
 				instruction.edges[2],
 				job.edges[STACK],
+				instruction.data[1] != 0,
 			);
 			job.edges[NATIVE] = instruction.edges[1];
 		}
@@ -4753,7 +4763,7 @@ fn execute(
 			job.edges[STACK] = heap.read(job.edges[STACK]).edges[0]
 		}
 		Op::StartIteration | Op::StartBindingIteration => {
-			use crate::iterator_protocol::Step;
+			use crate::iterator_protocol::{Mode, Step};
 			let binding = op == Op::StartBindingIteration;
 			let input = job.edges[STACK];
 			let source = heap.read(input);
@@ -4766,7 +4776,13 @@ fn execute(
 						crate::iterator_protocol::start(heap, input)?;
 					return Ok(());
 				}
-				match drive_iterator_protocol(heap, job, state, state, true)? {
+				match drive_iterator_protocol(
+					heap,
+					job,
+					state,
+					state,
+					Mode::Acquire,
+				)? {
 					None => return Ok(()),
 					Some(Step::Invalid) => {
 						raise_runtime(heap, job, TYPE);
@@ -4796,30 +4812,34 @@ fn execute(
 			};
 			job.edges[STACK] = iterator;
 		}
-		Op::NextIteration | Op::NextBindingValue => {
-			use crate::iterator_protocol::{self, Step};
+		Op::NextIteration | Op::NextBindingValue | Op::SkipBindingValue => {
+			use crate::iterator_protocol::{self, Mode, Step};
+			let mode = if op == Op::SkipBindingValue {
+				Mode::Skip
+			} else {
+				Mode::Read
+			};
 			let handler = job.edges[STACK];
 			let iterator = heap.read(handler).edges[0];
 			if let Some(state) = crate::iteration::protocol(heap.read(iterator))
 			{
 				iterator_protocol::leave_body(heap, state);
-				match drive_iterator_protocol(
-					heap,
-					job,
-					state,
-					Id::NONE,
-					false,
-				)? {
+				match drive_iterator_protocol(heap, job, state, Id::NONE, mode)?
+				{
 					None => return Ok(()),
 					Some(Step::Done) if op == Op::NextBindingValue => {
 						let mut value = Record::new(Kind::Operand);
 						value.edges[0] = handler;
 						job.edges[STACK] = heap.allocate(value)?;
 					}
+					Some(Step::Done) if op == Op::SkipBindingValue => {}
 					Some(Step::Done) => next = instruction.edges[1],
+					Some(Step::Skipped) => {
+						iterator_protocol::take_element(heap, state, true);
+					}
 					Some(Step::Value) => {
 						let slot =
-							iterator_protocol::take_value(heap, state, true);
+							iterator_protocol::take_element(heap, state, true);
 						let mut value = heap.read(slot);
 						value.edges[0] = handler;
 						heap.write(slot, value);
@@ -4845,6 +4865,23 @@ fn execute(
 				}
 			}
 		}
+		Op::TakeBindingRest => {
+			let handler = job.edges[STACK];
+			let frame = job.edges[NATIVE];
+			if frame == Id::NONE {
+				let iterator = heap.read(heap.read(handler).edges[0]);
+				let state = crate::iteration::protocol(iterator).unwrap();
+				job.edges[NATIVE] = array::start_rest(heap, state)?;
+				return Ok(());
+			}
+			let Some(array) = collect_iterator_values(heap, job, frame)? else {
+				return Ok(());
+			};
+			let mut value = object::from_id(heap, array).unwrap();
+			value.edges[0] = handler;
+			job.edges[STACK] = heap.allocate(value)?;
+			job.edges[NATIVE] = Id::NONE;
+		}
 		Op::EndBindingIteration => {
 			let stack = job.edges[STACK];
 			let mut handler = heap.read(stack);
@@ -4867,13 +4904,13 @@ fn execute(
 			job.edges[STACK] = iterator.edges[0];
 		}
 		Op::CloseIteration => {
-			use crate::iterator_protocol::Step;
+			use crate::iterator_protocol::{Mode, Step};
 			match drive_iterator_protocol(
 				heap,
 				job,
 				instruction.edges[2],
 				Id::NONE,
-				false,
+				Mode::Read,
 			)? {
 				None => {}
 				Some(Step::Done) => {
@@ -5635,9 +5672,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 									record.edges[NATIVE],
 									Kind::PropertySearch,
 								),
-								Some(Op::SpreadArray | Op::SpreadArgument) => {
-									is(record.edges[NATIVE], Kind::ArraySpread)
-								}
+								Some(
+									Op::SpreadArray
+									| Op::SpreadArgument
+									| Op::TakeBindingRest,
+								) => is(record.edges[NATIVE], Kind::ArraySpread),
 								Some(
 									Op::SpreadObject | Op::BindingRestValue,
 								) => {
