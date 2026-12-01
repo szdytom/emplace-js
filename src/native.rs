@@ -331,7 +331,10 @@ pub(crate) enum Outcome {
 		box_primitives: bool,
 		enumerable: bool,
 	},
-	StartPropertyKeys(Record),
+	StartPropertyKeys {
+		input: Record,
+		include_hidden: bool,
+	},
 	DeleteProperty {
 		owner: Id,
 		key: Id,
@@ -1044,7 +1047,8 @@ pub(crate) fn step<C>(
 				};
 				return (outcome, 1);
 			}
-			Builtin::ObjectKeys => {
+			keys @ (Builtin::ObjectKeys
+			| Builtin::ObjectGetOwnPropertyNames) => {
 				let cursor = frame.edges[NAME_CURSOR];
 				if cursor != Id::NONE {
 					return (Outcome::StepPropertyKeys(cursor), 1);
@@ -1059,7 +1063,16 @@ pub(crate) fn step<C>(
 					) {
 					return (Outcome::NotCallable, 1);
 				}
-				return (Outcome::StartPropertyKeys(input), 1);
+				return (
+					Outcome::StartPropertyKeys {
+						input,
+						include_hidden: matches!(
+							keys,
+							Builtin::ObjectGetOwnPropertyNames
+						),
+					},
+					1,
+				);
 			}
 			Builtin::ObjectIs => {
 				let left = heap
@@ -2144,7 +2157,13 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						optional(record.edges[NAME_CURSOR], Kind::TextCompare)
 					}
 					INVOKE_BUILTIN
-						if matches!(builtin, Some(Builtin::ObjectKeys)) =>
+						if matches!(
+							builtin,
+							Some(
+								Builtin::ObjectKeys
+									| Builtin::ObjectGetOwnPropertyNames
+							)
+						) =>
 					{
 						optional(record.edges[NAME_CURSOR], Kind::PropertyKeys)
 							|| is(

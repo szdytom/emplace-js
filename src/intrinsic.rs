@@ -94,6 +94,7 @@ pub(crate) enum Builtin {
 	ReflectDeleteProperty,
 	ObjectToString,
 	ObjectValueOf,
+	ObjectGetOwnPropertyNames,
 }
 
 impl Builtin {
@@ -164,6 +165,7 @@ impl Builtin {
 			63 => Self::ReflectDeleteProperty,
 			64 => Self::ObjectToString,
 			65 => Self::ObjectValueOf,
+			66 => Self::ObjectGetOwnPropertyNames,
 			_ => return None,
 		})
 	}
@@ -317,6 +319,7 @@ fn property_method(
 			b"setPrototypeOf" => Some(Builtin::ObjectSetPrototypeOf),
 			b"hasOwn" => Some(Builtin::ObjectHasOwn),
 			b"keys" => Some(Builtin::ObjectKeys),
+			b"getOwnPropertyNames" => Some(Builtin::ObjectGetOwnPropertyNames),
 			b"defineProperty" => Some(Builtin::ObjectDefineProperty),
 			b"preventExtensions" => Some(Builtin::ObjectPreventExtensions),
 			b"isExtensible" => Some(Builtin::ObjectIsExtensible),

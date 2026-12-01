@@ -1,5 +1,5 @@
 use crate::heap::{Heap, Id, Kind, Record};
-use crate::{MemoryError, Value, array, intrinsic, object, text};
+use crate::{MemoryError, Value, array, intrinsic, lexical, object, text};
 
 const OWNER: usize = 0;
 const RESULT: usize = 1;
@@ -8,20 +8,28 @@ const LOWEST: usize = 3;
 const BUILDER: usize = 4;
 const INDEX: usize = 4;
 const STRING_LENGTH: usize = 8;
+const INCLUDE_HIDDEN: usize = 1;
+const VIRTUAL_KEY: usize = 2;
+
+const VIRTUAL_LENGTH: u8 = 1;
+const VIRTUAL_PROTOTYPE: u8 = 2;
 
 const ARRAY_INDICES: u8 = 0;
 const STRING_INDICES: u8 = 1;
 const OBJECT_INDICES: u8 = 2;
 const OTHER_KEYS: u8 = 3;
+const VIRTUAL: u8 = 4;
 
 pub(crate) fn start(
 	heap: &mut Heap<'_>,
 	input: Record,
+	include_hidden: bool,
 ) -> Result<Id, MemoryError> {
 	heap.require(2)?;
 	let mut state = Record::new(Kind::PropertyKeys);
 	state.edges[RESULT] = array::allocate(heap, 0)?;
 	state.edges[OWNER] = object::operand_id(input).unwrap_or(Id::NONE);
+	state.data[INCLUDE_HIDDEN] = u8::from(include_hidden);
 	let primitive = object::boxed_value(heap, input).unwrap_or(input);
 	if input.data[0] == intrinsic::ARRAY {
 		state.data[0] = ARRAY_INDICES;
@@ -33,12 +41,33 @@ pub(crate) fn start(
 		state.data[0] = OBJECT_INDICES;
 		state.edges[CURSOR] = first_property(heap, state);
 	}
+	if include_hidden {
+		state.data[VIRTUAL_KEY] = match input.data[0] {
+			intrinsic::ARRAY => VIRTUAL_LENGTH,
+			_ if primitive.data[0] == intrinsic::TEXT => VIRTUAL_LENGTH,
+			intrinsic::SCRIPT_FUNCTION
+				if lexical::is_constructor(heap.read(input.edges[1])) =>
+			{
+				VIRTUAL_PROTOTYPE
+			}
+			_ => 0,
+		};
+	}
 	heap.allocate(state)
 }
 
 fn first_property(heap: &Heap<'_>, state: Record) -> Id {
 	heap.get(state.edges[OWNER])
 		.map_or(Id::NONE, object::first_property)
+}
+
+fn finish_indices(heap: &Heap<'_>, state: &mut Record) {
+	state.data[0] = if state.data[VIRTUAL_KEY] == 0 {
+		OTHER_KEYS
+	} else {
+		VIRTUAL
+	};
+	state.edges[CURSOR] = first_property(heap, *state);
 }
 
 fn append_index(
@@ -67,8 +96,7 @@ pub(crate) fn step(
 				append_index(heap, result, index)?;
 				state.edges[CURSOR] = next;
 			} else {
-				state.data[0] = OTHER_KEYS;
-				state.edges[CURSOR] = first_property(heap, state);
+				finish_indices(heap, &mut state);
 			}
 		}
 		STRING_INDICES => {
@@ -87,7 +115,8 @@ pub(crate) fn step(
 				let lowest = heap
 					.get(state.edges[LOWEST])
 					.map_or(u32::MAX, object::property_index);
-				if object::enumerable(property)
+				if (state.data[INCLUDE_HIDDEN] != 0
+					|| object::enumerable(property))
 					&& state.word(INDEX) <= index
 					&& index < lowest
 				{
@@ -101,16 +130,27 @@ pub(crate) fn step(
 				state.edges[CURSOR] = first_property(heap, state);
 				state.set_word(INDEX, index + 1);
 			} else {
-				state.data[0] = OTHER_KEYS;
-				state.edges[CURSOR] = first_property(heap, state);
+				finish_indices(heap, &mut state);
 			}
+		}
+		VIRTUAL => {
+			let name = match state.data[VIRTUAL_KEY] {
+				VIRTUAL_LENGTH => "length",
+				VIRTUAL_PROTOTYPE => "prototype",
+				_ => unreachable!(),
+			};
+			heap.require(3)?;
+			let key = text::ascii(heap, name)?;
+			array::append(heap, result, Some(text::operand(key)))?;
+			state.data[0] = OTHER_KEYS;
 		}
 		OTHER_KEYS => {
 			let Some(property) = heap.get(current) else {
 				return Ok(Some(object::from_id(heap, result).unwrap()));
 			};
 			let builder = state.edges[BUILDER];
-			if !object::enumerable(property)
+			if (state.data[INCLUDE_HIDDEN] == 0
+				&& !object::enumerable(property))
 				|| object::property_index(property) != u32::MAX
 			{
 				state.edges[CURSOR] = object::next_property(property);
@@ -133,6 +173,13 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 	let is = |id, kind| heap.get(id).is_some_and(|entry| entry.kind == kind);
 	let optional = |id, kind| id == Id::NONE || is(id, kind);
 	is(state.edges[RESULT], Kind::Array)
+		&& state.data[INCLUDE_HIDDEN] <= 1
+		&& (state.data[VIRTUAL_KEY] == 0
+			|| state.data[INCLUDE_HIDDEN] == 1
+				&& matches!(
+					state.data[VIRTUAL_KEY],
+					VIRTUAL_LENGTH | VIRTUAL_PROTOTYPE
+				))
 		&& (state.edges[OWNER] == Id::NONE
 			|| object::from_id(heap, state.edges[OWNER]).is_some())
 		&& match state.data[0] {
@@ -146,6 +193,10 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 			}
 			OBJECT_INDICES | OTHER_KEYS => {
 				optional(state.edges[CURSOR], Kind::Property)
+			}
+			VIRTUAL => {
+				state.data[VIRTUAL_KEY] != 0
+					&& optional(state.edges[CURSOR], Kind::Property)
 			}
 			_ => false,
 		}

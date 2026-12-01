@@ -9,7 +9,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 35 |
+| 8 | 4 | Format version, currently 36 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -107,11 +107,11 @@ All payload integers are unsigned unless otherwise specified.
 | 72 | Thenable lookup | Target promise, receiver object, current property or namespace export resolution, current property owner | Completion flag at 0 |
 | 73 | Realm | Shared `Object.prototype`, optional global object | |
 | 74 | Spread | Next array item or source chunk, destination array | Source index at 0, source length at 4, string input flag at 8, chunk offset at 9 |
-| 75 | Own-key enumeration | Optional owner, result array, current array item or property, lowest remaining index property, optional key builder | Phase at 0, next index at 4, UTF-16 length of a string input at 8 |
+| 75 | Own-key enumeration | Optional owner, result array, current array item or property, lowest remaining index property, optional key builder | Phase at 0, include nonenumerable names at 1, virtual name kind at 2, next index at 4, UTF-16 length of a string input at 8 |
 | 76 | JSON serialization | Output text builder, top traversal frame | |
 | 77 | JSON traversal frame | Parent, value operand, ancestor or array cursor, enumeration or property lookup or queued child, string source chunk | Phase at 0, quote offset at 1, index or comma state at 4, remaining UTF-16 units at 8 |
 | 78 | Data property definition | Target, key text, current descriptor owner or existing property, supplied value operand, property or lookup cursor | Phase at 0, supplied fields at 1, enabled attributes at 2 |
-| 79 | Module namespace keys | Root module, active visit or name, visited modules or result array, sorted names, pending insertion, export resolution, or text builder | Phase at 0 |
+| 79 | Module namespace keys | Root module, active visit or name, visited modules or result array, sorted names, pending insertion, export resolution, or text builder | Phase at 0, check binding initialization at 1 |
 | 80 | Module namespace visit | Parent visit, module, cursor through previous visits, bindings, aliases, or imports, previous completed visit | Phase at 0 |
 | 81 | Module namespace name | Next name, source, insertion predecessor, insertion successor, active comparison | Source offset at 0, byte length at 4 |
 

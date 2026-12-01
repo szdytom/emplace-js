@@ -2811,11 +2811,18 @@ fn invoke<C>(
 				native::push_operand(heap, frame, job.edges[STACK], result);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
-		Outcome::StartPropertyKeys(input) => {
+		Outcome::StartPropertyKeys {
+			input,
+			include_hidden,
+		} => {
 			let cursor = if input.data[0] == intrinsic::MODULE_NAMESPACE {
-				crate::namespace_keys::start(heap, input.edges[1])?
+				crate::namespace_keys::start(
+					heap,
+					input.edges[1],
+					include_hidden,
+				)?
 			} else {
-				crate::property_keys::start(heap, input)?
+				crate::property_keys::start(heap, input, include_hidden)?
 			};
 			native::set_builtin_cursor(heap, frame, cursor);
 			return Ok(work);

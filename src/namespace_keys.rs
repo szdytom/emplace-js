@@ -10,6 +10,7 @@ const ACTIVE: usize = 1;
 const SEEN_OR_RESULT: usize = 2;
 const KEYS: usize = 3;
 const WORK: usize = 4;
+const CHECK_BINDINGS: usize = 1;
 
 const COLLECT: u8 = 0;
 const RESOLVE: u8 = 1;
@@ -53,9 +54,11 @@ fn frame(
 pub(crate) fn start(
 	heap: &mut Heap<'_>,
 	module: Id,
+	include_hidden: bool,
 ) -> Result<Id, MemoryError> {
 	heap.require(2)?;
 	let mut state = Record::new(Kind::NamespaceKeys);
+	state.data[CHECK_BINDINGS] = u8::from(!include_hidden);
 	state.edges[ROOT] = module;
 	state.edges[ACTIVE] = frame(heap, module, Id::NONE, Id::NONE)?;
 	heap.allocate(state)
@@ -245,18 +248,24 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 					state.edges[ACTIVE] = key.edges[NEXT_KEY];
 					state.edges[WORK] = Id::NONE;
 				}
-				Found(binding) => match lexical::read_binding(heap, binding) {
-					lexical::BindingRead::Uninitialized => {
-						return Ok(Step::Uninitialized);
+				Found(binding) => {
+					if state.data[CHECK_BINDINGS] != 0 {
+						match lexical::read_binding(heap, binding) {
+							lexical::BindingRead::Uninitialized => {
+								return Ok(Step::Uninitialized);
+							}
+							lexical::BindingRead::Indirect(binding) => {
+								export_resolution::follow_binding(
+									heap, work, binding,
+								);
+								return Ok(Step::Pending);
+							}
+							lexical::BindingRead::Value(_) => {}
+						}
 					}
-					lexical::BindingRead::Indirect(binding) => {
-						export_resolution::follow_binding(heap, work, binding);
-					}
-					lexical::BindingRead::Value(_) => {
-						state.edges[WORK] = text::copy_name(heap, name(key))?;
-						state.data[0] = BUILD;
-					}
-				},
+					state.edges[WORK] = text::copy_name(heap, name(key))?;
+					state.data[0] = BUILD;
+				}
 			}
 		}
 	}
@@ -270,6 +279,7 @@ pub(crate) fn valid(heap: &Heap<'_>, entry: Record) -> bool {
 	match entry.kind {
 		Kind::NamespaceKeys => {
 			is(entry.edges[ROOT], Kind::Evaluation)
+				&& entry.data[CHECK_BINDINGS] <= 1
 				&& match entry.data[0] {
 					COLLECT => {
 						optional(entry.edges[ACTIVE], Kind::NamespaceKeyFrame)

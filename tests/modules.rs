@@ -124,6 +124,8 @@ fn namespace_own_property_queries_check_uninitialized_exports() {
 	let mut interpreter = Interpreter::new(&mut memory).unwrap();
 	interpreter.start_named_module(ModuleId(1), "import * as ns from './self.js';
 		if (!Reflect.has(ns, 'x') || !('x' in ns) || Object.hasOwn(ns, 'missing')) throw 0;
+		const names = Object.getOwnPropertyNames(ns);
+		if (names.length !== 1 || names[0] !== 'x') throw 0;
 		try { Object.keys(ns); throw 0; }
 		catch (err) { if (!(err instanceof ReferenceError)) throw err; }
 		try { Object.prototype.hasOwnProperty.call(ns, 'x'); throw 0; }

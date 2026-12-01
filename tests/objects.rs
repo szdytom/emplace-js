@@ -329,14 +329,17 @@ fn object_keys_orders_indices_before_insertion_order_and_survives_snapshots() {
 		const value = Object.create(base);
 		value.b = 1; value[9] = 1; value['04'] = 1; value[2] = 1;
 		value['a long property name across several source chunks'] = 1; value.b = 8;
+		Object.defineProperty(value, 'hidden', {value: 42});
 		const keys = Object.keys(value);
+		const names = Object.getOwnPropertyNames(value);
 		const sparse = [42, , 12]; sparse.extra = 1;
 		const array = Object.keys(sparse);
 		const units = Object.keys('🎮');
 		if (keys.length === 5 && keys[0] === '2' && keys[1] === '9' && keys[2] === 'b' && keys[3] === '04'
 			&& keys[4] === 'a long property name across several source chunks' && array.length === 3
 			&& array[0] === '0' && array[1] === '2' && array[2] === 'extra' && units.length === 2
-			&& units[0] === '0' && units[1] === '1' && Object.keys(Object.prototype).length === 0) throw 42;").unwrap();
+			&& units[0] === '0' && units[1] === '1' && Object.keys(Object.prototype).length === 0
+			&& names.length === 6 && names[0] === '2' && names[5] === 'hidden') throw 42;").unwrap();
 	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
 	for boundary in 0..1000 {
 		let status = interpreter.step(11);
@@ -353,6 +356,39 @@ fn object_keys_orders_indices_before_insertion_order_and_survives_snapshots() {
 		assert_eq!(drive(&mut restored), expected);
 	}
 	panic!("object key enumeration did not finish");
+}
+
+#[test]
+fn own_property_names_include_array_and_string_length_and_class_methods() {
+	let source = "
+		const array = [, 42];
+		array.label = 'sparse';
+		const keys = Object.getOwnPropertyNames(array);
+		if (keys.length !== 3 || keys[0] !== '1' || keys[1] !== 'length' || keys[2] !== 'label') throw 1;
+		const charKeys = Object.getOwnPropertyNames('🎮');
+		if (charKeys.length !== 3 || charKeys[0] !== '0' || charKeys[1] !== '1' || charKeys[2] !== 'length') throw 2;
+		const boxed = Object('🎮');
+		boxed[3] = 0;
+		boxed.extra = true;
+		const boxKeys = Object.getOwnPropertyNames(boxed);
+		if (boxKeys.length !== 5 || boxKeys[2] !== '3' || boxKeys[3] !== 'length' || boxKeys[4] !== 'extra') throw 3;
+		class C { method() {} }
+		const methods = Object.getOwnPropertyNames(C.prototype);
+		const classNames = Object.getOwnPropertyNames(C);
+		let hasPrototype = false;
+		for (let i = 0; i < classNames.length; i++) {
+			if (classNames[i] === 'prototype') hasPrototype = true;
+		}
+		if (methods.length === 2 && methods[0] === 'constructor' && methods[1] === 'method'
+			&& hasPrototype) throw 42;
+	";
+	let mut memory = [0; 96 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	assert_eq!(
+		drive(&mut interpreter),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
 }
 
 #[test]
