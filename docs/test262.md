@@ -60,23 +60,20 @@ The example uses 2 MiB of interpreter memory and up to two million
 logical work units per case. The Python runner imposes a ten-second
 timeout.
 
-The report at commit `a4e9126` covers 646 module checks.
+The report at commit `d9adb91` covers 646 module checks.
 
 | Check | Passed | Failed |
 | --- | ---: | ---: |
 | Parse and resolution negatives with the sentinel | 224 | 7 |
-| Synchronous positives with basic assertions | 164 | 184 |
-| Asynchronous positives with basic assertions | 29 | 37 |
+| Synchronous positives with basic assertions | 183 | 165 |
+| Asynchronous positives with basic assertions | 33 | 33 |
 | Synchronous raw positives | 1 | 0 |
-| Total run | 418 | 228 |
+| Total run | 441 | 205 |
 
 The other 38 module candidates are awaiting more harness support or
 lack the early-error sentinel. The manifest records each result and the
 expected and observed outcome. [Individual module failures](test262-module-failures.tsv)
 
-Four earlier passes came from a missing `Object` binding raising the
-`ReferenceError` expected by namespace reflection assertions. Those
-cases now report failures after resolving `Object`.
 The driver records an invalid JSON fixture as a dependency parse
 failure. Test262 expects a resolution failure for that case.
 
