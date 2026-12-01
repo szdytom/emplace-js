@@ -14,6 +14,7 @@ pub(crate) const CURRENT: usize = 0;
 pub(crate) const PARENTS: usize = 1;
 pub(crate) const TASK_IMPORT: usize = 2;
 const NEXT_TASK: usize = 3;
+pub(crate) const KEPT_OBJECTS: usize = 4;
 
 const PARKED_COUNT: usize = 8;
 const CHECKED: usize = 12;
@@ -846,6 +847,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& optional(record.edges[PARENTS], Kind::ModuleParent)
 				&& optional(record.edges[TASK_IMPORT], Kind::Import)
 				&& optional(record.edges[NEXT_TASK], Kind::ModuleTask)
+				&& optional(record.edges[KEPT_OBJECTS], Kind::KeepAlive)
 				&& task_root(heap, record).is_some()
 		}
 		Kind::Module => {

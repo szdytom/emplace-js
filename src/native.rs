@@ -289,6 +289,11 @@ pub(crate) enum Outcome {
 		time: f64,
 		method: Option<date::Method>,
 	},
+	Weak {
+		target: Id,
+		keep: bool,
+		construct: bool,
+	},
 	Binding(Id),
 	Call {
 		code: Id,
@@ -335,6 +340,7 @@ pub(crate) fn step<C>(
 	frame_id: Id,
 	stack: &mut Id,
 	instruction: Record,
+	kept: Id,
 	host: &mut HostTick<'_, C>,
 ) -> (Outcome, u64) {
 	let mut frame = heap.read(frame_id);
@@ -363,13 +369,17 @@ pub(crate) fn step<C>(
 				intrinsic::BUILTIN_FUNCTION => {
 					let method = function.data[1];
 					if frame.data[CONSTRUCT] != 0
-						&& method != Builtin::Function as u8
-					{
+						&& !matches!(
+							Builtin::decode(method),
+							Some(Builtin::Function | Builtin::WeakRef)
+						) {
 						return (Outcome::NotCallable, 1);
 					}
 					if method == Builtin::DateMethod as u8 {
 						frame.edges[GLOBAL] = function.edges[2];
 						frame.data[BUILTIN_DIRECT] = function.data[3];
+					} else if method == Builtin::WeakDeref as u8 {
+						frame.edges[GLOBAL] = function.edges[2];
 					} else {
 						frame.data[BUILTIN_DIRECT] = function.data[2];
 					}
@@ -503,6 +513,56 @@ pub(crate) fn step<C>(
 					Outcome::Return(Value::Number((host.clock)() as f64)),
 					1,
 				);
+			}
+			Builtin::WeakRef | Builtin::WeakDeref => {
+				let construct = frame.data[BUILTIN] == Builtin::WeakRef as u8;
+				if frame.data[LOOKUP_GLOBALS] == 0 {
+					let target = if construct {
+						if frame.data[CONSTRUCT] == 0 {
+							return (Outcome::NotCallable, 1);
+						}
+						let Some(target) = heap
+							.get(frame.edges[ARGUMENTS])
+							.and_then(object::operand_id)
+						else {
+							return (Outcome::NotCallable, 1);
+						};
+						target
+					} else {
+						let Some(reference) = heap.get(frame.edges[GLOBAL])
+						else {
+							return (Outcome::NotCallable, 1);
+						};
+						if reference.edges[0] == Id::NONE {
+							return (Outcome::Return(Value::Undefined), 1);
+						}
+						reference.edges[0]
+					};
+					frame.edges[GLOBAL_CURSOR] = target;
+					frame.edges[NAME_CURSOR] = kept;
+					frame.data[LOOKUP_GLOBALS] = 1;
+				} else if let Some(entry) = heap.get(frame.edges[NAME_CURSOR]) {
+					if entry.edges[1] == frame.edges[GLOBAL_CURSOR] {
+						return (
+							Outcome::Weak {
+								target: entry.edges[1],
+								keep: false,
+								construct,
+							},
+							1,
+						);
+					}
+					frame.edges[NAME_CURSOR] = entry.edges[0];
+				} else {
+					return (
+						Outcome::Weak {
+							target: frame.edges[GLOBAL_CURSOR],
+							keep: true,
+							construct,
+						},
+						1,
+					);
+				}
 			}
 			Builtin::Date => {
 				let constructor = frame.data[CONSTRUCT] != 0;
@@ -798,6 +858,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		Kind::Native => {
 			let phase = record.data[PHASE];
 			let resolving = matches!(phase, FIND | COMPARE);
+			let builtin = Builtin::decode(record.data[BUILTIN]);
+			let weak_reference = phase == INVOKE_BUILTIN
+				&& matches!(
+					builtin,
+					Some(Builtin::WeakRef | Builtin::WeakDeref)
+				);
 			record.data[PHASE] <= GENERATING
 				&& record.data[RESUME] <= 3
 				&& if resolving {
@@ -810,6 +876,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							is(record.edges[GLOBAL], Kind::HostCompletion)
 						} else if phase == INVOKE_BUILTIN {
 							optional(record.edges[GLOBAL], Kind::DateObject)
+								|| is(record.edges[GLOBAL], Kind::Weak)
 						} else {
 							record.edges[GLOBAL] == Id::NONE
 						}
@@ -818,8 +885,17 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					SEEK_CALLBACK => {
 						optional(record.edges[NAME_CURSOR], Kind::Operand)
 					}
+					INVOKE_BUILTIN if weak_reference => {
+						optional(record.edges[NAME_CURSOR], Kind::KeepAlive)
+							&& (record.data[LOOKUP_GLOBALS] == 0
+								|| object::from_id(
+									heap,
+									record.edges[GLOBAL_CURSOR],
+								)
+								.is_some())
+					}
 					INVOKE_BUILTIN => {
-						Builtin::decode(record.data[BUILTIN]).is_some()
+						builtin.is_some()
 							&& (record.data[BUILTIN]
 								!= Builtin::DateMethod as u8
 								|| date::Method::decode(
@@ -847,11 +923,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						record.data[NAME_OFFSET],
 					),
 				}
-				&& syntax::valid_cursor(
-					heap,
-					record.edges[GLOBAL_CURSOR],
-					record.data[GLOBAL_OFFSET],
-				)
+				&& (weak_reference
+					|| syntax::valid_cursor(
+						heap,
+						record.edges[GLOBAL_CURSOR],
+						record.data[GLOBAL_OFFSET],
+					))
 				&& (record.data[PHASE] != COMPARE
 					|| (record.word(LEFT) != 0
 						&& record.edges[GLOBAL] != Id::NONE

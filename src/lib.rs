@@ -18,6 +18,7 @@ mod object;
 mod promise;
 mod syntax;
 mod text;
+mod weak;
 
 use heap::{Heap, Id, Kind, Record, SLOT_BYTES};
 
@@ -563,7 +564,8 @@ impl<'mem> Interpreter<'mem> {
 					| Kind::Code
 					| Kind::Activation
 					| Kind::Function => evaluation::valid(&heap, record),
-					Kind::Handle | Kind::SnapshotKey | Kind::Weak => true,
+					Kind::Weak | Kind::KeepAlive => weak::valid(&heap, record),
+					Kind::Handle | Kind::SnapshotKey => true,
 				};
 				if !valid {
 					return Err(SnapshotError::Malformed);

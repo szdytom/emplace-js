@@ -11,6 +11,7 @@ pub(crate) const MODULE_NAMESPACE: u8 = 6;
 pub(crate) const ORDINARY_OBJECT: u8 = 7;
 pub(crate) const TEXT: u8 = 8;
 pub(crate) const DATE_OBJECT: u8 = 9;
+pub(crate) const WEAK_REFERENCE: u8 = 10;
 
 const MATH: u8 = 1;
 pub(crate) const DATE: u8 = 2;
@@ -26,6 +27,8 @@ pub(crate) enum Builtin {
 	Function,
 	Date,
 	DateMethod,
+	WeakRef,
+	WeakDeref,
 }
 
 impl Builtin {
@@ -39,6 +42,8 @@ impl Builtin {
 			6 => Self::Function,
 			7 => Self::Date,
 			8 => Self::DateMethod,
+			9 => Self::WeakRef,
+			10 => Self::WeakDeref,
 			_ => return None,
 		})
 	}
@@ -81,6 +86,10 @@ pub(crate) fn global(heap: &Heap<'_>, instruction: Record) -> Option<Record> {
 		b"Function" => {
 			operand.data[0] = BUILTIN_FUNCTION;
 			operand.data[1] = Builtin::Function as u8;
+		}
+		b"WeakRef" => {
+			operand.data[0] = BUILTIN_FUNCTION;
+			operand.data[1] = Builtin::WeakRef as u8;
 		}
 		b"undefined" => Value::Undefined.encode(&mut operand),
 		b"Infinity" => Value::Number(f64::INFINITY).encode(&mut operand),
@@ -182,6 +191,7 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 		ORDINARY_OBJECT => Some(crate::heap::Kind::Object),
 		TEXT => Some(crate::heap::Kind::Text),
 		DATE_OBJECT => Some(crate::heap::Kind::DateObject),
+		WEAK_REFERENCE => Some(crate::heap::Kind::Weak),
 		_ => None,
 	};
 	if let Some(kind) = target_kind {
@@ -200,6 +210,12 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 							|| heap.get(operand.edges[2]).is_some_and(|date| {
 								date.kind == crate::heap::Kind::DateObject
 							}))
+				}
+				Some(Builtin::WeakDeref) => {
+					operand.edges[2] == Id::NONE
+						|| heap.get(operand.edges[2]).is_some_and(|object| {
+							object.kind == crate::heap::Kind::Weak
+						})
 				}
 				Some(_) => operand.edges[2] == Id::NONE,
 				None => false,

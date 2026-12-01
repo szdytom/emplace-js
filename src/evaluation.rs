@@ -8,11 +8,11 @@ use crate::native::{self, HostTick, NativeBinding, Outcome};
 use crate::object;
 use crate::promise;
 use crate::syntax::{self, LexStep};
-use crate::text;
 use crate::{
 	Interpreter, MemoryError, ScriptError, StartError, StepStatus, Value,
 };
 use crate::{date, generated};
+use crate::{text, weak};
 
 pub(crate) const JOB: usize = 1;
 pub(crate) const CODE: usize = 0;
@@ -151,6 +151,7 @@ impl Interpreter<'_> {
 					return Ok(1);
 				}
 				if terminal(job) || job.data[0] == LINKED {
+					task.edges[module::KEPT_OBJECTS] = Id::NONE;
 					if !terminal(job)
 						|| !module::settle_one_subscriber(heap, job)
 					{
@@ -514,7 +515,7 @@ fn advance<C>(
 				op,
 				Op::Call | Op::Construct | Op::ResolveName | Op::SetName
 			) {
-				return invoke(heap, job, host, instruction, op);
+				return invoke(heap, job, task, host, instruction, op);
 			}
 			if matches!(op, Op::OpenScope | Op::CloseScope | Op::Initialize) {
 				scope_step(heap, job, instruction, op)?;
@@ -532,6 +533,7 @@ fn advance<C>(
 				return Ok(1);
 			}
 			if op == Op::Await {
+				task.edges[module::KEPT_OBJECTS] = Id::NONE;
 				job.data[0] = AWAIT;
 				return Ok(1);
 			}
@@ -793,6 +795,7 @@ fn syntax_error(job: &mut Record, offset: u32) {
 fn invoke<C>(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
+	task: &mut Record,
 	host: &mut HostTick<'_, C>,
 	instruction: Record,
 	op: Op,
@@ -804,8 +807,14 @@ fn invoke<C>(
 		job.edges[NATIVE] = native::start(heap, instruction, scope)?;
 		return Ok(1);
 	}
-	let (outcome, work) =
-		native::step(heap, frame, &mut job.edges[STACK], instruction, host);
+	let (outcome, work) = native::step(
+		heap,
+		frame,
+		&mut job.edges[STACK],
+		instruction,
+		task.edges[module::KEPT_OBJECTS],
+		host,
+	);
 	match outcome {
 		Outcome::Pending => return Ok(work),
 		Outcome::ReserveCompletion => {
@@ -865,6 +874,16 @@ fn invoke<C>(
 			job.edges[ACTIVE] = code;
 			job.edges[NATIVE] = Id::NONE;
 			return Ok(work);
+		}
+		Outcome::Weak {
+			target,
+			keep,
+			construct,
+		} => {
+			let operand = weak::complete(heap, task, target, keep, construct)?;
+			job.edges[STACK] =
+				native::push_operand(heap, frame, job.edges[STACK], operand);
+			job.edges[ACTIVE] = instruction.edges[0];
 		}
 		Outcome::Date { time, method } => {
 			let operand = if let Some(method) = method {
@@ -1105,7 +1124,18 @@ fn execute(
 			}
 			let mut property = Record::new(Kind::Operand);
 			property.edges[0] = operand.edges[0];
-			if operand.data[0] == intrinsic::DATE_OBJECT {
+			if operand.data[0] == intrinsic::WEAK_REFERENCE
+				&& syntax::span_matches(
+					heap,
+					instruction.edges[1],
+					instruction.data[1],
+					instruction.word(16),
+					b"deref",
+				) {
+				property.data[0] = intrinsic::BUILTIN_FUNCTION;
+				property.data[1] = intrinsic::Builtin::WeakDeref as u8;
+				property.edges[2] = operand.edges[1];
+			} else if operand.data[0] == intrinsic::DATE_OBJECT {
 				let (name, length) = intrinsic::read_name(heap, instruction);
 				if let Some(method) = date::Method::lookup(&name[..length]) {
 					property.data[0] = intrinsic::BUILTIN_FUNCTION;
@@ -1226,7 +1256,8 @@ fn equal(left: &Record, right: &Record) -> bool {
 		| intrinsic::PROMISE
 		| intrinsic::MODULE_NAMESPACE
 		| intrinsic::ORDINARY_OBJECT
-		| intrinsic::DATE_OBJECT => left.edges[1] == right.edges[1],
+		| intrinsic::DATE_OBJECT
+		| intrinsic::WEAK_REFERENCE => left.edges[1] == right.edges[1],
 		_ => unreachable!(),
 	}
 }
