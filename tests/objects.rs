@@ -133,6 +133,45 @@ fn instanceof_uses_the_live_constructor_prototype_and_handles_primitives() {
 }
 
 #[test]
+fn prototype_mutation_rejects_cycles_and_restores_during_the_check() {
+	let source = "
+		const target = {};
+		const before = Reflect.getPrototypeOf(target);
+		const chain = Object.create(Object.create(Object.create(target)));
+		if (Reflect.setPrototypeOf(target, chain) || Reflect.getPrototypeOf(target) !== before) throw 0;
+		if (Reflect.setPrototypeOf(Object.prototype, {}) || Object.setPrototypeOf(6, null) !== 6) throw 0;
+		const base = Object.create(null);
+		base.read = function () { return this.value; };
+		target.value = 42;
+		if (Object.setPrototypeOf(target, base) !== target || Reflect.getPrototypeOf(target) !== base) throw 0;
+		if (Object.setPrototypeOf(new Number(1), null) instanceof Object) throw 0;
+		try { Object.setPrototypeOf(base, target); } catch (err) {
+			if (err instanceof TypeError && Reflect.getPrototypeOf(base) === null) throw target.read();
+		}
+	";
+	let mut memory = [0; 64 * 1024];
+	let mut destination = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in 0..500 {
+		let status = interpreter.step(5);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		let mut restored = Interpreter::restore(&mut destination, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+		assert_eq!(drive(&mut restored), expected);
+	}
+	panic!("prototype mutation did not finish");
+}
+
+#[test]
 fn object_literals_support_shorthand_and_methods_with_strict_receivers() {
 	for source in [
 		"const n = 41; const obj = { n, read(step) { return this.n + step; } }; throw obj.read(1);",

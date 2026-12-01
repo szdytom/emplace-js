@@ -858,6 +858,9 @@ pub(crate) fn step<C>(
 				};
 				return (outcome, 1);
 			}
+			Builtin::ObjectSetPrototypeOf | Builtin::ReflectSetPrototypeOf => {
+				return (set_prototype_step(heap, frame_id, frame), 1);
+			}
 			Builtin::ObjectIs => {
 				let left = heap
 					.get(frame.edges[ARGUMENTS])
@@ -1371,6 +1374,74 @@ fn binding_for<C>(
 	Some(&bindings[index])
 }
 
+fn set_prototype_step(
+	heap: &mut Heap<'_>,
+	frame_id: Id,
+	mut frame: Record,
+) -> Outcome {
+	let Some(target) = heap.get(frame.edges[ARGUMENTS]) else {
+		return Outcome::NotCallable;
+	};
+	let Some(prototype) = heap.get(target.edges[0]) else {
+		return Outcome::NotCallable;
+	};
+	let null = prototype.data[0] == intrinsic::PRIMITIVE
+		&& Value::decode(&prototype) == Some(Value::Null);
+	if !null
+		&& matches!(prototype.data[0], intrinsic::PRIMITIVE | intrinsic::TEXT)
+	{
+		return Outcome::NotCallable;
+	}
+	let reflect = frame.data[BUILTIN] == Builtin::ReflectSetPrototypeOf as u8;
+	let finish = |accepted| {
+		if reflect {
+			Outcome::Return(Value::Boolean(accepted))
+		} else if accepted {
+			Outcome::Resolved(target)
+		} else {
+			Outcome::NotCallable
+		}
+	};
+	match target.data[0] {
+		intrinsic::MODULE_NAMESPACE => return finish(null),
+		intrinsic::TEXT if !reflect => return finish(true),
+		intrinsic::PRIMITIVE if !reflect => {
+			return finish(!matches!(
+				Value::decode(&target),
+				Some(Value::Null | Value::Undefined)
+			));
+		}
+		intrinsic::ORDINARY_OBJECT => {}
+		_ => return Outcome::NotCallable,
+	}
+	if !null && prototype.data[0] != intrinsic::ORDINARY_OBJECT {
+		return Outcome::NotCallable;
+	}
+	let owner = target.edges[1];
+	let parent = prototype.edges[1];
+	if object::is_object_prototype(heap, owner) {
+		return finish(null);
+	}
+	let cursor = if frame.edges[NAME_CURSOR] == Id::NONE {
+		parent
+	} else {
+		frame.edges[NAME_CURSOR]
+	};
+	if cursor == owner {
+		return finish(false);
+	}
+	if let Some(candidate) = heap.get(cursor) {
+		let next = object::known_prototype(heap, candidate);
+		if next != Id::NONE {
+			frame.edges[NAME_CURSOR] = next;
+			heap.write(frame_id, frame);
+			return Outcome::Pending;
+		}
+	}
+	object::set_prototype(heap, owner, parent);
+	finish(true)
+}
+
 fn aggregate_step(heap: &Heap<'_>, frame: Record, input: Record) -> Outcome {
 	if frame.data[LOOKUP_GLOBALS] == 0 {
 		if input.data[0] != intrinsic::ARRAY {
@@ -1712,6 +1783,17 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						if matches!(builtin, Some(Builtin::ObjectIs)) =>
 					{
 						optional(record.edges[NAME_CURSOR], Kind::TextCompare)
+					}
+					INVOKE_BUILTIN
+						if matches!(
+							builtin,
+							Some(
+								Builtin::ObjectSetPrototypeOf
+									| Builtin::ReflectSetPrototypeOf
+							)
+						) =>
+					{
+						optional(record.edges[NAME_CURSOR], Kind::Object)
 					}
 					INVOKE_BUILTIN
 						if matches!(

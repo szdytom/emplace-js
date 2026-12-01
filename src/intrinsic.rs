@@ -23,6 +23,7 @@ const MATH: u8 = 1;
 pub(crate) const DATE: u8 = 2;
 pub(crate) const PROMISE_CONSTRUCTOR: u8 = 3;
 const JSON: u8 = 4;
+const REFLECT: u8 = 5;
 
 #[derive(Clone, Copy)]
 #[repr(u8)]
@@ -72,6 +73,8 @@ pub(crate) enum Builtin {
 	JsonParse,
 	ObjectCreate,
 	ObjectGetPrototypeOf,
+	ObjectSetPrototypeOf,
+	ReflectSetPrototypeOf,
 }
 
 impl Builtin {
@@ -122,6 +125,8 @@ impl Builtin {
 			43 => Self::JsonParse,
 			44 => Self::ObjectCreate,
 			45 => Self::ObjectGetPrototypeOf,
+			46 => Self::ObjectSetPrototypeOf,
+			47 => Self::ReflectSetPrototypeOf,
 			_ => return None,
 		})
 	}
@@ -163,6 +168,10 @@ pub(crate) fn global(heap: &Heap<'_>, instruction: Record) -> Option<Record> {
 		b"JSON" => {
 			operand.data[0] = NAMESPACE;
 			operand.data[1] = JSON;
+		}
+		b"Reflect" => {
+			operand.data[0] = NAMESPACE;
+			operand.data[1] = REFLECT;
 		}
 		b"eval" => {
 			operand.data[0] = BUILTIN_FUNCTION;
@@ -255,6 +264,7 @@ fn property_method(
 			b"is" => Some(Builtin::ObjectIs),
 			b"create" => Some(Builtin::ObjectCreate),
 			b"getPrototypeOf" => Some(Builtin::ObjectGetPrototypeOf),
+			b"setPrototypeOf" => Some(Builtin::ObjectSetPrototypeOf),
 			_ => None,
 		};
 	}
@@ -304,6 +314,8 @@ fn property_method(
 		}
 		(PROMISE_CONSTRUCTOR, b"any") => Some(Builtin::PromiseAny),
 		(JSON, b"parse") => Some(Builtin::JsonParse),
+		(REFLECT, b"getPrototypeOf") => Some(Builtin::ObjectGetPrototypeOf),
+		(REFLECT, b"setPrototypeOf") => Some(Builtin::ReflectSetPrototypeOf),
 		_ => None,
 	}
 }
@@ -489,7 +501,7 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 			NAMESPACE => {
 				matches!(
 					operand.data[1],
-					MATH | DATE | PROMISE_CONSTRUCTOR | JSON
+					MATH | DATE | PROMISE_CONSTRUCTOR | JSON | REFLECT
 				)
 			}
 			BUILTIN_FUNCTION => match Builtin::decode(operand.data[1]) {

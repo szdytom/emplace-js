@@ -179,6 +179,18 @@ pub(crate) fn known_prototype(heap: &Heap<'_>, object: Record) -> Id {
 		.map_or(Id::NONE, |realm| realm.edges[0])
 }
 
+pub(crate) fn is_object_prototype(heap: &Heap<'_>, id: Id) -> bool {
+	heap.get(heap.realm())
+		.is_some_and(|realm| realm.edges[0] == id)
+}
+
+pub(crate) fn set_prototype(heap: &mut Heap<'_>, id: Id, parent: Id) {
+	let mut owner = heap.read(id);
+	owner.data[NULL_PROTOTYPE] = u8::from(parent == Id::NONE);
+	owner.edges[PROTOTYPE] = parent;
+	heap.write(id, owner);
+}
+
 pub(crate) fn valid_realm(heap: &Heap<'_>, realm: Record) -> bool {
 	heap.get(realm.edges[0]).is_some_and(|prototype| {
 		prototype.kind == Kind::Object
@@ -375,17 +387,13 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& match record.data[BOXED] {
 					0 => record.edges[BOXED_TEXT] == Id::NONE,
 					BOXED_SCALAR => {
-						record.data[NULL_PROTOTYPE] == 0
-							&& record.edges[BOXED_TEXT] == Id::NONE
+						record.edges[BOXED_TEXT] == Id::NONE
 							&& matches!(
 								Value::decode(&record),
 								Some(Value::Boolean(_) | Value::Number(_))
 							)
 					}
-					BOXED_STRING => {
-						record.data[NULL_PROTOTYPE] == 0
-							&& is(record.edges[BOXED_TEXT], Kind::Text)
-					}
+					BOXED_STRING => is(record.edges[BOXED_TEXT], Kind::Text),
 					_ => false,
 				}
 		}

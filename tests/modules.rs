@@ -90,7 +90,10 @@ fn waiting(status: StepStatus) -> ModuleRequestId {
 fn namespace_and_import_meta_report_null_prototypes() {
 	let mut memory = [0; 64 * 1024];
 	let mut interpreter = Interpreter::new(&mut memory).unwrap();
-	interpreter.start_module("import * as ns from './dep.js'; if (!(ns instanceof Object) && Object.getPrototypeOf(ns) === null && Object.getPrototypeOf(import.meta) === null) throw ns.x;").unwrap();
+	interpreter.start_module("import * as ns from './dep.js';
+		if (ns instanceof Object || Object.getPrototypeOf(ns) !== null || Object.getPrototypeOf(import.meta) !== null) throw 0;
+		if (Object.setPrototypeOf(ns, null) !== ns || !Reflect.setPrototypeOf(ns, null) || Reflect.setPrototypeOf(ns, {})) throw 0;
+		try { Object.setPrototypeOf(ns, {}); } catch (err) { if (err instanceof TypeError) throw ns.x; }").unwrap();
 	let request = waiting(run(&mut interpreter, &mut Vec::new(), 1));
 	interpreter
 		.provide_module(request, ModuleId(2), "export const x = 42;")
