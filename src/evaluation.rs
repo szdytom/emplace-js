@@ -800,7 +800,13 @@ fn advance<C>(
 				let target = heap.read(job.edges[STACK]);
 				match target.data[0] {
 					intrinsic::MODULE_NAMESPACE => {
-						namespace_property(heap, job, target, instruction)?;
+						namespace_property(
+							heap,
+							job,
+							target,
+							instruction,
+							linking::Name::from_instruction(instruction),
+						)?;
 						return Ok(1);
 					}
 					intrinsic::ORDINARY_OBJECT
@@ -909,6 +915,25 @@ fn index_property(
 			write,
 			instruction.edges[0],
 		);
+	}
+	if base.data[0] == intrinsic::MODULE_NAMESPACE
+		&& !write
+		&& index.data[0] == intrinsic::TEXT
+	{
+		let key = heap.read(index.edges[1]);
+		if key.word(4) != 0 {
+			return namespace_property(
+				heap,
+				job,
+				base,
+				instruction,
+				linking::Name {
+					cursor: key.edges[0],
+					offset: 0,
+					length: key.word(4),
+				},
+			);
+		}
 	}
 	let frame = job.edges[NATIVE];
 	let result = if base.data[0] != intrinsic::TYPED_ARRAY {
@@ -1105,16 +1130,13 @@ fn namespace_property(
 	job: &mut Record,
 	object: Record,
 	instruction: Record,
+	name: linking::Name,
 ) -> Result<(), MemoryError> {
 	let frame = job.edges[NATIVE];
 	if frame == Id::NONE {
 		let module = heap.read(object.edges[1]);
 		let scope = current_scope(heap, &module);
-		job.edges[NATIVE] = linking::prepare_property(
-			heap,
-			scope,
-			linking::Name::from_instruction(instruction),
-		)?;
+		job.edges[NATIVE] = linking::prepare_property(heap, scope, name)?;
 		return Ok(());
 	}
 	let mut result = match linking::search_step(heap, frame) {
@@ -1410,14 +1432,25 @@ fn invoke<C>(
 			let local = heap.read(binding);
 			let definition = heap.read(local.edges[lexical::DEFINITION]);
 			let imported = definition.data[0] & lexical::IMPORTED != 0;
+			if imported && op == Op::SetName {
+				raise_runtime(heap, job, TYPE);
+				return Ok(work);
+			}
+			if imported && definition.edges[3] == Id::NONE {
+				let imported = heap.read(definition.edges[2]);
+				let value = module::namespace(imported.edges[module::TARGET]);
+				job.edges[STACK] =
+					native::push_operand(heap, frame, job.edges[STACK], value);
+				job.edges[ACTIVE] = instruction.edges[0];
+				job.edges[NATIVE] = Id::NONE;
+				return Ok(work);
+			}
 			let cell = if imported {
 				heap.read(definition.edges[4])
 			} else {
 				local
 			};
-			if imported && op == Op::SetName {
-				raise_runtime(heap, job, TYPE);
-			} else if cell.data[lexical::INITIALIZED] == 0 {
+			if cell.data[lexical::INITIALIZED] == 0 {
 				raise_runtime(heap, job, REFERENCE);
 				job.set_word(4, instruction.word(24));
 			} else if op == Op::SetName {
@@ -2016,7 +2049,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 									is(record.edges[NATIVE], Kind::TextBuilder)
 								}
 								Some(Op::GetIndex | Op::SetIndex) => {
-									is(record.edges[NATIVE], Kind::ByteAccess)
+									is(record.edges[NATIVE], Kind::ExportSearch)
+										|| is(
+											record.edges[NATIVE],
+											Kind::ByteAccess,
+										)
 										|| is(
 											record.edges[NATIVE],
 											Kind::ArraySearch,

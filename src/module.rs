@@ -737,13 +737,22 @@ pub(crate) fn run_ready(
 pub(crate) fn settle_import(heap: &mut Heap<'_>, id: Id, job: Record) {
 	let import = heap.read(id);
 	if evaluation::completed(job) {
-		let mut namespace = Record::new(Kind::Operand);
-		namespace.data[0] = intrinsic::MODULE_NAMESPACE;
-		namespace.edges[1] = import.edges[TARGET];
-		promise::settle_value(heap, import.edges[PROMISE], namespace, false);
+		promise::settle_value(
+			heap,
+			import.edges[PROMISE],
+			namespace(import.edges[TARGET]),
+			false,
+		);
 	} else {
 		reject_import(heap, import, job.data[0], Some(job));
 	}
+}
+
+pub(crate) fn namespace(target: Id) -> Record {
+	let mut value = Record::new(Kind::Operand);
+	value.data[0] = intrinsic::MODULE_NAMESPACE;
+	value.edges[1] = target;
+	value
 }
 
 fn reject_import(

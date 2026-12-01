@@ -177,6 +177,62 @@ fn dynamic_import_uses_the_lexical_referrer_in_exported_callbacks() {
 }
 
 #[test]
+fn static_and_dynamic_import_share_a_live_read_only_namespace() {
+	let mut memory = [0; 64 * 1024];
+	let mut other = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	let mut effects = Vec::new();
+	interpreter
+		.start_named_module(
+			ModuleId(1),
+			"
+		import * as ns from './dep.js';
+		if (ns.n !== 40) throw 800;
+		ns.advance();
+		if ((await import('./dep.js')) !== ns) throw 801;
+		try { ns.n = 999; } catch (err) {
+			if (err.name !== 'TypeError') throw 802;
+		}
+		try { ns = null; } catch (err) {
+			if (err.name === 'TypeError') throw ns['n'];
+		}
+	",
+		)
+		.unwrap();
+	let request = waiting(run(&mut interpreter, &mut effects, 1));
+	let source = "export let n = 40; export function advance() { n = n + 2; }";
+	interpreter
+		.provide_module(request, ModuleId(2), source)
+		.unwrap();
+	let request = waiting(run(&mut interpreter, &mut effects, 1));
+	interpreter
+		.provide_module(request, ModuleId(2), "")
+		.unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in 0..1000 {
+		if boundary % 7 == 0 {
+			let mut image = vec![0; interpreter.snapshot_size()];
+			interpreter.capture(&mut image).unwrap();
+			let mut restored =
+				Interpreter::restore(&mut other, &image).unwrap();
+			assert_eq!(
+				run(&mut restored, &mut effects, 1),
+				expected,
+				"boundary {boundary}"
+			);
+		}
+		match interpreter.step(1) {
+			StepStatus::BudgetExhausted => {}
+			status => {
+				assert_eq!(status, expected);
+				return;
+			}
+		}
+	}
+	panic!("evaluation did not finish");
+}
+
+#[test]
 fn linking_loads_the_graph_before_running_any_module_body() {
 	let mut memory = [0; 32 * 1024];
 	let mut other = [0; 32 * 1024];

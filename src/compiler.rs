@@ -182,10 +182,11 @@ enum Task {
 	CatchBinding,
 	CatchBody,
 	TypeOf,
+	ImportNamespace,
 }
 
 impl Task {
-	const ALL: [Self; 45] = [
+	const ALL: [Self; 46] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -231,6 +232,7 @@ impl Task {
 		Self::CatchBinding,
 		Self::CatchBody,
 		Self::TypeOf,
+		Self::ImportNamespace,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -445,12 +447,13 @@ impl Compiler<'_, '_> {
 		declaration.set_word(4, token.word(8));
 		declaration.set_word(8, token.word(4));
 		if flags & lexical::IMPORTED != 0 {
-			let remote = self.heap.read(task.edges[3]);
 			declaration.edges[2] = task.edges[4];
-			declaration.edges[3] = remote.edges[1];
-			declaration.data[2] = remote.data[2];
-			declaration.set_word(12, remote.word(8));
-			declaration.set_word(16, remote.word(4));
+			if let Some(remote) = self.heap.get(task.edges[3]) {
+				declaration.edges[3] = remote.edges[1];
+				declaration.data[2] = remote.data[2];
+				declaration.set_word(12, remote.word(8));
+				declaration.set_word(16, remote.word(4));
+			}
 			task.edges[3] = Id::NONE;
 			task.edges[4] = Id::NONE;
 		}
@@ -485,7 +488,9 @@ impl Compiler<'_, '_> {
 				self.heap.write(id, task);
 			}
 		} else {
-			if flags & lexical::IMPORTED != 0 {
+			if flags & lexical::IMPORTED != 0
+				&& declaration.edges[3] != Id::NONE
+			{
 				crate::module::add_binding(
 					self.heap,
 					declaration.edges[2],
@@ -855,6 +860,29 @@ impl Compiler<'_, '_> {
 				)?;
 				self.consume(token);
 				self.replace(id, task, Task::ImportList, 0);
+			}
+			Task::ModuleImport if symbol == Token::Multiply => {
+				task.edges[2] = crate::module::prepare_import(
+					self.heap,
+					self.scope_context().edges[OWNER],
+				)?;
+				self.consume(token);
+				self.replace(id, task, Task::ImportNamespace, 0);
+			}
+			Task::ImportNamespace => {
+				if !syntax::matches_text(self.heap, token, b"as") {
+					return Err(CompileError::Syntax(token.word(4)));
+				}
+				self.consume(token);
+				let local = self.token();
+				self.heap.require(2)?;
+				let flags = lexical::CONSTANT | lexical::IMPORTED;
+				self.push(Task::DeclarationName, flags)?;
+				let child = self.state.edges[TOP];
+				let mut declaration = self.heap.read(child);
+				declaration.edges[4] = task.edges[2];
+				self.declare_name(child, declaration, local, flags)?;
+				self.replace(id, task, Task::ImportFrom, 0);
 			}
 			Task::ModuleImport => {
 				self.expect(Token::String)?;
@@ -1531,7 +1559,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						&& optional(record.edges[2], Kind::Instruction)
 						&& optional(record.edges[4], Kind::Declaration)
 				}
-				Task::ImportList | Task::ImportFrom => {
+				Task::ImportList | Task::ImportFrom | Task::ImportNamespace => {
 					is(record.edges[2], Kind::Import)
 						&& optional(record.edges[3], Kind::Token)
 				}

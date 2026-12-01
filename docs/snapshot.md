@@ -222,7 +222,9 @@ Byte 1 is the local name's chunk offset,
 and bytes 4 and 8 hold its 32-bit length and position. An imported
 declaration also stores the remote chunk offset at byte 2 and the remote
 name's 32-bit length and position at bytes 12 and 16. Its linked binding
-is the same mutable cell accessed by the exporting module. A parameter
+is the same mutable cell accessed by the exporting module. A namespace
+import has zero remote-name length and obtains its namespace from the
+import record's target. A parameter
 stores its 32-bit argument index at byte 20. The scope setup frame stores
 the operation at byte 0, a lookup-active flag at byte 1, and a 32-bit
 remaining argument count at byte 4.

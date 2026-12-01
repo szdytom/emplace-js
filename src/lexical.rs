@@ -186,14 +186,18 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& optional(record.edges[0], Kind::Declaration)
 				&& if record.data[0] & IMPORTED != 0 {
 					is(record.edges[2], Kind::Import)
-						&& record.word(12) != 0
-						&& syntax::has_span(
-							heap,
-							record.edges[3],
-							record.data[2],
-							record.word(12),
-						)
-						&& optional(record.edges[4], Kind::Binding)
+						&& if record.edges[3] == Id::NONE {
+							record.word(12) == 0 && record.edges[4] == Id::NONE
+						} else {
+							record.word(12) != 0
+								&& syntax::has_span(
+									heap,
+									record.edges[3],
+									record.data[2],
+									record.word(12),
+								)
+								&& optional(record.edges[4], Kind::Binding)
+						}
 				} else {
 					record.edges[3..].iter().all(|&edge| edge == Id::NONE)
 						&& if record.data[0] & HOISTED_FUNCTION != 0 {
