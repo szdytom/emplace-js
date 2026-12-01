@@ -1120,6 +1120,10 @@ fn advance<C>(
 				property_membership(heap, job, instruction)?;
 				return Ok(1);
 			}
+			if op == Op::DefineClassMethod {
+				define_class_method(heap, job, instruction)?;
+				return Ok(1);
+			}
 			if matches!(
 				op,
 				Op::CreateArray | Op::ArrayInsert | Op::ArrayElision
@@ -1808,6 +1812,13 @@ fn object_property(
 			name.length,
 			b"prototype",
 		);
+	if function_prototype
+		&& !read
+		&& heap.read(target.edges[1]).data[lexical::CLASS_CLOSURE] != 0
+	{
+		raise_runtime(heap, job, TYPE);
+		return Ok(());
+	}
 	let property = if function_prototype {
 		Id::NONE
 	} else if frame == Id::NONE {
@@ -1873,6 +1884,36 @@ fn object_property(
 	}
 	job.edges[ACTIVE] = instruction.edges[0];
 	job.edges[NATIVE] = Id::NONE;
+	Ok(())
+}
+
+fn define_class_method(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	instruction: Record,
+) -> Result<(), MemoryError> {
+	let method = heap.read(job.edges[STACK]);
+	let class = heap.read(method.edges[0]);
+	let target = if instruction.data[compiler::STATIC_METHOD] != 0 {
+		class.edges[1]
+	} else {
+		object::function_prototype(heap, class.edges[1])?.edges[1]
+	};
+	let search = job.edges[NATIVE];
+	if search == Id::NONE {
+		job.edges[NATIVE] = object::prepare_search(heap, target, false)?;
+		return Ok(());
+	}
+	let name = linking::Name::from_instruction(instruction);
+	let property = match object::search(heap, search, name)? {
+		object::Search::Pending => return Ok(()),
+		object::Search::Found(property) => property,
+		object::Search::Missing => Id::NONE,
+	};
+	object::set_hidden_property(heap, target, property, name, method)?;
+	job.edges[STACK] = method.edges[0];
+	job.edges[NATIVE] = Id::NONE;
+	job.edges[ACTIVE] = instruction.edges[0];
 	Ok(())
 }
 
@@ -3234,8 +3275,8 @@ fn execute(
 			intrinsic::detach_receiver(&mut operand);
 			heap.write(id, operand);
 		}
-		Op::Push | Op::PushFunction => {
-			let mut operand = if op == Op::PushFunction {
+		Op::Push | Op::PushFunction | Op::CreateClass => {
+			let mut operand = if op != Op::Push {
 				heap.require(2)?;
 				let receiver = (instruction.data[compiler::LEXICAL_THIS] != 0)
 					.then(|| current_receiver(heap, job));
@@ -3250,9 +3291,28 @@ fn execute(
 			} else {
 				Record::new(Kind::Operand)
 			};
+			if op == Op::CreateClass {
+				let mut function = heap.read(operand.edges[1]);
+				function.data[lexical::CLASS_CLOSURE] = 1;
+				heap.write(operand.edges[1], function);
+			}
 			operand.edges[0] = job.edges[STACK];
 			Value::decode(&instruction).unwrap().encode(&mut operand);
 			job.edges[STACK] = heap.allocate(operand)?;
+		}
+		Op::Duplicate => {
+			let input = job.edges[STACK];
+			let mut copy = heap.read(input);
+			copy.edges[0] = input;
+			job.edges[STACK] = heap.allocate(copy)?;
+		}
+		Op::SetClassConstructor => {
+			let implementation = heap.read(job.edges[STACK]);
+			let class = heap.read(implementation.edges[0]);
+			let mut function = heap.read(class.edges[1]);
+			function.edges[0] = heap.read(implementation.edges[1]).edges[0];
+			heap.write(class.edges[1], function);
+			job.edges[STACK] = implementation.edges[0];
 		}
 		Op::LogicalGate => {
 			let left = heap.read(job.edges[STACK]);
@@ -3748,12 +3808,14 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 										Kind::PropertySearch,
 									)
 								}
-								Some(Op::DefineProperty | Op::SetProperty) => {
-									is(
-										record.edges[NATIVE],
-										Kind::PropertySearch,
-									)
-								}
+								Some(
+									Op::DefineProperty
+									| Op::SetProperty
+									| Op::DefineClassMethod,
+								) => is(
+									record.edges[NATIVE],
+									Kind::PropertySearch,
+								),
 								Some(Op::SpreadArray | Op::SpreadArgument) => {
 									is(record.edges[NATIVE], Kind::ArraySpread)
 								}
@@ -3876,6 +3938,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			record.data[0] <= 1
 				&& record.data[lexical::ARROW_CLOSURE] <= 1
 				&& record.data[lexical::METHOD_CLOSURE] <= 1
+				&& record.data[lexical::CLASS_CLOSURE]
+					<= u8::from(lexical::is_constructor(record))
 				&& if record.data[lexical::ARROW_CLOSURE] != 0
 					|| lexical::is_constructor(record)
 				{

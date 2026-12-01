@@ -492,6 +492,9 @@ pub(crate) fn step<C>(
 					let Some(target) = heap.get(target_id) else {
 						return (Outcome::NotCallable, 1);
 					};
+					if target.data[lexical::CLASS_CLOSURE] != 0 {
+						return (Outcome::NotCallable, 1);
+					}
 					let receiver = frame.edges[ARGUMENTS];
 					frame.edges[ARGUMENTS] = heap
 						.get(receiver)
@@ -576,6 +579,9 @@ pub(crate) fn step<C>(
 						frame.data[PHASE] = CREATE_SCRIPT_RECEIVER;
 						heap.write(frame_id, frame);
 						return (Outcome::Pending, 1);
+					}
+					if target.data[lexical::CLASS_CLOSURE] != 0 {
+						return (Outcome::NotCallable, 1);
 					}
 					prepare_script_call(
 						&mut frame,

@@ -1,6 +1,6 @@
 # Snapshot format
 
-Version 25 is an implementation format for this development version of Emplace
+Version 26 is an implementation format for this development version of Emplace
 JS. A snapshot contains an explicit little-endian encoding of state. All
 offsets below are byte offsets. Reserved bytes must be zero.
 
@@ -9,7 +9,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 25 |
+| 8 | 4 | Format version, currently 26 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -64,7 +64,7 @@ All payload integers are unsigned unless otherwise specified.
 | 29 | Lexical environment | Parent environment, first binding | |
 | 30 | Binding | Next binding, declaration, referenced value | Value payload and initialized flag at 32 |
 | 31 | Scope setup | Next declaration or binding, environment or initializing declaration, argument list or next enclosing environment, argument lookup cursor, partial rest array | Operation at 0, with scope opening (0), binding initialization (1), and per-iteration cloning (2), followed by parameter lookup state |
-| 32 | JavaScript function | Entry instruction, captured environment, optional generated code owner, first own property, captured arrow receiver or constructor prototype operand | Async, arrow, and method flags at 0 through 2 |
+| 32 | JavaScript function | Entry instruction, captured environment, optional generated code owner, first own property, captured arrow receiver or constructor prototype operand | Async, arrow, method, and class flags at 0 through 3 |
 | 33 | Import name | Next import name, declaration | |
 | 34 | Explicit export lookup | Candidate binding or alias, original name source, two comparison cursors | Lookup state |
 | 35 | Own property | Next property in insertion order, name source, referenced value, last property on the first entry | Value payload, 32-bit name length at 24, chunk offset at 28, non-enumerable flag at 29, canonical array index or maximum 32-bit value at 32 |

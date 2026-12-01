@@ -30,6 +30,7 @@ pub(crate) const UPDATE_DECREMENT: u8 = 2;
 pub(crate) const IMPORT_OPTIONS: usize = 1;
 pub(crate) const LEXICAL_THIS: usize = 3;
 pub(crate) const METHOD: usize = 4;
+pub(crate) const STATIC_METHOD: usize = 2;
 const ARROW_FUNCTION: usize = 24;
 const DEFAULT_EXPORT: usize = 12;
 const FOR_HEADER: usize = 13;
@@ -41,6 +42,10 @@ const ENCLOSING_LOOPS: usize = 28;
 const ENCLOSING_ASYNC: usize = 32;
 const FUNCTION_ASYNC: usize = 33;
 const FUNCTION_METHOD: usize = 34;
+const CLASS_DECLARATION: usize = 33;
+const CLASS_HAS_CONSTRUCTOR: usize = 2;
+const CLASS_STATIC: usize = 3;
+const CLASS_CONSTRUCTOR_METHOD: usize = 4;
 const PARAMETER_NAME: u8 = 0;
 const PARAMETER_SEPARATOR: u8 = 1;
 const REST_NAME: u8 = 2;
@@ -128,10 +133,14 @@ pub(crate) enum Op {
 	SpreadArray,
 	SpreadArgument,
 	HasProperty,
+	CreateClass,
+	DefineClassMethod,
+	SetClassConstructor,
+	Duplicate,
 }
 
 impl Op {
-	const ALL: [Self; 79] = [
+	const ALL: [Self; 83] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -211,6 +220,10 @@ impl Op {
 		Self::SpreadArray,
 		Self::SpreadArgument,
 		Self::HasProperty,
+		Self::CreateClass,
+		Self::DefineClassMethod,
+		Self::SetClassConstructor,
+		Self::Duplicate,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -311,10 +324,13 @@ enum Task {
 	JsonParse,
 	JsonParseEnd,
 	CheckFunctionDirectives,
+	ClassStart,
+	ClassBody,
+	ClassMethod,
 }
 
 impl Task {
-	const ALL: [Self; 90] = [
+	const ALL: [Self; 93] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -405,6 +421,9 @@ impl Task {
 		Self::JsonParse,
 		Self::JsonParseEnd,
 		Self::CheckFunctionDirectives,
+		Self::ClassStart,
+		Self::ClassBody,
+		Self::ClassMethod,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -752,6 +771,92 @@ impl Compiler<'_, '_> {
 		self.state.set_word(LOOP_DEPTH, 0);
 		task.data[ENCLOSING_ASYNC] = self.state.data[ASYNC_CONTEXT];
 		self.state.data[ASYNC_CONTEXT] = task.data[FUNCTION_ASYNC];
+		Ok(())
+	}
+
+	fn begin_class(
+		&mut self,
+		id: Id,
+		mut task: Record,
+		arg: u8,
+		name: Option<crate::linking::Name>,
+	) -> Result<(), CompileError> {
+		self.expect(Token::LeftBrace)?;
+		self.heap.require(if name.is_some() { 7 } else { 4 })?;
+		let mut exit = Record::new(Kind::Instruction);
+		exit.data[0] = Op::ReturnUndefined as u8;
+		let exit = self.heap.allocate(exit)?;
+		let mut entry = Record::new(Kind::Instruction);
+		entry.data[0] = Op::OpenScope as u8;
+		entry.edges[0] = exit;
+		let entry = self.heap.allocate(entry)?;
+		task.edges[2] = self.current_scope();
+		let scope = self.append(Op::OpenScope)?;
+		self.set_scope(scope);
+		self.emit(Op::CreateClass, entry, Value::Undefined)?;
+		if let Some(name) = name {
+			let mut declaration = Record::new(Kind::Declaration);
+			declaration.data[0] = lexical::CONSTANT;
+			declaration.data[1] = name.offset;
+			declaration.edges[1] = name.cursor;
+			declaration.set_word(4, name.length);
+			let declaration = self.heap.allocate(declaration)?;
+			let mut open = self.heap.read(scope);
+			open.edges[1] = declaration;
+			self.heap.write(scope, open);
+			self.append(Op::Duplicate)?;
+			self.emit(Op::Initialize, declaration, Value::Undefined)?;
+		}
+		task.data[CLASS_HAS_CONSTRUCTOR] = 0;
+		self.replace(id, task, Task::ClassBody, arg);
+		Ok(())
+	}
+
+	fn class_method(
+		&mut self,
+		id: Id,
+		mut task: Record,
+		arg: u8,
+		token: Record,
+	) -> Result<(), CompileError> {
+		let next = self.heap.read(token.edges[0]);
+		let static_method = syntax::matches_text(self.heap, token, b"static")
+			&& next.data[0] != Token::LeftParen as u8;
+		let name_id = if static_method {
+			token.edges[0]
+		} else {
+			self.state.edges[TOKEN]
+		};
+		let mut name = self.heap.read(name_id);
+		let asynchronous = self.async_method_prefix(name);
+		let name_id = if asynchronous { name.edges[0] } else { name_id };
+		if asynchronous {
+			name = self.heap.read(name_id);
+		}
+		if !Token::decode(name.data[0]).unwrap().identifier_name() {
+			return Err(CompileError::Syntax(name.word(4)));
+		}
+		let constructor = !static_method
+			&& syntax::matches_text(self.heap, name, b"constructor");
+		if constructor
+			&& (asynchronous || task.data[CLASS_HAS_CONSTRUCTOR] != 0)
+			|| static_method
+				&& syntax::matches_text(self.heap, name, b"prototype")
+		{
+			return Err(CompileError::Syntax(name.word(4)));
+		}
+		self.push(Task::FunctionStart, CONSTRUCTOR_HEAD)?;
+		let function = self.state.edges[TOP];
+		let mut method = self.heap.read(function);
+		method.data[FUNCTION_ASYNC] = u8::from(asynchronous);
+		method.data[FUNCTION_METHOD] = 1;
+		self.heap.write(function, method);
+		self.consume(name);
+		task.edges[3] = name_id;
+		task.data[CLASS_STATIC] = u8::from(static_method);
+		task.data[CLASS_CONSTRUCTOR_METHOD] = u8::from(constructor);
+		task.data[CLASS_HAS_CONSTRUCTOR] |= u8::from(constructor);
+		self.replace(id, task, Task::ClassMethod, arg);
 		Ok(())
 	}
 
@@ -1632,6 +1737,14 @@ impl Compiler<'_, '_> {
 					};
 					self.replace(id, task, Task::DeclarationName, flags);
 				}
+				Token::Class => {
+					if arg == 2 {
+						return Err(CompileError::Syntax(token.word(4)));
+					}
+					self.consume(token);
+					task.data[CLASS_DECLARATION] = 1;
+					self.replace(id, task, Task::DeclarationName, 0);
+				}
 				Token::Var => {
 					self.consume(token);
 					task.data[VAR_STATEMENT] = 1;
@@ -2214,6 +2327,16 @@ impl Compiler<'_, '_> {
 				self.consume(name);
 				self.replace(id, task, Task::ExportFinish, 1);
 			}
+			Task::ModuleExport if symbol == Token::Class => {
+				self.consume(token);
+				task.data[CLASS_DECLARATION] = 1;
+				self.replace(
+					id,
+					task,
+					Task::DeclarationName,
+					lexical::EXPORTED,
+				);
+			}
 			Task::ModuleExport => {
 				self.expect(Token::LeftBrace)?;
 				self.replace(id, task, Task::ExportList, 0);
@@ -2298,6 +2421,15 @@ impl Compiler<'_, '_> {
 					u8::from(arg & lexical::ASYNC_FUNCTION != 0);
 				self.replace(id, task, Task::FunctionStart, 0);
 			}
+			Task::DeclarationValue if task.data[CLASS_DECLARATION] != 0 => {
+				let declaration = self.heap.read(task.edges[1]);
+				let name = crate::linking::Name {
+					cursor: declaration.edges[1],
+					offset: declaration.data[1],
+					length: declaration.word(4),
+				};
+				self.begin_class(id, task, 0, Some(name))?;
+			}
 			Task::DeclarationValue if task.data[DEFAULT_EXPORT] != 0 => {
 				self.push(Task::Expression, 0)?;
 				self.replace(id, task, Task::DeclarationEnd, arg);
@@ -2372,6 +2504,9 @@ impl Compiler<'_, '_> {
 					}
 					Token::Function => {
 						self.replace(id, task, Task::FunctionStart, arg);
+					}
+					Token::Class => {
+						self.replace(id, task, Task::ClassStart, arg)
 					}
 					Token::Import => {
 						self.replace(id, task, Task::DynamicImport, arg);
@@ -2708,6 +2843,69 @@ impl Compiler<'_, '_> {
 					task.edges[2] = Id::NONE;
 					self.replace(id, task, Task::Infix, arg);
 				}
+			}
+			Task::ClassStart => {
+				let name = if symbol == Token::Name {
+					if syntax::matches_text(self.heap, token, b"eval")
+						|| syntax::matches_text(self.heap, token, b"arguments")
+					{
+						return Err(CompileError::Syntax(token.word(4)));
+					}
+					self.consume(token);
+					Some(crate::linking::Name {
+						cursor: token.edges[1],
+						offset: token.data[2],
+						length: token.word(8),
+					})
+				} else {
+					None
+				};
+				self.begin_class(id, task, arg, name)?;
+			}
+			Task::ClassBody => match symbol {
+				Token::RightBrace => {
+					self.heap
+						.require(1 + u32::from(task.edges[1] != Id::NONE))?;
+					self.emit(
+						Op::CloseScope,
+						self.current_scope(),
+						Value::Undefined,
+					)?;
+					self.leave_scope(task.edges[2]);
+					self.consume(token);
+					if task.edges[1] == Id::NONE {
+						task.edges[2] = Id::NONE;
+						self.replace(id, task, Task::Infix, arg);
+					} else {
+						self.emit(
+							Op::Initialize,
+							task.edges[1],
+							Value::Undefined,
+						)?;
+						self.pop(task);
+					}
+				}
+				Token::Semicolon => self.consume(token),
+				symbol if symbol.identifier_name() => {
+					self.class_method(id, task, arg, token)?
+				}
+				_ => return Err(CompileError::Syntax(token.word(4))),
+			},
+			Task::ClassMethod => {
+				if task.data[CLASS_CONSTRUCTOR_METHOD] != 0 {
+					self.append(Op::SetClassConstructor)?;
+				} else {
+					self.emit_name(
+						Op::DefineClassMethod,
+						self.heap.read(task.edges[3]),
+					)?;
+					let id = self.state.edges[LAST];
+					let mut method = self.heap.read(id);
+					method.data[STATIC_METHOD] = task.data[CLASS_STATIC];
+					self.heap.write(id, method);
+				}
+				task.edges[3] = Id::NONE;
+				self.replace(id, task, Task::ClassBody, arg);
 			}
 			Task::ArrayValue => match symbol {
 				Token::RightBracket => {
@@ -3227,6 +3425,15 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						&& optional(record.edges[2], Kind::Instruction)
 						&& optional(record.edges[4], Kind::Declaration)
 				}
+				Task::ClassBody | Task::ClassMethod => {
+					optional(record.edges[1], Kind::Declaration)
+						&& is(record.edges[2], Kind::Instruction)
+						&& if task == Task::ClassMethod {
+							is(record.edges[3], Kind::Token)
+						} else {
+							record.edges[3] == Id::NONE
+						}
+				}
 				Task::ImportList
 				| Task::ImportFrom
 				| Task::ImportNamespace
@@ -3269,6 +3476,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							&& record.data[LEXICAL_THIS] <= 1
 							&& record.data[METHOD] <= 1
 					}
+					Some(Op::CreateClass) => {
+						is(record.edges[1], Kind::Instruction)
+					}
+					Some(Op::DefineClassMethod) => {
+						record.data[STATIC_METHOD] <= 1
+					}
 					_ => true,
 				}
 				&& if matches!(
@@ -3279,6 +3492,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							| Op::SetName
 							| Op::UpdateName
 							| Op::DefineProperty
+							| Op::DefineClassMethod
 							| Op::SetProperty
 					)
 				) {

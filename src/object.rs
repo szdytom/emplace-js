@@ -118,12 +118,7 @@ fn add_intrinsic_property(
 		offset: 0,
 		length: name.len() as u32,
 	};
-	set_property(heap, owner, Id::NONE, key, value)?;
-	let property_id = first_property(heap.read(owner));
-	let mut property = heap.read(property_id);
-	property.data[NON_ENUMERABLE] = 1;
-	heap.write(property_id, property);
-	Ok(())
+	set_hidden_property(heap, owner, Id::NONE, key, value)
 }
 
 pub(crate) fn existing_global(heap: &Heap<'_>) -> Id {
@@ -434,6 +429,27 @@ pub(crate) fn set_property(
 		record_value(&mut property, value);
 		heap.write(id, property);
 	}
+	Ok(())
+}
+
+pub(crate) fn set_hidden_property(
+	heap: &mut Heap<'_>,
+	owner: Id,
+	property: Id,
+	name: Name,
+	value: Record,
+) -> Result<(), MemoryError> {
+	set_property(heap, owner, property, name, value)?;
+	let id = if property == Id::NONE {
+		let first = first_property(heap.read(owner));
+		let tail = heap.read(first).edges[LAST_PROPERTY];
+		if tail == Id::NONE { first } else { tail }
+	} else {
+		property
+	};
+	let mut entry = heap.read(id);
+	entry.data[NON_ENUMERABLE] = 1;
+	heap.write(id, entry);
 	Ok(())
 }
 

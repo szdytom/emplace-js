@@ -67,8 +67,10 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		"throw 100 + bridge(function () { checkpoint(); throw 83; });"
 	} else {
 		"const root = globalThis.Object.prototype;
-		 function Box(...values) { this.value = values[0]; }
-		 Box.prototype.read = function () { return this.value; };
+		 class Box {
+		   constructor(...values) { this.value = values[0]; }
+		   read() { return this.value; }
+		 }
 		 const object = new Box(...[JSON.parse('1')]);
 		 globalThis.saved = object;
 		 Math.random();

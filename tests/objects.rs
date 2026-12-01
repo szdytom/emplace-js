@@ -109,6 +109,72 @@ fn script_constructor_receiver_survives_restoration() {
 }
 
 #[test]
+fn base_classes_construct_instances_with_hidden_methods_and_private_name_bindings()
+ {
+	for source in [
+		"class Box { static increment(n) { return n + 2; } read() { return this.value; } constructor(n) { this.value = n; } } const box = new Box(Box.increment(40)); if (box instanceof Box && box.constructor === Box && Object.keys(Box).length === 0 && Object.keys(Box.prototype).length === 0) throw box.read();",
+		"let Class = class Inner { owner() { return Inner; } }; const saved = Class; Class = 0; if ((new saved()).owner() === saved && typeof Inner === 'undefined') throw 42;",
+		"class Empty {} const obj = new Empty(); if (obj instanceof Empty && Object.getPrototypeOf(obj) === Empty.prototype) throw 42;",
+		"class Base { async read() { await 0; return 42; } } throw await (new Base()).read();",
+		"class C {} try { C(); } catch (first) { try { C.call(null); } catch (second) { if (first instanceof TypeError && second instanceof TypeError) throw 42; } }",
+		"class C {} try { C.prototype = {}; } catch (err) { if (err instanceof TypeError) throw 42; }",
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert_eq!(
+			drive(&mut interpreter),
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
+			"{source}"
+		);
+	}
+	for invalid in [
+		"class C { constructor() {} constructor() {} }",
+		"class C { async constructor() {} }",
+		"class C { static prototype() {} }",
+		"class C {",
+		"if (true) class C {}",
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(invalid).unwrap();
+		assert!(
+			matches!(
+				drive(&mut interpreter),
+				StepStatus::Failed(ScriptError::Syntax { .. })
+			),
+			"{invalid}"
+		);
+	}
+}
+
+#[test]
+fn class_methods_and_constructor_can_be_restored_mid_definition() {
+	let mut memory = [0; 64 * 1024];
+	let mut destination = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module("export class Model { read() { return this.value; }
+		constructor(value) { this.value = value; } static make(value) { return new Model(value); } }
+		throw Model.make(42).read();").unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in 0..600 {
+		let status = interpreter.step(5);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		let mut restored = Interpreter::restore(&mut destination, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+		assert_eq!(drive(&mut restored), expected);
+	}
+	panic!("class evaluation did not finish");
+}
+
+#[test]
 fn instanceof_uses_the_live_constructor_prototype_and_handles_primitives() {
 	let source = "
 		function Game() {}

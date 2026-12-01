@@ -21,6 +21,7 @@ pub(crate) const DEFINITION: usize = 1;
 pub(crate) const ACT_SCOPE: usize = 4;
 pub(crate) const ARROW_CLOSURE: usize = 1;
 pub(crate) const METHOD_CLOSURE: usize = 2;
+pub(crate) const CLASS_CLOSURE: usize = 3;
 pub(crate) const CAPTURED_THIS: usize = 4;
 pub(crate) const FUNCTION_PROTOTYPE: usize = CAPTURED_THIS;
 
