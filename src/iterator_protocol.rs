@@ -32,6 +32,8 @@ const AWAIT_SYNC_VALUE: u8 = 14;
 const AWAIT_SYNC_CONTINUATION: u8 = 15;
 const AWAIT_MISSING_RETURN: u8 = 16;
 const REJECT_SYNC_RESULT: u8 = 17;
+const GET_ADAPTED_DONE: u8 = 18;
+const GET_ADAPTED_VALUE: u8 = 19;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Mode {
@@ -49,6 +51,7 @@ pub(crate) enum Step {
 	Get { receiver: Record, key: Key },
 	Call { receiver: Record, method: Record },
 	Await(Record),
+	AwaitResult { value: Record, done: bool },
 	RejectType,
 	Ready,
 	Value,
@@ -122,17 +125,26 @@ pub(crate) fn step(heap: &Heap<'_>, id: Id, mode: Mode) -> Step {
 		AWAIT_NEXT | AWAIT_RETURN | AWAIT_SYNC_VALUE => {
 			Step::Await(heap.read(state.edges[SOURCE]))
 		}
-		AWAIT_SYNC_CONTINUATION | AWAIT_MISSING_RETURN => {
-			Step::Await(Record::new(Kind::Operand))
-		}
-		GET_DONE | GET_VALUE => Step::Get {
-			receiver: heap.read(state.edges[SOURCE]),
-			key: Key::Name(if state.data[0] == GET_DONE {
-				"done"
-			} else {
-				"value"
-			}),
+		AWAIT_SYNC_CONTINUATION => Step::AwaitResult {
+			value: heap.read(state.edges[SOURCE]),
+			done: state.data[RESULT_DONE] != 0,
 		},
+		AWAIT_MISSING_RETURN => Step::AwaitResult {
+			value: Record::new(Kind::Operand),
+			done: true,
+		},
+		GET_DONE | GET_VALUE | GET_ADAPTED_DONE | GET_ADAPTED_VALUE => {
+			Step::Get {
+				receiver: heap.read(state.edges[SOURCE]),
+				key: Key::Name(
+					if matches!(state.data[0], GET_DONE | GET_ADAPTED_DONE) {
+						"done"
+					} else {
+						"value"
+					},
+				),
+			}
+		}
 		VALUE => Step::Value,
 		SKIPPED => Step::Skipped,
 		DONE => Step::Done,
@@ -192,7 +204,7 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id, skip: bool) -> Id {
 				u8::from(evaluation::truthy(heap, &value));
 			GET_VALUE
 		}
-		GET_DONE if evaluation::truthy(heap, &value) => {
+		GET_DONE | GET_ADAPTED_DONE if evaluation::truthy(heap, &value) => {
 			state.edges[SOURCE] = Id::NONE;
 			DONE
 		}
@@ -201,6 +213,7 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id, skip: bool) -> Id {
 			SKIPPED
 		}
 		GET_DONE => GET_VALUE,
+		GET_ADAPTED_DONE => GET_ADAPTED_VALUE,
 		GET_VALUE if kind == ASYNC_FROM_SYNC => {
 			state.edges[SOURCE] = slot;
 			AWAIT_SYNC_VALUE
@@ -209,18 +222,23 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id, skip: bool) -> Id {
 			state.edges[SOURCE] = slot;
 			AWAIT_SYNC_CONTINUATION
 		}
-		AWAIT_SYNC_CONTINUATION => {
-			let done = state.data[RESULT_DONE] != 0 || state.data[CLOSING] != 0;
+		AWAIT_SYNC_CONTINUATION | AWAIT_MISSING_RETURN => {
+			let closing = state.data[CLOSING] != 0
+				|| state.data[0] == AWAIT_MISSING_RETURN;
 			state.data[RESULT_DONE] = 0;
 			state.data[CLOSING] = 0;
-			if done {
+			if coercion::is_primitive(value) {
+				state.edges = [Id::NONE; crate::heap::EDGE_COUNT];
+				INVALID
+			} else if closing {
 				state.edges[SOURCE] = Id::NONE;
 				DONE
 			} else {
-				VALUE
+				state.edges[SOURCE] = slot;
+				GET_ADAPTED_DONE
 			}
 		}
-		GET_VALUE => {
+		GET_VALUE | GET_ADAPTED_VALUE => {
 			state.edges[SOURCE] = slot;
 			VALUE
 		}
@@ -230,7 +248,6 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id, skip: bool) -> Id {
 			AWAIT_MISSING_RETURN
 		}
 		GET_RETURN if crate::object::is_nullish(value) => DONE,
-		AWAIT_MISSING_RETURN => DONE,
 		GET_RETURN => {
 			state.edges[METHOD] = slot;
 			CALL_RETURN
@@ -366,6 +383,7 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 			}
 			CALL_RETURN => absent(SOURCE) && operand(METHOD),
 			GET_DONE | GET_VALUE => object(SOURCE),
+			GET_ADAPTED_DONE | GET_ADAPTED_VALUE => from_sync && object(SOURCE),
 			VALUE => operand(SOURCE),
 			AWAIT_NEXT | AWAIT_RETURN => kind == ASYNC && operand(SOURCE),
 			AWAIT_SYNC_VALUE | AWAIT_SYNC_CONTINUATION => {
@@ -389,6 +407,8 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 					| AWAIT_SYNC_VALUE
 					| AWAIT_SYNC_CONTINUATION
 					| AWAIT_MISSING_RETURN
+					| GET_ADAPTED_DONE
+					| GET_ADAPTED_VALUE
 			) {
 			object(ITERATOR)
 				&& (phase == CALL_RETURN || absent(METHOD))

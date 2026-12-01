@@ -396,6 +396,40 @@ fn for_await_preserves_rejection_job_order_when_adapting_sync_iterators() {
 }
 
 #[test]
+fn for_await_reads_the_resolved_async_from_sync_result() {
+	let source = r#"
+		let original;
+		let observed = '';
+		Object.defineProperty(Object.prototype, 'then', {configurable: true, get() {
+			if (!Object.hasOwn(this, 'done') || !Object.hasOwn(this, 'value')) return;
+			if (this === original) throw 1;
+			if (this.done) {
+				observed += 'close;';
+			} else {
+				observed += 'next;';
+				return resolve => resolve({done: false, value: this.value * 2, then: undefined});
+			}
+		}});
+		const iterable = {
+			[Symbol.iterator]() { return this; },
+			next() {
+				original = {done: false, value: 21};
+				return original;
+			}
+		};
+		let selected;
+		for await (const value of iterable) {
+			selected = value;
+			break;
+		}
+		delete Object.prototype.then;
+		if (observed !== 'next;close;') throw 2;
+		throw selected;
+	"#;
+	assert_snapshot_result(source);
+}
+
+#[test]
 fn for_await_rejects_synchronous_contexts_and_non_of_headers() {
 	for source in [
 		"function f() { for await (const x of []) {} }",

@@ -293,14 +293,24 @@ fn iterator_result(
 	heap: &mut Heap<'_>,
 	value: Option<Record>,
 ) -> Result<Record, MemoryError> {
+	let done = value.is_none();
+	result(
+		heap,
+		value.unwrap_or_else(|| Record::new(Kind::Operand)),
+		done,
+	)
+}
+
+pub(crate) fn result(
+	heap: &mut Heap<'_>,
+	value: Record,
+	done: bool,
+) -> Result<Record, MemoryError> {
 	heap.require(5)?;
 	let result = object::wrap(heap, None)?;
-	let mut done = Record::new(Kind::Operand);
-	Value::Boolean(value.is_none()).encode(&mut done);
-	for (key, value) in [
-		("value", value.unwrap_or_else(|| Record::new(Kind::Operand))),
-		("done", done),
-	] {
+	let mut completion = Record::new(Kind::Operand);
+	Value::Boolean(done).encode(&mut completion);
+	for (key, value) in [("value", value), ("done", completion)] {
 		object::add_intrinsic_property(
 			heap,
 			result.edges[1],

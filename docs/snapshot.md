@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 109 |
+| 8 | 4 | Format version, currently 110 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -141,7 +141,8 @@ All payload integers are unsigned unless otherwise specified.
 the asynchronous iteration flag at byte 2. The asynchronous protocol
 retains each result operand while awaiting `next` or `return`. A
 synchronous fallback retains the value and done flag while it waits for
-the value and the continuation of the asynchronous loop.
+the value. It then awaits a fresh iterator result object and reads the
+resolved result through the asynchronous protocol.
 Payload byte 2 of `IteratorProtocolResult` records whether the operation
 installed a handler that turns a synchronous exception into an awaited
 rejection. The iterator-close handler stores its delayed-rejection flag

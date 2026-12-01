@@ -2636,6 +2636,7 @@ fn drive_iterator_protocol(
 			..
 		} => 4 + crate::symbol::well_known_slots(heap, index),
 		Step::Await(_) => 3,
+		Step::AwaitResult { .. } => 8,
 		Step::RejectType => {
 			let mut rejected = *job;
 			raise_runtime(heap, &mut rejected, TYPE);
@@ -2666,6 +2667,10 @@ fn drive_iterator_protocol(
 		}
 		Step::Await(value) => {
 			request_conversion(heap, job, resume, Op::Await, value)?;
+		}
+		Step::AwaitResult { value, done } => {
+			let result = crate::iterator_object::result(heap, value, done)?;
+			request_conversion(heap, job, resume, Op::Await, result)?;
 		}
 		Step::Get { mut receiver, key } => {
 			resume.edges[0] = job.edges[ACTIVE];
