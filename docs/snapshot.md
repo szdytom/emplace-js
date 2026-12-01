@@ -192,12 +192,12 @@ namespace or function uses byte 1 for its discriminant, defined in
 `src/intrinsic.rs`. The call opcode stores a 32-bit argument count at
 byte 20.
 
-Native frame phases 0 through 9 represent gathering arguments, finding a
+Native frame phases 0 through 10 represent gathering arguments, finding a
 candidate name, comparing the names, running the bound implementation,
 finding the JavaScript function selected for a callback, stepping a
 built-in, entering a JavaScript function, returning from that function,
 reserving a host completion and promise before invoking the host binding,
-and processing generated code. The phase occupies
+processing generated code, and following an imported binding. The phase occupies
 byte 0. Bytes 1 and 2 hold source chunk offsets. Byte 3 records callback
 completion, where tags 0 through 3 represent no result, return, throw and
 an invalid callback argument. Byte 4 holds a 32-bit argument index or
@@ -269,10 +269,13 @@ Lexical `for` loops with mutable declarations clone the binding cells
 one at a time before the first test and before each update. The loop
 handler points to the current iteration's environment.
 
-An export lookup stores its phase at byte 0 (selecting a candidate or
-comparing bytes), the original chunk offset at byte 1, the comparison
-offsets at bytes 2 and 3, and the 32-bit total and remaining lengths
-at bytes 4 and 8.
+An export lookup stores its phase at byte 0, the original chunk offset
+at byte 1, the comparison offsets at bytes 2 and 3, and the 32-bit total
+and remaining lengths at bytes 4 and 8. The phases scan candidates (0),
+compare bytes (1), follow a binding for a namespace read (2), and check
+for a circular binding before linking an import (3). The cycle check
+stores its remaining hop limit at byte 16 and retains the original
+binding in the third reference.
 
 ## Strings
 

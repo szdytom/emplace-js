@@ -447,6 +447,90 @@ fn export_lists_reject_missing_and_duplicate_names_before_loading() {
 }
 
 #[test]
+fn exported_import_aliases_follow_live_and_namespace_bindings() {
+	let mut bytes = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	let mut effects = Vec::new();
+	interpreter
+		.start_named_module(
+			ModuleId(1),
+			"
+		import { forwarded, touch, source } from './bridge.js';
+		import * as bridge from './bridge.js';
+		if (forwarded !== 40 || bridge.forwarded !== 40) throw 900;
+		touch();
+		if (source.n === forwarded && bridge.forwarded === forwarded) throw forwarded;
+	",
+		)
+		.unwrap();
+	let result = loop {
+		match run(&mut interpreter, &mut effects, 1) {
+			StepStatus::WaitingForModule(request) => {
+				let specifier = interpreter
+					.pending_module_load()
+					.unwrap()
+					.specifier_bytes()
+					.collect::<Vec<_>>();
+				let (id, source) = match specifier.as_slice() {
+					b"./bridge.js" => (
+						ModuleId(2),
+						"
+						import { n, advance } from './origin.js';
+						import * as contents from './origin.js';
+						export { n as forwarded, advance as touch, contents as source };
+					",
+					),
+					b"./origin.js" => (
+						ModuleId(3),
+						"export let n = 40; export function advance() { n = n + 2; }",
+					),
+					_ => panic!("unexpected module"),
+				};
+				interpreter.provide_module(request, id, source).unwrap();
+			}
+			status => break status,
+		}
+	};
+	assert_eq!(
+		result,
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+	assert_eq!(
+		interpreter.module_export(ModuleId(2), "forwarded").unwrap(),
+		Some(HostValue::Primitive(Value::Number(42.0)))
+	);
+}
+
+#[test]
+fn circular_import_aliases_fail_during_linking() {
+	let mut bytes = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	let mut effects = Vec::new();
+	interpreter.define_native("mark", BindingId(1)).unwrap();
+	interpreter
+		.start_named_module(
+			ModuleId(1),
+			"mark(1); import { x } from './other.js'; export { x as y };",
+		)
+		.unwrap();
+	let other = waiting(run(&mut interpreter, &mut effects, 1));
+	interpreter
+		.provide_module(
+			other,
+			ModuleId(2),
+			"mark(2); import { y } from './entry.js'; export { y as x };",
+		)
+		.unwrap();
+	let entry = waiting(run(&mut interpreter, &mut effects, 1));
+	interpreter.provide_module(entry, ModuleId(1), "").unwrap();
+	assert!(matches!(
+		run(&mut interpreter, &mut effects, 1),
+		StepStatus::Failed(ScriptError::ModuleLink { .. })
+	));
+	assert!(effects.is_empty());
+}
+
+#[test]
 fn linking_loads_the_graph_before_running_any_module_body() {
 	let mut memory = [0; 32 * 1024];
 	let mut other = [0; 32 * 1024];

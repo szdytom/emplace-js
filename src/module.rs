@@ -185,7 +185,7 @@ impl<'mem> Interpreter<'mem> {
 					definition.word(4),
 					name.as_bytes(),
 				) {
-				return self.read_export(binding);
+				return self.read_export(next);
 			}
 			next = binding.edges[0];
 		}
@@ -193,11 +193,7 @@ impl<'mem> Interpreter<'mem> {
 		while let Some(alias) = self.heap.get(next) {
 			let token = self.heap.read(alias.edges[2]);
 			if syntax::matches_text(&self.heap, token, name.as_bytes()) {
-				let binding = self
-					.heap
-					.get(alias.edges[3])
-					.ok_or(ExportError::Uninitialized)?;
-				return self.read_export(binding);
+				return self.read_export(alias.edges[3]);
 			}
 			next = alias.edges[0];
 		}
@@ -206,24 +202,32 @@ impl<'mem> Interpreter<'mem> {
 
 	fn read_export(
 		&mut self,
-		binding: Record,
+		mut binding: Id,
 	) -> Result<Option<HostValue>, ExportError> {
-		if binding.data[lexical::INITIALIZED] == 0 {
-			return Err(ExportError::Uninitialized);
+		for _ in 0..self.heap.end() {
+			if binding == Id::NONE {
+				break;
+			}
+			match lexical::read_binding(&self.heap, binding) {
+				lexical::BindingRead::Indirect(target) => binding = target,
+				lexical::BindingRead::Uninitialized => break,
+				lexical::BindingRead::Value(operand) => {
+					if let Some(object) = object::operand_id(operand) {
+						return self
+							.retain(object)
+							.map(HostValue::Object)
+							.map(Some)
+							.map_err(ExportError::Object);
+					}
+					return if operand.data[0] == intrinsic::PRIMITIVE {
+						Ok(Value::decode(&operand).map(HostValue::Primitive))
+					} else {
+						Err(ExportError::UnsupportedValue)
+					};
+				}
+			}
 		}
-		let operand = lexical::operand(binding);
-		if let Some(object) = object::operand_id(operand) {
-			return self
-				.retain(object)
-				.map(HostValue::Object)
-				.map(Some)
-				.map_err(ExportError::Object);
-		}
-		if operand.data[0] == intrinsic::PRIMITIVE {
-			Ok(Value::decode(&operand).map(HostValue::Primitive))
-		} else {
-			Err(ExportError::UnsupportedValue)
-		}
+		Err(ExportError::Uninitialized)
 	}
 
 	fn pending_nodes(&self) -> impl Iterator<Item = (Id, Id, Record)> {

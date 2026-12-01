@@ -40,6 +40,7 @@ const INVOKE_SCRIPT: u8 = 6;
 const SCRIPT_RETURNED: u8 = 7;
 const RESERVE_COMPLETION: u8 = 8;
 const GENERATING: u8 = 9;
+const FOLLOW_BINDING: u8 = 10;
 
 /// Stable identifier of a native implementation.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -549,6 +550,9 @@ pub(crate) fn step<C>(
 				frame.data[GLOBAL_OFFSET] = global_offset;
 				frame.set_word(LEFT, frame.word(LEFT) - 1);
 			}
+		}
+		FOLLOW_BINDING => {
+			return (Outcome::Binding(frame.edges[NAME_CURSOR]), 1);
 		}
 		SEEK_CALLBACK => {
 			let cursor = frame.edges[NAME_CURSOR];
@@ -1137,6 +1141,18 @@ pub(crate) fn js_arguments(heap: &Heap<'_>, frame: Id) -> Id {
 		.map_or(Id::NONE, |record| record.edges[ARGUMENTS])
 }
 
+pub(crate) fn follow_binding(heap: &mut Heap<'_>, id: Id, target: Id) {
+	let mut frame = heap.read(id);
+	frame.data[PHASE] = FOLLOW_BINDING;
+	frame.data[NAME_OFFSET] = 0;
+	frame.data[GLOBAL_OFFSET] = 0;
+	frame.edges[ARGUMENTS] = Id::NONE;
+	frame.edges[GLOBAL] = Id::NONE;
+	frame.edges[GLOBAL_CURSOR] = Id::NONE;
+	frame.edges[NAME_CURSOR] = target;
+	heap.write(id, frame);
+}
+
 pub(crate) fn set_eval_result(
 	heap: &mut Heap<'_>,
 	frame: Id,
@@ -1221,7 +1237,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					builtin,
 					Some(Builtin::WeakRef | Builtin::WeakDeref)
 				);
-			record.data[PHASE] <= GENERATING
+			record.data[PHASE] <= FOLLOW_BINDING
 				&& record.data[RESUME] <= 3
 				&& if resolving {
 					optional(record.edges[ARGUMENTS], Kind::Environment)
@@ -1293,6 +1309,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					}
 					GENERATING => {
 						is(record.edges[NAME_CURSOR], Kind::Generated)
+					}
+					FOLLOW_BINDING => {
+						is(record.edges[NAME_CURSOR], Kind::Binding)
 					}
 					INVOKE_SCRIPT => {
 						is(record.edges[NAME_CURSOR], Kind::Function)

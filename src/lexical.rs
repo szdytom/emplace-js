@@ -197,6 +197,34 @@ pub(crate) fn operand(binding: Record) -> Record {
 	operand
 }
 
+pub(crate) enum BindingRead {
+	Value(Record),
+	Indirect(Id),
+	Uninitialized,
+}
+
+pub(crate) fn read_binding(heap: &Heap<'_>, binding: Id) -> BindingRead {
+	let cell = heap.read(binding);
+	let definition = heap.read(cell.edges[DEFINITION]);
+	if definition.data[0] & IMPORTED != 0 {
+		if definition.edges[3] == Id::NONE {
+			let import = heap.read(definition.edges[2]);
+			let target = import.edges[crate::module::TARGET];
+			if target != Id::NONE {
+				return BindingRead::Value(crate::module::namespace(target));
+			}
+		} else if definition.edges[4] != Id::NONE {
+			return BindingRead::Indirect(definition.edges[4]);
+		}
+		return BindingRead::Uninitialized;
+	}
+	if cell.data[INITIALIZED] != 0 {
+		BindingRead::Value(operand(cell))
+	} else {
+		BindingRead::Uninitialized
+	}
+}
+
 pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	let is = |id, kind| heap.get(id).is_some_and(|entry| entry.kind == kind);
 	let optional = |id, kind| id == Id::NONE || is(id, kind);

@@ -1325,13 +1325,18 @@ fn namespace_property(
 		SearchStep::Pending => return Ok(()),
 		SearchStep::Missing => Record::new(Kind::Operand),
 		SearchStep::Found(binding) => {
-			let cell = heap.read(binding);
-			if cell.data[lexical::INITIALIZED] == 0 {
-				raise_runtime(heap, job, REFERENCE);
-				job.set_word(4, instruction.word(24));
-				return Ok(());
+			match lexical::read_binding(heap, binding) {
+				lexical::BindingRead::Value(value) => value,
+				lexical::BindingRead::Indirect(target) => {
+					linking::follow_value(heap, frame, target);
+					return Ok(());
+				}
+				lexical::BindingRead::Uninitialized => {
+					raise_runtime(heap, job, REFERENCE);
+					job.set_word(4, instruction.word(24));
+					return Ok(());
+				}
 			}
-			lexical::operand(cell)
 		}
 	};
 	result.edges[0] = object.edges[0];
@@ -1639,33 +1644,15 @@ fn invoke<C>(
 			}
 		}
 		Outcome::Binding(binding) => {
-			let local = heap.read(binding);
-			let definition = heap.read(local.edges[lexical::DEFINITION]);
-			let imported = definition.data[0] & lexical::IMPORTED != 0;
-			let assigning = matches!(op, Op::SetName | Op::UpdateName);
-			if imported && assigning {
-				raise_runtime(heap, job, TYPE);
-				return Ok(work);
-			}
-			if imported && definition.edges[3] == Id::NONE {
-				let imported = heap.read(definition.edges[2]);
-				let value = module::namespace(imported.edges[module::TARGET]);
-				job.edges[STACK] =
-					native::push_operand(heap, frame, job.edges[STACK], value);
-				job.edges[ACTIVE] = instruction.edges[0];
-				job.edges[NATIVE] = Id::NONE;
-				return Ok(work);
-			}
-			let cell = if imported {
-				heap.read(definition.edges[4])
-			} else {
-				local
-			};
-			if cell.data[lexical::INITIALIZED] == 0 {
-				raise_runtime(heap, job, REFERENCE);
-				job.set_word(4, instruction.word(24));
-			} else if assigning {
-				if definition.data[0] & lexical::CONSTANT != 0 {
+			if matches!(op, Op::SetName | Op::UpdateName) {
+				let cell = heap.read(binding);
+				let definition = heap.read(cell.edges[lexical::DEFINITION]);
+				if definition.data[0] & lexical::IMPORTED != 0 {
+					raise_runtime(heap, job, TYPE);
+				} else if cell.data[lexical::INITIALIZED] == 0 {
+					raise_runtime(heap, job, REFERENCE);
+					job.set_word(4, instruction.word(24));
+				} else if definition.data[0] & lexical::CONSTANT != 0 {
 					raise_runtime(heap, job, TYPE);
 				} else {
 					let value = if op == Op::UpdateName {
@@ -1698,14 +1685,25 @@ fn invoke<C>(
 					job.edges[ACTIVE] = instruction.edges[0];
 				}
 			} else {
-				let operand = lexical::operand(cell);
-				job.edges[STACK] = native::push_operand(
-					heap,
-					frame,
-					job.edges[STACK],
-					operand,
-				);
-				job.edges[ACTIVE] = instruction.edges[0];
+				match lexical::read_binding(heap, binding) {
+					lexical::BindingRead::Value(operand) => {
+						job.edges[STACK] = native::push_operand(
+							heap,
+							frame,
+							job.edges[STACK],
+							operand,
+						);
+						job.edges[ACTIVE] = instruction.edges[0];
+					}
+					lexical::BindingRead::Indirect(target) => {
+						native::follow_binding(heap, frame, target);
+						return Ok(work);
+					}
+					lexical::BindingRead::Uninitialized => {
+						raise_runtime(heap, job, REFERENCE);
+						job.set_word(4, instruction.word(24));
+					}
+				}
 			}
 		}
 		Outcome::Resolved(_) if matches!(op, Op::SetName | Op::UpdateName) => {

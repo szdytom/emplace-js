@@ -10,6 +10,9 @@ const USING_ALIASES: usize = 12;
 
 const SCANNING: u8 = 0;
 const COMPARING: u8 = 1;
+const FOLLOW_VALUE: u8 = 2;
+const CHECK_CHAIN: u8 = 3;
+const CHAIN_BUDGET: usize = 16;
 
 const VALIDATE_LOCAL: u8 = 0;
 const VALIDATE_DIRECT: u8 = 1;
@@ -100,6 +103,9 @@ fn prepare_alias(heap: &Heap<'_>, env: Id, alias: Id) -> Record {
 
 pub(crate) fn search_step(heap: &mut Heap<'_>, id: Id, env: Id) -> SearchStep {
 	let mut search = heap.read(id);
+	if search.data[0] == FOLLOW_VALUE {
+		return SearchStep::Found(search.edges[CANDIDATE]);
+	}
 	let Some(candidate) = heap.get(search.edges[CANDIDATE]) else {
 		if search.data[USING_ALIASES] == 0
 			&& let Some(scope) = heap.get(env)
@@ -160,6 +166,16 @@ pub(crate) fn search_step(heap: &mut Heap<'_>, id: Id, env: Id) -> SearchStep {
 	SearchStep::Pending
 }
 
+pub(crate) fn follow_value(heap: &mut Heap<'_>, id: Id, binding: Id) {
+	let mut search = heap.read(id);
+	search.data[0] = FOLLOW_VALUE;
+	search.data[USING_ALIASES] = 0;
+	search.edges[CANDIDATE] = binding;
+	search.edges[LEFT] = Id::NONE;
+	search.edges[RIGHT] = Id::NONE;
+	heap.write(id, search);
+}
+
 pub(crate) enum LinkStep {
 	Pending,
 	Done,
@@ -179,27 +195,46 @@ pub(crate) fn link_step(
 		*frame = heap.allocate(prepare_alias(heap, env, first))?;
 		return Ok(LinkStep::Pending);
 	}
-	let result = search_step(heap, *frame, env);
-	if matches!(result, SearchStep::Pending) {
-		return Ok(LinkStep::Pending);
-	}
-	let alias = heap.read(heap.read(*frame).edges[IMPORT]);
+	let mut search = heap.read(*frame);
+	let alias = heap.read(search.edges[IMPORT]);
 	let definition = alias.edges[1];
 	let mut declaration = heap.read(definition);
-	match result {
-		SearchStep::Found(binding) => {
-			declaration.edges[4] = binding;
-			heap.write(definition, declaration);
-			if alias.edges[0] == Id::NONE {
-				*frame = Id::NONE;
-				Ok(LinkStep::Done)
-			} else {
-				heap.write(*frame, prepare_alias(heap, env, alias.edges[0]));
-				Ok(LinkStep::Pending)
+	if search.data[0] != CHECK_CHAIN {
+		return Ok(match search_step(heap, *frame, env) {
+			SearchStep::Pending => LinkStep::Pending,
+			SearchStep::Missing => LinkStep::Missing(declaration.word(16)),
+			SearchStep::Found(binding) => {
+				search.data[0] = CHECK_CHAIN;
+				search.data[USING_ALIASES] = 0;
+				search.set_word(CHAIN_BUDGET, heap.end());
+				search.edges[CANDIDATE] = binding;
+				search.edges[LEFT] = binding;
+				search.edges[RIGHT] = Id::NONE;
+				heap.write(*frame, search);
+				LinkStep::Pending
 			}
-		}
-		SearchStep::Missing => Ok(LinkStep::Missing(declaration.word(16))),
-		SearchStep::Pending => unreachable!(),
+		});
+	}
+	let candidate =
+		heap.read(search.edges[CANDIDATE]).edges[lexical::DEFINITION];
+	if candidate == definition || search.word(CHAIN_BUDGET) == 0 {
+		return Ok(LinkStep::Missing(declaration.word(16)));
+	}
+	let target = heap.read(candidate);
+	if target.data[0] & lexical::IMPORTED != 0 && target.edges[4] != Id::NONE {
+		search.edges[CANDIDATE] = target.edges[4];
+		search.set_word(CHAIN_BUDGET, search.word(CHAIN_BUDGET) - 1);
+		heap.write(*frame, search);
+		return Ok(LinkStep::Pending);
+	}
+	declaration.edges[4] = search.edges[LEFT];
+	heap.write(definition, declaration);
+	if alias.edges[0] == Id::NONE {
+		*frame = Id::NONE;
+		Ok(LinkStep::Done)
+	} else {
+		heap.write(*frame, prepare_alias(heap, env, alias.edges[0]));
+		Ok(LinkStep::Pending)
 	}
 }
 
@@ -341,7 +376,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						record.word(4),
 					)));
 	}
-	record.data[0] <= COMPARING
+	record.data[0] <= CHECK_CHAIN
 		&& record.word(4) != 0
 		&& syntax::has_span(
 			heap,
@@ -359,6 +394,13 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			},
 		)
 		&& optional(record.edges[IMPORT], Kind::ImportName)
+		&& (record.data[0] != FOLLOW_VALUE
+			|| is(record.edges[CANDIDATE], Kind::Binding))
+		&& (record.data[0] != CHECK_CHAIN
+			|| (is(record.edges[IMPORT], Kind::ImportName)
+				&& is(record.edges[CANDIDATE], Kind::Binding)
+				&& is(record.edges[LEFT], Kind::Binding)
+				&& record.word(CHAIN_BUDGET) <= heap.end()))
 		&& (record.data[0] != COMPARING
 			|| (record.edges[CANDIDATE] != Id::NONE
 				&& record.word(8) != 0
