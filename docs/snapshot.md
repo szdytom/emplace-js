@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 195 |
+| 8 | 4 | Format version, currently 196 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -190,7 +190,7 @@ All payload integers are unsigned unless otherwise specified.
 | 156 | Array mutation | Receiver operand, optional arguments, optional pending length or element | Method, phase, and reverse traversal flag at 0 through 2. The captured length or remaining count starts at 8, the target index at 16, and the source index at 24. Each is 64-bit. |
 | 157 | BigInt | First and last magnitude chunks | Negative flag at 0, construction flag at 1, and 32-bit limb count at 4. |
 | 158 | BigInt magnitude chunk | Next more significant chunk and previous less significant chunk | Nine little-endian 32-bit limbs in ascending order of significance. |
-| 159 | BigInt literal parsing | Optional source cursor, mutable magnitude, optional limb cursor | Phase, radix, and input offset at 0 through 2, 32-bit remaining source length and limb index at 4 and 8, and 64-bit multiplication carry at 16. |
+| 159 | BigInt parsing | Optional source cursor, mutable magnitude, optional limb cursor | Phase, radix, input offset, and input grammar state at 0 through 3, 32-bit remaining input length and limb index at 4 and 8, and 64-bit multiplication carry at 16. |
 | 160 | BigInt comparison | Optional left and right limb cursors | Negative flag at 0 and 32-bit remaining limb count at 4. |
 | 161 | BigInt sum | Left and right inputs or limb cursors, mutable result magnitude, optional comparison or last nonzero chunk | Phase, arithmetic flags, carry or borrow at 0 through 2, and 32-bit limb index, left length, right length, and last nonzero length at 4, 8, 12, and 16. |
 

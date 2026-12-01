@@ -18,11 +18,17 @@ const CURSOR: usize = 2;
 const PHASE: usize = 0;
 const RADIX: usize = 1;
 const OFFSET: usize = 2;
+const INPUT_MODE: usize = 3;
 const REMAINING: usize = 4;
 const INDEX: usize = 8;
 const CARRY: usize = 16;
 const READ: u8 = 0;
 const MULTIPLY: u8 = 1;
+const LITERAL: u8 = 0;
+const STRING_LEADING: u8 = 1;
+const STRING_NEEDS_DIGIT: u8 = 2;
+const STRING_DIGITS: u8 = 3;
+const STRING_TRAILING: u8 = 4;
 
 pub(crate) fn operand(value: Id) -> Record {
 	let mut operand = Record::new(Kind::Operand);
@@ -90,12 +96,7 @@ pub(crate) fn start_literal(
 		if first == b'0' {
 			let (prefix, cursor, offset) =
 				syntax::read_source(heap, cursor, offset);
-			if let Some(base) = match prefix {
-				b'x' | b'X' => Some(16),
-				b'o' | b'O' => Some(8),
-				b'b' | b'B' => Some(2),
-				_ => None,
-			} {
+			if let Some(base) = syntax::base_prefix(prefix) {
 				radix = base;
 				name = Name {
 					cursor,
@@ -105,6 +106,27 @@ pub(crate) fn start_literal(
 			}
 		}
 	}
+	start_parse(heap, name, radix, LITERAL)
+}
+
+pub(crate) fn start_string(
+	heap: &mut Heap<'_>,
+	text: Record,
+) -> Result<Id, MemoryError> {
+	let name = Name {
+		cursor: text.edges[0],
+		offset: 0,
+		length: text.word(4),
+	};
+	start_parse(heap, name, 10, STRING_LEADING)
+}
+
+fn start_parse(
+	heap: &mut Heap<'_>,
+	name: Name,
+	radix: u8,
+	mode: u8,
+) -> Result<Id, MemoryError> {
 	heap.require(2)?;
 	let mut magnitude = Record::new(Kind::BigInt);
 	magnitude.data[BUILDING] = 1;
@@ -114,6 +136,7 @@ pub(crate) fn start_literal(
 	state.set_word(REMAINING, name.length);
 	state.data[RADIX] = radix;
 	state.data[OFFSET] = name.offset;
+	state.data[INPUT_MODE] = mode;
 	heap.allocate(state)
 }
 
@@ -135,21 +158,73 @@ pub(crate) fn parse_step(
 	if state.data[PHASE] == READ {
 		let remaining = state.word(REMAINING);
 		if remaining == 0 {
-			return Ok(Parse::Done(result));
+			return Ok(if state.data[INPUT_MODE] == STRING_NEEDS_DIGIT {
+				Parse::Invalid
+			} else {
+				Parse::Done(result)
+			});
 		}
-		if state.edges[SOURCE] == Id::NONE {
+		let source = state.edges[SOURCE];
+		let input_offset = state.data[OFFSET];
+		if source == Id::NONE {
 			return Ok(Parse::Invalid);
 		}
 		let (byte, cursor, offset) =
-			syntax::read_source(heap, state.edges[SOURCE], state.data[OFFSET]);
-		if byte != b'_' {
-			let Some(digit) = char::from(byte).to_digit(u32::from(radix))
-			else {
+			syntax::read_source(heap, source, input_offset);
+		let mode = state.data[INPUT_MODE];
+		if mode != LITERAL {
+			let width =
+				syntax::source_spacing(heap, source, input_offset, byte).0;
+			if width != 0 {
+				if mode == STRING_NEEDS_DIGIT || u32::from(width) > remaining {
+					return Ok(Parse::Invalid);
+				}
+				let (mut cursor, mut offset) = (cursor, offset);
+				for _ in 1..width {
+					(_, cursor, offset) =
+						syntax::read_source(heap, cursor, offset);
+				}
+				if mode == STRING_DIGITS {
+					state.data[INPUT_MODE] = STRING_TRAILING;
+				}
+				consume_input(&mut state, cursor, offset, u32::from(width));
+				heap.write(id, state);
+				return Ok(Parse::Pending);
+			}
+			if mode == STRING_TRAILING {
+				return Ok(Parse::Invalid);
+			}
+			if mode == STRING_LEADING {
+				if matches!(byte, b'+' | b'-') {
+					let mut magnitude = magnitude;
+					magnitude.data[SIGN] = u8::from(byte == b'-');
+					heap.write(result, magnitude);
+					state.data[INPUT_MODE] = STRING_NEEDS_DIGIT;
+					consume_input(&mut state, cursor, offset, 1);
+					heap.write(id, state);
+					return Ok(Parse::Pending);
+				}
+				if byte == b'0' && remaining >= 2 && cursor != Id::NONE {
+					let (prefix, cursor, offset) =
+						syntax::read_source(heap, cursor, offset);
+					if let Some(base) = syntax::base_prefix(prefix) {
+						state.data[RADIX] = base;
+						state.data[INPUT_MODE] = STRING_NEEDS_DIGIT;
+						consume_input(&mut state, cursor, offset, 2);
+						heap.write(id, state);
+						return Ok(Parse::Pending);
+					}
+				}
+			}
+			state.data[INPUT_MODE] = STRING_DIGITS;
+		}
+		if mode != LITERAL || byte != b'_' {
+			let Some(digit) = syntax::radix_digit(byte, radix) else {
 				return Ok(Parse::Invalid);
 			};
 			if length == 0 {
 				if digit != 0 {
-					append_limb(heap, result, magnitude, digit)?;
+					append_limb(heap, result, magnitude, u32::from(digit))?;
 				}
 			} else {
 				state.data[PHASE] = MULTIPLY;
@@ -158,9 +233,7 @@ pub(crate) fn parse_step(
 				state.set_number(CARRY, u64::from(digit));
 			}
 		}
-		state.set_word(REMAINING, remaining - 1);
-		state.edges[SOURCE] = cursor;
-		state.data[OFFSET] = offset;
+		consume_input(&mut state, cursor, offset, 1);
 	} else {
 		let carry = state.number(CARRY);
 		let index = state.word(INDEX);
@@ -189,9 +262,18 @@ pub(crate) fn parse_step(
 	Ok(Parse::Pending)
 }
 
+fn consume_input(state: &mut Record, cursor: Id, offset: u8, width: u32) {
+	state.set_word(REMAINING, state.word(REMAINING) - width);
+	state.edges[SOURCE] = cursor;
+	state.data[OFFSET] = offset;
+}
+
 pub(crate) fn finish(heap: &mut Heap<'_>, value: Id) {
 	let mut magnitude = heap.read(value);
 	magnitude.data[BUILDING] = 0;
+	if is_zero(magnitude) {
+		magnitude.data[SIGN] = 0;
+	}
 	heap.write(value, magnitude);
 }
 
@@ -208,6 +290,38 @@ pub(crate) fn simple_order(left: Record, right: Record) -> Option<Ordering> {
 
 fn signed_order(order: Ordering, negative: bool) -> Ordering {
 	if negative { order.reverse() } else { order }
+}
+
+fn binary_limb(significand: u64, shift: i32, index: u32) -> u32 {
+	let offset = index as i32 * 32 - shift;
+	match offset {
+		-31..=-1 => (significand << -offset) as u32,
+		0..=63 => (significand >> offset) as u32,
+		_ => 0,
+	}
+}
+
+pub(crate) fn from_number(
+	heap: &mut Heap<'_>,
+	number: f64,
+) -> Result<Id, MemoryError> {
+	let mut value = Record::new(Kind::BigInt);
+	if number == 0.0 {
+		return heap.allocate(value);
+	}
+	let bits = number.abs().to_bits();
+	let exponent = (bits >> 52) as i32 - 1023;
+	let length = exponent as u32 / 32 + 1;
+	let significand = (bits & ((1 << 52) - 1)) | (1 << 52);
+	let shift = exponent - 52;
+	heap.require(1 + length.div_ceil(LIMBS as u32))?;
+	value.data[SIGN] = u8::from(number < 0.0);
+	let id = heap.allocate(value)?;
+	for index in 0..length {
+		let value = heap.read(id);
+		append_limb(heap, id, value, binary_limb(significand, shift, index))?;
+	}
+	Ok(id)
 }
 
 pub(crate) fn compare_number(
@@ -245,12 +359,7 @@ pub(crate) fn compare_number(
 	}
 	let mut tail = integer.edges[TAIL];
 	for index in (0..length).rev() {
-		let component_offset = index as i32 * 32 - shift;
-		let component = match component_offset {
-			-31..=-1 => (significand << -component_offset) as u32,
-			0..=63 => (significand >> component_offset) as u32,
-			_ => 0,
-		};
+		let component = binary_limb(significand, shift, index);
 		let chunk = heap.read(tail);
 		let offset = index as usize % LIMBS;
 		let order = chunk.word(offset * 4).cmp(&component);
@@ -564,6 +673,7 @@ fn valid_parse(heap: &Heap<'_>, state: Record) -> bool {
 		return false;
 	};
 	if !matches!(radix, 2 | 8 | 10 | 16)
+		|| state.data[INPUT_MODE] > STRING_TRAILING
 		|| !syntax::valid_cursor(heap, state.edges[SOURCE], state.data[OFFSET])
 		|| state.edges[3..].iter().any(|&edge| edge != Id::NONE)
 	{
@@ -575,6 +685,7 @@ fn valid_parse(heap: &Heap<'_>, state: Record) -> bool {
 	}
 	if phase != MULTIPLY
 		|| value.data[BUILDING] != 1
+		|| !matches!(state.data[INPUT_MODE], LITERAL | STRING_DIGITS)
 		|| index > value.word(LENGTH)
 		|| !limb_count_valid(heap, index)
 		|| state.number(CARRY) >= u64::from(radix)

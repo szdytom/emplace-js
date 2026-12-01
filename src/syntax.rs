@@ -574,14 +574,22 @@ fn spacing(heap: &Heap<'_>, state: &Record, byte: u8) -> (u8, bool) {
 	{
 		return (0, false);
 	}
+	source_spacing(heap, state.edges[INPUT], state.data[OFFSET], byte)
+}
+
+pub(crate) fn source_spacing(
+	heap: &Heap<'_>,
+	cursor: Id,
+	offset: u8,
+	byte: u8,
+) -> (u8, bool) {
 	match byte {
 		b' ' | b'\t' | 0x0b | 0x0c => return (1, false),
 		b'\r' | b'\n' => return (1, true),
 		0xc2 | 0xe1 | 0xe2 | 0xe3 | 0xef => {}
 		_ => return (0, false),
 	}
-	let (_, id, offset) =
-		read_source(heap, state.edges[INPUT], state.data[OFFSET]);
+	let (_, id, offset) = read_source(heap, cursor, offset);
 	if id == Id::NONE {
 		return (0, false);
 	}
@@ -617,7 +625,7 @@ fn length(state: &Record) -> u32 {
 	state.word(POSITION) - state.word(TOKEN_POSITION)
 }
 
-fn base_prefix(byte: u8) -> Option<u8> {
+pub(crate) fn base_prefix(byte: u8) -> Option<u8> {
 	match byte {
 		b'b' | b'B' => Some(2),
 		b'o' | b'O' => Some(8),
@@ -626,7 +634,7 @@ fn base_prefix(byte: u8) -> Option<u8> {
 	}
 }
 
-fn radix_digit(byte: u8, radix: u8) -> Option<u8> {
+pub(crate) fn radix_digit(byte: u8, radix: u8) -> Option<u8> {
 	let digit = match byte {
 		b'0'..=b'9' => byte - b'0',
 		b'a'..=b'z' => byte - b'a' + 10,

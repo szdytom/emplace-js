@@ -680,6 +680,10 @@ pub(crate) enum Outcome {
 		left: Id,
 		right: Id,
 	},
+	ConvertBigInt {
+		input: Record,
+		cursor: Id,
+	},
 	ArrayRange,
 	ArrayBegin {
 		length: u32,
@@ -2054,6 +2058,18 @@ pub(crate) fn step<C>(
 					evaluation::same_value(&left, &right)
 				};
 				return (Outcome::Return(Value::Boolean(result)), 1);
+			}
+			Builtin::BigInt => {
+				let input = heap
+					.get(frame.edges[ARGUMENTS])
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				return (
+					Outcome::ConvertBigInt {
+						input,
+						cursor: frame.edges[NAME_CURSOR],
+					},
+					1,
+				);
 			}
 			Builtin::Number => {
 				let number = match heap.get(frame.edges[ARGUMENTS]) {
@@ -4853,6 +4869,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							_ => optional(cursor, Kind::SymbolString),
 						}
 					}
+					INVOKE_BUILTIN
+						if matches!(builtin, Some(Builtin::BigInt)) =>
+						{
+							let cursor = record.edges[NAME_CURSOR];
+							optional(cursor, Kind::Coercion) || is(cursor, Kind::BigIntParse)
+						}
 					INVOKE_BUILTIN
 						if matches!(builtin, Some(Builtin::Number | Builtin::NumberToString | Builtin::NumberToFixed | Builtin::NumberToExponential | Builtin::NumberToPrecision | Builtin::GlobalIsFinite | Builtin::GlobalIsNaN)) =>
 					{

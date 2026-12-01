@@ -370,3 +370,71 @@ fn bigint_literals_reject_invalid_suffixes_and_radix_digits() {
 		);
 	}
 }
+
+#[test]
+fn bigint_factory_and_string_comparisons_resume_coercion() {
+	let source = r#"
+		let conversions = 0;
+		const value = {
+			[Symbol.toPrimitive](hint) {
+				if (hint !== 'number') throw 1;
+				conversions++;
+				return '\uFEFF\u2005\t-1234567890123456789012345678901234567890\u2028';
+			}
+		};
+		const integer = BigInt(value);
+		if (integer !== -1234567890123456789012345678901234567890n ||
+		    conversions !== 1 || BigInt(integer) !== integer ||
+		    BigInt(true) !== 1n || BigInt(false) !== 0n ||
+		    BigInt(-0) !== 0n || BigInt(' -000 ') !== 0n ||
+		    BigInt('\t\uFEFF') !== 0n || BigInt(' +00042 ') !== 42n ||
+		    BigInt(' 0X2A ') !== 42n || BigInt('0O52') !== 42n ||
+		    BigInt('0b101010') !== 42n) throw 2;
+		if (BigInt(Number.MAX_VALUE) != Number.MAX_VALUE ||
+		    BigInt(-Number.MAX_VALUE) != -Number.MAX_VALUE ||
+		    BigInt(9007199254740992) !== 9007199254740992n ||
+		    BigInt(-4294967297) !== -4294967297n) throw 3;
+		if (integer != ' -1234567890123456789012345678901234567890 ' ||
+		    ' -1234567890123456789012345678901234567891 ' >= integer ||
+		    integer >= '-1234567890123456789012345678901234567889' ||
+		    1n == '1.0' || '1e0' == 1n || 1n < 'Infinity' || '1z' >= 1n ||
+		    0n != '' || '' < 0n || 0n > '\u202F' || '0x2a' != 42n || 42n === '42') throw 4;
+		for (const invalid of ['1_0', '0x', '+0b1', '-0o7', '+ 1', '4 2', '42n', '42e0', '0b102']) {
+			try { BigInt(invalid); throw 5; }
+			catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+		}
+		for (const invalid of [1.5, NaN, Infinity, -Infinity]) {
+			try { BigInt(invalid); throw 6; }
+			catch (error) { if (!(error instanceof RangeError)) throw error; }
+		}
+		for (const invalid of [undefined, null, Symbol()]) {
+			try { BigInt(invalid); throw 7; }
+			catch (error) { if (!(error instanceof TypeError)) throw error; }
+		}
+		try { new BigInt(value); throw 8; }
+		catch (error) { if (!(error instanceof TypeError) || conversions !== 1) throw error; }
+		const sentinel = {};
+		try { BigInt({ valueOf() { throw sentinel; } }); throw 9; }
+		catch (error) { if (error !== sentinel) throw error; }
+		throw Number(BigInt('42'));
+	"#;
+	let mut memory = vec![0; 256 * 1024];
+	let mut other = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1200 {
+		let status = interpreter.step(43);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, number(42.0));
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut other);
+		interpreter =
+			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("BigInt conversions did not finish");
+}

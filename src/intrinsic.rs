@@ -241,6 +241,7 @@ pub(crate) enum Builtin {
 	ArrayOf,
 	ArrayFill,
 	ArrayCopyWithin,
+	BigInt,
 }
 
 impl Builtin {
@@ -458,6 +459,7 @@ impl Builtin {
 			210 => Self::ArrayOf,
 			211 => Self::ArrayFill,
 			212 => Self::ArrayCopyWithin,
+			213 => Self::BigInt,
 			_ => return None,
 		})
 	}
@@ -672,6 +674,7 @@ impl Builtin {
 			Self::DateSetter => crate::date::setter::signature(method)?,
 			Self::DateToJson => ("toJSON", 1.0),
 			Self::Number => ("Number", 1.0),
+			Self::BigInt => ("BigInt", 1.0),
 			Self::NumberValueOf => ("valueOf", 0.0),
 			Self::NumberToString => ("toString", 1.0),
 			Self::NumberToLocaleString => ("toLocaleString", 0.0),
@@ -874,6 +877,7 @@ pub(crate) fn global(heap: &Heap<'_>, instruction: Record) -> Option<Record> {
 			operand.data[1] = Builtin::Number as u8;
 		}
 		b"String" => return Some(callable_value(Builtin::String)),
+		b"BigInt" => return Some(callable_value(Builtin::BigInt)),
 		b"Map" => return Some(callable_value(Builtin::Map)),
 		b"Set" => return Some(callable_value(Builtin::Set)),
 		b"DataView" => return Some(callable_value(Builtin::DataView)),
