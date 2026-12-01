@@ -88,7 +88,7 @@ All payload integers are unsigned unless otherwise specified.
 | 53 | Array item | Next item, previous item, referenced value | Value payload and 32-bit index at 24 |
 | 54 | Array index lookup | Next candidate and previous item | 32-bit target index at 0 |
 | 55 | Control-flow handler | Previous stack slot, handler instruction, saved lexical environment, pending abrupt operand or continue target | Handler type at 0, pending completion at 1, saved error payload at 4 |
-| 56 | Error object | | Error phase at 0 and source offset at 4 when present |
+| 56 | Error object | Optional message string | Error phase at 0, explicit error class at 1, source offset at 4 when present |
 | 57 | Promise reaction | Next reaction, source promise, destination promise or awaiting task, fulfillment callback, rejection callback | Reaction type at 0, with callback (0), await (1), forwarding (2), and adoption (3) |
 | 58 | Promise reaction queue | First ready reaction, last ready reaction, selected awaiting task | |
 | 59 | String index access | Current text chunk | Chunk offset at 0 and remaining UTF-16 units at 4 |

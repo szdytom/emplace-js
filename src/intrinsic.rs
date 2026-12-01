@@ -1,5 +1,5 @@
 use crate::heap::{Heap, Id, Record};
-use crate::{Value, syntax};
+use crate::{Value, error, syntax};
 
 pub(crate) const PRIMITIVE: u8 = 0;
 pub(crate) const NATIVE_FUNCTION: u8 = 1;
@@ -52,6 +52,7 @@ pub(crate) enum Builtin {
 	PromiseConstructor,
 	PromiseResolveFunction,
 	PromiseRejectFunction,
+	ErrorConstructor,
 }
 
 impl Builtin {
@@ -84,6 +85,7 @@ impl Builtin {
 			25 => Self::PromiseConstructor,
 			26 => Self::PromiseResolveFunction,
 			27 => Self::PromiseRejectFunction,
+			28 => Self::ErrorConstructor,
 			_ => return None,
 		})
 	}
@@ -151,6 +153,9 @@ pub(crate) fn global(heap: &Heap<'_>, instruction: Record) -> Option<Record> {
 			operand.data[1] = Builtin::ArrayBuffer as u8;
 		}
 		name => {
+			if let Some(error) = error::Class::lookup(name) {
+				return Some(error.constructor());
+			}
 			let element = crate::buffer::Element::lookup(name)?;
 			operand.data[0] = BUILTIN_FUNCTION;
 			operand.data[1] = Builtin::TypedArray as u8;
@@ -328,6 +333,10 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 					operand.edges[2] == Id::NONE
 						&& crate::buffer::Element::decode(operand.data[3])
 							.is_some()
+				}
+				Some(Builtin::ErrorConstructor) => {
+					operand.edges[2] == Id::NONE
+						&& error::Class::decode(operand.data[3]).is_some()
 				}
 				Some(Builtin::ArrayPush | Builtin::ArrayPop) => {
 					operand.edges[2] == Id::NONE

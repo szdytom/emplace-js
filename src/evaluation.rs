@@ -8,7 +8,7 @@ use crate::native::{self, HostTick, NativeBinding, Outcome};
 use crate::object;
 use crate::syntax::{self, LexStep};
 use crate::{
-	Interpreter, MemoryError, ScriptError, StartError, StepStatus, Value,
+	Interpreter, MemoryError, ScriptError, StartError, StepStatus, Value, error,
 };
 use crate::{array, buffer, date, finalizer, generated};
 use crate::{promise, reaction};
@@ -560,13 +560,23 @@ pub(crate) fn error_operand(
 	}
 }
 
-fn error_name(phase: u8) -> &'static str {
+pub(crate) fn error_class(phase: u8) -> error::Class {
 	match phase {
-		REFERENCE => "ReferenceError",
-		SYNTAX | LINK_FAILED => "SyntaxError",
-		TYPE | LOAD_FAILED => "TypeError",
-		RANGE => "RangeError",
+		REFERENCE => error::Class::Reference,
+		SYNTAX | LINK_FAILED => error::Class::Syntax,
+		TYPE | LOAD_FAILED => error::Class::Type,
+		RANGE => error::Class::Range,
 		_ => unreachable!(),
+	}
+}
+
+pub(crate) fn error_phase(class: error::Class) -> u8 {
+	match class {
+		error::Class::Reference => REFERENCE,
+		error::Class::Syntax => SYNTAX,
+		error::Class::Type => TYPE,
+		error::Class::Range => RANGE,
+		_ => THROW,
 	}
 }
 
@@ -1477,6 +1487,13 @@ fn invoke<C>(
 			);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
+		Outcome::ErrorObject { class, message } => {
+			let id = error::allocate(heap, class, message)?;
+			let operand = object::from_id(heap, id).unwrap();
+			job.edges[STACK] =
+				native::push_operand(heap, frame, job.edges[STACK], operand);
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
 		Outcome::ArrayBegin { length, items } => {
 			let array = array::allocate(heap, length)?;
 			native::array_begin(heap, frame, array, items);
@@ -2006,16 +2023,30 @@ fn execute(
 			let mut property = Record::new(Kind::Operand);
 			property.edges[0] = operand.edges[0];
 			if operand.data[0] == intrinsic::ERROR_OBJECT {
-				let string = if named(heap, instruction, b"name") {
-					Some(error_name(heap.read(operand.edges[1]).data[0]))
+				let error = heap.read(operand.edges[1]);
+				let class = error::class(error);
+				if named(heap, instruction, b"name") {
+					property = text::operand(text::ascii(heap, class.name())?);
 				} else if named(heap, instruction, b"message") {
-					Some("")
-				} else {
-					None
-				};
-				if let Some(value) = string {
-					property = text::operand(text::ascii(heap, value)?);
+					let message = if error.edges[0] == Id::NONE {
+						text::ascii(heap, "")?
+					} else {
+						error.edges[0]
+					};
+					property = text::operand(message);
+				} else if named(heap, instruction, b"constructor") {
+					property = class.constructor();
+				}
+				property.edges[0] = operand.edges[0];
+			} else if operand.data[0] == intrinsic::BUILTIN_FUNCTION
+				&& operand.data[1] == intrinsic::Builtin::ErrorConstructor as u8
+			{
+				if named(heap, instruction, b"name") {
+					let class = error::Class::decode(operand.data[3]).unwrap();
+					property = text::operand(text::ascii(heap, class.name())?);
 					property.edges[0] = operand.edges[0];
+				} else if named(heap, instruction, b"length") {
+					Value::Number(1.0).encode(&mut property);
 				}
 			} else if matches!(
 				operand.data[0],
@@ -2215,8 +2246,11 @@ fn equal(left: &Record, right: &Record) -> bool {
 	match left.data[0] {
 		intrinsic::PRIMITIVE => Value::decode(left) == Value::decode(right),
 		intrinsic::NATIVE_FUNCTION => left.number(16) == right.number(16),
-		intrinsic::NAMESPACE | intrinsic::BUILTIN_FUNCTION => {
+		intrinsic::NAMESPACE => left.data[1] == right.data[1],
+		intrinsic::BUILTIN_FUNCTION => {
 			left.data[1] == right.data[1]
+				&& left.data[3] == right.data[3]
+				&& left.edges[1] == right.edges[1]
 		}
 		intrinsic::SCRIPT_FUNCTION
 		| intrinsic::TEXT
@@ -2442,9 +2476,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					_ => false,
 				}
 		}
-		Kind::ErrorObject => {
-			record.data[0] != THROW && catchable(record.data[0])
-		}
+		Kind::ErrorObject => error::valid(heap, record),
 		_ => unreachable!(),
 	}
 }

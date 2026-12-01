@@ -39,6 +39,26 @@ fn catch_receives_values_and_runtime_errors_and_restores_scope() {
 }
 
 #[test]
+fn error_objects_distinguish_constructor_identity_and_keep_messages() {
+	for source in [
+		"try { throw new TypeError('bad'); } catch (e) { if (e.constructor === TypeError && e.constructor !== Error && e.name === 'TypeError' && e.message === 'bad') throw 42; }",
+		"try { null.value; } catch (e) { if (e.constructor === TypeError && e.message === '') throw 42; }",
+		"const err = RangeError(42); if (err.message === '42' && err.constructor.name === 'RangeError') throw 42;",
+		"const err = new URIError(); if (err.constructor === URIError && typeof err === 'object' && typeof Error === 'function') throw 42;",
+		"try { await Promise.reject(new Error('failed')); } catch (e) { if (e.constructor === Error && e.message === 'failed') throw 42; }",
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert_eq!(
+			drive(&mut interpreter),
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
+			"{source}"
+		);
+	}
+}
+
+#[test]
 fn finally_runs_on_normal_returned_and_thrown_completions() {
 	for source in [
 		"let n = 0; try { n = 40; } finally { n = n + 2; } throw n;",

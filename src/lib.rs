@@ -8,6 +8,7 @@ mod array;
 mod buffer;
 mod compiler;
 mod date;
+mod error;
 mod evaluation;
 mod finalizer;
 mod generated;

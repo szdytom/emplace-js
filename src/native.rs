@@ -329,6 +329,10 @@ pub(crate) enum Outcome {
 		value: Record,
 		reject: bool,
 	},
+	ErrorObject {
+		class: crate::error::Class,
+		message: Record,
+	},
 	Binding(Id),
 	Call {
 		code: Id,
@@ -420,6 +424,7 @@ pub(crate) fn step<C>(
 									| Builtin::ArrayBuffer
 									| Builtin::TypedArray
 									| Builtin::Array
+									| Builtin::ErrorConstructor
 							)
 						) {
 						return (Outcome::NotCallable, 1);
@@ -427,7 +432,10 @@ pub(crate) fn step<C>(
 					if method == Builtin::DateMethod as u8 {
 						frame.edges[GLOBAL] = function.edges[2];
 						frame.data[BUILTIN_DIRECT] = function.data[3];
-					} else if method == Builtin::TypedArray as u8 {
+					} else if matches!(
+						Builtin::decode(method),
+						Some(Builtin::TypedArray | Builtin::ErrorConstructor)
+					) {
 						frame.data[BUILTIN_DIRECT] = function.data[3];
 					} else if matches!(
 						Builtin::decode(method),
@@ -570,6 +578,15 @@ pub(crate) fn step<C>(
 			}
 		}
 		INVOKE_BUILTIN => match Builtin::decode(frame.data[BUILTIN]).unwrap() {
+			Builtin::ErrorConstructor => {
+				let class =
+					crate::error::Class::decode(frame.data[BUILTIN_DIRECT])
+						.unwrap();
+				let message = heap
+					.get(frame.edges[ARGUMENTS])
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				return (Outcome::ErrorObject { class, message }, 1);
+			}
 			Builtin::PromiseConstructor => {
 				let result = heap
 					.get(frame.edges[ARGUMENTS])
@@ -1260,6 +1277,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							&& (record.data[BUILTIN]
 								!= Builtin::DateMethod as u8
 								|| date::Method::decode(
+									record.data[BUILTIN_DIRECT],
+								)
+								.is_some())
+							&& (record.data[BUILTIN]
+								!= Builtin::ErrorConstructor as u8
+								|| crate::error::Class::decode(
 									record.data[BUILTIN_DIRECT],
 								)
 								.is_some())
