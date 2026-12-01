@@ -780,6 +780,12 @@ pub(crate) fn invoke_generated(heap: &mut Heap<'_>, frame: Id, function: Id) {
 	heap.write(frame, native);
 }
 
+pub(crate) fn js_arguments(heap: &Heap<'_>, frame: Id) -> Id {
+	heap.get(frame)
+		.filter(|record| record.data[PHASE] == INVOKE_SCRIPT)
+		.map_or(Id::NONE, |record| record.edges[ARGUMENTS])
+}
+
 pub(crate) fn set_eval_result(
 	heap: &mut Heap<'_>,
 	frame: Id,

@@ -138,10 +138,11 @@ enum Task {
 	PropertyAssignment,
 	StringLiteral,
 	Constructor,
+	FunctionParameters,
 }
 
 impl Task {
-	const ALL: [Self; 32] = [
+	const ALL: [Self; 33] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -174,6 +175,7 @@ impl Task {
 		Self::PropertyAssignment,
 		Self::StringLiteral,
 		Self::Constructor,
+		Self::FunctionParameters,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -396,6 +398,9 @@ impl Compiler<'_, '_> {
 			declaration.set_word(16, remote.word(4));
 			task.edges[3] = Id::NONE;
 			task.edges[4] = Id::NONE;
+		}
+		if flags & lexical::PARAMETER != 0 {
+			declaration.set_word(20, task.word(8));
 		}
 		task.edges[1] = self.heap.allocate(declaration)?;
 		task.edges[2] = self.heap.read(self.current_scope()).edges[1];
@@ -813,7 +818,9 @@ impl Compiler<'_, '_> {
 			Task::DeclarationCompare => {
 				self.compare_declaration(id, task, arg)?
 			}
-			Task::DeclarationValue if arg & lexical::IMPORTED != 0 => {
+			Task::DeclarationValue
+				if arg & (lexical::IMPORTED | lexical::PARAMETER) != 0 =>
+			{
 				self.pop(task)
 			}
 			Task::DeclarationValue => {
@@ -962,21 +969,56 @@ impl Compiler<'_, '_> {
 			}
 			Task::FunctionStart => {
 				self.expect(Token::LeftParen)?;
-				self.expect(Token::RightParen)?;
-				self.expect(Token::LeftBrace)?;
-				self.heap.require(3)?;
-				task.edges[1] = self.append(Op::Jump)?;
-				self.push(Task::Statements, 1)?;
-				let top = self.state.edges[TOP];
-				let mut body = self.heap.read(top);
-				task.edges[2] = self.enter_scope(&mut body)?;
-				self.heap.write(top, body);
-				self.state.set_word(
-					FUNCTION_DEPTH,
-					self.state.word(FUNCTION_DEPTH) + 1,
-				);
-				self.replace(id, task, Task::FunctionBody, arg);
+				self.heap.require(2)?;
+				let jump = self.append(Op::Jump)?;
+				task.edges[2] = self.enter_scope(&mut task)?;
+				task.edges[3] = task.edges[1];
+				task.edges[1] = jump;
+				task.data[3] = 0;
+				task.set_word(8, 0);
+				self.replace(id, task, Task::FunctionParameters, arg);
 			}
+			Task::FunctionParameters => match (task.data[3], symbol) {
+				(_, Token::RightParen) => {
+					self.consume(token);
+					self.expect(Token::LeftBrace)?;
+					self.push(Task::Statements, 1)?;
+					let top = self.state.edges[TOP];
+					let mut body = self.heap.read(top);
+					body.edges[1] = task.edges[3];
+					self.heap.write(top, body);
+					self.state.set_word(
+						FUNCTION_DEPTH,
+						self.state.word(FUNCTION_DEPTH) + 1,
+					);
+					task.edges[3] = Id::NONE;
+					task.data[3] = 0;
+					self.replace(id, task, Task::FunctionBody, arg);
+				}
+				(1, Token::Comma) => {
+					self.consume(token);
+					task.data[3] = 0;
+					self.heap.write(id, task);
+				}
+				(0, Token::Name) => {
+					self.heap.require(2)?;
+					self.push(Task::DeclarationName, lexical::PARAMETER)?;
+					let parameter = self.state.edges[TOP];
+					let mut declaration = self.heap.read(parameter);
+					let index = task.word(8);
+					declaration.set_word(8, index);
+					self.declare_name(
+						parameter,
+						declaration,
+						token,
+						lexical::PARAMETER,
+					)?;
+					task.set_word(8, index + 1);
+					task.data[3] = 1;
+					self.heap.write(id, task);
+				}
+				_ => return Err(CompileError::Syntax(token.word(4))),
+			},
 			Task::FunctionBody => {
 				self.heap.require(2)?;
 				self.append(Op::ReturnUndefined)?;

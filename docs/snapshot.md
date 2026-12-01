@@ -63,7 +63,7 @@ All payload integers are unsigned unless otherwise specified.
 | 28 | Declaration | Next declaration, name source cursor, import, remote name source cursor, linked binding | Declaration state |
 | 29 | Lexical environment | Parent environment, first binding | |
 | 30 | Binding | Next binding, declaration, referenced value | Value payload and initialized flag at 32 |
-| 31 | Scope setup | Next declaration or binding, environment or initializing declaration | Operation at 0 (0 opens a scope, 1 initializes a binding) |
+| 31 | Scope setup | Next declaration or binding, environment or initializing declaration, argument list, argument lookup cursor | Operation and parameter lookup state |
 | 32 | JavaScript function | Entry instruction, captured environment, optional generated code owner | |
 | 33 | Import name | Next import name, declaration | |
 | 34 | Export lookup | Candidate binding, original name source, two comparison cursors, optional import name | Lookup state |
@@ -185,11 +185,14 @@ The dynamic import opcode uses the same span fields as name resolution
 with the span pointing to the quoted module specifier.
 
 A declaration stores flags at byte 0 for constant (bit 0), exported
-(bit 1), and imported (bit 2). Byte 1 is the local name's chunk offset,
+(bit 1), imported (bit 2), and parameter (bit 3). Byte 1 is the local name's chunk offset,
 and bytes 4 and 8 hold its 32-bit length and position. An imported
 declaration also stores the remote chunk offset at byte 2 and the remote
 name's 32-bit length and position at bytes 12 and 16. Its linked binding
-is the same mutable cell accessed by the exporting module.
+is the same mutable cell accessed by the exporting module. A parameter
+stores its 32-bit argument index at byte 20. The scope setup frame stores
+the operation at byte 0, a lookup-active flag at byte 1, and a 32-bit
+remaining argument count at byte 4.
 
 An export lookup stores its phase at byte 0 (selecting a candidate or
 comparing bytes), the original chunk offset at byte 1, the comparison

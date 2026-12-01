@@ -105,3 +105,26 @@ fn a_restored_closure_keeps_its_scope_after_the_declaring_block_exits() {
 	}
 	panic!("evaluation did not finish");
 }
+
+#[test]
+fn strict_function_parameters_bind_arguments_in_source_order() {
+	for (source, expected) in [
+		(
+			"const f = function (x, y,) { let z = 1; x = x + z; return x * 10 + y; }; throw f(3, 2);",
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
+		),
+		(
+			"const f = function (x, y) { if (y === undefined) return x; }; throw f(42);",
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
+		),
+		(
+			"const f = function (x, x) { return x; };",
+			StepStatus::Failed(ScriptError::Syntax { offset: 23 }),
+		),
+	] {
+		let mut memory = [0; 32 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert_eq!(drive(&mut interpreter), expected, "{source}");
+	}
+}

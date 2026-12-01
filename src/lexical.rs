@@ -4,6 +4,7 @@ use crate::{MemoryError, Value, intrinsic, syntax};
 pub(crate) const CONSTANT: u8 = 1;
 pub(crate) const EXPORTED: u8 = 2;
 pub(crate) const IMPORTED: u8 = 4;
+pub(crate) const PARAMETER: u8 = 8;
 pub(crate) const INITIALIZED: usize = 32;
 
 pub(crate) const PARENT_SCOPE: usize = 0;
@@ -13,6 +14,10 @@ pub(crate) const ACT_SCOPE: usize = 4;
 
 const NEXT: usize = 0;
 const SCOPE: usize = 1;
+const ARGUMENTS: usize = 2;
+const ARGUMENT_CURSOR: usize = 3;
+const LOOKUP_PARAMETER: usize = 1;
+const REMAINING_PARAMETERS: usize = 4;
 
 const OPEN: u8 = 0;
 const INITIALIZE: u8 = 1;
@@ -21,6 +26,7 @@ pub(crate) fn prepare_scope(
 	heap: &mut Heap<'_>,
 	declaration: Id,
 	parent: Id,
+	arguments: Id,
 ) -> Result<Id, MemoryError> {
 	heap.require(2)?;
 	let mut env = Record::new(Kind::Environment);
@@ -29,6 +35,7 @@ pub(crate) fn prepare_scope(
 	let mut setup = Record::new(Kind::ScopeSetup);
 	setup.edges[SCOPE] = heap.allocate(env)?;
 	setup.edges[NEXT] = declaration;
+	setup.edges[ARGUMENTS] = arguments;
 	heap.allocate(setup)
 }
 
@@ -42,13 +49,38 @@ pub(crate) fn scope_step(
 	if declaration == Id::NONE {
 		return Ok(Some(scope));
 	}
+	let definition = heap.read(declaration);
 	let mut env = heap.read(scope);
 	let mut binding = Record::new(Kind::Binding);
 	binding.edges[NEXT] = env.edges[BINDINGS];
 	binding.edges[DEFINITION] = declaration;
+	if definition.data[0] & PARAMETER != 0 {
+		if setup.data[LOOKUP_PARAMETER] == 0 {
+			setup.data[LOOKUP_PARAMETER] = 1;
+			setup.edges[ARGUMENT_CURSOR] = setup.edges[ARGUMENTS];
+			setup.set_word(REMAINING_PARAMETERS, definition.word(20));
+			heap.write(id, setup);
+			return Ok(None);
+		}
+		let argument = heap.get(setup.edges[ARGUMENT_CURSOR]);
+		if let Some(argument) = argument {
+			let remaining = setup.word(REMAINING_PARAMETERS);
+			if remaining != 0 {
+				setup.edges[ARGUMENT_CURSOR] = argument.edges[0];
+				setup.set_word(REMAINING_PARAMETERS, remaining - 1);
+				heap.write(id, setup);
+				return Ok(None);
+			}
+			assign_value(&mut binding, argument);
+		} else {
+			binding.data[INITIALIZED] = 1;
+		}
+		setup.data[LOOKUP_PARAMETER] = 0;
+		setup.edges[ARGUMENT_CURSOR] = Id::NONE;
+	}
 	env.edges[BINDINGS] = heap.allocate(binding)?;
 	heap.write(scope, env);
-	setup.edges[NEXT] = heap.read(declaration).edges[NEXT];
+	setup.edges[NEXT] = definition.edges[NEXT];
 	heap.write(id, setup);
 	Ok(None)
 }
@@ -89,12 +121,16 @@ pub(crate) fn store(
 	mut cell: Record,
 	value: Record,
 ) {
+	assign_value(&mut cell, value);
+	heap.write(binding, cell);
+}
+
+fn assign_value(cell: &mut Record, value: Record) {
 	cell.edges[2] = value.edges[1];
 	cell.edges[3] = Id::NONE;
 	cell.data[..INITIALIZED].copy_from_slice(&value.data[..INITIALIZED]);
 	cell.data[2] = 0;
 	cell.data[INITIALIZED] = 1;
-	heap.write(binding, cell);
 }
 
 pub(crate) fn operand(binding: Record) -> Record {
@@ -110,7 +146,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	let optional = |id, kind| id == Id::NONE || is(id, kind);
 	match record.kind {
 		Kind::Declaration => {
-			record.data[0] & !(CONSTANT | EXPORTED | IMPORTED) == 0
+			record.data[0] & !(CONSTANT | EXPORTED | IMPORTED | PARAMETER) == 0
 				&& record.word(4) != 0
 				&& syntax::has_span(
 					heap,
@@ -149,6 +185,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			OPEN => {
 				optional(record.edges[NEXT], Kind::Declaration)
 					&& is(record.edges[SCOPE], Kind::Environment)
+					&& optional(record.edges[ARGUMENTS], Kind::Operand)
+					&& optional(record.edges[ARGUMENT_CURSOR], Kind::Operand)
+					&& record.data[LOOKUP_PARAMETER] <= 1
 			}
 			INITIALIZE => {
 				is(record.edges[NEXT], Kind::Binding)

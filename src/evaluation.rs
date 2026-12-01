@@ -997,10 +997,15 @@ fn scope_step(
 	match op {
 		Op::OpenScope if argument == Id::NONE => {}
 		Op::OpenScope if setup == Id::NONE => {
+			let parent = heap
+				.get(job.edges[ACTIVATION])
+				.map_or(Id::NONE, |activation| activation.edges[3]);
+			let args = native::js_arguments(heap, parent);
 			job.edges[NATIVE] = lexical::prepare_scope(
 				heap,
 				argument,
 				current_scope(heap, job),
+				args,
 			)?;
 			return Ok(());
 		}
