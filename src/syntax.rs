@@ -16,6 +16,7 @@ const POSITION: usize = 4;
 const TOKEN_POSITION: usize = 8;
 const WORD: usize = 12;
 const NUMBER: usize = 24;
+const WORD_BYTES: usize = NUMBER - WORD;
 const HASHBANG: usize = 32;
 
 const SCAN: u8 = 0;
@@ -89,10 +90,11 @@ pub(crate) enum Token {
 	Finally,
 	Arrow,
 	Default,
+	Reserved,
 }
 
 impl Token {
-	const ALL: [Self; 55] = [
+	const ALL: [Self; 56] = [
 		Self::End,
 		Self::Name,
 		Self::Number,
@@ -148,6 +150,7 @@ impl Token {
 		Self::Finally,
 		Self::Arrow,
 		Self::Default,
+		Self::Reserved,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -179,6 +182,7 @@ impl Token {
 				| Self::Void
 				| Self::Finally
 				| Self::Default
+				| Self::Reserved
 		)
 	}
 
@@ -205,6 +209,12 @@ impl Token {
 			b"void" => Self::Void,
 			b"finally" => Self::Finally,
 			b"default" => Self::Default,
+			b"break" | b"case" | b"class" | b"continue" | b"debugger"
+			| b"delete" | b"do" | b"enum" | b"extends" | b"for"
+			| b"implements" | b"in" | b"instanceof" | b"interface"
+			| b"package" | b"private" | b"protected" | b"public"
+			| b"static" | b"super" | b"switch" | b"this" | b"var" | b"with"
+			| b"yield" => Self::Reserved,
 			_ => Self::Name,
 		}
 	}
@@ -369,7 +379,7 @@ fn begin(state: &mut Record, mode: u8) {
 	state.data[START_OFFSET] = state.data[OFFSET];
 	state.edges[START] = state.edges[INPUT];
 	state.set_word(TOKEN_POSITION, state.word(POSITION));
-	state.data[WORD..WORD + 8].fill(0);
+	state.data[WORD..WORD + WORD_BYTES].fill(0);
 	state.set_number(NUMBER, 0);
 }
 
@@ -482,14 +492,14 @@ pub(crate) fn step(
 			if ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'$') =>
 		{
 			let size = length(&state) as usize;
-			if size < 8 {
+			if size < WORD_BYTES {
 				state.data[WORD + size] = ch;
 			}
 			advance(heap, &mut state);
 		}
 		(IDENTIFIER, _) => {
 			let size = length(&state) as usize;
-			let token = if size <= 8 {
+			let token = if size <= WORD_BYTES {
 				Token::identifier(&state.data[WORD..WORD + size])
 			} else {
 				Token::Name

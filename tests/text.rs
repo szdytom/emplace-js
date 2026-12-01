@@ -52,6 +52,37 @@ fn strict_string_escape_errors_are_detected_before_evaluation() {
 }
 
 #[test]
+fn strict_reserved_words_can_name_properties_and_cannot_name_bindings() {
+	let mut bytes = [0; 32 * 1024];
+	for source in [
+		"super;",
+		"yield;",
+		"let implements = 0;",
+		"const f = (protected) => protected;",
+	] {
+		let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert!(
+			matches!(
+				drive(&mut interpreter),
+				StepStatus::Failed(ScriptError::Syntax { .. }),
+			),
+			"{source}"
+		);
+	}
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter
+		.start_module(
+			"throw ({implements: 40}).implements + ({yield: 2}).yield;",
+		)
+		.unwrap();
+	assert_eq!(
+		drive(&mut interpreter),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
+	);
+}
+
+#[test]
 fn the_lexer_handles_hashbang_and_unicode_spacing_across_source_chunks() {
 	for source in [
 		format!("#!{}\u{2028}\u{a0}throw\u{3000}42;", "x".repeat(32)),
