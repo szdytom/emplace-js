@@ -118,6 +118,88 @@ fn bitwise_operators_use_32_bit_coercion_and_javascript_precedence() {
 }
 
 #[test]
+fn arithmetic_and_bitwise_compound_assignments_return_the_written_value() {
+	for (operator, start, right, expected) in [
+		("+=", 40.0, 2.0, 42.0),
+		("-=", 50.0, 8.0, 42.0),
+		("*=", 21.0, 2.0, 42.0),
+		("/=", 84.0, 2.0, 42.0),
+		("%=", 142.0, 100.0, 42.0),
+		("**=", 2.0, 5.0, 32.0),
+		("<<=", 21.0, 1.0, 42.0),
+		(">>=", -84.0, 1.0, -42.0),
+		(">>>=", -1.0, 1.0, 2_147_483_647.0),
+		("&=", 46.0, 43.0, 42.0),
+		("|=", 40.0, 2.0, 42.0),
+		("^=", 43.0, 1.0, 42.0),
+	] {
+		let mut memory = [0; 48 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter
+			.start_module(&format!("let n = {start}; let result = n {operator} {right}; if (n === result) throw result;"))
+			.unwrap();
+		assert_eq!(
+			run(&mut interpreter, 1),
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(expected))),
+			"{operator}"
+		);
+	}
+}
+
+#[test]
+fn compound_property_assignments_preserve_order_and_short_circuit_after_restore()
+ {
+	let mut memory = [0; 96 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter
+		.start_module(
+			"
+		const object = {value: '4', missing: null};
+		const immutable = 42;
+		const array = [0];
+		let order = 0;
+		function base() { order = order * 10 + 1; return object; }
+		function key() { order = order * 10 + 2; return 'value'; }
+		function rhs() { order = order * 10 + 3; return '2'; }
+		function unexpected() { throw 0; }
+		const addition = base()[key()] += rhs();
+		const skipIndex = array[0] &&= unexpected();
+		const skipProperty = object.value ||= unexpected();
+		const skipBinding = immutable ||= unexpected();
+		const fill = object.missing ??= await Promise.resolve(40);
+		object.missing += 2;
+		let x = 1;
+		let y = 2;
+		const chained = x += y *= 10;
+		if (order === 123 && addition === '42' && skipProperty === addition
+			&& skipIndex === 0 && array[0] === 0 && skipBinding === 42
+			&& fill === 40 && object.missing === 42 && chained === 21
+			&& x === 21 && y === 20) throw object.missing;
+	",
+		)
+		.unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	let capture = |interpreter: Interpreter<'_>| {
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		snapshot
+	};
+	for boundary in 0..2000 {
+		let status = interpreter.step(7);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let snapshot = capture(interpreter);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("compound assignments did not finish");
+}
+
+#[test]
 fn numeric_operators_convert_strings_with_ecmascript_number_syntax() {
 	for (expression, expected) in [
 		(r#"+"\u00a0+42\u2029""#, 42.0),

@@ -3782,6 +3782,15 @@ fn execute(
 			copy.edges[0] = input;
 			job.edges[STACK] = heap.allocate(copy)?;
 		}
+		Op::DuplicatePair => {
+			heap.require(2)?;
+			let input = job.edges[STACK];
+			let mut key = heap.read(input);
+			let mut base = heap.read(key.edges[0]);
+			base.edges[0] = input;
+			key.edges[0] = heap.allocate(base)?;
+			job.edges[STACK] = heap.allocate(key)?;
+		}
 		Op::SetClassConstructor => {
 			let implementation = heap.read(job.edges[STACK]);
 			let class = heap.read(implementation.edges[0]);
@@ -3791,7 +3800,7 @@ fn execute(
 			job.edges[STACK] = implementation.edges[0];
 		}
 		Op::LogicalGate => {
-			let left = heap.read(job.edges[STACK]);
+			let mut left = heap.read(job.edges[STACK]);
 			let keep = match instruction.data[1] {
 				0 => !truthy(heap, &left),
 				1 => truthy(heap, &left),
@@ -3805,6 +3814,12 @@ fn execute(
 				_ => unreachable!(),
 			};
 			if keep {
+				if instruction.data[2] != 0 {
+					for _ in 0..instruction.data[2] {
+						left.edges[0] = heap.read(left.edges[0]).edges[0];
+					}
+					heap.write(job.edges[STACK], left);
+				}
 				next = instruction.edges[1];
 			} else {
 				job.edges[STACK] = left.edges[0];

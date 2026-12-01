@@ -150,10 +150,11 @@ pub(crate) enum Op {
 	DeleteIndex,
 	DeleteValue,
 	DefineClassIndex,
+	DuplicatePair,
 }
 
 impl Op {
-	const ALL: [Self; 87] = [
+	const ALL: [Self; 88] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -241,6 +242,7 @@ impl Op {
 		Self::DeleteIndex,
 		Self::DeleteValue,
 		Self::DefineClassIndex,
+		Self::DuplicatePair,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -941,6 +943,93 @@ impl Compiler<'_, '_> {
 		method.data[FUNCTION_METHOD] = 1;
 		self.heap.write(function, method);
 		self.replace(id, task, Task::ClassMethod, arg);
+		Ok(())
+	}
+
+	fn start_assignment(
+		&mut self,
+		id: Id,
+		mut task: Record,
+		target: Task,
+		operator: Record,
+		name: Option<Record>,
+	) -> Result<(), MemoryError> {
+		let assignment =
+			assignment(Token::decode(operator.data[0]).unwrap()).unwrap();
+		let compound = !matches!(assignment, Assignment::Plain);
+		let load = if compound {
+			1 + u32::from(target != Task::Assignment)
+		} else {
+			0
+		};
+		self.heap.require(
+			1 + load + u32::from(matches!(assignment, Assignment::Logical(_))),
+		)?;
+		if compound {
+			match target {
+				Task::Assignment => {
+					self.emit_name(Op::ResolveName, name.unwrap())?
+				}
+				Task::PropertyAssignment => {
+					self.append(Op::Duplicate)?;
+					self.emit_name(Op::GetProperty, name.unwrap())?;
+				}
+				Task::IndexAssignment => {
+					self.append(Op::DuplicatePair)?;
+					self.append(Op::GetIndex)?;
+				}
+				_ => unreachable!(),
+			}
+		}
+		if let Assignment::Logical(kind) = assignment {
+			let gate = self.append(Op::LogicalGate)?;
+			let mut instruction = self.heap.read(gate);
+			instruction.data[1] = kind;
+			instruction.data[2] = match target {
+				Task::Assignment => 0,
+				Task::PropertyAssignment => 1,
+				Task::IndexAssignment => 2,
+				_ => unreachable!(),
+			};
+			self.heap.write(gate, instruction);
+			task.edges[1] = gate;
+		}
+		task.data[2] = operator.data[0];
+		self.push(Task::Expression, 0)?;
+		self.consume(operator);
+		self.replace(id, task, target, 0);
+		Ok(())
+	}
+
+	fn finish_assignment(
+		&mut self,
+		task: Record,
+		target: Task,
+	) -> Result<(), MemoryError> {
+		let assignment =
+			assignment(Token::decode(task.data[2]).unwrap()).unwrap();
+		self.heap
+			.require(1 + u32::from(!matches!(assignment, Assignment::Plain)))?;
+		if let Assignment::Binary(op) = assignment {
+			self.append(op)?;
+		}
+		match target {
+			Task::Assignment => {
+				self.emit_name(Op::SetName, self.heap.read(task.edges[3]))?
+			}
+			Task::PropertyAssignment => {
+				self.emit_name(Op::SetProperty, self.heap.read(task.edges[3]))?
+			}
+			Task::IndexAssignment => {
+				self.append(Op::SetIndex)?;
+			}
+			_ => unreachable!(),
+		}
+		if let Assignment::Logical(_) = assignment {
+			let end = self.append(Op::GetValue)?;
+			self.patch(task.edges[1], end);
+		}
+		self.pop(task);
 		Ok(())
 	}
 
@@ -2879,24 +2968,29 @@ impl Compiler<'_, '_> {
 					self.consume(token);
 					task.edges[3] = Id::NONE;
 					self.replace(id, task, Task::UpdatedName, arg);
-				} else if arg == 0 && symbol == Token::Assign {
+				} else if arg == 0 && assignment(symbol).is_some() {
 					if syntax::matches_text(self.heap, name, b"eval")
 						|| syntax::matches_text(self.heap, name, b"arguments")
 					{
 						return Err(CompileError::Syntax(name.word(4)));
 					}
-					self.push(Task::Expression, 0)?;
-					self.consume(token);
-					self.replace(id, task, Task::Assignment, arg);
+					self.start_assignment(
+						id,
+						task,
+						Task::Assignment,
+						token,
+						Some(name),
+					)?;
 				} else {
 					self.emit_name(Op::ResolveName, name)?;
 					task.edges[3] = Id::NONE;
 					self.replace(id, task, Task::Infix, arg);
 				}
 			}
-			Task::Assignment => {
-				self.emit_name(Op::SetName, self.heap.read(task.edges[3]))?;
-				self.pop(task);
+			target @ (Task::Assignment
+			| Task::PropertyAssignment
+			| Task::IndexAssignment) => {
+				self.finish_assignment(task, target)?;
 			}
 			Task::DynamicImport if symbol == Token::Dot => {
 				self.consume(token);
@@ -3299,19 +3393,23 @@ impl Compiler<'_, '_> {
 				}
 				let name = self.state.edges[TOKEN];
 				self.consume(token);
-				if arg == 0 && self.token().data[0] == Token::Assign as u8 {
-					self.push(Task::Expression, 0)?;
-					self.consume(self.token());
+				let operator = self.token();
+				if arg == 0
+					&& assignment(Token::decode(operator.data[0]).unwrap())
+						.is_some()
+				{
 					task.edges[3] = name;
-					self.replace(id, task, Task::PropertyAssignment, arg);
+					self.start_assignment(
+						id,
+						task,
+						Task::PropertyAssignment,
+						operator,
+						Some(token),
+					)?;
 				} else {
 					self.emit_name(Op::GetProperty, token)?;
 					self.replace(id, task, Task::Infix, arg);
 				}
-			}
-			Task::PropertyAssignment => {
-				self.emit_name(Op::SetProperty, self.heap.read(task.edges[3]))?;
-				self.pop(task);
 			}
 			Task::CallArgument if task.data[2] != 0 => {
 				self.append(Op::SpreadArgument)?;
@@ -3343,18 +3441,22 @@ impl Compiler<'_, '_> {
 			}
 			Task::Index => {
 				self.expect(Token::RightBracket)?;
-				if arg == 0 && self.token().data[0] == Token::Assign as u8 {
-					self.push(Task::Expression, 0)?;
-					self.consume(self.token());
-					self.replace(id, task, Task::IndexAssignment, arg);
+				let operator = self.token();
+				if arg == 0
+					&& assignment(Token::decode(operator.data[0]).unwrap())
+						.is_some()
+				{
+					self.start_assignment(
+						id,
+						task,
+						Task::IndexAssignment,
+						operator,
+						None,
+					)?;
 				} else {
 					self.append(Op::GetIndex)?;
 					self.replace(id, task, Task::Infix, arg);
 				}
-			}
-			Task::IndexAssignment => {
-				self.append(Op::SetIndex)?;
-				self.pop(task);
 			}
 			Task::Infix if symbol == Token::Dot => {
 				self.consume(token);
@@ -3541,6 +3643,36 @@ fn infix(token: Token) -> Option<(Op, u8)> {
 	})
 }
 
+enum Assignment {
+	Plain,
+	Binary(Op),
+	Logical(u8),
+}
+
+fn assignment(token: Token) -> Option<Assignment> {
+	Some(match token {
+		Token::Assign => Assignment::Plain,
+		Token::AddAssign => Assignment::Binary(Op::Add),
+		Token::SubtractAssign => Assignment::Binary(Op::Subtract),
+		Token::MultiplyAssign => Assignment::Binary(Op::Multiply),
+		Token::DivideAssign => Assignment::Binary(Op::Divide),
+		Token::RemainderAssign => Assignment::Binary(Op::Remainder),
+		Token::ExponentAssign => Assignment::Binary(Op::Exponent),
+		Token::LeftShiftAssign => Assignment::Binary(Op::LeftShift),
+		Token::RightShiftAssign => Assignment::Binary(Op::RightShift),
+		Token::UnsignedRightShiftAssign => {
+			Assignment::Binary(Op::UnsignedRightShift)
+		}
+		Token::BitAndAssign => Assignment::Binary(Op::BitAnd),
+		Token::BitOrAssign => Assignment::Binary(Op::BitOr),
+		Token::BitXorAssign => Assignment::Binary(Op::BitXor),
+		Token::LogicalAndAssign => Assignment::Logical(0),
+		Token::LogicalOrAssign => Assignment::Logical(1),
+		Token::CoalesceAssign => Assignment::Logical(2),
+		_ => return None,
+	})
+}
+
 pub(crate) fn directive_terminator(token: Record) -> bool {
 	let kind = Token::decode(token.data[0]).unwrap();
 	matches!(kind, Token::End | Token::Semicolon | Token::RightBrace)
@@ -3640,11 +3772,24 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						)
 						&& record.word(4) != 0
 				}
-				Task::Name
-				| Task::ArrowLookahead
-				| Task::Assignment
-				| Task::ObjectValue
-				| Task::PropertyAssignment => is(record.edges[3], Kind::Token),
+				Task::Name | Task::ArrowLookahead | Task::ObjectValue => {
+					is(record.edges[3], Kind::Token)
+				}
+				Task::Assignment
+				| Task::PropertyAssignment
+				| Task::IndexAssignment => {
+					(task == Task::IndexAssignment
+						|| is(record.edges[3], Kind::Token))
+						&& match Token::decode(record.data[2])
+							.and_then(assignment)
+						{
+							Some(Assignment::Logical(_)) => {
+								is(record.edges[1], Kind::Instruction)
+							}
+							Some(_) => record.edges[1] == Id::NONE,
+							None => false,
+						}
+				}
 				Task::StringLiteral
 				| Task::ObjectStringKey
 				| Task::JsonString
@@ -3775,7 +3920,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			Op::decode(record.data[0]).is_some()
 				&& Value::decode(&record).is_some()
 				&& (record.data[0] != Op::LogicalGate as u8
-					|| record.data[1] <= 2)
+					|| record.data[1] <= 2 && record.data[2] <= 2)
 				&& optional(record.edges[0], Kind::Instruction)
 				&& match Op::decode(record.data[0]) {
 					Some(Op::DynamicImport) => {

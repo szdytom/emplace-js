@@ -142,10 +142,25 @@ pub(crate) enum Token {
 	Class,
 	Delete,
 	QuotedModuleName,
+	AddAssign,
+	SubtractAssign,
+	MultiplyAssign,
+	DivideAssign,
+	RemainderAssign,
+	ExponentAssign,
+	LeftShiftAssign,
+	RightShiftAssign,
+	UnsignedRightShiftAssign,
+	BitAndAssign,
+	BitOrAssign,
+	BitXorAssign,
+	LogicalAndAssign,
+	LogicalOrAssign,
+	CoalesceAssign,
 }
 
 impl Token {
-	const ALL: [Self; 79] = [
+	const ALL: [Self; 94] = [
 		Self::End,
 		Self::Name,
 		Self::Number,
@@ -225,10 +240,46 @@ impl Token {
 		Self::Class,
 		Self::Delete,
 		Self::QuotedModuleName,
+		Self::AddAssign,
+		Self::SubtractAssign,
+		Self::MultiplyAssign,
+		Self::DivideAssign,
+		Self::RemainderAssign,
+		Self::ExponentAssign,
+		Self::LeftShiftAssign,
+		Self::RightShiftAssign,
+		Self::UnsignedRightShiftAssign,
+		Self::BitAndAssign,
+		Self::BitOrAssign,
+		Self::BitXorAssign,
+		Self::LogicalAndAssign,
+		Self::LogicalOrAssign,
+		Self::CoalesceAssign,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
 		Self::ALL.get(byte as usize).copied()
+	}
+
+	fn compound_assignment(first: u8, size: u32) -> Option<Self> {
+		Some(match (first, size) {
+			(b'+', 1) => Self::AddAssign,
+			(b'-', 1) => Self::SubtractAssign,
+			(b'*', 1) => Self::MultiplyAssign,
+			(b'/', 1) => Self::DivideAssign,
+			(b'%', 1) => Self::RemainderAssign,
+			(b'*', 2) => Self::ExponentAssign,
+			(b'<', 2) => Self::LeftShiftAssign,
+			(b'>', 2) => Self::RightShiftAssign,
+			(b'>', 3) => Self::UnsignedRightShiftAssign,
+			(b'&', 1) => Self::BitAndAssign,
+			(b'|', 1) => Self::BitOrAssign,
+			(b'^', 1) => Self::BitXorAssign,
+			(b'&', 2) => Self::LogicalAndAssign,
+			(b'|', 2) => Self::LogicalOrAssign,
+			(b'?', 2) => Self::CoalesceAssign,
+			_ => return None,
+		})
 	}
 
 	pub(crate) fn identifier_name(self) -> bool {
@@ -926,7 +977,7 @@ pub(crate) fn step(
 				begin(&mut state, IDENTIFIER)
 			}
 			b'/' | b'*' | b'<' | b'>' | b'=' | b'!' | b'&' | b'|' | b'?'
-			| b'+' | b'-' => {
+			| b'+' | b'-' | b'%' | b'^' => {
 				begin(&mut state, PUNCTUATOR);
 				state.data[WORD] = ch;
 				advance(heap, &mut state);
@@ -954,8 +1005,6 @@ pub(crate) fn step(
 					b',' => Token::Comma,
 					b'.' => Token::Dot,
 					b':' => Token::Colon,
-					b'%' => Token::Remainder,
-					b'^' => Token::BitXor,
 					b'~' => Token::BitNot,
 					_ => {
 						return Ok(LexStep::Syntax(state.word(POSITION)));
@@ -1022,6 +1071,14 @@ pub(crate) fn step(
 		(PUNCTUATOR, _) => {
 			let first = state.data[WORD];
 			let size = length(&state);
+			if input == Some(b'=')
+				&& let Some(token) = Token::compound_assignment(first, size)
+			{
+				advance(heap, &mut state);
+				finish_token(heap, &mut state, token)?;
+				heap.write(id, state);
+				return Ok(LexStep::Running);
+			}
 			match (first, size, input) {
 				(b'/', _, Some(b'/')) => {
 					advance(heap, &mut state);
@@ -1031,22 +1088,10 @@ pub(crate) fn step(
 					advance(heap, &mut state);
 					state.data[MODE] = BLOCK_COMMENT;
 				}
-				(b'*', 1, Some(b'*')) => {
-					advance(heap, &mut state);
-					finish_token(heap, &mut state, Token::Exponent)?;
-				}
-				(b'&', 1, Some(b'&')) => {
-					advance(heap, &mut state);
-					finish_token(heap, &mut state, Token::LogicalAnd)?;
-				}
-				(b'|', 1, Some(b'|')) => {
-					advance(heap, &mut state);
-					finish_token(heap, &mut state, Token::LogicalOr)?;
-				}
-				(b'?', 1, Some(b'?')) => {
-					advance(heap, &mut state);
-					finish_token(heap, &mut state, Token::Coalesce)?;
-				}
+				(b'*', 1, Some(b'*'))
+				| (b'&', 1, Some(b'&'))
+				| (b'|', 1, Some(b'|'))
+				| (b'?', 1, Some(b'?')) => advance(heap, &mut state),
 				(b'=', 1, Some(b'>')) => {
 					advance(heap, &mut state);
 					finish_token(heap, &mut state, Token::Arrow)?;
@@ -1074,19 +1119,25 @@ pub(crate) fn step(
 				_ => {
 					let token = match (first, size) {
 						(b'/', _) => Token::Divide,
-						(b'*', _) => Token::Multiply,
+						(b'*', 1) => Token::Multiply,
+						(b'*', 2) => Token::Exponent,
+						(b'%', 1) => Token::Remainder,
 						(b'<', 1) => Token::Less,
 						(b'>', 1) => Token::Greater,
 						(b'<', 2) => Token::LeftShift,
 						(b'>', 2) => Token::RightShift,
 						(b'>', 3) => Token::UnsignedRightShift,
 						(b'&', 1) => Token::BitAnd,
+						(b'&', 2) => Token::LogicalAnd,
 						(b'|', 1) => Token::BitOr,
+						(b'|', 2) => Token::LogicalOr,
+						(b'^', 1) => Token::BitXor,
 						(b'+', _) => Token::Plus,
 						(b'-', _) => Token::Minus,
 						(b'=', 1) => Token::Assign,
 						(b'!', 1) => Token::Not,
 						(b'?', 1) => Token::Question,
+						(b'?', 2) => Token::Coalesce,
 						(b'=', 2) => Token::LooseEqual,
 						(b'!', 2) => Token::LooseNotEqual,
 						(b'=', 3) => Token::StrictEqual,
