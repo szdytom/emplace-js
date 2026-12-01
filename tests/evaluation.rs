@@ -100,6 +100,26 @@ fn do_while_and_for_place_continue_at_the_test_or_update() {
 	}
 }
 
+#[test]
+fn identifier_updates_return_the_old_or_new_numeric_value() {
+	for source in [
+		"let n = 40; const old = n++; if (old === 40) throw ++n;",
+		"let n = 44; const old = n--; if (old === 44) throw --n;",
+		"let n = false; if (n++ === 0) throw n + 41;",
+		"let n = 40; n\n++n; throw n + 1;",
+		"const n = 0; try { n++; } catch (err) { if (err.name === 'TypeError') throw 42; }",
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert_eq!(
+			run(&mut interpreter, 1),
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
+			"{source}"
+		);
+	}
+}
+
 fn run(interpreter: &mut Interpreter<'_>, budget: u64) -> StepStatus {
 	for _ in 0..20_000 {
 		let outcome = interpreter.step(budget);

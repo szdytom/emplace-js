@@ -18,6 +18,9 @@ const CONSTRUCTOR_HEAD: u8 = 15;
 const LOGICAL_KIND: usize = 35;
 const FUNCTION_BODY: u8 = 3;
 pub(crate) const OPTIONAL_NAME: usize = 2;
+pub(crate) const UPDATE_MODE: usize = 2;
+pub(crate) const UPDATE_PREFIX: u8 = 1;
+pub(crate) const UPDATE_DECREMENT: u8 = 2;
 const ARROW_FUNCTION: usize = 24;
 const DEFAULT_EXPORT: usize = 12;
 const FOR_HEADER: usize = 13;
@@ -89,10 +92,11 @@ pub(crate) enum Op {
 	BreakLoop,
 	ContinueLoop,
 	CloneLoopScope,
+	UpdateName,
 }
 
 impl Op {
-	const ALL: [Self; 62] = [
+	const ALL: [Self; 63] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -155,6 +159,7 @@ impl Op {
 		Self::BreakLoop,
 		Self::ContinueLoop,
 		Self::CloneLoopScope,
+		Self::UpdateName,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -230,10 +235,12 @@ enum Task {
 	ForBodyEnd,
 	ForLexicalHeader,
 	ForLexicalExit,
+	PrefixName,
+	UpdatedName,
 }
 
 impl Task {
-	const ALL: [Self; 65] = [
+	const ALL: [Self; 67] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -299,6 +306,8 @@ impl Task {
 		Self::ForBodyEnd,
 		Self::ForLexicalHeader,
 		Self::ForLexicalExit,
+		Self::PrefixName,
+		Self::UpdatedName,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -922,6 +931,25 @@ impl Compiler<'_, '_> {
 		instruction.data[1] = token.data[2];
 		instruction.set_word(16, token.word(8));
 		instruction.set_word(24, token.word(4));
+		self.heap.write(id, instruction);
+		Ok(())
+	}
+
+	fn update_name(
+		&mut self,
+		name: Record,
+		mode: u8,
+	) -> Result<(), CompileError> {
+		if Token::decode(name.data[0]) != Some(Token::Name)
+			|| syntax::matches_text(self.heap, name, b"eval")
+			|| syntax::matches_text(self.heap, name, b"arguments")
+		{
+			return Err(CompileError::Syntax(name.word(4)));
+		}
+		self.emit_name(Op::UpdateName, name)?;
+		let id = self.state.edges[LAST];
+		let mut instruction = self.heap.read(id);
+		instruction.data[UPDATE_MODE] = mode;
 		self.heap.write(id, instruction);
 		Ok(())
 	}
@@ -1569,6 +1597,15 @@ impl Compiler<'_, '_> {
 						self.push(Task::Expression, UNARY_PRECEDENCE)?;
 						self.replace(id, task, Task::TypeOf, arg);
 					}
+					Token::Increment | Token::Decrement => {
+						task.data[2] = UPDATE_PREFIX
+							| if symbol == Token::Decrement {
+								UPDATE_DECREMENT
+							} else {
+								0
+							};
+						self.replace(id, task, Task::PrefixName, arg);
+					}
 					Token::Plus | Token::Minus | Token::Not | Token::Void => {
 						let op = match symbol {
 							Token::Plus => Op::Positive,
@@ -1614,6 +1651,24 @@ impl Compiler<'_, '_> {
 				}
 			}
 			Task::ArrowLookahead => self.arrow_lookahead(id, task)?,
+			Task::PrefixName => {
+				self.update_name(token, task.data[2])?;
+				self.consume(token);
+				self.replace(id, task, Task::UpdatedName, arg);
+			}
+			Task::UpdatedName => {
+				if matches!(
+					symbol,
+					Token::Dot | Token::LeftBracket | Token::LeftParen
+				) {
+					if token.data[1] == 0 {
+						return Err(CompileError::Syntax(token.word(4)));
+					}
+					self.pop(task);
+				} else {
+					self.replace(id, task, Task::Infix, arg);
+				}
+			}
 			Task::Name => {
 				let name = self.heap.read(task.edges[3]);
 				if arg == 0 && Self::arrow_follows(token) {
@@ -1622,6 +1677,19 @@ impl Compiler<'_, '_> {
 					task.data[ARROW_FUNCTION] = 1;
 					self.add_parameter(&mut task, name)?;
 					self.replace(id, task, Task::ArrowBody, arg);
+				} else if arg <= UNARY_PRECEDENCE
+					&& token.data[1] == 0
+					&& matches!(symbol, Token::Increment | Token::Decrement)
+				{
+					let mode = if symbol == Token::Decrement {
+						UPDATE_DECREMENT
+					} else {
+						0
+					};
+					self.update_name(name, mode)?;
+					self.consume(token);
+					task.edges[3] = Id::NONE;
+					self.replace(id, task, Task::UpdatedName, arg);
 				} else if arg == 0 && symbol == Token::Assign {
 					if syntax::matches_text(self.heap, name, b"eval")
 						|| syntax::matches_text(self.heap, name, b"arguments")
@@ -2125,6 +2193,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						optional(record.edges[2], Kind::Code)
 					}
 					Some(Op::ResolveName) => record.data[OPTIONAL_NAME] <= 1,
+					Some(Op::UpdateName) => {
+						record.data[UPDATE_MODE]
+							<= UPDATE_PREFIX | UPDATE_DECREMENT
+					}
 					Some(Op::EnterLoop) => {
 						optional(record.edges[2], Kind::Instruction)
 					}
@@ -2136,6 +2208,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						Op::ResolveName
 							| Op::GetProperty
 							| Op::SetName
+							| Op::UpdateName
 							| Op::DefineProperty
 							| Op::SetProperty
 					)

@@ -774,7 +774,11 @@ fn advance<C>(
 			let op = Op::decode(instruction.data[0]).unwrap();
 			if matches!(
 				op,
-				Op::Call | Op::Construct | Op::ResolveName | Op::SetName
+				Op::Call
+					| Op::Construct
+					| Op::ResolveName
+					| Op::SetName
+					| Op::UpdateName
 			) {
 				return invoke(heap, job, task, host, instruction, op);
 			}
@@ -1572,7 +1576,8 @@ fn invoke<C>(
 			let local = heap.read(binding);
 			let definition = heap.read(local.edges[lexical::DEFINITION]);
 			let imported = definition.data[0] & lexical::IMPORTED != 0;
-			if imported && op == Op::SetName {
+			let assigning = matches!(op, Op::SetName | Op::UpdateName);
+			if imported && assigning {
 				raise_runtime(heap, job, TYPE);
 				return Ok(work);
 			}
@@ -1593,11 +1598,36 @@ fn invoke<C>(
 			if cell.data[lexical::INITIALIZED] == 0 {
 				raise_runtime(heap, job, REFERENCE);
 				job.set_word(4, instruction.word(24));
-			} else if op == Op::SetName {
+			} else if assigning {
 				if definition.data[0] & lexical::CONSTANT != 0 {
 					raise_runtime(heap, job, TYPE);
 				} else {
-					let value = heap.read(job.edges[STACK]);
+					let value = if op == Op::UpdateName {
+						let mode = instruction.data[compiler::UPDATE_MODE];
+						let old = Value::decode(&cell).unwrap().numeric();
+						let updated = if mode & compiler::UPDATE_DECREMENT == 0
+						{
+							old + 1.0
+						} else {
+							old - 1.0
+						};
+						let result = if mode & compiler::UPDATE_PREFIX == 0 {
+							old
+						} else {
+							updated
+						};
+						job.edges[STACK] = native::push_result(
+							heap,
+							frame,
+							job.edges[STACK],
+							Value::Number(result),
+						);
+						let mut operand = Record::new(Kind::Operand);
+						Value::Number(updated).encode(&mut operand);
+						operand
+					} else {
+						heap.read(job.edges[STACK])
+					};
 					lexical::store(heap, binding, cell, value);
 					job.edges[ACTIVE] = instruction.edges[0];
 				}
@@ -1612,7 +1642,7 @@ fn invoke<C>(
 				job.edges[ACTIVE] = instruction.edges[0];
 			}
 		}
-		Outcome::Resolved(_) if op == Op::SetName => {
+		Outcome::Resolved(_) if matches!(op, Op::SetName | Op::UpdateName) => {
 			raise_runtime(heap, job, TYPE)
 		}
 		Outcome::Resolved(operand) => {
@@ -2284,7 +2314,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 									Op::Call
 									| Op::Construct
 									| Op::ResolveName
-									| Op::SetName,
+									| Op::SetName
+									| Op::UpdateName,
 								) => is(record.edges[NATIVE], Kind::Native),
 								Some(
 									Op::OpenScope

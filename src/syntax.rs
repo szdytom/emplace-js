@@ -117,10 +117,12 @@ pub(crate) enum Token {
 	Continue,
 	Do,
 	For,
+	Increment,
+	Decrement,
 }
 
 impl Token {
-	const ALL: [Self; 60] = [
+	const ALL: [Self; 62] = [
 		Self::End,
 		Self::Name,
 		Self::Number,
@@ -181,6 +183,8 @@ impl Token {
 		Self::Continue,
 		Self::Do,
 		Self::For,
+		Self::Increment,
+		Self::Decrement,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -720,7 +724,8 @@ pub(crate) fn step(
 			b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'$' => {
 				begin(&mut state, IDENTIFIER)
 			}
-			b'/' | b'<' | b'>' | b'=' | b'!' | b'&' | b'|' | b'?' => {
+			b'/' | b'<' | b'>' | b'=' | b'!' | b'&' | b'|' | b'?' | b'+'
+			| b'-' => {
 				begin(&mut state, PUNCTUATOR);
 				state.data[WORD] = ch;
 				advance(heap, &mut state);
@@ -750,8 +755,6 @@ pub(crate) fn step(
 					b':' => Token::Colon,
 					b'*' => Token::Multiply,
 					b'%' => Token::Remainder,
-					b'+' => Token::Plus,
-					b'-' => Token::Minus,
 					_ => {
 						return Ok(LexStep::Syntax(state.word(POSITION)));
 					}
@@ -838,6 +841,14 @@ pub(crate) fn step(
 					finish_token(heap, &mut state, Token::Arrow)?;
 				}
 				(b'=' | b'!', 1 | 2, Some(b'=')) => advance(heap, &mut state),
+				(b'+', _, Some(b'+')) => {
+					advance(heap, &mut state);
+					finish_token(heap, &mut state, Token::Increment)?;
+				}
+				(b'-', _, Some(b'-')) => {
+					advance(heap, &mut state);
+					finish_token(heap, &mut state, Token::Decrement)?;
+				}
 				(b'<', _, Some(b'=')) => {
 					advance(heap, &mut state);
 					finish_token(heap, &mut state, Token::LessEqual)?;
@@ -851,6 +862,8 @@ pub(crate) fn step(
 						(b'/', _) => Token::Divide,
 						(b'<', _) => Token::Less,
 						(b'>', _) => Token::Greater,
+						(b'+', _) => Token::Plus,
+						(b'-', _) => Token::Minus,
 						(b'=', 1) => Token::Assign,
 						(b'!', 1) => Token::Not,
 						(b'?', 1) => Token::Question,

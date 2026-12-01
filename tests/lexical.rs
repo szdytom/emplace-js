@@ -209,6 +209,7 @@ fn for_let_closures_capture_their_own_iteration_and_initializer() {
 	for source in [
 		"let a, b; for (let i = 0, n = 40; i < 2; i = i + 1) { if (i === 0) { a = () => i + n; continue; } b = () => i; } throw a() + b() + 1;",
 		"let read; for (let i = 0, saved = () => i; i < 3; i = i + 1) { read = saved; } if (typeof i === 'undefined') throw read() + 42;",
+		"let a, b; for (let i = 0; i < 2; i++) { if (i === 0) a = () => i; else b = () => i; } throw a() + b() + 41;",
 		"let result; for (const current = 42; true;) { result = current; break; } if (typeof current === 'undefined') throw result;",
 	] {
 		let mut memory = [0; 64 * 1024];
