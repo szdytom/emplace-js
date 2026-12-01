@@ -380,6 +380,8 @@ pub(crate) enum Outcome {
 		reflect: bool,
 	},
 	StartNumberConversion(Id),
+	StartNumberCoercion(Record),
+	StepNumberCoercion(Id),
 	StartTextComparison {
 		left: Id,
 		right: Id,
@@ -975,13 +977,9 @@ pub(crate) fn step<C>(
 				);
 			}
 			Builtin::String => {
-				let input = heap.get(frame.edges[ARGUMENTS]).map(|value| {
-					object::boxed_value(heap, value)
-						.filter(|primitive| {
-							primitive.data[0] == intrinsic::PRIMITIVE
-						})
-						.unwrap_or(value)
-				});
+				let input = heap
+					.get(frame.edges[ARGUMENTS])
+					.map(|value| object::unbox_scalar(heap, value));
 				return (
 					Outcome::ConvertString {
 						input,
@@ -1787,18 +1785,27 @@ fn to_number(
 	cursor: Id,
 	value: Record,
 ) -> Result<f64, Outcome> {
-	let value = object::boxed_value(heap, value).unwrap_or(value);
+	let value = match heap.get(cursor) {
+		Some(state) if state.kind == Kind::Coercion => {
+			crate::coercion::result(heap, state)
+				.ok_or(Outcome::StepNumberCoercion(cursor))?
+		}
+		Some(_) => {
+			return match syntax::step_numeric(heap, cursor) {
+				syntax::NumericStep::Running => Err(Outcome::Pending),
+				syntax::NumericStep::Done(number) => Ok(number),
+				syntax::NumericStep::Invalid => Ok(f64::NAN),
+			};
+		}
+		None => object::unbox_scalar(heap, value),
+	};
+	if object::stores_properties(value) {
+		return Err(Outcome::StartNumberCoercion(value));
+	}
 	if value.data[0] != intrinsic::TEXT {
 		return Ok(Value::decode(&value).unwrap_or(Value::Undefined).numeric());
 	}
-	if cursor == Id::NONE {
-		return Err(Outcome::StartNumberConversion(value.edges[1]));
-	}
-	match syntax::step_numeric(heap, cursor) {
-		syntax::NumericStep::Running => Err(Outcome::Pending),
-		syntax::NumericStep::Done(number) => Ok(number),
-		syntax::NumericStep::Invalid => Ok(f64::NAN),
-	}
+	Err(Outcome::StartNumberConversion(value.edges[1]))
 }
 
 fn prepare_script_call(
@@ -2307,6 +2314,8 @@ pub(crate) fn push_result(
 pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	let is = |id, kind| heap.get(id).is_some_and(|entry| entry.kind == kind);
 	let optional = |id, kind| id == Id::NONE || is(id, kind);
+	let number_cursor =
+		|id| optional(id, Kind::NumericString) || is(id, Kind::Coercion);
 	match record.kind {
 		Kind::Global => {
 			record.word(LEFT) != 0
@@ -2406,7 +2415,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					INVOKE_BUILTIN
 						if matches!(builtin, Some(Builtin::MathNumeric)) =>
 					{
-						optional(record.edges[NAME_CURSOR], Kind::NumericString)
+						number_cursor(record.edges[NAME_CURSOR])
 							&& math::method(record.data[BUILTIN_DIRECT])
 								.is_some_and(|(_, operation)| {
 									record.data[LOOKUP_GLOBALS] == 0
@@ -2430,7 +2439,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					INVOKE_BUILTIN
 						if matches!(builtin, Some(Builtin::Number)) =>
 					{
-						optional(record.edges[NAME_CURSOR], Kind::NumericString)
+						number_cursor(record.edges[NAME_CURSOR])
 					}
 					INVOKE_BUILTIN
 						if matches!(builtin, Some(Builtin::ObjectIs)) =>
@@ -2646,28 +2655,34 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						record.data[NAME_OFFSET],
 					),
 				}
-				&& (weak_reference
-					|| math_aggregate
-						&& is(record.edges[NAME_CURSOR], Kind::Operand)
-						&& is(record.edges[GLOBAL_CURSOR], Kind::NumericString)
-					|| phase == INVOKE_SCRIPT
-					|| phase == APPLY_ARGUMENTS
-						&& optional(
+				&& if math_aggregate {
+					record.edges[GLOBAL_CURSOR] == Id::NONE
+						|| is(record.edges[NAME_CURSOR], Kind::Operand)
+							&& number_cursor(record.edges[GLOBAL_CURSOR])
+				} else {
+					weak_reference
+						|| phase == INVOKE_SCRIPT
+						|| phase == APPLY_ARGUMENTS
+							&& optional(
+								record.edges[GLOBAL_CURSOR],
+								Kind::ApplyArguments,
+							)
+						|| phase == CALL_BOUND
+							&& optional(
+								record.edges[GLOBAL_CURSOR],
+								Kind::BoundCall,
+							)
+						|| property_query
+							&& optional(
+								record.edges[GLOBAL_CURSOR],
+								Kind::Operand,
+							)
+						|| syntax::valid_cursor(
+							heap,
 							record.edges[GLOBAL_CURSOR],
-							Kind::ApplyArguments,
+							record.data[GLOBAL_OFFSET],
 						)
-					|| phase == CALL_BOUND
-						&& optional(
-							record.edges[GLOBAL_CURSOR],
-							Kind::BoundCall,
-						)
-					|| property_query
-						&& optional(record.edges[GLOBAL_CURSOR], Kind::Operand)
-					|| syntax::valid_cursor(
-						heap,
-						record.edges[GLOBAL_CURSOR],
-						record.data[GLOBAL_OFFSET],
-					))
+				}
 				&& (record.data[PHASE] != COMPARE
 					|| (record.word(LEFT) != 0
 						&& record.edges[GLOBAL] != Id::NONE

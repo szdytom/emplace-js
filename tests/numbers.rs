@@ -170,10 +170,35 @@ fn math_methods_preserve_signed_zero_and_ecmascript_rounding() {
 }
 
 #[test]
+fn numeric_coercion_calls_methods_in_argument_order() {
+	let source = r#"
+		let order = '';
+		const first = {
+			get valueOf() { order += 'a'; return function () { order += 'b'; return this.bits; }; },
+			toString() { throw 1; },
+			bits: '0xffffffff',
+		};
+		const second = { valueOf() { order += 'c'; return this; }, toString() { order += 'd'; return '3'; } };
+		if (Math.imul(first, second) !== -3 || order !== 'abcd') throw 2;
+		const last = { valueOf() { order += 'e'; return 42; } };
+		if (!Number.isNaN(Math.max(NaN, last)) || order !== 'abcde') throw 3;
+		if (Math.hypot(Infinity, last) !== Infinity || order !== 'abcdee') throw 4;
+		if (!Object.is(Number({toString() { return '-0'; }}), -0)) throw 5;
+		try { Number(Object.create(null)); throw 6; } catch (error) { if (!(error instanceof TypeError)) throw error; }
+		try { Math.min(42, { valueOf() { throw 7; } }); throw 8; } catch (error) { if (error !== 7) throw error; }
+		throw Number({ valueOf() { return 42; } });
+	"#;
+	let mut memory = [0; 112 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	assert_eq!(drive(&mut interpreter), number(42.0));
+}
+
+#[test]
 fn math_resumes_fixed_and_variadic_string_conversions_from_snapshots() {
 	let blanks = " ".repeat(600);
 	let source = format!(
-		"throw Math.pow(new String('{blanks} 2'), '5 {blanks}') + Math.hypot(3, '4{blanks}') + Math.min(9, '{blanks} 5');"
+		"throw Math.pow(new String('{blanks} 2'), '5 {blanks}') + Math.hypot(3, {{ valueOf() {{ return '4{blanks}'; }} }}) + Math.min(9, '{blanks} 5');"
 	);
 	let mut bytes = vec![0; 64 * 1024];
 	let mut other = vec![0; bytes.len()];

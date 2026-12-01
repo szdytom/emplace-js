@@ -786,8 +786,8 @@ pub(crate) fn math_argument_chunk(
 	let mut work = 0;
 	while work < MATH_ARGUMENT_CHUNK && next != Id::NONE {
 		let argument = heap.read(next);
-		let value = object::boxed_value(heap, argument).unwrap_or(argument);
-		if value.data[0] == TEXT {
+		let value = object::unbox_scalar(heap, argument);
+		if value.data[0] == TEXT || object::stores_properties(value) {
 			break;
 		}
 		next = argument.edges[0];

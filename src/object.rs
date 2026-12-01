@@ -142,6 +142,12 @@ pub(crate) fn boxed_value(heap: &Heap<'_>, operand: Record) -> Option<Record> {
 	}
 }
 
+pub(crate) fn unbox_scalar(heap: &Heap<'_>, operand: Record) -> Record {
+	boxed_value(heap, operand)
+		.filter(|primitive| primitive.data[0] == intrinsic::PRIMITIVE)
+		.unwrap_or(operand)
+}
+
 pub(crate) fn boxed_string(heap: &Heap<'_>, object: Record) -> Option<Record> {
 	if object.kind == Kind::Object && object.data[BOXED] == BOXED_STRING {
 		heap.get(object.edges[BOXED_TEXT])

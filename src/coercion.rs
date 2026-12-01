@@ -26,6 +26,10 @@ pub(crate) fn is_primitive(value: Record) -> bool {
 	matches!(value.data[0], intrinsic::PRIMITIVE | intrinsic::TEXT)
 }
 
+pub(crate) fn result(heap: &Heap<'_>, state: Record) -> Option<Record> {
+	(state.data[0] == PRIMITIVE).then(|| heap.read(state.edges[VALUE]))
+}
+
 pub(crate) fn start(
 	heap: &mut Heap<'_>,
 	mut value: Record,

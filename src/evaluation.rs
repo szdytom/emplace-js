@@ -3344,6 +3344,15 @@ fn invoke<C>(
 			native::set_number_cursor(heap, frame, conversion);
 			return Ok(work);
 		}
+		Outcome::StartNumberCoercion(value) => {
+			let conversion = crate::coercion::start(heap, value, false)?;
+			native::set_number_cursor(heap, frame, conversion);
+			return Ok(work);
+		}
+		Outcome::StepNumberCoercion(conversion) => {
+			continue_coercion(heap, job, frame, conversion)?;
+			return Ok(work);
+		}
 		Outcome::StartTextComparison { left, right } => {
 			let left = heap.read(left);
 			let right = heap.read(right);

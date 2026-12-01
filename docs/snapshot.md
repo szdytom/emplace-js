@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 59 |
+| 8 | 4 | Format version, currently 60 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -264,12 +264,12 @@ an invalid callback argument. Byte 4 holds a 32-bit argument index or
 remaining count, and byte 8 holds the 64-bit binding ID. Bytes 16 through 31 hold portable continuation
 bytes supplied by the native implementation. Built-in calls store the
 operation discriminant at byte 32. A variadic Math operation stores
-its current argument in the third reference and its string-to-number
-conversion, when active, in the fourth. The accumulator occupies byte 16
+its current argument in the third reference and its numeric string or
+primitive coercion state, when active, in the fourth. The accumulator occupies byte 16
 as binary64. `hypot` stores the scale at byte 16 and its normalized sum
 of squares at byte 24. A fixed-arity Math operation stores the method
 index at byte 33, the argument index (0 or 1) at byte 34, and a pending
-string-to-number conversion in the third reference. While converting its
+numeric string or primitive coercion state in the third reference. While converting its
 second argument, byte 16 holds its first argument as binary64. All active arguments are
 represented as operand slots. The result slot is reserved before invoking
 the native implementation, so committing a returned value requires no
