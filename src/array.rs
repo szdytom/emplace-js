@@ -4,9 +4,11 @@ use crate::{MemoryError, Value, iterator_protocol, linking, object, text};
 const HEAD: usize = 0;
 const TAIL: usize = 1;
 pub(crate) const PROPERTIES: usize = 2;
+const PROTOTYPE: usize = 3;
 pub(crate) const ARRAY_INTRINSIC: usize = 4;
 const LENGTH_READONLY: usize = 5;
 const JOINING: usize = 6;
+const CUSTOM_PROTOTYPE: usize = 7;
 const NEXT: usize = 0;
 const PREVIOUS: usize = 1;
 const INDEX: usize = 24;
@@ -52,6 +54,15 @@ pub(crate) fn set_joining(heap: &mut Heap<'_>, id: Id, joining: bool) {
 
 pub(crate) fn revision(array: Record) -> u64 {
 	array.number(REVISION)
+}
+
+pub(crate) fn prototype_override(array: Record) -> Option<Id> {
+	(array.data[CUSTOM_PROTOTYPE] != 0).then_some(array.edges[PROTOTYPE])
+}
+
+pub(crate) fn set_prototype(array: &mut Record, prototype: Id) {
+	array.data[CUSTOM_PROTOTYPE] = 1;
+	array.edges[PROTOTYPE] = prototype;
 }
 
 pub(crate) fn array_length(value: f64) -> Option<u32> {
@@ -403,6 +414,13 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& record.data[ARRAY_INTRINSIC] <= 1
 				&& record.data[LENGTH_READONLY] <= 1
 				&& record.data[JOINING] <= 1
+				&& record.data[CUSTOM_PROTOTYPE] <= 1
+				&& (record.edges[PROTOTYPE] == Id::NONE
+					|| record.data[CUSTOM_PROTOTYPE] == 1
+						&& object::property_owner(
+							heap,
+							record.edges[PROTOTYPE],
+						))
 				&& record.data[crate::object::NON_EXTENSIBLE] <= 1
 				&& previous == record.edges[TAIL]
 				&& optional(record.edges[PROPERTIES], Kind::Property)

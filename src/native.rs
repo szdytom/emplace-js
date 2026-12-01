@@ -3776,6 +3776,7 @@ fn set_prototype_step(
 			));
 		}
 		intrinsic::ORDINARY_OBJECT
+		| intrinsic::ARRAY
 		| intrinsic::PROMISE
 		| intrinsic::ARRAY_BUFFER => {}
 		_ => return Outcome::NotCallable,
@@ -4497,6 +4498,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							optional(record.edges[GLOBAL], Kind::Function)
 						} else if object_method {
 							optional(record.edges[GLOBAL], Kind::Operand)
+						} else if phase == INVOKE_BUILTIN && matches!(builtin, Some(Builtin::Array)) && record.data[LOOKUP_GLOBALS] != 0 {
+							is(record.edges[GLOBAL], Kind::Array)
 						} else if phase == INVOKE_BUILTIN
 							&& builtin.is_some_and(Builtin::uses_new_target)
 						{

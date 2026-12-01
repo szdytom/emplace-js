@@ -461,6 +461,7 @@ impl Builtin {
 		matches!(
 			self,
 			Self::DataView
+				| Self::Array
 				| Self::ArrayBuffer
 				| Self::TypedArray
 				| Self::Map

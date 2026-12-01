@@ -1325,3 +1325,33 @@ fn array_from_and_of_resume_custom_construction_for_indexed_inputs() {
 	"#;
 	check_traversal_snapshots(source, "array-like Array.from and Array.of");
 }
+
+#[test]
+fn derived_arrays_and_mutated_prototypes_preserve_indexed_and_named_state() {
+	let source = r#"
+		class Custom extends Array {
+			constructor(...items) { super(...items); this.extra = 2; }
+			get total() { return this[0] + this.extra; }
+		}
+		class Derived extends Custom {}
+		const values = new Derived(40, 9);
+		if (!Array.isArray(values) || !(values instanceof Custom) || !(values instanceof Array) ||
+		    values.total !== 42 || values.length !== 2 || values[1] !== 9 ||
+		    Object.getPrototypeOf(values) !== Derived.prototype) throw 1;
+		const source = {length: 2, 0: 40, 1: 2};
+		const from = Array.from.call(Custom, source);
+		const of = Array.of.call(Custom, 40, 2);
+		if (!(from instanceof Custom) || !(of instanceof Custom) ||
+		    from[0] !== 40 || of[1] !== 2 || from.length !== 2 || of.length !== 2) throw 2;
+		const array = new Array(2);
+		array.label = 'own';
+		const parent = { get 1() { return this.label + '!'; } };
+		if (Object.setPrototypeOf(array, parent) !== array || Object.getPrototypeOf(array) !== parent ||
+		    array.label !== 'own' || array[1] !== 'own!' || array.length !== 2) throw 3;
+		Object.setPrototypeOf(array, null);
+		if (Object.getPrototypeOf(array) !== null || array[1] !== undefined ||
+		    array.label !== 'own' || Reflect.setPrototypeOf(array, array) !== false) throw 4;
+		throw values.total;
+	"#;
+	check_traversal_snapshots(source, "array prototypes");
+}

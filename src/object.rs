@@ -1157,6 +1157,9 @@ pub(crate) fn prototype(
 		return Ok(crate::buffer::view_prototype(object));
 	}
 	if object.kind == Kind::Array {
+		if let Some(prototype) = crate::array::prototype_override(object) {
+			return Ok(prototype);
+		}
 		return if object.data[crate::array::ARRAY_INTRINSIC] == 0 {
 			array_prototype(heap)
 		} else {
@@ -1223,6 +1226,9 @@ pub(crate) fn known_prototype(heap: &Heap<'_>, object: Record) -> Id {
 		return parent;
 	}
 	if object.kind == Kind::Array {
+		if let Some(prototype) = crate::array::prototype_override(object) {
+			return prototype;
+		}
 		return if object.data[crate::array::ARRAY_INTRINSIC] == 0 {
 			extra_intrinsic(heap, ARRAY_PROTOTYPE)
 		} else {
@@ -1291,6 +1297,9 @@ fn class_parent(heap: &Heap<'_>, function: Record) -> Option<Id> {
 }
 
 pub(crate) fn array_index_prototype(heap: &Heap<'_>, owner: Record) -> Id {
+	if let Some(prototype) = crate::array::prototype_override(owner) {
+		return prototype;
+	}
 	let prototype = known_prototype(heap, owner);
 	if prototype == Id::NONE && owner.data[crate::array::ARRAY_INTRINSIC] == 0 {
 		// An unmaterialized Array prototype has no indexed properties.
@@ -1308,7 +1317,9 @@ pub(crate) fn is_object_prototype(heap: &Heap<'_>, id: Id) -> bool {
 
 pub(crate) fn set_prototype(heap: &mut Heap<'_>, id: Id, parent: Id) {
 	let mut owner = heap.read(id);
-	if owner.kind == Kind::Promise {
+	if owner.kind == Kind::Array {
+		crate::array::set_prototype(&mut owner, parent);
+	} else if owner.kind == Kind::Promise {
 		crate::promise::set_prototype(&mut owner, parent);
 	} else if owner.kind == Kind::ArrayBuffer {
 		crate::buffer::set_prototype(&mut owner, parent);
@@ -1326,6 +1337,9 @@ pub(crate) fn has_prototype(
 	object: Record,
 	parent: Id,
 ) -> bool {
+	if object.kind == Kind::Array && parent == Id::NONE {
+		return crate::array::prototype_override(object) == Some(Id::NONE);
+	}
 	if object.kind == Kind::Promise && parent == Id::NONE {
 		return crate::promise::prototype_override(object) == Some(Id::NONE);
 	}

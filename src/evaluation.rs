@@ -6978,7 +6978,11 @@ fn invoke<C>(
 			return Ok(work);
 		}
 		Outcome::ArrayBegin { length, items } => {
+			let prototype = script_construction_prototype(heap, frame)?;
 			let array = array::allocate(heap, length)?;
+			if let Some(prototype) = prototype {
+				object::set_prototype(heap, array, prototype);
+			}
 			native::array_begin(heap, frame, array, items);
 			return Ok(work);
 		}

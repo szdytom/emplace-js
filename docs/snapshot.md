@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 192 |
+| 8 | 4 | Format version, currently 193 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -83,7 +83,7 @@ All payload integers are unsigned unless otherwise specified.
 | 49 | Typed array | Backing buffer, optional own properties, optional prototype | 32-bit fixed element count and byte offset at 0 and 4, element kind at 8, length-tracking flag at 9, null prototype flag at 10, extensibility flag at 31 |
 | 50 | Buffer builder | Partially allocated buffer, optional typed array instance prototype | 32-bit remaining page count at 0, optional view element kind at 8 |
 | 51 | Buffer access | Current page until completion | While active, 32-bit remaining page count and in-page byte offset at 0 and 4, element kind at 8, big-endian flag at 9. When complete, encoded result at 7 and 8 and completion flag at 16. |
-| 52 | Array | First item, last item, first own property | 32-bit length at 0, shared array prototype flag at 4, read-only length flag at 5, active join flag at 6, 64-bit item-list revision at 8, non-extensible flag at 31 |
+| 52 | Array | First item, last item, first own property, optional custom prototype | 32-bit length at 0, shared array prototype flag at 4, read-only length flag at 5, active join flag at 6, prototype override flag at 7, 64-bit item-list revision at 8, non-extensible flag at 31. An active override with no prototype reference represents null. |
 | 53 | Array item | Next item, previous item, referenced value or accessor pair | Value payload, 32-bit index at 24, disabled writable, enumerable, and configurable bits at 29, accessor flag at 30 |
 | 54 | Array index lookup | Next candidate, previous item, optional inherited property search and its text key | 32-bit target index at 0 |
 | 55 | Control-flow handler | Previous stack slot, handler instruction or guarded array or iterator, optional lexical environment, pending abrupt operand or continue target or switch selector, optional switch default body | Handler type at 0, including iterator cleanup (4), array binding (5), array iterator callback (6), active array join (7), and switch (10), pending completion or switch match flag at 1, saved error payload at 4 |
