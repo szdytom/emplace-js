@@ -75,10 +75,12 @@ pub(crate) enum Method {
 	MapValues,
 	SetEntries,
 	SetValues,
+	MapForEach,
+	SetForEach,
 }
 
 impl Method {
-	const ALL: [Self; 16] = [
+	const ALL: [Self; 18] = [
 		Self::MapGet,
 		Self::MapSet,
 		Self::MapHas,
@@ -95,6 +97,8 @@ impl Method {
 		Self::MapValues,
 		Self::SetEntries,
 		Self::SetValues,
+		Self::MapForEach,
+		Self::SetForEach,
 	];
 
 	pub(crate) fn decode(tag: u8) -> Option<Self> {
@@ -111,7 +115,8 @@ impl Method {
 			| Self::MapSize
 			| Self::MapEntries
 			| Self::MapKeys
-			| Self::MapValues => Flavor::Map,
+			| Self::MapValues
+			| Self::MapForEach => Flavor::Map,
 			_ => Flavor::Set,
 		}
 	}
@@ -128,7 +133,12 @@ impl Method {
 			Self::MapEntries | Self::SetEntries => ("entries", 0.0),
 			Self::MapKeys => ("keys", 0.0),
 			Self::MapValues | Self::SetValues => ("values", 0.0),
+			Self::MapForEach | Self::SetForEach => ("forEach", 1.0),
 		}
+	}
+
+	pub(crate) fn for_each(self) -> bool {
+		matches!(self, Self::MapForEach | Self::SetForEach)
 	}
 
 	pub(crate) fn projection(self) -> Option<iterator::Projection> {
@@ -573,7 +583,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		Kind::CollectionOperation => {
 			let Some(method) =
 				Method::decode(record.data[0]).filter(|method| {
-					!method.size() && method.projection().is_none()
+					!method.size()
+						&& method.projection().is_none()
+						&& !method.for_each()
 				})
 			else {
 				return false;

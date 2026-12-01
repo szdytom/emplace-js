@@ -192,3 +192,46 @@ fn collection_iterators_observe_mutation_in_insertion_order() {
 	"#;
 	check_snapshots(source);
 }
+
+#[test]
+fn collection_for_each_resumes_callbacks_with_live_mutations() {
+	let source = r#"
+		const map = new Map([['a', 20], ['b', 100], ['c', 2]]);
+		const context = {};
+		let keys = '';
+		let total = 0;
+		const returned = map.forEach(function (value, key, source) {
+			if (this !== context || source !== map) throw 1;
+			keys += key;
+			total += value;
+			if (key === 'a') {
+				source.delete('b');
+				source.set('d', 100);
+			}
+			if (key === 'c') {
+				source.clear();
+				source.set('e', 20);
+			}
+			return 99;
+		}, context);
+		if (returned !== undefined || keys !== 'ace' || total !== 42 || map.size !== 1) throw 2;
+
+		const set = new Set([1, 2]);
+		let visits = '';
+		try {
+			set.forEach(function (value, key, source) {
+				if (this !== undefined || source !== set || key !== value) throw 3;
+				visits += value;
+				if (value === 1) source.add(3);
+				if (value === 3) throw 4;
+			});
+			throw 5;
+		} catch (e) { if (e !== 4 || visits !== '123') throw e; }
+		try { new Set().forEach(1); throw 6; }
+		catch (e) { if (e.constructor !== TypeError) throw e; }
+		try { Map.prototype.forEach.call(set, () => {}); throw 7; }
+		catch (e) { if (e.constructor !== TypeError) throw e; }
+		throw total;
+	"#;
+	check_snapshots(source);
+}

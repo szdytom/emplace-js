@@ -8,6 +8,8 @@ use crate::{
 
 const SOURCE: usize = 0;
 const CANDIDATE: usize = 1;
+const CALLBACK: usize = 2;
+const FOR_EACH: u8 = 3;
 const FLAVOR: usize = 0;
 const PROJECTION: usize = 1;
 const NEXT_INDEX: usize = 8;
@@ -80,19 +82,43 @@ pub(crate) fn create(
 ) -> Result<Record, MemoryError> {
 	let prototype = prototype(heap, flavor)?;
 	heap.require(2)?;
-	let backing = heap.read(collection);
-	let mut cursor = Record::new(Kind::CollectionCursor);
-	cursor.edges[SOURCE] = receiver;
-	cursor.edges[CANDIDATE] = backing.edges[HEAD];
-	cursor.data[FLAVOR] = flavor as u8;
-	cursor.data[PROJECTION] = projection as u8;
-	cursor.set_number(OBSERVED_REVISION, backing.number(REVISION));
+	let cursor =
+		new_cursor(heap, receiver, collection, flavor, projection as u8);
 	let cursor = heap.allocate(cursor)?;
 	let result = object::with_prototype(heap, prototype)?;
 	let mut iterator = heap.read(result);
 	iterator.edges[object::INTERNAL] = cursor;
 	heap.write(result, iterator);
 	Ok(object::ordinary(result))
+}
+
+fn new_cursor(
+	heap: &Heap<'_>,
+	receiver: Id,
+	collection: Id,
+	flavor: Flavor,
+	projection: u8,
+) -> Record {
+	let backing = heap.read(collection);
+	let mut cursor = Record::new(Kind::CollectionCursor);
+	cursor.edges[SOURCE] = receiver;
+	cursor.edges[CANDIDATE] = backing.edges[HEAD];
+	cursor.data[FLAVOR] = flavor as u8;
+	cursor.data[PROJECTION] = projection;
+	cursor.set_number(OBSERVED_REVISION, backing.number(REVISION));
+	cursor
+}
+
+pub(crate) fn start_for_each(
+	heap: &mut Heap<'_>,
+	receiver: Id,
+	collection: Id,
+	flavor: Flavor,
+	callback: Id,
+) -> Result<Id, MemoryError> {
+	let mut state = new_cursor(heap, receiver, collection, flavor, FOR_EACH);
+	state.edges[CALLBACK] = callback;
+	heap.allocate(state)
 }
 
 pub(crate) fn cursor(
@@ -111,6 +137,7 @@ pub(crate) fn cursor(
 		.is_some_and(|entry| {
 			entry.kind == Kind::CollectionCursor
 				&& entry.data[FLAVOR] == flavor as u8
+				&& Projection::decode(entry.data[PROJECTION]).is_some()
 		})
 		.then_some(cursor)
 }
@@ -170,12 +197,7 @@ pub(crate) fn next(
 		Scan::Entry(entry) => {
 			let projection =
 				Projection::decode(state.data[PROJECTION]).unwrap();
-			let key = super::operand(heap, entry.edges[KEY]);
-			let value = if flavor == Flavor::Map {
-				super::operand(heap, entry.edges[VALUE])
-			} else {
-				key
-			};
+			let (key, value) = stored_operands(heap, entry, flavor);
 			let element = match projection {
 				Projection::Keys => key,
 				Projection::Values => value,
@@ -188,12 +210,79 @@ pub(crate) fn next(
 				}
 			};
 			let result = iterator_object::result(heap, element, false)?;
-			state.edges[CANDIDATE] = entry.edges[NEXT];
-			state.set_number(NEXT_INDEX, entry.number(POSITION) + 1);
+			advance_cursor(&mut state, entry);
 			heap.write(id, state);
 			Some(result)
 		}
 	})
+}
+
+fn stored_operands(
+	heap: &Heap<'_>,
+	entry: Record,
+	flavor: Flavor,
+) -> (Record, Record) {
+	let key = super::operand(heap, entry.edges[KEY]);
+	let value = if flavor == Flavor::Map {
+		super::operand(heap, entry.edges[VALUE])
+	} else {
+		key
+	};
+	(key, value)
+}
+
+fn advance_cursor(state: &mut Record, entry: Record) {
+	state.edges[CANDIDATE] = entry.edges[NEXT];
+	state.set_number(NEXT_INDEX, entry.number(POSITION) + 1);
+}
+
+pub(crate) enum ForEach {
+	Pending,
+	Done,
+	Call { entry: Record, continuation: Record },
+}
+
+pub(crate) fn for_each(heap: &mut Heap<'_>, id: Id) -> ForEach {
+	let mut state = heap.read(id);
+	let flavor = Flavor::decode(state.data[FLAVOR]).unwrap();
+	match scan(heap, id, &mut state, flavor) {
+		Scan::Pending => ForEach::Pending,
+		Scan::Done => ForEach::Done,
+		Scan::Entry(entry) => {
+			advance_cursor(&mut state, entry);
+			ForEach::Call {
+				entry,
+				continuation: state,
+			}
+		}
+	}
+}
+
+pub(crate) struct Callback {
+	pub(crate) receiver: Record,
+	pub(crate) function: Record,
+	pub(crate) arguments: [Record; 3],
+}
+
+pub(crate) fn callback(
+	heap: &Heap<'_>,
+	state: Record,
+	entry: Record,
+) -> Callback {
+	let function = heap.read(state.edges[CALLBACK]);
+	let receiver = super::operand(heap, function.edges[0]);
+	let source = heap.read(state.edges[SOURCE]);
+	let flavor = Flavor::decode(state.data[FLAVOR]).unwrap();
+	let (key, value) = stored_operands(heap, entry, flavor);
+	Callback {
+		receiver,
+		function,
+		arguments: [value, key, source],
+	}
+}
+
+pub(crate) fn is_callback_cursor(state: Record) -> bool {
+	state.kind == Kind::CollectionCursor && state.data[PROJECTION] == FOR_EACH
 }
 
 pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
@@ -202,8 +291,17 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 	};
 	let source = state.edges[SOURCE];
 	let entry = state.edges[CANDIDATE];
-	Projection::decode(state.data[PROJECTION]).is_some()
-		&& state.edges[2..].iter().all(|&edge| edge == Id::NONE)
+	let valid_projection = if is_callback_cursor(state) {
+		source != Id::NONE
+			&& heap.get(state.edges[CALLBACK]).is_some_and(|value| {
+				value.kind == Kind::Operand && intrinsic::callable(value)
+			})
+	} else {
+		Projection::decode(state.data[PROJECTION]).is_some()
+			&& state.edges[CALLBACK] == Id::NONE
+	};
+	valid_projection
+		&& state.edges[3..].iter().all(|&edge| edge == Id::NONE)
 		&& if source == Id::NONE {
 			entry == Id::NONE
 		} else {

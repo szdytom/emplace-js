@@ -5370,6 +5370,53 @@ fn invoke<C>(
 				native::push_operand(heap, frame, job.edges[STACK], result);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
+		Outcome::StartCollectionForEach {
+			receiver,
+			collection,
+			flavor,
+			callback,
+		} => {
+			let state = crate::collection::iterator::start_for_each(
+				heap, receiver, collection, flavor, callback,
+			)?;
+			native::set_builtin_cursor(heap, frame, state);
+			return Ok(work);
+		}
+		Outcome::StepCollectionForEach(state) => {
+			use crate::collection::iterator::{self, ForEach};
+			match iterator::for_each(heap, state) {
+				ForEach::Pending => return Ok(work),
+				ForEach::Done => {
+					job.edges[STACK] = native::push_result(
+						heap,
+						frame,
+						job.edges[STACK],
+						Value::Undefined,
+					);
+					job.edges[ACTIVE] = instruction.edges[0];
+				}
+				ForEach::Call {
+					entry,
+					continuation,
+				} => {
+					let callback =
+						iterator::callback(heap, continuation, entry);
+					let mut resume = Record::new(Kind::Instruction);
+					resume.data[0] = Op::CollectionForEachValue as u8;
+					resume.edges[1] = frame;
+					call_with_arguments(
+						heap,
+						job,
+						resume,
+						callback.function,
+						callback.receiver,
+						&callback.arguments,
+					)?;
+					heap.write(state, continuation);
+					return Ok(work);
+				}
+			}
+		}
 		Outcome::StartCollectionMethod {
 			method,
 			receiver,
@@ -7572,6 +7619,10 @@ fn execute(
 			let result = heap.read(job.edges[STACK]);
 			crate::string_index::receive(heap, instruction.edges[2], result);
 			job.edges[STACK] = result.edges[0];
+			job.edges[NATIVE] = instruction.edges[1];
+		}
+		Op::CollectionForEachValue => {
+			job.edges[STACK] = heap.read(job.edges[STACK]).edges[0];
 			job.edges[NATIVE] = instruction.edges[1];
 		}
 		Op::CollectionInputValue => {

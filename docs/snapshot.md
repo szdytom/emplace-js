@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 167 |
+| 8 | 4 | Format version, currently 168 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -171,7 +171,7 @@ All payload integers are unsigned unless otherwise specified.
 | 137 | Collection entry | Next and previous live entries, key operand, optional Map value operand | 64-bit insertion position at 0. Removing an entry clears its references. |
 | 138 | Collection operation | Receiver operand, backing collection, optional candidate entry, optional argument list, optional text comparison | Built-in method at 0. Clear removes at most one entry per step. |
 | 139 | Collection input | Result operand, iterable operand or iterator protocol, optional adder operand, optional iterator item or value, optional Map key operand | Construction phase at 0 and collection type at 1. The iterator close handler stays on the operand stack while a Map pair is read or either adder runs. |
-| 140 | Collection iterator cursor | Optional source collection operand and candidate entry | Collection type at 0, iterator projection at 1, 64-bit next insertion position at 8 and observed collection revision at 16. Completion clears the references. |
+| 140 | Collection cursor | Optional source collection operand, optional candidate entry, optional callback operand | Collection type at 0, iterator projection or callback mode at 1, 64-bit next insertion position at 8 and observed collection revision at 16. Iterator completion clears the references. |
 
 ## Evaluation state
 

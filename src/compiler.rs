@@ -300,10 +300,11 @@ pub(crate) enum Op {
 	StringSearchValue,
 	StringSplitValue,
 	CollectionInputValue,
+	CollectionForEachValue,
 }
 
 impl Op {
-	const ALL: [Self; 176] = [
+	const ALL: [Self; 177] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -480,6 +481,7 @@ impl Op {
 		Self::StringSearchValue,
 		Self::StringSplitValue,
 		Self::CollectionInputValue,
+		Self::CollectionForEachValue,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -6943,6 +6945,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							| Op::StringSearchValue
 							| Op::StringSplitValue
 							| Op::CollectionInputValue
+							| Op::CollectionForEachValue
 							| Op::StringRawValue
 							| Op::StringAssemblyValue
 							| Op::DataViewValue

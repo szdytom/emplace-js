@@ -513,6 +513,13 @@ pub(crate) enum Outcome {
 		projection: crate::collection::iterator::Projection,
 	},
 	StepCollectionIterator(Id),
+	StartCollectionForEach {
+		receiver: Id,
+		collection: Id,
+		flavor: crate::collection::Flavor,
+		callback: Id,
+	},
+	StepCollectionForEach(Id),
 	StartStringIndex {
 		method: Builtin,
 		receiver: Id,
@@ -1508,14 +1515,21 @@ pub(crate) fn step<C>(
 				);
 			}
 			Builtin::CollectionMethod => {
-				let cursor = frame.edges[NAME_CURSOR];
-				if cursor != Id::NONE {
-					return (Outcome::StepCollectionMethod(cursor), 1);
-				}
 				let method = crate::collection::Method::decode(
 					frame.data[BUILTIN_DIRECT],
 				)
 				.unwrap();
+				let cursor = frame.edges[NAME_CURSOR];
+				if cursor != Id::NONE {
+					return (
+						if method.for_each() {
+							Outcome::StepCollectionForEach(cursor)
+						} else {
+							Outcome::StepCollectionMethod(cursor)
+						},
+						1,
+					);
+				}
 				let receiver = frame.edges[GLOBAL];
 				let collection = heap.get(receiver).and_then(|input| {
 					crate::collection::backing(heap, input, method.flavor())
@@ -1538,6 +1552,21 @@ pub(crate) fn step<C>(
 							collection,
 							flavor: method.flavor(),
 							projection,
+						},
+						1,
+					);
+				}
+				if method.for_each() {
+					let callback = frame.edges[ARGUMENTS];
+					if !heap.get(callback).is_some_and(intrinsic::callable) {
+						return (Outcome::NotCallable, 1);
+					}
+					return (
+						Outcome::StartCollectionForEach {
+							receiver,
+							collection,
+							flavor: method.flavor(),
+							callback,
 						},
 						1,
 					);
@@ -3967,13 +3996,18 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							Some(Builtin::CollectionMethod)
 						) =>
 					{
-						optional(
-							record.edges[NAME_CURSOR],
-							Kind::CollectionOperation,
-						) && crate::collection::Method::decode(
+						crate::collection::Method::decode(
 							record.data[BUILTIN_DIRECT],
 						)
-						.is_some()
+						.is_some_and(|method| {
+							let cursor = record.edges[NAME_CURSOR];
+							cursor == Id::NONE
+								|| if method.for_each() {
+									heap.get(cursor).is_some_and(crate::collection::iterator::is_callback_cursor)
+								} else {
+									is(cursor, Kind::CollectionOperation)
+								}
+						})
 					}
 					INVOKE_BUILTIN
 						if matches!(builtin, Some(Builtin::ArrayConcat)) =>
