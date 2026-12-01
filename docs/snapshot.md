@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 55 |
+| 8 | 4 | Format version, currently 56 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -106,14 +106,14 @@ All payload integers are unsigned unless otherwise specified.
 | 72 | Thenable lookup | Target promise, receiver object, current property or namespace export resolution, current property owner | Completion flag at 0 |
 | 73 | Realm | Shared `Object.prototype`, optional global object, optional `String.prototype`, optional `Function.prototype`, optional `Array.prototype` | |
 | 74 | Spread | Next array item or source chunk, destination array | Source index at 0, source length at 4, string input flag at 8, chunk offset at 9 |
-| 75 | Own-key enumeration | Optional owner, result array, current array item or property, lowest remaining index property, optional key builder | Phase at 0, include nonenumerable names at 1, virtual name kind at 2, next index at 4, UTF-16 length of a string input at 8 |
+| 75 | Own-key enumeration | Optional owner, result array, current array item or property, lowest remaining index property, optional key builder | Phase at 0, include nonenumerable names at 1, virtual name kind at 2, next index at 4, UTF-16 length of a string input or element count of a typed array at 8 |
 | 76 | JSON serialization | Output text builder, top traversal frame | |
 | 77 | JSON traversal frame | Parent, value operand, ancestor or array cursor, enumeration or property lookup or queued child, string source chunk | Phase at 0, quote offset at 1, index or comma state at 4, remaining UTF-16 units at 8 |
 | 78 | Property definition | Target, key text, descriptor object or existing property, supplied value operand or accessor, lookup cursor | Phase at 0, supplied fields at 1, enabled attributes at 2, next descriptor field at 3 |
 | 79 | Module namespace keys | Root module, active visit or name, visited modules or result array, sorted names, pending insertion, export resolution, or text builder | Phase at 0, check binding initialization at 1 |
 | 80 | Module namespace visit | Parent visit, module, cursor through previous visits, bindings, aliases, or imports, previous completed visit | Phase at 0 |
 | 81 | Module namespace name | Next name, source, insertion predecessor, insertion successor, active comparison | Source offset at 0, byte length at 4 |
-| 82 | Iteration | Previous stack slot, iterable data, next item or source chunk, optional indexed lookup | String chunk offset at 0, next index at 4, observed array revision at 8 |
+| 82 | Iteration | Previous stack slot, input or current owner operand, current item or enumeration state, value lookup or visited-key object, optional key lookup | String chunk offset at 0, key enumeration flag at 1, key enumeration phase at 2, next value index at 4, observed array revision at 8 |
 | 83 | Apply arguments | Input storage, first argument, last argument, active cursor, optional lookup name | Phase at 0, string chunk offset at 1, 64-bit next index at 8 and length at 16 |
 | 84 | Bound function | Callable target, bound receiver, first bound argument, first own property | Constructable flag at 0, non-extensible flag at 31 |
 | 85 | Bound call | Bound function, next argument to copy, first copied argument, last copied argument | |
@@ -230,6 +230,9 @@ The descriptor-field instruction stores the suspended native frame in its
 second reference and the property definition state in its third reference.
 Object and class property definition instructions use byte 3 for the
 definition type (0 for a data property, 1 for a getter, and 2 for a setter).
+The start-iteration instruction uses byte 1 for key enumeration. A key
+iterator collects an owner's own names, skips previously visited names,
+and checks the current descriptor before yielding an enumerable name.
 Operand byte 0 identifies a scalar, native function, built-in
 namespace, built-in function, JavaScript function, promise, or module
 namespace, ordinary object, string, Date object, weak reference, or finalization registry, ArrayBuffer, typed array, or ordinary array, or error object with tags 0 through 15. A native function stores its 64-bit binding ID at byte 16. A built-in

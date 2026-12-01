@@ -1,5 +1,7 @@
 use crate::heap::{Heap, Id, Kind, Record};
-use crate::{MemoryError, Value, array, intrinsic, lexical, object, text};
+use crate::{
+	MemoryError, Value, array, buffer, intrinsic, lexical, object, text,
+};
 
 const OWNER: usize = 0;
 const RESULT: usize = 1;
@@ -7,7 +9,7 @@ const CURSOR: usize = 2;
 const LOWEST: usize = 3;
 const BUILDER: usize = 4;
 const INDEX: usize = 4;
-const STRING_LENGTH: usize = 8;
+const DENSE_LENGTH: usize = 8;
 const INCLUDE_HIDDEN: usize = 1;
 const VIRTUAL_KEY: usize = 2;
 
@@ -15,7 +17,7 @@ const VIRTUAL_LENGTH: u8 = 1;
 const VIRTUAL_PROTOTYPE: u8 = 2;
 
 const ARRAY_INDICES: u8 = 0;
-const STRING_INDICES: u8 = 1;
+const DENSE_INDICES: u8 = 1;
 const OBJECT_INDICES: u8 = 2;
 const OTHER_KEYS: u8 = 3;
 const VIRTUAL: u8 = 4;
@@ -34,9 +36,15 @@ pub(crate) fn start(
 	if input.data[0] == intrinsic::ARRAY {
 		state.data[0] = ARRAY_INDICES;
 		state.edges[CURSOR] = array::first_item(heap.read(input.edges[1]));
+	} else if input.data[0] == intrinsic::TYPED_ARRAY {
+		state.data[0] = DENSE_INDICES;
+		state.set_word(
+			DENSE_LENGTH,
+			buffer::element_count(heap.read(input.edges[1])),
+		);
 	} else if primitive.data[0] == intrinsic::TEXT {
-		state.data[0] = STRING_INDICES;
-		state.set_word(STRING_LENGTH, heap.read(primitive.edges[1]).word(0));
+		state.data[0] = DENSE_INDICES;
+		state.set_word(DENSE_LENGTH, heap.read(primitive.edges[1]).word(0));
 	} else {
 		state.data[0] = OBJECT_INDICES;
 		state.edges[CURSOR] = first_property(heap, state);
@@ -99,9 +107,9 @@ pub(crate) fn step(
 				finish_indices(heap, &mut state);
 			}
 		}
-		STRING_INDICES => {
+		DENSE_INDICES => {
 			let index = state.word(INDEX);
-			if index < state.word(STRING_LENGTH) {
+			if index < state.word(DENSE_LENGTH) {
 				append_index(heap, result, index)?;
 				state.set_word(INDEX, index + 1);
 			} else {
@@ -187,9 +195,9 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 				is(state.edges[OWNER], Kind::Array)
 					&& optional(state.edges[CURSOR], Kind::ArrayItem)
 			}
-			STRING_INDICES => {
+			DENSE_INDICES => {
 				state.edges[CURSOR] == Id::NONE
-					&& state.word(INDEX) <= state.word(STRING_LENGTH)
+					&& state.word(INDEX) <= state.word(DENSE_LENGTH)
 			}
 			OBJECT_INDICES | OTHER_KEYS => {
 				optional(state.edges[CURSOR], Kind::Property)

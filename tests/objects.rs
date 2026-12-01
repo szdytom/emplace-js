@@ -263,6 +263,89 @@ fn accessor_declarations_check_arity_and_restricted_class_names() {
 }
 
 #[test]
+fn for_in_enumerates_ordered_keys_and_applies_prototype_shadowing() {
+	let source = r#"
+		const base = { hidden: 1, removed: 2, parent: 3 };
+		const object = Object.create(base);
+		object[10] = 5;
+		object[2] = 6;
+		object.own = 7;
+		object.removed = 0;
+		Object.defineProperty(object, 'hidden', {value: 9});
+		let order = '';
+		for (const key in object) {
+			if (key === '2') { delete object.removed; object.introduced = 8; }
+			order += key + ',';
+		}
+		if (order !== '2,10,own,removed,parent,') throw 1;
+		let async;
+		for (async in null) throw 2;
+		for (var unused in undefined) throw 3;
+		for (async in '\uD83D\uDE00z') { order += async; }
+		if (order !== '2,10,own,removed,parent,012') throw 4;
+		let indices = '';
+		const typed = new Uint16Array(3);
+		typed[2] = 42;
+		for (var index in typed) { indices += index; }
+		if (indices !== '012' || !Reflect.has(typed, 'length') || Object.hasOwn(typed, 'length')) throw 5;
+		if (Object.keys(typed)[2] !== '2' || Object.getOwnPropertyNames(typed).length !== 3 || ('3' in typed)) throw 6;
+		throw Object.getOwnPropertyDescriptor(typed, '2').value;
+	"#;
+	let mut memory = [0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	assert_eq!(
+		drive(&mut interpreter),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
+fn for_in_retains_visited_keys_and_lexical_bindings_across_snapshots() {
+	let source = r#"
+		const prototype = { x: 30, y: 2 };
+		const object = Object.create(prototype);
+		object.x = 3;
+		object.z = 4;
+		let first, third;
+		let count = 0;
+		for (let key in object) {
+			count++;
+			try {
+				if (key === 'x') { first = () => key; continue; }
+				if (key === 'y') { third = () => key; break; }
+			} finally { count += 10; }
+		}
+		if (count !== 33 || first() !== 'x' || third() !== 'y') throw count;
+		throw 42;
+	"#;
+	let mut memory = [0; 96 * 1024];
+	let mut destination = [0; 96 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in (0..4000).step_by(7) {
+		let status = interpreter.step(7);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		let mut restored = Interpreter::restore(&mut destination, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+		assert_eq!(
+			drive(&mut restored),
+			expected,
+			"restore at boundary {boundary}"
+		);
+	}
+	panic!("key iteration did not finish");
+}
+
+#[test]
 fn ordinary_objects_read_inherited_properties_and_shadow_them_on_assignment() {
 	let source = "
 		const root = Object['prototype'];

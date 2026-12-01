@@ -81,7 +81,9 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		     const read = value?.['read']?.bind(value, undefined);
 		     const descriptor = {
 		       get() { return this.value; },
-		       get configurable() { checkpoint(); return true; }
+		       get configurable() {
+		         for (const key in { enabled: true }) { checkpoint(); return key === 'enabled'; }
+		       }
 		     };
 		     Object.defineProperty(Box.prototype, 'current', descriptor);
 		     if (!(saved instanceof Box) || !('value' in object) || Object.getPrototypeOf(Box.prototype) !== root

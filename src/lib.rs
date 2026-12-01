@@ -15,6 +15,7 @@ mod error;
 mod evaluation;
 mod export_resolution;
 mod finalizer;
+mod for_in;
 mod generated;
 mod heap;
 mod import_options;
@@ -256,7 +257,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 55;
+const VERSION: u32 = 56;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 

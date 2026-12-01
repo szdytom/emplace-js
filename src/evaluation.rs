@@ -2277,14 +2277,14 @@ fn property_membership(
 	Ok(())
 }
 
-enum PropertyPresence {
+pub(crate) enum PropertyPresence {
 	Pending,
 	Absent,
 	Present(Record, u8),
 	Uninitialized,
 }
 
-fn has_property(
+pub(crate) fn has_property(
 	heap: &mut Heap<'_>,
 	owner: Record,
 	key: Record,
@@ -2297,6 +2297,27 @@ fn has_property(
 	let target = owner.edges[1];
 	let empty = Record::new(Kind::Operand);
 	let is_array = owner.data[0] == intrinsic::ARRAY;
+	if owner.data[0] == intrinsic::TYPED_ARRAY
+		&& let Some(index) = text::index_key(heap, key)
+	{
+		if index >= buffer::element_count(heap.read(target)) {
+			return Ok(Absent);
+		}
+		if !describe {
+			return Ok(Present(empty, object::DATA_ATTRIBUTES));
+		}
+		if *cursor == Id::NONE {
+			*cursor = buffer::start_access(heap, target, key)?;
+			return Ok(Pending);
+		}
+		return Ok(if let Some(number) = buffer::access(heap, *cursor, None) {
+			let mut value = empty;
+			number.encode(&mut value);
+			Present(value, object::DATA_ATTRIBUTES)
+		} else {
+			Pending
+		});
+	}
 	if is_array && let Some(index) = text::index_key(heap, key) {
 		if *cursor == Id::NONE {
 			*cursor = array::start_search(heap, target, index)?;
@@ -2473,6 +2494,20 @@ fn has_property(
 			intrinsic::property(heap, owner, instruction)?
 				.map_or(Absent, |value| Present(value, flags))
 		}
+		intrinsic::TYPED_ARRAY | intrinsic::ARRAY_BUFFER if !own => {
+			let (name, length) = intrinsic::read_name(
+				heap,
+				name_instruction(Record::new(Kind::Instruction), name),
+			);
+			let value = buffer::property(heap, owner, &name[..length]);
+			if value.data[0] != intrinsic::PRIMITIVE
+				|| Value::decode(&value) != Some(Value::Undefined)
+			{
+				Present(value, 0)
+			} else {
+				Absent
+			}
+		}
 		_ => Absent,
 	};
 	Ok(found)
@@ -2482,7 +2517,10 @@ pub(crate) fn valid_property_cursor(heap: &Heap<'_>, id: Id) -> bool {
 	heap.get(id).is_some_and(|cursor| {
 		matches!(
 			cursor.kind,
-			Kind::ArraySearch | Kind::PropertySearch | Kind::ExportResolution
+			Kind::ArraySearch
+				| Kind::PropertySearch
+				| Kind::ExportResolution
+				| Kind::ByteAccess
 		)
 	})
 }
@@ -4032,10 +4070,16 @@ fn execute(
 			job.edges[STACK] = heap.read(job.edges[STACK]).edges[0]
 		}
 		Op::StartIteration => {
-			let source = heap.read(job.edges[STACK]);
-			let Some(iterator) = crate::iteration::start(heap, source)? else {
-				raise_runtime(heap, job, TYPE);
-				return Ok(());
+			let iterator = if instruction.data[compiler::ENUMERATE_KEYS] != 0 {
+				crate::for_in::start(heap, job.edges[STACK])?
+			} else {
+				let source = heap.read(job.edges[STACK]);
+				let Some(iterator) = crate::iteration::start(heap, source)?
+				else {
+					raise_runtime(heap, job, TYPE);
+					return Ok(());
+				};
+				iterator
 			};
 			job.edges[STACK] = iterator;
 		}
@@ -4045,6 +4089,10 @@ fn execute(
 			match crate::iteration::step(heap, iterator, handler)? {
 				crate::iteration::Step::Pending => return Ok(()),
 				crate::iteration::Step::Done => next = instruction.edges[1],
+				crate::iteration::Step::Uninitialized => {
+					raise_runtime(heap, job, REFERENCE);
+					return Ok(());
+				}
 				crate::iteration::Step::Value(value) => {
 					job.edges[STACK] = value
 				}

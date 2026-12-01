@@ -35,6 +35,7 @@ pub(crate) const METHOD: usize = 4;
 pub(crate) const STATIC_METHOD: usize = 2;
 pub(crate) const ACCESSOR_MODE: usize = 3;
 pub(crate) const SETTER: u8 = 2;
+pub(crate) const ENUMERATE_KEYS: usize = 1;
 const GETTER: u8 = 1;
 const ACCESSOR_METHOD: usize = 22;
 const ARROW_FUNCTION: usize = 24;
@@ -45,6 +46,7 @@ const CHECKING_FORMALS: usize = 23;
 const VAR_STATEMENT: usize = 26;
 const ASYNC_METHOD: usize = 27;
 const LOOP_CLONES: usize = 24;
+const FOR_IN: usize = 25;
 const ENCLOSING_LOOPS: usize = 28;
 const ENCLOSING_ASYNC: usize = 32;
 const FUNCTION_ASYNC: usize = 33;
@@ -64,10 +66,10 @@ const QUOTED_EXPORT_NAMESPACE: u8 = 3;
 const MODULE_NAME_SCANNING: usize = 2;
 const MODULE_NAME_OFFSET: usize = 3;
 const MODULE_NAME_HIGH_SURROGATE: usize = 4;
-const FOR_OF_EXISTING: u8 = 0;
-const FOR_OF_VAR: u8 = 1;
-const FOR_OF_LET: u8 = 2;
-const FOR_OF_CONST: u8 = 3;
+const FOR_ITERATION_EXISTING: u8 = 0;
+const FOR_ITERATION_VAR: u8 = 1;
+const FOR_ITERATION_LET: u8 = 2;
+const FOR_ITERATION_CONST: u8 = 3;
 const PARAMETER_NAME: u8 = 0;
 const PARAMETER_SEPARATOR: u8 = 1;
 const REST_NAME: u8 = 2;
@@ -378,9 +380,9 @@ enum Task {
 	ClassComputed,
 	ClassString,
 	QuotedModuleName,
-	ForOfHead,
-	ForOfIterable,
-	ForOfBody,
+	IterationHead,
+	IterationSource,
+	IterationBody,
 	OptionalFinish,
 	ParameterDefault,
 }
@@ -484,9 +486,9 @@ impl Task {
 		Self::ClassComputed,
 		Self::ClassString,
 		Self::QuotedModuleName,
-		Self::ForOfHead,
-		Self::ForOfIterable,
-		Self::ForOfBody,
+		Self::IterationHead,
+		Self::IterationSource,
+		Self::IterationBody,
 		Self::OptionalFinish,
 		Self::ParameterDefault,
 	];
@@ -740,7 +742,7 @@ impl Compiler<'_, '_> {
 		Ok(())
 	}
 
-	fn for_of_name(&self, first: Record) -> Option<Id> {
+	fn iteration_name(&self, first: Record) -> Option<Id> {
 		let binding = if matches!(
 			Token::decode(first.data[0]),
 			Some(Token::Let | Token::Const | Token::Var)
@@ -752,12 +754,13 @@ impl Compiler<'_, '_> {
 		let name = self.heap.read(binding);
 		let following = self.heap.get(name.edges[0])?;
 		(name.data[0] == Token::Name as u8
-			&& following.data[0] == Token::Name as u8
-			&& syntax::matches_text(self.heap, following, b"of"))
+			&& (following.data[0] == Token::In as u8
+				|| following.data[0] == Token::Name as u8
+					&& syntax::matches_text(self.heap, following, b"of")))
 		.then_some(binding)
 	}
 
-	fn start_for_of(
+	fn start_iteration_header(
 		&mut self,
 		id: Id,
 		mut task: Record,
@@ -765,27 +768,32 @@ impl Compiler<'_, '_> {
 		name_id: Id,
 	) -> Result<(), CompileError> {
 		let kind = match Token::decode(first.data[0]).unwrap() {
-			Token::Let => FOR_OF_LET,
-			Token::Const => FOR_OF_CONST,
-			Token::Var => FOR_OF_VAR,
-			_ => FOR_OF_EXISTING,
+			Token::Let => FOR_ITERATION_LET,
+			Token::Const => FOR_ITERATION_CONST,
+			Token::Var => FOR_ITERATION_VAR,
+			_ => FOR_ITERATION_EXISTING,
 		};
 		let name = self.heap.read(name_id);
-		if kind == FOR_OF_EXISTING {
-			if [b"arguments".as_slice(), b"eval", b"async"].iter().any(
-				|name_text| syntax::matches_text(self.heap, name, name_text),
-			) {
+		let enumeration =
+			self.heap.read(name.edges[0]).data[0] == Token::In as u8;
+		if kind == FOR_ITERATION_EXISTING {
+			if [b"arguments".as_slice(), b"eval"].iter().any(|name_text| {
+				syntax::matches_text(self.heap, name, name_text)
+			}) || !enumeration
+				&& syntax::matches_text(self.heap, name, b"async")
+			{
 				return Err(CompileError::Syntax(name.word(4)));
 			}
 			self.consume(name);
 		} else {
-			self.heap.require(1 + 2 * u32::from(kind >= FOR_OF_LET))?;
-			if kind >= FOR_OF_LET {
+			self.heap
+				.require(1 + 2 * u32::from(kind >= FOR_ITERATION_LET))?;
+			if kind >= FOR_ITERATION_LET {
 				task.edges[2] = self.enter_scope(&mut task)?;
 			}
 			self.push(
 				Task::DeclarationName,
-				if kind == FOR_OF_CONST {
+				if kind == FOR_ITERATION_CONST {
 					lexical::CONSTANT
 				} else {
 					0
@@ -794,23 +802,25 @@ impl Compiler<'_, '_> {
 			let child = self.state.edges[TOP];
 			let mut declaration = self.heap.read(child);
 			declaration.data[FOR_HEADER] = 2;
-			declaration.data[VAR_STATEMENT] = u8::from(kind == FOR_OF_VAR);
+			declaration.data[VAR_STATEMENT] =
+				u8::from(kind == FOR_ITERATION_VAR);
 			self.heap.write(child, declaration);
 			self.consume(first);
 		}
 		task.edges[3] = name_id;
-		self.replace(id, task, Task::ForOfHead, kind);
+		task.data[FOR_IN] = u8::from(enumeration);
+		self.replace(id, task, Task::IterationHead, kind);
 		Ok(())
 	}
 
-	fn for_of_body(
+	fn start_iteration_body(
 		&mut self,
 		id: Id,
 		mut task: Record,
 		kind: u8,
 	) -> Result<(), CompileError> {
 		self.expect(Token::RightParen)?;
-		let lexical = kind >= FOR_OF_LET;
+		let lexical = kind >= FOR_ITERATION_LET;
 		self.heap.require(if lexical { 8 } else { 6 })?;
 		let declaration = task.edges[4];
 		let outer = task.edges[1];
@@ -819,7 +829,10 @@ impl Compiler<'_, '_> {
 			self.emit(Op::CloseScope, task.edges[2], Value::Undefined)?;
 			self.leave_scope(outer);
 		}
-		self.append(Op::StartIteration)?;
+		let start = self.append(Op::StartIteration)?;
+		let mut iterator = self.heap.read(start);
+		iterator.data[ENUMERATE_KEYS] = task.data[FOR_IN];
+		self.heap.write(start, iterator);
 		let handler = self.append(Op::EnterLoop)?;
 		let next = self.append(Op::NextIteration)?;
 		self.set_continue_target(handler, next);
@@ -841,11 +854,11 @@ impl Compiler<'_, '_> {
 		self.state
 			.set_word(LOOP_DEPTH, self.state.word(LOOP_DEPTH) + 1);
 		self.push(Task::Statement, 2)?;
-		self.replace(id, task, Task::ForOfBody, kind);
+		self.replace(id, task, Task::IterationBody, kind);
 		Ok(())
 	}
 
-	fn finish_for_of(&mut self, task: Record) -> Result<(), MemoryError> {
+	fn finish_iteration(&mut self, task: Record) -> Result<(), MemoryError> {
 		let scope = task.edges[2];
 		self.heap.require(3 + u32::from(scope != Id::NONE))?;
 		if scope != Id::NONE {
@@ -2594,25 +2607,24 @@ impl Compiler<'_, '_> {
 				task.edges[1] = self.append(Op::JumpFalse)?;
 				self.close_loop(task, task.edges[2])?;
 			}
-			Task::ForStart if self.for_of_name(token).is_some() => {
-				self.start_for_of(
-					id,
-					task,
-					token,
-					self.for_of_name(token).unwrap(),
-				)?;
+			Task::ForStart if let Some(name) = self.iteration_name(token) => {
+				self.start_iteration_header(id, task, token, name)?;
 			}
-			Task::ForOfHead => {
+			Task::IterationHead => {
 				self.heap.require(1)?;
-				if !syntax::matches_text(self.heap, token, b"of") {
+				if symbol != Token::In
+					&& !syntax::matches_text(self.heap, token, b"of")
+				{
 					return Err(CompileError::Syntax(token.word(4)));
 				}
 				self.consume(token);
 				self.push(Task::Expression, 0)?;
-				self.replace(id, task, Task::ForOfIterable, arg);
+				self.replace(id, task, Task::IterationSource, arg);
 			}
-			Task::ForOfIterable => self.for_of_body(id, task, arg)?,
-			Task::ForOfBody => self.finish_for_of(task)?,
+			Task::IterationSource => {
+				self.start_iteration_body(id, task, arg)?
+			}
+			Task::IterationBody => self.finish_iteration(task)?,
 			Task::ForStart if symbol == Token::Semicolon => {
 				self.consume(token);
 				self.open_loop(&mut task, 0)?;
@@ -3064,7 +3076,7 @@ impl Compiler<'_, '_> {
 			Task::DeclarationValue if task.data[FOR_HEADER] == 2 => {
 				let parent_id = task.edges[0];
 				let mut parent = self.heap.read(parent_id);
-				if parent.data[1] >= FOR_OF_LET {
+				if parent.data[1] >= FOR_ITERATION_LET {
 					parent.edges[4] = task.edges[1];
 					self.heap.write(parent_id, parent);
 				}
@@ -4414,15 +4426,15 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							_ => false,
 						}
 				}
-				Task::ForOfHead | Task::ForOfIterable => {
-					record.data[1] <= FOR_OF_CONST
+				Task::IterationHead | Task::IterationSource => {
+					record.data[1] <= FOR_ITERATION_CONST
 						&& optional(record.edges[1], Kind::Instruction)
 						&& optional(record.edges[2], Kind::Instruction)
 						&& is(record.edges[3], Kind::Token)
 						&& optional(record.edges[4], Kind::Declaration)
 				}
-				Task::ForOfBody => {
-					record.data[1] <= FOR_OF_CONST
+				Task::IterationBody => {
+					record.data[1] <= FOR_ITERATION_CONST
 						&& is(record.edges[1], Kind::Instruction)
 						&& optional(record.edges[2], Kind::Instruction)
 						&& is(record.edges[3], Kind::Instruction)
@@ -4471,6 +4483,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					}
 					Some(Op::NextIteration) => {
 						optional(record.edges[1], Kind::Instruction)
+					}
+					Some(Op::StartIteration) => {
+						record.data[ENUMERATE_KEYS] <= 1
 					}
 					Some(Op::OptionalGate) => {
 						record.data[1] <= 1

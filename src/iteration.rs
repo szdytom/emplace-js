@@ -15,6 +15,7 @@ pub(crate) enum Step {
 	Pending,
 	Done,
 	Value(Id),
+	Uninitialized,
 }
 
 pub(crate) fn start(
@@ -50,6 +51,9 @@ pub(crate) fn step(
 	rest: Id,
 ) -> Result<Step, MemoryError> {
 	let mut entry = heap.read(id);
+	if entry.data[crate::for_in::MODE] != 0 {
+		return crate::for_in::step(heap, id, rest);
+	}
 	let source_id = entry.edges[SOURCE];
 	let source = heap.read(source_id);
 	let index = entry.word(INDEX);
@@ -131,36 +135,44 @@ pub(crate) fn valid(heap: &Heap<'_>, entry: Record) -> bool {
 	let optional = |id, kind| {
 		id == Id::NONE || heap.get(id).is_some_and(|value| value.kind == kind)
 	};
-	let Some(source) = heap.get(entry.edges[SOURCE]) else {
-		return false;
-	};
 	let cursor = entry.edges[CURSOR];
 	let lookup = entry.edges[LOOKUP];
-	entry.edges[4] == Id::NONE
-		&& (entry.edges[REST] == Id::NONE
-			|| heap.get(entry.edges[REST]).is_some_and(|value| {
-				matches!(
-					value.kind,
-					Kind::Operand | Kind::Handler | Kind::Iteration
-				)
-			}))
-		&& match source.kind {
-			Kind::Array => {
-				optional(cursor, Kind::ArrayItem)
-					&& optional(lookup, Kind::ArraySearch)
-			}
-			Kind::TypedArray => {
-				cursor == Id::NONE
-					&& entry.word(INDEX) <= buffer::element_count(source)
-					&& optional(lookup, Kind::ByteAccess)
-			}
-			Kind::Text => {
-				lookup == Id::NONE
-					&& entry.word(INDEX) <= source.word(0)
-					&& (entry.word(INDEX) == source.word(0))
-						== (cursor == Id::NONE)
-					&& syntax::valid_cursor(heap, cursor, entry.data[OFFSET])
-			}
-			_ => false,
+	(entry.edges[REST] == Id::NONE
+		|| heap.get(entry.edges[REST]).is_some_and(|value| {
+			matches!(
+				value.kind,
+				Kind::Operand | Kind::Handler | Kind::Iteration
+			)
+		}))
+		&& if entry.data[crate::for_in::MODE] != 0 {
+			crate::for_in::valid(heap, entry)
+		} else {
+			entry.edges[4] == Id::NONE
+				&& heap.get(entry.edges[SOURCE]).is_some_and(|source| {
+					match source.kind {
+						Kind::Array => {
+							optional(cursor, Kind::ArrayItem)
+								&& optional(lookup, Kind::ArraySearch)
+						}
+						Kind::TypedArray => {
+							cursor == Id::NONE
+								&& entry.word(INDEX)
+									<= buffer::element_count(source)
+								&& optional(lookup, Kind::ByteAccess)
+						}
+						Kind::Text => {
+							lookup == Id::NONE
+								&& entry.word(INDEX) <= source.word(0)
+								&& (entry.word(INDEX) == source.word(0))
+									== (cursor == Id::NONE)
+								&& syntax::valid_cursor(
+									heap,
+									cursor,
+									entry.data[OFFSET],
+								)
+						}
+						_ => false,
+					}
+				})
 		}
 }

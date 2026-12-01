@@ -1550,8 +1550,10 @@ fn star_exports_are_live_through_cycles_namespaces_and_snapshots() {
 		 import * as ns from './barrel.js';
 		 tick(); tick();
 		 const keys = Object.keys(ns);
+		 let enumerated = '';
+		 for (const key in ns) enumerated += key;
 		 if (keys.length === 3 && keys[0] === 'COUNT' && keys[1] === 'count'
-		     && keys[2] === 'tick' && ns.COUNT === count
+		     && keys[2] === 'tick' && enumerated === 'COUNTcounttick' && ns.COUNT === count
 		     && ns.count === count && ns.default === undefined) throw count;",
 		)
 		.unwrap();
