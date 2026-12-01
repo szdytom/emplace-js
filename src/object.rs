@@ -5,6 +5,7 @@ use crate::{MemoryError, Value, intrinsic, lexical, syntax};
 const PROPERTIES: usize = 0;
 const NULL_PROTOTYPE: usize = 0;
 const BOXED: usize = 1;
+const ARGUMENTS: usize = 2;
 const BOXED_TEXT: usize = 1;
 const PROTOTYPE: usize = 2;
 const BOXED_SCALAR: u8 = 1;
@@ -70,6 +71,59 @@ pub(crate) fn wrap(
 		}
 	}
 	Ok(ordinary(heap.allocate(object)?))
+}
+
+pub(crate) fn arguments_object(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
+	heap.require(6)?;
+	let mut object = Record::new(Kind::Object);
+	object.data[ARGUMENTS] = 1;
+	let id = heap.allocate(object)?;
+	let keys = syntax::store_source(heap, "lengthcallee", 0)?;
+	let mut length = Record::new(Kind::Operand);
+	Value::Number(0.0).encode(&mut length);
+	set_data_property(
+		heap,
+		id,
+		Id::NONE,
+		Name {
+			cursor: keys,
+			offset: 0,
+			length: 6,
+		},
+		length,
+		WRITABLE | CONFIGURABLE,
+	)?;
+	let thrower = heap.allocate(intrinsic::callable_value(
+		intrinsic::Builtin::ThrowTypeError,
+	))?;
+	let mut pair = Record::new(Kind::Accessor);
+	pair.edges[0] = thrower;
+	pair.edges[1] = thrower;
+	let pair = heap.allocate(pair)?;
+	set_accessor_property(
+		heap,
+		id,
+		Id::NONE,
+		Name {
+			cursor: keys,
+			offset: 6,
+			length: 6,
+		},
+		pair,
+		0,
+	)?;
+	Ok(id)
+}
+
+pub(crate) fn finish_arguments(heap: &mut Heap<'_>, object: Id, count: u32) {
+	let first = first_property(heap.read(object));
+	let mut length = heap.read(first);
+	Value::Number(f64::from(count)).encode(&mut length);
+	heap.write(first, length);
+}
+
+pub(crate) fn is_arguments(object: Record) -> bool {
+	object.kind == Kind::Object && object.data[ARGUMENTS] == 1
 }
 
 pub(crate) fn boxed_value(heap: &Heap<'_>, operand: Record) -> Option<Record> {
@@ -967,6 +1021,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	match record.kind {
 		Kind::Object => {
 			record.data[NULL_PROTOTYPE] <= 1
+				&& (record.data[ARGUMENTS] == 0
+					|| is_arguments(record) && record.data[BOXED] == 0)
 				&& record.data[NON_EXTENSIBLE] <= 1
 				&& optional(record.edges[PROPERTIES], Kind::Property)
 				&& (optional(record.edges[PROTOTYPE], Kind::Object)

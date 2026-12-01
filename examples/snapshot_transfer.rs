@@ -71,7 +71,7 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		 const arrayPrototype = Array.prototype;
 		 class Box {
 		   constructor(...values) { this.value = values[0]; }
-		   ['read'](value = this.current) { return value; }
+		   ['read'](value = this.current + arguments.length - 1) { return value; }
 		 }
 		 const object = new Box(...[JSON.parse('1')]);
 		 globalThis.saved = object;

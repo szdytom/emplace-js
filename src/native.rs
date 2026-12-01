@@ -748,6 +748,7 @@ pub(crate) fn step<C>(
 			}
 		}
 		INVOKE_BUILTIN => match Builtin::decode(frame.data[BUILTIN]).unwrap() {
+			Builtin::ThrowTypeError => return (Outcome::NotCallable, 1),
 			Builtin::ErrorConstructor => {
 				let class =
 					crate::error::Class::decode(frame.data[BUILTIN_DIRECT])

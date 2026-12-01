@@ -105,6 +105,7 @@ pub(crate) enum Builtin {
 	ReflectGetPrototypeOf,
 	ObjectIsPrototypeOf,
 	Hypot,
+	ThrowTypeError,
 }
 
 impl Builtin {
@@ -186,6 +187,7 @@ impl Builtin {
 			74 => Self::ReflectGetPrototypeOf,
 			75 => Self::ObjectIsPrototypeOf,
 			76 => Self::Hypot,
+			77 => Self::ThrowTypeError,
 			_ => return None,
 		})
 	}
@@ -565,6 +567,9 @@ pub(crate) fn constructable(heap: &Heap<'_>, value: Record) -> bool {
 pub(crate) fn object_tag(heap: &Heap<'_>, value: Record) -> &'static str {
 	let value = object::boxed_value(heap, value).unwrap_or(value);
 	match value.data[0] {
+		ORDINARY_OBJECT if object::is_arguments(heap.read(value.edges[1])) => {
+			"[object Arguments]"
+		}
 		PRIMITIVE => match Value::decode(&value).unwrap() {
 			Value::Undefined => "[object Undefined]",
 			Value::Null => "[object Null]",

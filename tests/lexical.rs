@@ -183,6 +183,70 @@ fn default_parameter_execution_and_body_setup_resume_from_snapshots() {
 }
 
 #[test]
+fn strict_arguments_are_unmapped_and_available_in_captured_function_scopes() {
+	for source in [
+		"function f(value, extra) { const copy = arguments; value = 0; arguments[1] = 99; if (copy !== arguments || extra !== 2 || Array.isArray(copy)) throw 1; return arguments[0] + arguments.length; } throw f(40, 2);",
+		"function f(value) { const copy = arguments; const descriptor = Object.getOwnPropertyDescriptor(copy, 'length'); if (!descriptor.writable || !descriptor.configurable || descriptor.enumerable) throw 1; copy.length = 2; copy[1] = 2; const poison = Object.getOwnPropertyDescriptor(copy, 'callee'); if (poison.get !== poison.set || poison.enumerable || poison.configurable) throw 2; try { copy.callee; throw 3; } catch (error) { if (!(error instanceof TypeError)) throw error; } try { copy.callee = 0; throw 4; } catch (error) { if (!(error instanceof TypeError)) throw error; } if (Object.prototype.toString.call(copy) !== '[object Arguments]') throw 5; return Array.prototype.push.apply([], copy) + copy[0]; } throw f(40);",
+		"function capture() { return () => arguments[0]; } const read = capture(42); throw read(100);",
+		"function f(a = arguments[1], b) { return a; } throw f(undefined, 42);",
+		"function f() { return eval('arguments[0];'); } throw f(42);",
+		"const f = new Function('\"use strict\"; return arguments[0];'); throw f(42);",
+		"class C { constructor() { this.value = arguments[0]; } get first() { return arguments.length; } } const x = new C(42); throw x.value + x.first;",
+		"async function f() { await 0; return (() => arguments[0])(); } throw await f(42);",
+		"const object = { method() { return arguments[0]; } }; throw object.method(42);",
+	] {
+		let mut memory = [0; 96 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert_eq!(
+			drive(&mut interpreter),
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
+			"{source}"
+		);
+	}
+	let mut memory = [0; 32 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter
+		.start_module(
+			"throw (() => typeof arguments)() === 'undefined' ? 42 : 0;",
+		)
+		.unwrap();
+	assert_eq!(
+		drive(&mut interpreter),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
+fn a_partly_materialized_arguments_object_restores_with_its_original_values() {
+	let source = "function make() { return () => arguments; } const get = make(1, 2, 3, 4, 32); const args = get(); if (args !== get() || Object.keys(args).length !== 5) throw 0; throw args[0] + args[1] + args[2] + args[3] + args[4];";
+	let mut memory = [0; 96 * 1024];
+	let mut destination = [0; 96 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in (0..2000).step_by(3) {
+		let status = interpreter.step(3);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		let mut restored = Interpreter::restore(&mut destination, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+		assert_eq!(
+			drive(&mut restored),
+			expected,
+			"restore at boundary {boundary}"
+		);
+	}
+	panic!("arguments object did not finish");
+}
+
+#[test]
 fn script_calls_use_strict_this_and_extract_function_values() {
 	for source in [
 		"const obj = { n: 42, read: function () { return this.n; } }; throw obj.read();",

@@ -3565,6 +3565,10 @@ fn invoke<C>(
 					job.edges[ACTIVE] = instruction.edges[0];
 				}
 			} else {
+				if !lexical::materialize_arguments(heap, binding)? {
+					native::follow_binding(heap, frame, binding);
+					return Ok(work);
+				}
 				match lexical::read_binding(heap, binding) {
 					lexical::BindingRead::Value(operand) => {
 						job.edges[STACK] = native::push_operand(

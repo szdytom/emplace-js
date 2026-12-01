@@ -13,6 +13,10 @@ pub(crate) const INITIALIZED: usize = 32;
 pub(crate) const HIDDEN_EXPORT: usize = 3;
 pub(crate) const VAR_DECLARATION: usize = 24;
 pub(crate) const REST_PARAMETER: usize = 25;
+const ARGUMENTS_BINDING: usize = 26;
+const ARGUMENTS_CURSOR: usize = 2;
+const ARGUMENTS_OBJECT: usize = 3;
+const ARGUMENTS_COUNT: usize = 8;
 
 pub(crate) const PARENT_SCOPE: usize = 0;
 pub(crate) const BINDINGS: usize = 1;
@@ -43,6 +47,17 @@ const REMAINING_PARAMETERS: usize = 4;
 const OPEN: u8 = 0;
 const INITIALIZE: u8 = 1;
 const CLONE: u8 = 2;
+
+pub(crate) fn arguments_declaration(
+	heap: &mut Heap<'_>,
+) -> Result<Id, MemoryError> {
+	let mut declaration = Record::new(Kind::Declaration);
+	declaration.data[0] = CONSTANT;
+	declaration.data[ARGUMENTS_BINDING] = 1;
+	declaration.edges[1] = syntax::store_source(heap, "arguments", 0)?;
+	declaration.set_word(4, 9);
+	heap.allocate(declaration)
+}
 
 pub(crate) fn closure(
 	heap: &mut Heap<'_>,
@@ -149,6 +164,8 @@ pub(crate) fn scope_step(
 		binding.data[INITIALIZED] = 0;
 		setup.data[LOOKUP_PARAMETER] = 0;
 		setup.edges[ARGUMENT_CURSOR] = Id::NONE;
+	} else if definition.data[ARGUMENTS_BINDING] != 0 {
+		binding.edges[ARGUMENTS_CURSOR] = setup.edges[ARGUMENTS];
 	} else if definition.data[VAR_DECLARATION] != 0 {
 		if definition.edges[4] == Id::NONE {
 			binding.data[INITIALIZED] = 1;
@@ -289,6 +306,39 @@ pub(crate) fn store(
 	heap.write(binding, cell);
 }
 
+pub(crate) fn materialize_arguments(
+	heap: &mut Heap<'_>,
+	binding: Id,
+) -> Result<bool, MemoryError> {
+	let mut cell = heap.read(binding);
+	let definition = heap.read(cell.edges[DEFINITION]);
+	if definition.data[ARGUMENTS_BINDING] == 0 || cell.data[INITIALIZED] != 0 {
+		return Ok(true);
+	}
+	let object = cell.edges[ARGUMENTS_OBJECT];
+	let count = cell.word(ARGUMENTS_COUNT);
+	if object == Id::NONE {
+		cell.edges[ARGUMENTS_OBJECT] = object::arguments_object(heap)?;
+	} else if let Some(value) = heap.get(cell.edges[ARGUMENTS_CURSOR]) {
+		heap.require(3)?;
+		let mut index = Record::new(Kind::Operand);
+		Value::Number(f64::from(count)).encode(&mut index);
+		let key = crate::text::primitive_text(heap, index)?.unwrap();
+		let name =
+			crate::linking::Name::from_text(heap, crate::text::operand(key))
+				.unwrap();
+		object::set_property(heap, object, Id::NONE, name, value)?;
+		cell.edges[ARGUMENTS_CURSOR] = value.edges[0];
+		cell.set_word(ARGUMENTS_COUNT, count + 1);
+	} else {
+		object::finish_arguments(heap, object, count);
+		store(heap, binding, cell, object::ordinary(object));
+		return Ok(true);
+	}
+	heap.write(binding, cell);
+	Ok(false)
+}
+
 fn assign_value(cell: &mut Record, value: Record) {
 	cell.edges[2] = value.edges[1];
 	cell.edges[3] = Id::NONE;
@@ -356,6 +406,17 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					record.data[1],
 					record.word(4),
 				)
+				&& (record.data[ARGUMENTS_BINDING] == 0
+					|| record.data[ARGUMENTS_BINDING] == 1
+						&& record.data[0] == CONSTANT
+						&& record.data[VAR_DECLARATION] == 0
+						&& syntax::span_matches(
+							heap,
+							record.edges[1],
+							record.data[1],
+							record.word(4),
+							b"arguments",
+						))
 				&& optional(record.edges[0], Kind::Declaration)
 				&& if record.data[0] & IMPORTED != 0 {
 					is(record.edges[2], Kind::Import)
@@ -401,11 +462,32 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		}
 		Kind::Binding => {
 			let value = operand(record);
+			let deferred = record.data[INITIALIZED] == 0
+				&& heap.get(record.edges[DEFINITION]).is_some_and(
+					|definition| definition.data[ARGUMENTS_BINDING] != 0,
+				);
 			record.data[INITIALIZED] <= 1
 				&& optional(record.edges[NEXT], Kind::Binding)
 				&& is(record.edges[DEFINITION], Kind::Declaration)
-				&& Value::decode(&value).is_some()
-				&& intrinsic::valid_operand(heap, value)
+				&& if deferred {
+					optional(record.edges[ARGUMENTS_CURSOR], Kind::Operand)
+						&& (record.edges[ARGUMENTS_OBJECT] == Id::NONE
+							&& record.word(ARGUMENTS_COUNT) == 0
+							|| heap
+								.get(record.edges[ARGUMENTS_OBJECT])
+								.is_some_and(|builder| {
+									object::is_arguments(builder)
+										&& is(
+											object::first_property(builder),
+											Kind::Property,
+										)
+										&& record.word(ARGUMENTS_COUNT)
+											< heap.end()
+								}))
+				} else {
+					Value::decode(&value).is_some()
+						&& intrinsic::valid_operand(heap, value)
+				}
 		}
 		Kind::ScopeSetup => match record.data[0] {
 			OPEN => {

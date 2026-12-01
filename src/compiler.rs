@@ -571,11 +571,14 @@ fn start_compilation(
 	mode: Mode,
 	parameters: Id,
 ) -> Result<Id, MemoryError> {
-	heap.require(4)?;
+	heap.require(4 + 2 * u32::from(mode == Mode::Function))?;
 	let mut compiler = Record::new(Kind::Compiler);
 	let mut context = Record::new(Kind::CompilerContext);
 	let mut open = Record::new(Kind::Instruction);
 	open.data[0] = Op::OpenScope as u8;
+	if mode == Mode::Function {
+		open.edges[1] = lexical::arguments_declaration(heap)?;
+	}
 	let scope = heap.allocate(open)?;
 	context.edges[OWNER] = owner;
 	context.data[0] = mode as u8;
@@ -960,11 +963,20 @@ impl Compiler<'_, '_> {
 		self.set_scope(outer);
 	}
 
-	fn begin_function(&mut self, task: &mut Record) -> Result<(), MemoryError> {
-		self.heap.require(2)?;
+	fn begin_function(
+		&mut self,
+		task: &mut Record,
+		arrow: bool,
+	) -> Result<(), MemoryError> {
+		self.heap.require(2 + 2 * u32::from(!arrow))?;
 		let jump = self.append(Op::Jump)?;
 		task.edges[3] = self.current_scope();
 		task.edges[2] = self.append(Op::OpenScope)?;
+		if !arrow {
+			let mut scope = self.heap.read(task.edges[2]);
+			scope.edges[1] = lexical::arguments_declaration(self.heap)?;
+			self.heap.write(task.edges[2], scope);
+		}
 		self.set_scope(task.edges[2]);
 		task.edges[1] = jump;
 		task.data[3] = 0;
@@ -1757,7 +1769,7 @@ impl Compiler<'_, '_> {
 					task.edges[4] = Id::NONE;
 					task.data[FUNCTION_ASYNC] = 1;
 				}
-				self.begin_function(&mut task)?;
+				self.begin_function(&mut task, true)?;
 				task.data[ARROW_FUNCTION] = 1;
 				self.replace(id, task, Task::FunctionParameters, 0);
 			}
@@ -3360,7 +3372,7 @@ impl Compiler<'_, '_> {
 				let name = self.heap.read(task.edges[3]);
 				if arg == 0 && Self::arrow_follows(token) {
 					self.heap.require(4)?;
-					self.begin_function(&mut task)?;
+					self.begin_function(&mut task, true)?;
 					task.data[ARROW_FUNCTION] = 1;
 					self.add_parameter(&mut task, name)?;
 					self.replace(id, task, Task::ArrowBody, arg);
@@ -3442,7 +3454,7 @@ impl Compiler<'_, '_> {
 			}
 			Task::FunctionStart => {
 				self.expect(Token::LeftParen)?;
-				self.begin_function(&mut task)?;
+				self.begin_function(&mut task, false)?;
 				self.replace(id, task, Task::FunctionParameters, arg);
 			}
 			Task::FunctionParameters => match (task.data[3], symbol) {
