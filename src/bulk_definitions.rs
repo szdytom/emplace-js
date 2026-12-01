@@ -27,8 +27,13 @@ pub(crate) enum Step {
 		getter: Record,
 		receiver: Record,
 	},
+	ConvertLength {
+		cursor: Id,
+		value: Record,
+	},
 	Done(Record),
 	Invalid,
+	Range,
 	Uninitialized,
 }
 
@@ -195,6 +200,10 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 		}
 		APPLY => match property_definition::step(heap, state.edges[WORK])? {
 			property_definition::Step::Pending => {}
+			property_definition::Step::ConvertLength { cursor, value } => {
+				result = Step::ConvertLength { cursor, value };
+			}
+			property_definition::Step::Range => result = Step::Range,
 			property_definition::Step::Done(true) => {
 				state.edges[WORK] = Id::NONE
 			}

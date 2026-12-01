@@ -1500,7 +1500,11 @@ pub(crate) fn step<C>(
 				if receiver == Id::NONE {
 					return (Outcome::NotCallable, 1);
 				}
-				return (Outcome::Resolved(array::pop(heap, receiver)), 1);
+				return (
+					array::pop(heap, receiver)
+						.map_or(Outcome::NotCallable, Outcome::Resolved),
+					1,
+				);
 			}
 			Builtin::ArrayJoin => {
 				let cursor = frame.edges[NAME_CURSOR];
@@ -1565,6 +1569,9 @@ pub(crate) fn step<C>(
 						);
 					}
 					if frame.edges[GLOBAL] == Id::NONE {
+						return (Outcome::NotCallable, 1);
+					}
+					if !array::length_writable(heap.read(frame.edges[GLOBAL])) {
 						return (Outcome::NotCallable, 1);
 					}
 					frame.edges[NAME_CURSOR] = frame.edges[ARGUMENTS];

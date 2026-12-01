@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 91 |
+| 8 | 4 | Format version, currently 92 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -83,7 +83,7 @@ All payload integers are unsigned unless otherwise specified.
 | 49 | Typed array | Backing buffer | 32-bit element count and byte offset at 0 and 4, element kind at 8 |
 | 50 | Buffer builder | Partially allocated buffer | 32-bit remaining page count at 0, optional view element kind at 8 |
 | 51 | Buffer access | Current page | 32-bit remaining page count and in-page byte offset at 0 and 4, element kind at 8 |
-| 52 | Array | First item, last item, first own property | 32-bit length at 0, shared array prototype flag at 4, 64-bit item-list revision at 8, non-extensible flag at 31 |
+| 52 | Array | First item, last item, first own property | 32-bit length at 0, shared array prototype flag at 4, read-only length flag at 5, 64-bit item-list revision at 8, non-extensible flag at 31 |
 | 53 | Array item | Next item, previous item, referenced value | Value payload and 32-bit index at 24 |
 | 54 | Array index lookup | Next candidate and previous item | 32-bit target index at 0 |
 | 55 | Control-flow handler | Previous stack slot, optional handler instruction for array binding, saved lexical environment, pending abrupt operand or continue target | Handler type at 0, including iterator cleanup (4) and array binding (5), pending completion at 1, saved error payload at 4 |
@@ -132,6 +132,7 @@ All payload integers are unsigned unless otherwise specified.
 | 98 | Object property copying | Target operand, current source operand, key enumerator or current key, own-property lookup, pending write value | Phase at 0, object spread flag at 1 |
 | 99 | Object binding pattern | Previous stack slot, source operand, excluded-property object | |
 | 100 | Parameter access | Current argument operand, optional array under construction for a rest pattern | Remaining positional offset at 0 |
+| 101 | Array length change | Array, optional original length operand | Conversion or application phase at 0, requested attribute flags at 1, converted 32-bit length at 4 |
 
 ## Evaluation state
 

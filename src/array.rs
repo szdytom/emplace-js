@@ -5,6 +5,7 @@ const HEAD: usize = 0;
 const TAIL: usize = 1;
 pub(crate) const PROPERTIES: usize = 2;
 pub(crate) const ARRAY_INTRINSIC: usize = 4;
+const LENGTH_READONLY: usize = 5;
 const NEXT: usize = 0;
 const PREVIOUS: usize = 1;
 const VALUE: usize = 2;
@@ -25,6 +26,16 @@ pub(crate) fn allocate(
 
 pub(crate) fn length(heap: &Heap<'_>, id: Id) -> u32 {
 	heap.read(id).word(0)
+}
+
+pub(crate) fn length_writable(array: Record) -> bool {
+	array.data[LENGTH_READONLY] == 0
+}
+
+pub(crate) fn make_length_readonly(heap: &mut Heap<'_>, id: Id) {
+	let mut array = heap.read(id);
+	array.data[LENGTH_READONLY] = 1;
+	heap.write(id, array);
 }
 
 pub(crate) fn revision(array: Record) -> u64 {
@@ -207,12 +218,12 @@ pub(crate) fn remove_item(heap: &mut Heap<'_>, owner: Id, item: Id) {
 	heap.write(owner, array);
 }
 
-pub(crate) fn pop(heap: &mut Heap<'_>, id: Id) -> Record {
+pub(crate) fn pop(heap: &mut Heap<'_>, id: Id) -> Option<Record> {
 	let mut array = heap.read(id);
 	let length = array.word(0);
 	let mut value = Record::new(Kind::Operand);
 	if length == 0 {
-		return value;
+		return length_writable(array).then_some(value);
 	}
 	if let Some(tail) = heap
 		.get(array.edges[TAIL])
@@ -221,9 +232,12 @@ pub(crate) fn pop(heap: &mut Heap<'_>, id: Id) -> Record {
 		value = operand(tail);
 		unlink(heap, &mut array, tail);
 	}
-	array.set_word(0, length - 1);
+	let writable = length_writable(array);
+	if writable {
+		array.set_word(0, length - 1);
+	}
 	heap.write(id, array);
-	value
+	writable.then_some(value)
 }
 
 pub(crate) fn resize_step(heap: &mut Heap<'_>, id: Id, length: u32) -> bool {
@@ -343,6 +357,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			}
 			next == Id::NONE
 				&& record.data[ARRAY_INTRINSIC] <= 1
+				&& record.data[LENGTH_READONLY] <= 1
 				&& record.data[crate::object::NON_EXTENSIBLE] <= 1
 				&& previous == record.edges[TAIL]
 				&& optional(record.edges[PROPERTIES], Kind::Property)

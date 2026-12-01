@@ -1,5 +1,67 @@
 use emplace_js::{Interpreter, ScriptError, StepStatus, Value};
 
+#[test]
+fn array_length_descriptors_coerce_values_and_preserve_writability() {
+	let source = r#"
+		const a = [0, 1, 2, 3, 4, 5, 6, 7];
+		let calls = 0;
+		const length = {valueOf() { calls++; return 3; }};
+		Object.defineProperty(a, "length", {value: length, writable: false});
+		const desc = Object.getOwnPropertyDescriptor(a, "length");
+		if (calls !== 2 || desc.value !== 3 || desc.writable || desc.enumerable || desc.configurable) throw 1;
+		if (a.length !== 3 || a[3] !== undefined || a[2] !== 2) throw 2;
+		if (!Reflect.defineProperty(a, "length", {value: "3"}) ||
+				Reflect.defineProperty(a, "length", {value: 4}) ||
+				Reflect.defineProperty(a, "length", {writable: true})) throw 3;
+		try { a.length = length; throw 4; }
+		catch (error) { if (!(error instanceof TypeError) || calls !== 2) throw error; }
+		try { a[3] = 99; throw 5; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		try { a.push(); throw 6; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		try { a.pop(); throw 7; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		if (a.length !== 3 || 2 in a) throw 8;
+		a[2] = 10;
+
+		const b = [0, 1, 2, 3];
+		if ((b["length"] = length) !== length || calls !== 4 || b.length !== 3) throw 9;
+		let phase = 0;
+		try {
+			Reflect.defineProperty(b, "length", {value: {valueOf() { return ++phase; }}});
+			throw 10;
+		} catch (error) {
+			if (!(error instanceof RangeError) || b.length !== 3 || phase !== 2) throw error;
+		}
+		Object.defineProperties(b, {length: {value: "2", writable: false}});
+		const all = Object.getOwnPropertyDescriptors(b);
+		if (b.length !== 2 || b[2] !== undefined || all.length.writable) throw 11;
+		throw a[2] + calls * 8;
+	"#;
+	let mut memory = vec![0; 192 * 1024];
+	let mut destination = vec![0; 192 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1000 {
+		let status = interpreter.step(31);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("array length definition did not finish");
+}
+
 fn run(interpreter: &mut Interpreter<'_>) -> StepStatus {
 	for _ in 0..20_000 {
 		match interpreter.step(1) {

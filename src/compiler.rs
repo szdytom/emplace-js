@@ -205,10 +205,11 @@ pub(crate) enum Op {
 	TakeBindingRest,
 	ReadParameter,
 	RotateBindingInputs,
+	ArrayLengthValue,
 }
 
 impl Op {
-	const ALL: [Self; 117] = [
+	const ALL: [Self; 118] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -326,6 +327,7 @@ impl Op {
 		Self::TakeBindingRest,
 		Self::ReadParameter,
 		Self::RotateBindingInputs,
+		Self::ArrayLengthValue,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -5428,6 +5430,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::DescriptorField) => {
 						is(record.edges[2], Kind::PropertyDefinition)
 					}
+					Some(Op::ArrayLengthValue) => {
+						is(record.edges[2], Kind::ArrayLengthChange)
+					}
 					Some(Op::OwnValueResult) => {
 						is(record.edges[2], Kind::OwnValues)
 					}
@@ -5521,7 +5526,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					is(record.edges[1], Kind::Native)
 				} else if matches!(
 					Op::decode(record.data[0]),
-					Some(Op::CoercionResult | Op::AssignPropertyResult)
+					Some(
+						Op::CoercionResult
+							| Op::AssignPropertyResult
+							| Op::ArrayLengthValue
+					)
 				) {
 					is(record.edges[1], Kind::Native)
 						|| record.edges[1] == record.edges[2]

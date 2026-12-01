@@ -1,6 +1,7 @@
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::{
-	MemoryError, Value, evaluation, export_resolution, intrinsic, lexical,
+	MemoryError, Value, array_length, evaluation, export_resolution, intrinsic,
+	lexical,
 	object::{self, PropertyKey},
 	text,
 };
@@ -33,13 +34,16 @@ const LOOKUP: u8 = 1;
 const COMPARE: u8 = 2;
 const STRING_INDEX: u8 = 3;
 const PREPARED: u8 = 4;
+const ARRAY_LENGTH: u8 = 5;
 
 pub(crate) enum Step {
 	Pending,
 	Prepared,
 	ReadAccessor { getter: Record, receiver: Record },
+	ConvertLength { cursor: Id, value: Record },
 	Done(bool),
 	Invalid,
+	Range,
 	Uninitialized,
 }
 
@@ -246,13 +250,34 @@ fn read_options(
 		if kind == Kind::Function && key.matches(heap, b"prototype") {
 			return Ok(Step::Invalid);
 		}
-		if kind == Kind::Array
-			&& (key.matches(heap, b"length")
-				|| key
-					.name()
-					.is_some_and(|name| text::index_name(heap, name).is_some()))
-		{
-			return Ok(Step::Invalid);
+		if kind == Kind::Array {
+			if key.matches(heap, b"length") {
+				let attributes = state.data[ATTRIBUTES];
+				state.edges[CURSOR] = array_length::start(
+					heap,
+					target,
+					if fields & HAS_VALUE != 0 {
+						state.edges[NEW_VALUE]
+					} else {
+						Id::NONE
+					},
+					(fields & object::WRITABLE != 0)
+						.then_some(attributes & object::WRITABLE != 0),
+					fields & ACCESSOR_FIELDS != 0
+						|| attributes
+							& (object::ENUMERABLE | object::CONFIGURABLE)
+							!= 0,
+				)?;
+				state.edges[OWNER] = Id::NONE;
+				state.data[0] = ARRAY_LENGTH;
+				return Ok(Step::Pending);
+			}
+			if key
+				.name()
+				.is_some_and(|name| text::index_name(heap, name).is_some())
+			{
+				return Ok(Step::Invalid);
+			}
 		}
 		object::prepare_search(heap, target, false)?
 	};
@@ -496,6 +521,17 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 		READ => read_options(heap, &mut state, key, namespace)?,
 		LOOKUP if namespace => check_namespace(heap, &mut state)?,
 		LOOKUP => check_ordinary(heap, &mut state, key)?,
+		ARRAY_LENGTH => {
+			let cursor = state.edges[CURSOR];
+			match array_length::step(heap, cursor) {
+				array_length::Step::Pending => Step::Pending,
+				array_length::Step::Number(value) => {
+					Step::ConvertLength { cursor, value }
+				}
+				array_length::Step::Done(ok) => Step::Done(ok),
+				array_length::Step::Range => Step::Range,
+			}
+		}
 		STRING_INDEX => {
 			if let Some(unit) = text::access(heap, state.edges[CURSOR]) {
 				let value = heap.read(state.edges[NEW_VALUE]);
@@ -582,6 +618,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							Kind::PropertySearch
 						},
 					)
+			}
+			ARRAY_LENGTH => {
+				is(target, Kind::Array)
+					&& record.edges[OWNER] == Id::NONE
+					&& is(record.edges[CURSOR], Kind::ArrayLengthChange)
 			}
 			COMPARE => {
 				is(record.edges[CURSOR], Kind::TextCompare)

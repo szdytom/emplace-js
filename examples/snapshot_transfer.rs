@@ -102,7 +102,15 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		             return String({ toString() {
 		               return '' + { [Symbol.toPrimitive](hint) {
 		                 const tag = Object.prototype.toString.call({
-		                   get [Symbol.toStringTag]() { checkpoint(); return [key].join(); }
+		                   get [Symbol.toStringTag]() {
+		                     let conversions = 0;
+		                     const parts = [key, 'unused'];
+		                     const length = { valueOf() {
+		                       if (++conversions === 1) checkpoint();
+		                       return 1;
+		                     } };
+		                     return Object.defineProperty(parts, 'length', { value: length }).join();
+		                   }
 		                 });
 		                 return hint === 'default' && tag === '[object enabled]' ? key : '';
 		               } };
@@ -148,7 +156,7 @@ fn verify(throws: bool, snapshot: &[u8]) {
 	} else {
 		142.0 + f64::from_bits(0x3fc0_9930_b59a_ab28)
 	};
-	let result = (0..8)
+	let result = (0..24)
 		.map(|_| interpreter.step_with(1000, &mut calls, &BINDINGS))
 		.find(|&status| status != StepStatus::BudgetExhausted);
 	assert_eq!(

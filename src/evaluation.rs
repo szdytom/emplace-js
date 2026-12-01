@@ -12,7 +12,7 @@ use crate::{
 	Interpreter, MemoryError, ScriptError, StartError, StepStatus, Value, error,
 };
 use crate::{
-	array, buffer, date, export_resolution, finalizer, generated,
+	array, array_length, buffer, date, export_resolution, finalizer, generated,
 	import_options,
 };
 use crate::{promise, reaction};
@@ -1211,7 +1211,7 @@ fn advance<C>(
 				if target.data[0] == intrinsic::ARRAY
 					&& named(heap, instruction, b"length")
 				{
-					assign_array_length(heap, job, instruction, target, rhs);
+					assign_array_length(heap, job, instruction, target, rhs)?;
 				} else if object::stores_properties(target) {
 					object_property(
 						heap,
@@ -1658,7 +1658,7 @@ fn index_property(
 			&& write
 			&& key.matches(heap, b"length")
 		{
-			assign_array_length(heap, job, instruction, base, value);
+			assign_array_length(heap, job, instruction, base, value)?;
 			return Ok(());
 		}
 		if matches!(base.data[0], intrinsic::TEXT | intrinsic::SYMBOL) && !write
@@ -1769,17 +1769,61 @@ fn assign_array_length(
 	instruction: Record,
 	array: Record,
 	mut rhs: Record,
-) {
-	let number = Value::decode(&rhs).unwrap().numeric();
-	if let Some(length) = array::array_length(number) {
-		if array::resize_step(heap, array.edges[1], length) {
+) -> Result<(), MemoryError> {
+	let state = job.edges[NATIVE];
+	if state == Id::NONE {
+		if !array::length_writable(heap.read(array.edges[1])) {
+			raise_runtime(heap, job, TYPE);
+		} else {
+			job.edges[NATIVE] = array_length::start(
+				heap,
+				array.edges[1],
+				job.edges[STACK],
+				None,
+				false,
+			)?;
+		}
+		return Ok(());
+	}
+	match array_length::step(heap, state) {
+		array_length::Step::Pending => {}
+		array_length::Step::Number(value) => {
+			request_length_number(heap, job, state, state, value)?
+		}
+		array_length::Step::Done(true) => {
 			rhs.edges[0] = array.edges[0];
+			intrinsic::detach_receiver(&mut rhs);
 			heap.write(job.edges[STACK], rhs);
 			job.edges[ACTIVE] = instruction.edges[0];
+			job.edges[NATIVE] = Id::NONE;
 		}
-	} else {
-		raise_runtime(heap, job, RANGE);
+		array_length::Step::Done(false) => raise_runtime(heap, job, TYPE),
+		array_length::Step::Range => raise_runtime(heap, job, RANGE),
 	}
+	Ok(())
+}
+
+fn request_length_number(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	resume_native: Id,
+	state: Id,
+	mut value: Record,
+) -> Result<(), MemoryError> {
+	heap.require(3)?;
+	let mut resume = Record::new(Kind::Instruction);
+	resume.data[0] = Op::ArrayLengthValue as u8;
+	resume.edges[0] = job.edges[ACTIVE];
+	resume.edges[1] = resume_native;
+	resume.edges[2] = state;
+	let mut convert = Record::new(Kind::Instruction);
+	convert.data[0] = Op::Positive as u8;
+	convert.edges[0] = heap.allocate(resume)?;
+	job.edges[ACTIVE] = heap.allocate(convert)?;
+	value.edges[0] = job.edges[STACK];
+	job.edges[STACK] = heap.allocate(value)?;
+	job.edges[NATIVE] = Id::NONE;
+	Ok(())
 }
 
 fn array_index(
@@ -1809,8 +1853,11 @@ fn array_index(
 			return Ok(());
 		}
 		if write {
+			let receiver = heap.read(base.edges[1]);
 			if matches!(result, array::Search::Missing { .. })
-				&& !object::is_extensible(heap.read(base.edges[1]))
+				&& (!object::is_extensible(receiver)
+					|| !array::length_writable(receiver)
+						&& heap.read(frame).word(0) >= receiver.word(0))
 			{
 				raise_runtime(heap, job, TYPE);
 				return Ok(());
@@ -2738,7 +2785,8 @@ pub(crate) fn has_property(
 			if is_array && name_is(heap, b"length") {
 				return Ok(Present(
 					array::length_operand(heap, target),
-					object::WRITABLE,
+					object::WRITABLE
+						* u8::from(array::length_writable(heap.read(target))),
 				));
 			}
 			if owner.data[0] == intrinsic::SCRIPT_FUNCTION
@@ -3705,6 +3753,10 @@ fn invoke<C>(
 					call_and_resume(heap, job, resume, getter, receiver, None)?;
 					return Ok(work);
 				}
+				Step::ConvertLength { cursor, value } => {
+					request_length_number(heap, job, frame, cursor, value)?;
+					return Ok(work);
+				}
 				Step::Done(result) => {
 					job.edges[STACK] = native::push_operand(
 						heap,
@@ -3715,6 +3767,7 @@ fn invoke<C>(
 					job.edges[ACTIVE] = instruction.edges[0];
 				}
 				Step::Invalid => raise_runtime(heap, job, TYPE),
+				Step::Range => raise_runtime(heap, job, RANGE),
 				Step::Uninitialized => raise_runtime(heap, job, REFERENCE),
 			}
 		}
@@ -3728,6 +3781,10 @@ fn invoke<C>(
 					resume.edges[1] = frame;
 					resume.edges[2] = state;
 					call_and_resume(heap, job, resume, getter, receiver, None)?;
+					return Ok(work);
+				}
+				Step::ConvertLength { cursor, value } => {
+					request_length_number(heap, job, frame, cursor, value)?;
 					return Ok(work);
 				}
 				Step::Done(false) if !reflect => raise_runtime(heap, job, TYPE),
@@ -3748,6 +3805,7 @@ fn invoke<C>(
 					job.edges[ACTIVE] = instruction.edges[0];
 				}
 				Step::Invalid => raise_runtime(heap, job, TYPE),
+				Step::Range => raise_runtime(heap, job, RANGE),
 				Step::Uninitialized => raise_runtime(heap, job, REFERENCE),
 				Step::Prepared => unreachable!(),
 			}
@@ -4669,6 +4727,13 @@ fn execute(
 				raise_runtime(heap, job, TYPE);
 				return Ok(());
 			}
+			job.edges[STACK] = value.edges[0];
+			job.edges[NATIVE] = instruction.edges[1];
+		}
+		Op::ArrayLengthValue => {
+			let value = heap.read(job.edges[STACK]);
+			let number = Value::decode(&value).unwrap().numeric();
+			array_length::receive_number(heap, instruction.edges[2], number);
 			job.edges[STACK] = value.edges[0];
 			job.edges[NATIVE] = instruction.edges[1];
 		}
@@ -5713,6 +5778,18 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						UNWIND => is(record.edges[NATIVE], Kind::Operand),
 						RUN => heap.get(active).is_some_and(|entry| {
 							match Op::decode(entry.data[0]) {
+								Some(
+									Op::SetProperty
+									| Op::SetIndex
+									| Op::DefineProperty
+									| Op::DefineIndex,
+								) if is(
+									record.edges[NATIVE],
+									Kind::ArrayLengthChange,
+								) =>
+								{
+									true
+								}
 								Some(
 									Op::Call
 									| Op::Construct

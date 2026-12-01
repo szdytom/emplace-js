@@ -126,6 +126,7 @@ pub(crate) enum Kind {
 	ObjectAssign = 98,
 	BindingObject = 99,
 	ParameterAccess = 100,
+	ArrayLengthChange = 101,
 }
 
 impl Kind {
@@ -231,6 +232,7 @@ impl Kind {
 			98 => Self::ObjectAssign,
 			99 => Self::BindingObject,
 			100 => Self::ParameterAccess,
+			101 => Self::ArrayLengthChange,
 			_ => return None,
 		})
 	}
