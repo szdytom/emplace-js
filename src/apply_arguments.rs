@@ -329,6 +329,7 @@ pub(crate) fn valid(heap: &Heap<'_>, list: Record) -> bool {
 				(is(source, Kind::Object)
 					|| is(source, Kind::Function)
 					|| is(source, Kind::Promise)
+					|| is(source, Kind::ArrayBuffer)
 					|| is(source, Kind::BoundFunction))
 					&& cursor == Id::NONE
 					&& optional(result, Kind::Operand)

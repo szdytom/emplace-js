@@ -36,6 +36,7 @@ const REALM_EXTRAS: usize = 4;
 const ARRAY_PROTOTYPE: usize = 0;
 const PROMISE_PROTOTYPE: usize = 1;
 const DATA_VIEW_PROTOTYPE: usize = 2;
+const ARRAY_BUFFER_PROTOTYPE: usize = 3;
 const OBJECT_PROTOTYPE_SLOTS: u32 = 14;
 const STRING_PROTOTYPE_SLOTS: u32 = 25;
 const FUNCTION_PROTOTYPE_SLOTS: u32 = 15;
@@ -43,6 +44,8 @@ const ARRAY_PROTOTYPE_SLOTS: u32 = 48;
 const PROMISE_PROTOTYPE_SLOTS: u32 = 12;
 const DATA_VIEW_PROTOTYPE_SLOTS: u32 =
 	12 + 2 * crate::data_view::METHODS.len() as u32;
+const ARRAY_BUFFER_PROTOTYPE_SLOTS: u32 =
+	6 + 4 * crate::buffer::ACCESSORS.len() as u32;
 pub(crate) const NON_EXTENSIBLE: usize = 31;
 
 pub(crate) const WRITABLE: u8 = 1;
@@ -559,20 +562,7 @@ pub(crate) fn data_view_prototype(
 				WRITABLE | CONFIGURABLE,
 			)?;
 		} else {
-			let key = Name {
-				cursor: syntax::store_source(heap, name, 0)?,
-				offset: 0,
-				length: name.len() as u32,
-			};
-			define_accessor_method(
-				heap,
-				prototype,
-				Id::NONE,
-				key,
-				value,
-				false,
-				CONFIGURABLE,
-			)?;
+			add_intrinsic_getter(heap, prototype, name, value)?;
 		}
 	}
 	let tag = crate::symbol::well_known(heap, crate::symbol::TO_STRING_TAG)?;
@@ -587,6 +577,73 @@ pub(crate) fn data_view_prototype(
 	)?;
 	set_extra_intrinsic(heap, DATA_VIEW_PROTOTYPE, prototype)?;
 	Ok(prototype)
+}
+
+pub(crate) fn array_buffer_prototype(
+	heap: &mut Heap<'_>,
+) -> Result<Id, MemoryError> {
+	let existing = extra_intrinsic(heap, ARRAY_BUFFER_PROTOTYPE);
+	if existing != Id::NONE {
+		return Ok(existing);
+	}
+	heap.require(
+		ARRAY_BUFFER_PROTOTYPE_SLOTS
+			+ crate::symbol::well_known_slots(
+				heap,
+				crate::symbol::TO_STRING_TAG,
+			)
+			+ OBJECT_PROTOTYPE_SLOTS * u32::from(heap.realm() == Id::NONE)
+			+ u32::from(realm_extras(heap) == Id::NONE),
+	)?;
+	let parent = object_prototype(heap)?;
+	let prototype = with_prototype(heap, parent)?;
+	add_intrinsic_property(
+		heap,
+		prototype,
+		"constructor",
+		intrinsic::callable_value(intrinsic::Builtin::ArrayBuffer),
+		WRITABLE | CONFIGURABLE,
+	)?;
+	for (accessor, &(name, _)) in crate::buffer::ACCESSORS.iter().enumerate() {
+		let mut getter =
+			intrinsic::callable_value(intrinsic::Builtin::ArrayBufferGetter);
+		getter.data[3] = accessor as u8;
+		add_intrinsic_getter(heap, prototype, name, getter)?;
+	}
+	let tag = crate::symbol::well_known(heap, crate::symbol::TO_STRING_TAG)?;
+	let value = crate::text::operand(crate::text::ascii(heap, "ArrayBuffer")?);
+	set_data_property(
+		heap,
+		prototype,
+		Id::NONE,
+		PropertyKey::Symbol(tag),
+		value,
+		CONFIGURABLE,
+	)?;
+	set_extra_intrinsic(heap, ARRAY_BUFFER_PROTOTYPE, prototype)?;
+	Ok(prototype)
+}
+
+fn add_intrinsic_getter(
+	heap: &mut Heap<'_>,
+	owner: Id,
+	name: &str,
+	getter: Record,
+) -> Result<(), MemoryError> {
+	let key = Name {
+		cursor: syntax::store_source(heap, name, 0)?,
+		offset: 0,
+		length: name.len() as u32,
+	};
+	define_accessor_method(
+		heap,
+		owner,
+		Id::NONE,
+		key,
+		getter,
+		false,
+		CONFIGURABLE,
+	)
 }
 
 fn extra_intrinsic(heap: &Heap<'_>, index: usize) -> Id {
@@ -727,6 +784,15 @@ pub(crate) fn prototype(
 			promise_prototype(heap)
 		};
 	}
+	if object.kind == Kind::ArrayBuffer {
+		return if let Some(prototype) =
+			crate::buffer::prototype_override(object)
+		{
+			Ok(prototype)
+		} else {
+			array_buffer_prototype(heap)
+		};
+	}
 	if object.kind == Kind::Array {
 		return if object.data[crate::array::ARRAY_INTRINSIC] == 0 {
 			array_prototype(heap)
@@ -786,6 +852,10 @@ pub(crate) fn known_prototype(heap: &Heap<'_>, object: Record) -> Id {
 		return crate::promise::prototype_override(object)
 			.unwrap_or_else(|| extra_intrinsic(heap, PROMISE_PROTOTYPE));
 	}
+	if object.kind == Kind::ArrayBuffer {
+		return crate::buffer::prototype_override(object)
+			.unwrap_or_else(|| extra_intrinsic(heap, ARRAY_BUFFER_PROTOTYPE));
+	}
 	if matches!(object.kind, Kind::Function | Kind::BoundFunction) {
 		return heap.get(heap.realm()).map_or(Id::NONE, |realm| {
 			if object.data[lexical::FUNCTION_INTRINSIC] == 0 {
@@ -831,6 +901,8 @@ pub(crate) fn set_prototype(heap: &mut Heap<'_>, id: Id, parent: Id) {
 	let mut owner = heap.read(id);
 	if owner.kind == Kind::Promise {
 		crate::promise::set_prototype(&mut owner, parent);
+	} else if owner.kind == Kind::ArrayBuffer {
+		crate::buffer::set_prototype(&mut owner, parent);
 	} else {
 		owner.data[NULL_PROTOTYPE] = u8::from(parent == Id::NONE);
 		owner.edges[PROTOTYPE] = parent;
@@ -846,6 +918,9 @@ pub(crate) fn has_prototype(
 	if object.kind == Kind::Promise && parent == Id::NONE {
 		return crate::promise::prototype_override(object) == Some(Id::NONE);
 	}
+	if object.kind == Kind::ArrayBuffer && parent == Id::NONE {
+		return crate::buffer::prototype_override(object) == Some(Id::NONE);
+	}
 	if parent == Id::NONE {
 		object.data[NULL_PROTOTYPE] != 0
 	} else {
@@ -854,31 +929,19 @@ pub(crate) fn has_prototype(
 }
 
 pub(crate) fn is_extensible(object: Record) -> bool {
-	match object.kind {
-		Kind::Evaluation => false,
-		Kind::Object
-		| Kind::Array
-		| Kind::Function
-		| Kind::BoundFunction
-		| Kind::Promise => object.data[NON_EXTENSIBLE] == 0,
-		_ => true,
-	}
+	object.kind != Kind::Evaluation
+		&& (property_slot(&object).is_none()
+			|| object.data[NON_EXTENSIBLE] == 0)
 }
 
 pub(crate) fn prevent_extensions(heap: &mut Heap<'_>, id: Id) -> bool {
 	let mut object = heap.read(id);
-	match object.kind {
-		Kind::Evaluation => true,
-		Kind::Object
-		| Kind::Array
-		| Kind::Function
-		| Kind::BoundFunction
-		| Kind::Promise => {
-			object.data[NON_EXTENSIBLE] = 1;
-			heap.write(id, object);
-			true
-		}
-		_ => false,
+	if property_slot(&object).is_some() {
+		object.data[NON_EXTENSIBLE] = 1;
+		heap.write(id, object);
+		true
+	} else {
+		object.kind == Kind::Evaluation
 	}
 }
 
@@ -917,23 +980,18 @@ pub(crate) fn valid_realm(heap: &Heap<'_>, realm: Record) -> bool {
 
 pub(crate) fn valid_realm_extras(heap: &Heap<'_>, extras: Record) -> bool {
 	let array = extras.edges[ARRAY_PROTOTYPE];
-	let promise = extras.edges[PROMISE_PROTOTYPE];
-	let data_view = extras.edges[DATA_VIEW_PROTOTYPE];
+	let others = &extras.edges[PROMISE_PROTOTYPE..=ARRAY_BUFFER_PROTOTYPE];
 	(array == Id::NONE
 		|| heap.get(array).is_some_and(|value| {
 			value.kind == Kind::Array
 				&& value.data[crate::array::ARRAY_INTRINSIC] == 1
 		}))
-		&& (promise == Id::NONE
-			|| heap
-				.get(promise)
-				.is_some_and(|value| value.kind == Kind::Object))
-		&& (data_view == Id::NONE
-			|| heap
-				.get(data_view)
-				.is_some_and(|value| value.kind == Kind::Object))
-		&& (array != Id::NONE || promise != Id::NONE || data_view != Id::NONE)
-		&& extras.edges[3..].iter().all(|&edge| edge == Id::NONE)
+		&& others.iter().all(|&id| {
+			id == Id::NONE
+				|| heap.get(id).is_some_and(|value| value.kind == Kind::Object)
+		})
+		&& (array != Id::NONE || others.iter().any(|&id| id != Id::NONE))
+		&& extras.edges[4] == Id::NONE
 }
 
 pub(crate) fn from_id(heap: &Heap<'_>, object: Id) -> Option<Record> {
@@ -987,6 +1045,7 @@ pub(crate) fn stores_properties(value: Record) -> bool {
 			| intrinsic::ARRAY
 			| intrinsic::SCRIPT_FUNCTION
 			| intrinsic::PROMISE
+			| intrinsic::ARRAY_BUFFER
 	) || intrinsic::is_bound(value)
 }
 
@@ -997,8 +1056,14 @@ fn property_slot(record: &Record) -> Option<usize> {
 		Kind::Function => Some(FUNCTION_PROPERTIES),
 		Kind::BoundFunction => Some(crate::bound::PROPERTIES),
 		Kind::Promise => Some(crate::promise::PROPERTIES),
+		Kind::ArrayBuffer => Some(crate::buffer::PROPERTIES),
 		_ => None,
 	}
+}
+
+pub(crate) fn property_owner(heap: &Heap<'_>, id: Id) -> bool {
+	heap.get(id)
+		.is_some_and(|entry| property_slot(&entry).is_some())
 }
 
 pub(crate) fn first_property(object: Record) -> Id {
@@ -1473,11 +1538,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							Kind::DataView,
 						))
 				&& optional(record.edges[PROPERTIES], Kind::Property)
-				&& (optional(record.edges[PROTOTYPE], Kind::Object)
-					|| is(record.edges[PROTOTYPE], Kind::Array)
-					|| is(record.edges[PROTOTYPE], Kind::Function)
-					|| is(record.edges[PROTOTYPE], Kind::Promise)
-					|| is(record.edges[PROTOTYPE], Kind::BoundFunction))
+				&& (record.edges[PROTOTYPE] == Id::NONE
+					|| property_owner(heap, record.edges[PROTOTYPE]))
 				&& (record.data[NULL_PROTOTYPE] == 0
 					|| record.edges[PROTOTYPE] == Id::NONE)
 				&& match record.data[BOXED] {
@@ -1538,11 +1600,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Kind::Property
 				},
 			) && optional(record.edges[PREVIOUS_PROPERTY], Kind::Property)
-				&& (optional(record.edges[PROTOTYPE_OWNER], Kind::Object)
-					|| is(record.edges[PROTOTYPE_OWNER], Kind::Function)
-					|| is(record.edges[PROTOTYPE_OWNER], Kind::Array)
-					|| is(record.edges[PROTOTYPE_OWNER], Kind::Promise)
-					|| is(record.edges[PROTOTYPE_OWNER], Kind::BoundFunction))
+				&& (record.edges[PROTOTYPE_OWNER] == Id::NONE
+					|| property_owner(heap, record.edges[PROTOTYPE_OWNER]))
 				&& match record.data[0] {
 					0 => {
 						record.edges[LEFT] == Id::NONE

@@ -6,6 +6,16 @@ const LENGTH: usize = 0;
 const OFFSET: usize = 4;
 const ELEMENT: usize = 8;
 const BIG_ENDIAN: usize = 9;
+pub(crate) const PROPERTIES: usize = 2;
+const PROTOTYPE: usize = 3;
+const CUSTOM_PROTOTYPE: usize = 14;
+
+pub(crate) const ACCESSORS: &[(&str, &str)] = &[
+	("byteLength", "get byteLength"),
+	("detached", "get detached"),
+	("maxByteLength", "get maxByteLength"),
+	("resizable", "get resizable"),
+];
 
 #[derive(Clone, Copy)]
 #[repr(u8)]
@@ -165,11 +175,8 @@ fn to_index(operand: Option<Record>) -> Option<u32> {
 		.as_ref()
 		.and_then(Value::decode)
 		.map_or(0.0, Value::numeric);
-	if number.is_nan() {
-		return Some(0);
-	}
-	(number > -1.0 && number < f64::from(u32::MAX) + 1.0)
-		.then_some(number as u32)
+	crate::coercion::to_index(number)
+		.and_then(|index| u32::try_from(index).ok())
 }
 
 #[derive(Clone, Copy)]
@@ -190,14 +197,9 @@ pub(crate) enum Request {
 	Type,
 }
 
-pub(crate) fn request(
-	heap: &Heap<'_>,
-	args: Id,
-	element: Option<Element>,
-) -> Request {
+pub(crate) fn request(heap: &Heap<'_>, args: Id, element: Element) -> Request {
 	let argument = heap.get(args);
 	if let Some(first) = argument
-		&& let Some(element) = element
 		&& first.data[0] == intrinsic::ARRAY_BUFFER
 	{
 		let buffer = first.edges[1];
@@ -242,9 +244,11 @@ pub(crate) fn request(
 	let Some(count) = to_index(argument) else {
 		return Request::Range;
 	};
-	let size = element.map_or(1, Element::bytes);
-	match count.checked_mul(size) {
-		Some(length) => Request::Allocate { length, element },
+	match count.checked_mul(element.bytes()) {
+		Some(length) => Request::Allocate {
+			length,
+			element: Some(element),
+		},
 		None => Request::Range,
 	}
 }
@@ -253,10 +257,14 @@ pub(crate) fn start(
 	heap: &mut Heap<'_>,
 	length: u32,
 	element: Option<Element>,
+	prototype: Option<Id>,
 ) -> Result<Id, MemoryError> {
 	heap.require(2)?;
 	let mut buffer = Record::new(Kind::ArrayBuffer);
 	buffer.set_word(LENGTH, length);
+	if let Some(prototype) = prototype {
+		set_prototype(&mut buffer, prototype);
+	}
 	let mut builder = Record::new(Kind::BufferBuilder);
 	builder.edges[0] = heap.allocate(buffer)?;
 	builder.data[ELEMENT] = element.map_or(0, |kind| kind as u8);
@@ -332,6 +340,23 @@ pub(crate) fn byte_length(buffer: Record) -> u32 {
 	buffer.word(LENGTH)
 }
 
+pub(crate) fn fixed_property(buffer: Record, accessor: u8) -> Value {
+	match accessor {
+		0 | 2 => Value::Number(f64::from(byte_length(buffer))),
+		1 | 3 => Value::Boolean(false),
+		_ => unreachable!(),
+	}
+}
+
+pub(crate) fn prototype_override(buffer: Record) -> Option<Id> {
+	(buffer.data[CUSTOM_PROTOTYPE] != 0).then_some(buffer.edges[PROTOTYPE])
+}
+
+pub(crate) fn set_prototype(buffer: &mut Record, prototype: Id) {
+	buffer.data[CUSTOM_PROTOTYPE] = 1;
+	buffer.edges[PROTOTYPE] = prototype;
+}
+
 pub(crate) fn allocated(buffer: Record) -> bool {
 	buffer.word(4) == byte_length(buffer).div_ceil(PAGE)
 }
@@ -360,7 +385,6 @@ pub(crate) fn property(heap: &Heap<'_>, owner: Record, name: &[u8]) -> Record {
 		return intrinsic::callable_value(intrinsic::Builtin::TypedArrayValues);
 	}
 	let number = match (record.kind, name) {
-		(Kind::ArrayBuffer, b"byteLength") => Some(record.word(LENGTH)),
 		(Kind::TypedArray, b"length") => Some(record.word(LENGTH)),
 		(Kind::TypedArray, b"byteOffset") => Some(record.word(OFFSET)),
 		(Kind::TypedArray, b"byteLength") => Some(
@@ -477,7 +501,18 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				last = next;
 				next = page.edges[0];
 			}
-			next == Id::NONE && last == record.edges[1]
+			next == Id::NONE
+				&& last == record.edges[1]
+				&& optional(record.edges[PROPERTIES], Kind::Property)
+				&& record.data[CUSTOM_PROTOTYPE] <= 1
+				&& (record.edges[PROTOTYPE] == Id::NONE
+					|| record.data[CUSTOM_PROTOTYPE] != 0
+						&& crate::object::property_owner(
+							heap,
+							record.edges[PROTOTYPE],
+						))
+				&& record.edges[4] == Id::NONE
+				&& record.data[crate::object::NON_EXTENSIBLE] <= 1
 		}
 		Kind::Bytes => optional(record.edges[0], Kind::Bytes),
 		Kind::BufferBuilder => {

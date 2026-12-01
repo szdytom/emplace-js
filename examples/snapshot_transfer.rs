@@ -130,10 +130,12 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		                             const view = new View(new ArrayBuffer(40));
 		                             view.setUint32(31, 1);
 		                             view.setUint32(31, {valueOf() {
-		                               return Array.prototype.at.call({length: 1, get 0() {
-		                                 if (++conversions === 1) checkpoint();
-		                                 return 0;
-		                               }}, 0);
+		                               return new ArrayBuffer({valueOf() {
+		                                 return Array.prototype.at.call({length: 1, get 0() {
+		                                   if (++conversions === 1) checkpoint();
+		                                   return 1;
+		                                 }}, 0);
+		                               }}).byteLength - 1;
 		                             }});
 		                             return view.getUint32(31);
 		                           } };

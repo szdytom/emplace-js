@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 130 |
+| 8 | 4 | Format version, currently 131 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -78,7 +78,7 @@ All payload integers are unsigned unless otherwise specified.
 | 44 | Finalization registration | Weak target or next queued registration, weak unregister token, registration link, owning registry, held operand | Registration state at 0 |
 | 45 | Registration link | Previous link, next link, registration | |
 | 46 | Cleanup queue | First queued registration, last queued registration | |
-| 47 | ArrayBuffer | First buffer page, last buffer page | 32-bit byte length at 0 and committed page count at 4 |
+| 47 | ArrayBuffer | First buffer page, last buffer page, first own property, optional custom prototype | 32-bit byte length at 0 and committed page count at 4, custom-prototype flag at 14, non-extensible flag at 31 |
 | 48 | Buffer page | Next buffer page | 32 bytes at 0 |
 | 49 | Typed array | Backing buffer | 32-bit element count and byte offset at 0 and 4, element kind at 8 |
 | 50 | Buffer builder | Partially allocated buffer | 32-bit remaining page count at 0, optional view element kind at 8 |
@@ -134,7 +134,7 @@ All payload integers are unsigned unless otherwise specified.
 | 100 | Parameter access | Current argument operand, optional array under construction for a rest pattern | Remaining positional offset at 0 |
 | 101 | Array length change | Array, optional original length operand | Conversion or application phase at 0, requested attribute flags at 1, converted 32-bit length at 4 |
 | 102 | Array traversal | Receiver operand, optional argument list, optional pending length, constructor, or element operand, optional reduction accumulator, string comparison, or array output, optional own array item cursor | Built-in at 0, phase at 1, 64-bit offset from the start of traversal at 8, captured length at 16, observed array revision at 24. The built-in selects the direction of traversal. |
-| 103 | Additional intrinsic prototypes | Optional `Array.prototype`, optional `Promise.prototype`, optional `DataView.prototype` | |
+| 103 | Additional intrinsic prototypes | Optional `Array.prototype`, optional `Promise.prototype`, optional `DataView.prototype`, optional `ArrayBuffer.prototype` | |
 | 104 | Class metadata | Instance prototype operand, optional superclass constructor or null operand, pending static elements, instance fields | Explicit derived constructor flag at 0 |
 | 105 | Lexical receiver | Optional receiver operand, optional original construction target, optional class whose derived constructor owns the binding, optional home object | |
 | 106 | Super property reference | Previous stack slot, method home object pending a computed key or resolved prototype, optional actual receiver operand, original key operand for a computed compound assignment | Lookup phase at 0, with base lookup (0) and own receiver lookup (1) |
@@ -324,6 +324,10 @@ and Number, respectively. Numbers use IEEE 754 binary64 bits. In an evaluation r
 stores a syntax error offset or a thrown value.
 
 ## Native calls
+
+An ArrayBuffer constructor retains its size conversion or buffer builder in
+the native frame's third reference. For a derived constructor the second
+reference holds its original construction target.
 
 A DataView constructor or numeric method retains pending arguments and
 the converted position during coercion. A derived DataView construction

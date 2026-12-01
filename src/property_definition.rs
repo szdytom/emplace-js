@@ -658,12 +658,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	let namespace = is(target, Kind::Evaluation);
 	let fields = record.data[PRESENT];
 	let index = usize::from(record.data[FIELD]);
-	(namespace
-		|| is(target, Kind::Object)
-		|| is(target, Kind::Array)
-		|| is(target, Kind::Function)
-		|| is(target, Kind::Promise)
-		|| is(target, Kind::BoundFunction))
+	(namespace || object::property_owner(heap, target))
 		&& definition_key(heap, record.edges[KEY]).is_some()
 		&& index <= DESCRIPTOR_FIELDS.len()
 		&& record.data[COLLECT_ONLY] <= 1
@@ -683,16 +678,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			READ => {
 				let complete = index == DESCRIPTOR_FIELDS.len();
 				((complete && record.edges[OWNER] == Id::NONE)
-					|| heap.get(record.edges[OWNER]).is_some_and(|owner| {
-						matches!(
-							owner.kind,
-							Kind::Object
-								| Kind::Array
-								| Kind::Function
-								| Kind::Promise
-								| Kind::BoundFunction
-						)
-					}))
+					|| object::property_owner(heap, record.edges[OWNER]))
 					&& if complete {
 						record.edges[CURSOR] == Id::NONE
 					} else {

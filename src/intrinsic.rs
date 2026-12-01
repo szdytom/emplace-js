@@ -162,6 +162,7 @@ pub(crate) enum Builtin {
 	DataView,
 	DataViewMethod,
 	ArrayBufferIsView,
+	ArrayBufferGetter,
 }
 
 impl Builtin {
@@ -299,6 +300,7 @@ impl Builtin {
 			130 => Self::DataView,
 			131 => Self::DataViewMethod,
 			132 => Self::ArrayBufferIsView,
+			133 => Self::ArrayBufferGetter,
 			_ => return None,
 		})
 	}
@@ -338,6 +340,7 @@ impl Builtin {
 				| Self::IteratorIdentity
 				| Self::TypedArrayValues
 				| Self::DataViewMethod
+				| Self::ArrayBufferGetter
 		)
 	}
 
@@ -461,7 +464,11 @@ impl Builtin {
 			Self::StringRepeat => ("repeat", 1.0),
 			Self::DataView => ("DataView", 1.0),
 			Self::DataViewMethod => return crate::data_view::signature(method),
+			Self::ArrayBuffer => ("ArrayBuffer", 1.0),
 			Self::ArrayBufferIsView => ("isView", 1.0),
+			Self::ArrayBufferGetter => {
+				(crate::buffer::ACCESSORS.get(method as usize)?.1, 0.0)
+			}
 			Self::StringRaw => ("raw", 1.0),
 			_ => return None,
 		})
@@ -619,8 +626,20 @@ pub(crate) fn property(
 				heap,
 			)?)));
 		}
-		if owner.data[1] == Builtin::ArrayBuffer as u8 && name == b"isView" {
-			return Ok(Some(callable_value(Builtin::ArrayBufferIsView)));
+		if owner.data[1] == Builtin::ArrayBuffer as u8 {
+			match name {
+				b"isView" => {
+					return Ok(Some(callable_value(
+						Builtin::ArrayBufferIsView,
+					)));
+				}
+				b"prototype" => {
+					return Ok(Some(object::ordinary(
+						object::array_buffer_prototype(heap)?,
+					)));
+				}
+				_ => {}
+			}
 		}
 		if owner.data[1] == Builtin::Symbol as u8 {
 			if name == b"prototype" {
@@ -900,7 +919,6 @@ pub(crate) fn object_tag(heap: &Heap<'_>, value: Record) -> &'static str {
 		}
 		DATE_OBJECT => "[object Date]",
 		ERROR_OBJECT => "[object Error]",
-		ARRAY_BUFFER => "[object ArrayBuffer]",
 		TYPED_ARRAY => crate::buffer::object_tag(heap, value.edges[1]),
 		WEAK_REFERENCE => "[object WeakRef]",
 		REGISTRY => "[object FinalizationRegistry]",
@@ -934,7 +952,6 @@ pub(crate) fn builtin_instance(
 		{
 			!matches_tag(MODULE_NAMESPACE)
 		}
-		Builtin::ArrayBuffer => matches_tag(ARRAY_BUFFER),
 		Builtin::WeakRef => matches_tag(WEAK_REFERENCE),
 		Builtin::FinalizationRegistry => matches_tag(REGISTRY),
 		Builtin::Function => {
@@ -1184,9 +1201,10 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 						)
 				}
 				Some(builtin) if builtin.object_receiver() => {
-					(!matches!(builtin, Builtin::DataViewMethod)
-						|| crate::data_view::signature(operand.data[3])
-							.is_some())
+					(!matches!(
+						builtin,
+						Builtin::DataViewMethod | Builtin::ArrayBufferGetter
+					) || builtin.signature(operand.data[3]).is_some())
 						&& (operand.edges[SCRIPT_RECEIVER] == Id::NONE
 							|| heap
 								.get(operand.edges[SCRIPT_RECEIVER])

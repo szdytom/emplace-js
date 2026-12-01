@@ -105,18 +105,6 @@ fn operation(state: Record) -> Operation {
 		.map_or(Operation::Construct, |&(_, operation)| operation)
 }
 
-fn index(bits: u64) -> Option<u64> {
-	let number = f64::from_bits(bits);
-	let integer = if number.is_nan() {
-		0.0
-	} else {
-		libm::trunc(number)
-	};
-	(0.0..=9_007_199_254_740_991.0)
-		.contains(&integer)
-		.then_some(integer as u64)
-}
-
 fn scalar(value: Value) -> Record {
 	let mut result = Record::new(Kind::Operand);
 	value.encode(&mut result);
@@ -172,7 +160,9 @@ pub(crate) fn step(
 	match state.data[PHASE] {
 		CONVERT_OFFSET | CONVERT_SECOND => Ok(Step::Convert(value())),
 		CHECK_OFFSET => {
-			let Some(position) = index(state.number(POSITION)) else {
+			let Some(position) = crate::coercion::to_index(f64::from_bits(
+				state.number(POSITION),
+			)) else {
 				return Ok(Step::RangeError);
 			};
 			state.set_number(POSITION, position);
@@ -207,7 +197,9 @@ pub(crate) fn step(
 		PREPARE => {
 			let position = state.number(POSITION);
 			if matches!(operation, Operation::Construct) {
-				let Some(length) = index(state.number(SECOND)) else {
+				let Some(length) = crate::coercion::to_index(f64::from_bits(
+					state.number(SECOND),
+				)) else {
 					return Ok(Step::RangeError);
 				};
 				if position + length > u64::from(buffer::byte_length(target)) {

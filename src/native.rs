@@ -619,8 +619,10 @@ pub(crate) fn step<C>(
 				if function.data[0] != intrinsic::SCRIPT_FUNCTION
 					&& !intrinsic::is_bound(function)
 					&& !(function.data[0] == intrinsic::BUILTIN_FUNCTION
-						&& function.data[1] == Builtin::DataView as u8)
-				{
+						&& matches!(
+							Builtin::decode(function.data[1]),
+							Some(Builtin::DataView | Builtin::ArrayBuffer)
+						)) {
 					return (Outcome::NotCallable, 1);
 				}
 			}
@@ -676,7 +678,11 @@ pub(crate) fn step<C>(
 					}
 					if matches!(
 						Builtin::decode(method),
-						Some(Builtin::DateMethod | Builtin::DataViewMethod)
+						Some(
+							Builtin::DateMethod
+								| Builtin::DataViewMethod
+								| Builtin::ArrayBufferGetter
+						)
 					) {
 						frame.edges[GLOBAL] = function.edges[2];
 						frame.data[BUILTIN_DIRECT] = function.data[3];
@@ -1783,7 +1789,35 @@ pub(crate) fn step<C>(
 				};
 				return (Outcome::Return(Value::Number(result)), 1);
 			}
-			Builtin::ArrayBuffer | Builtin::TypedArray => {
+			Builtin::ArrayBuffer => {
+				if frame.data[CONSTRUCT] == 0 {
+					return (Outcome::NotCallable, 1);
+				}
+				let cursor = frame.edges[NAME_CURSOR];
+				if heap
+					.get(cursor)
+					.is_some_and(|state| state.kind == Kind::BufferBuilder)
+				{
+					return (Outcome::BufferStep(cursor), 1);
+				}
+				let argument = heap
+					.get(frame.edges[ARGUMENTS])
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				let number = match to_number(heap, cursor, argument) {
+					Ok(value) => value,
+					Err(outcome) => return (outcome, 1),
+				};
+				let request = crate::coercion::to_index(number)
+					.and_then(|index| u32::try_from(index).ok())
+					.map_or(buffer::Request::Range, |length| {
+						buffer::Request::Allocate {
+							length,
+							element: None,
+						}
+					});
+				return (Outcome::Buffer(request), 1);
+			}
+			Builtin::TypedArray => {
 				if frame.data[CONSTRUCT] == 0 {
 					return (Outcome::NotCallable, 1);
 				}
@@ -1792,7 +1826,8 @@ pub(crate) fn step<C>(
 					return (Outcome::BufferStep(builder), 1);
 				}
 				let element =
-					buffer::Element::decode(frame.data[BUILTIN_DIRECT]);
+					buffer::Element::decode(frame.data[BUILTIN_DIRECT])
+						.unwrap();
 				return (
 					Outcome::Buffer(buffer::request(
 						heap,
@@ -1844,6 +1879,19 @@ pub(crate) fn step<C>(
 							|| crate::data_view::view(heap, input).is_some()
 					});
 				return (Outcome::Return(Value::Boolean(view)), 1);
+			}
+			Builtin::ArrayBufferGetter => {
+				let Some(input) = heap
+					.get(frame.edges[GLOBAL])
+					.filter(|input| input.data[0] == intrinsic::ARRAY_BUFFER)
+				else {
+					return (Outcome::NotCallable, 1);
+				};
+				let value = buffer::fixed_property(
+					heap.read(input.edges[1]),
+					frame.data[BUILTIN_DIRECT],
+				);
+				return (Outcome::Return(value), 1);
 			}
 			Builtin::FinalizationRegistry => {
 				let Some(callback) = heap
@@ -2117,9 +2165,11 @@ pub(crate) fn step<C>(
 					);
 				}
 				if parent.data[0] == intrinsic::BUILTIN_FUNCTION
-					&& parent.data[1] == Builtin::DataView as u8
-				{
-					frame.data[BUILTIN] = Builtin::DataView as u8;
+					&& matches!(
+						Builtin::decode(parent.data[1]),
+						Some(Builtin::DataView | Builtin::ArrayBuffer)
+					) {
+					frame.data[BUILTIN] = parent.data[1];
 					frame.edges[NAME_CURSOR] = Id::NONE;
 					frame.data[PHASE] = INVOKE_BUILTIN;
 					heap.write(frame_id, frame);
@@ -2392,7 +2442,9 @@ fn set_prototype_step(
 				Some(Value::Null | Value::Undefined)
 			));
 		}
-		intrinsic::ORDINARY_OBJECT | intrinsic::PROMISE => {}
+		intrinsic::ORDINARY_OBJECT
+		| intrinsic::PROMISE
+		| intrinsic::ARRAY_BUFFER => {}
 		_ => return Outcome::NotCallable,
 	}
 	if !null && !object::stores_properties(prototype) {
@@ -3060,8 +3112,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						} else if object_method {
 							optional(record.edges[GLOBAL], Kind::Operand)
 						} else if phase == INVOKE_BUILTIN
-							&& matches!(builtin, Some(Builtin::DataView))
-						{
+							&& matches!(
+								builtin,
+								Some(Builtin::DataView | Builtin::ArrayBuffer)
+							) {
 							record.edges[GLOBAL] == Id::NONE
 								|| record.data[CONSTRUCT] == 1
 									&& is(record.edges[GLOBAL], Kind::Function)
@@ -3347,13 +3401,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							)
 						) =>
 					{
-						optional(record.edges[NAME_CURSOR], Kind::Object)
-							|| is(record.edges[NAME_CURSOR], Kind::Array)
-							|| is(record.edges[NAME_CURSOR], Kind::Promise)
-							|| is(record.edges[NAME_CURSOR], Kind::Function)
-							|| is(
+						record.edges[NAME_CURSOR] == Id::NONE
+							|| object::property_owner(
+								heap,
 								record.edges[NAME_CURSOR],
-								Kind::BoundFunction,
 							)
 					}
 					INVOKE_BUILTIN
@@ -3384,17 +3435,29 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						)
 					}
 					INVOKE_BUILTIN
-						if matches!(
-							builtin,
-							Some(Builtin::ArrayBuffer | Builtin::TypedArray)
-						) =>
+						if matches!(builtin, Some(Builtin::TypedArray)) =>
 					{
 						optional(record.edges[NAME_CURSOR], Kind::BufferBuilder)
-							&& (!matches!(builtin, Some(Builtin::TypedArray))
-								|| buffer::Element::decode(
-									record.data[BUILTIN_DIRECT],
-								)
-								.is_some())
+							&& buffer::Element::decode(
+								record.data[BUILTIN_DIRECT],
+							)
+							.is_some()
+					}
+					INVOKE_BUILTIN
+						if matches!(builtin, Some(Builtin::ArrayBuffer)) =>
+					{
+						is(record.edges[NAME_CURSOR], Kind::BufferBuilder)
+							|| number_cursor(record.edges[NAME_CURSOR])
+					}
+					INVOKE_BUILTIN
+						if matches!(
+							builtin,
+							Some(Builtin::ArrayBufferGetter)
+						) =>
+					{
+						record.edges[NAME_CURSOR] == Id::NONE
+							&& usize::from(record.data[BUILTIN_DIRECT])
+								< buffer::ACCESSORS.len()
 					}
 					INVOKE_BUILTIN => {
 						builtin.is_some()

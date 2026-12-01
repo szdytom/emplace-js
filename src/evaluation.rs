@@ -1896,14 +1896,10 @@ fn index_property(
 			return namespace_property(heap, job, base, instruction, key);
 		}
 		if !write
-			&& matches!(
-				base.data[0],
-				intrinsic::TYPED_ARRAY | intrinsic::ARRAY_BUFFER
-			)
+			&& base.data[0] == intrinsic::TYPED_ARRAY
 			&& text::index_key(heap, index).is_none()
 		{
-			let mut result = if base.data[0] == intrinsic::TYPED_ARRAY
-				&& key.is_well_known(heap, crate::symbol::ITERATOR)
+			let mut result = if key.is_well_known(heap, crate::symbol::ITERATOR)
 			{
 				intrinsic::callable_value(intrinsic::Builtin::TypedArrayValues)
 			} else if let Some(name) = key.name() {
@@ -3694,9 +3690,7 @@ pub(crate) fn has_property(
 			intrinsic::property(heap, owner, instruction)?
 				.map_or(Absent, |value| Present(value, flags))
 		}
-		intrinsic::TYPED_ARRAY | intrinsic::ARRAY_BUFFER
-			if !own && let Some(name) = name =>
-		{
+		intrinsic::TYPED_ARRAY if !own && let Some(name) = name => {
 			let (name, length) = intrinsic::read_name(
 				heap,
 				name_instruction(Record::new(Kind::Instruction), name),
@@ -3783,6 +3777,10 @@ fn instance_of(
 			&& right.data[1] == intrinsic::Builtin::DataView as u8
 		{
 			object::data_view_prototype(heap)?
+		} else if right.data[0] == intrinsic::BUILTIN_FUNCTION
+			&& right.data[1] == intrinsic::Builtin::ArrayBuffer as u8
+		{
+			object::array_buffer_prototype(heap)?
 		} else if intrinsic::is_promise_constructor(right) {
 			object::promise_prototype(heap)?
 		} else if right.data[0] == intrinsic::SCRIPT_FUNCTION
@@ -4729,6 +4727,8 @@ fn invoke<C>(
 			let result = if cursor == Id::NONE {
 				if input.data[0] == intrinsic::PROMISE {
 					object::promise_prototype(heap)?;
+				} else if input.data[0] == intrinsic::ARRAY_BUFFER {
+					object::prototype(heap, heap.read(input.edges[1]))?;
 				}
 				let key = crate::symbol::existing_well_known(
 					heap,
@@ -5334,7 +5334,14 @@ fn invoke<C>(
 		}
 		Outcome::Buffer(request) => match request {
 			buffer::Request::Allocate { length, element } => {
-				let builder = buffer::start(heap, length, element)?;
+				let target = native::construction_target(heap, frame);
+				let prototype = if element.is_none() && target != Id::NONE {
+					let value = object::function_prototype(heap, target)?;
+					object::stores_properties(value).then_some(value.edges[1])
+				} else {
+					None
+				};
+				let builder = buffer::start(heap, length, element, prototype)?;
 				native::store_buffer_builder(heap, frame, builder);
 				return Ok(work);
 			}
@@ -7084,10 +7091,7 @@ fn execute(
 						};
 					Value::Number(arity).encode(&mut property);
 				}
-			} else if matches!(
-				operand.data[0],
-				intrinsic::ARRAY_BUFFER | intrinsic::TYPED_ARRAY
-			) {
+			} else if matches!(operand.data[0], intrinsic::TYPED_ARRAY) {
 				let (name, length) = intrinsic::read_name(heap, instruction);
 				property = buffer::property(heap, operand, &name[..length]);
 				attach_receiver(heap, &mut property, operand)?;
@@ -7567,22 +7571,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 									heap,
 									record.edges[NATIVE],
 								),
-								Some(Op::InstanceOf) => {
-									is(record.edges[NATIVE], Kind::Object)
-										|| is(record.edges[NATIVE], Kind::Array)
-										|| is(
-											record.edges[NATIVE],
-											Kind::Promise,
-										)
-										|| is(
-											record.edges[NATIVE],
-											Kind::Function,
-										)
-										|| is(
-											record.edges[NATIVE],
-											Kind::BoundFunction,
-										)
-								}
+								Some(Op::InstanceOf) => object::property_owner(
+									heap,
+									record.edges[NATIVE],
+								),
 								Some(op)
 									if is_equality(op) || is_relational(op) =>
 								{

@@ -232,6 +232,7 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 				| Kind::Function
 				| Kind::Promise
 				| Kind::BoundFunction
+				| Kind::ArrayBuffer
 				| Kind::Evaluation
 		)
 	}) && if phase == APPLY {

@@ -53,6 +53,17 @@ pub(crate) fn is_primitive(value: Record) -> bool {
 	)
 }
 
+pub(crate) fn to_index(number: f64) -> Option<u64> {
+	let integer = if number.is_nan() {
+		0.0
+	} else {
+		libm::trunc(number)
+	};
+	(0.0..=9_007_199_254_740_991.0)
+		.contains(&integer)
+		.then_some(integer as u64)
+}
+
 pub(crate) fn result(heap: &Heap<'_>, state: Record) -> Option<Record> {
 	(state.data[0] == PRIMITIVE).then(|| heap.read(state.edges[VALUE]))
 }

@@ -81,6 +81,65 @@ fn a_buffer_builder_can_be_moved_and_restored_mid_allocation() {
 }
 
 #[test]
+fn array_buffers_coerce_size_and_expose_their_ordinary_prototype() {
+	let mut bytes = [0; 96 * 1024];
+	let mut destination = [0; 96 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter.start_module("
+		let calls = 0;
+		const size = {valueOf() { calls++; return ' 40.9 '; }};
+		class Buffer extends ArrayBuffer { extra = 2; }
+		const buffer = new Buffer(size);
+		const desc = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength');
+		if (calls !== 1 || !(buffer instanceof Buffer && buffer instanceof ArrayBuffer) ||
+		    Object.getPrototypeOf(buffer) !== Buffer.prototype ||
+		    Object.getPrototypeOf(ArrayBuffer.prototype) !== Object.prototype ||
+		    Object.hasOwn(buffer, 'byteLength') ||
+		    desc.enumerable || !desc.configurable || desc.set !== undefined ||
+		    desc.get.name !== 'get byteLength' || desc.get.length !== 0 ||
+		    buffer.byteLength !== 40 || buffer.maxByteLength !== 40 ||
+		    buffer.resizable !== false || buffer.detached !== false ||
+		    ArrayBuffer.name !== 'ArrayBuffer' || ArrayBuffer.length !== 1 ||
+		    Object.prototype.toString.call(buffer) !== '[object ArrayBuffer]') throw 1;
+		if (new ArrayBuffer(undefined).byteLength !== 0 ||
+		    new ArrayBuffer(-0.9).byteLength !== 0 ||
+		    new ArrayBuffer(true).byteLength !== 1) throw 2;
+		try { ArrayBuffer(size); throw 3; }
+		catch (e) { if (e.constructor !== TypeError || calls !== 1) throw e; }
+		try { new ArrayBuffer(Symbol()); throw 4; }
+		catch (e) { if (e.constructor !== TypeError) throw e; }
+		try { new ArrayBuffer(Infinity); throw 5; }
+		catch (e) { if (e.constructor !== RangeError) throw e; }
+		try { desc.get.call(Object.create(buffer)); throw 6; }
+		catch (e) { if (e.constructor !== TypeError) throw e; }
+		Object.defineProperties(buffer, {note: {value: 2}});
+		const view = new DataView(buffer);
+		if (!Reflect.setPrototypeOf(buffer, null) || buffer instanceof ArrayBuffer ||
+		    buffer.byteLength !== undefined || desc.get.call(buffer) !== 40 ||
+		    Object.prototype.toString.call(buffer) !== '[object Object]') throw 7;
+		Object.freeze(buffer);
+		view.setUint8(0, desc.get.call(buffer));
+		if (Object.isFrozen(buffer)) throw view.getUint8(0) + buffer.note;
+	").unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in 0..1800 {
+		let status = interpreter.step(31);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		let mut restored = Interpreter::restore(&mut destination, &image)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+		assert_eq!(drive(&mut restored, 2), expected);
+	}
+	panic!("array buffer construction did not finish");
+}
+
+#[test]
 fn float16_uses_round_to_nearest_even_and_preserves_subnormals() {
 	let mut bytes = [0; 64 * 1024];
 	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
