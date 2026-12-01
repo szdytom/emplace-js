@@ -105,7 +105,9 @@ fn namespace_and_import_meta_report_null_prototypes() {
 		if (Object.defineProperty(ns, 'x', {value: 42}) !== ns || !Reflect.defineProperty(ns, 'x', {})
 			|| Reflect.defineProperty(ns, 'x', {value: 0}) || Reflect.defineProperty(ns, 'x', {configurable: true})
 			|| Reflect.defineProperty(ns, 'x', {get: undefined}) || Reflect.defineProperty(ns, 'missing', {})) throw 0;
-		if (ns instanceof Object || Object.getPrototypeOf(ns) !== null || Object.getPrototypeOf(import.meta) !== null) throw 0;
+		if (ns instanceof Object || Object.getPrototypeOf(ns) !== null
+			|| Reflect.getPrototypeOf(ns) !== null || Object.prototype.isPrototypeOf(ns)
+			|| Object.getPrototypeOf(import.meta) !== null) throw 0;
 		if (Object.setPrototypeOf(ns, null) !== ns || !Reflect.setPrototypeOf(ns, null) || Reflect.setPrototypeOf(ns, {})) throw 0;
 		try { Object.setPrototypeOf(ns, {}); } catch (err) { if (err instanceof TypeError) throw ns.x; }").unwrap();
 	let request = waiting(run(&mut interpreter, &mut Vec::new(), 1));

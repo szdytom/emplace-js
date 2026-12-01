@@ -289,6 +289,37 @@ fn object_prototype_conversion_uses_the_explicit_receiver() {
 }
 
 #[test]
+fn prototype_queries_visit_inherited_objects_and_check_receiver_order() {
+	let source = "
+		const root = Object.prototype;
+		const first = Object.create(null);
+		const middle = Object.create(first);
+		const last = Object.create(middle);
+		const check = root.isPrototypeOf;
+		if (check.call(null, 0) || check.call('value', last)
+			|| !check.call(first, last) || check.call(last, first)
+			|| root.isPrototypeOf(last) || !root.isPrototypeOf(Math)
+			|| !root.isPrototypeOf(function () {})
+			|| !Array.prototype.isPrototypeOf([])
+			|| Reflect.getPrototypeOf(last) !== middle || Reflect.getPrototypeOf(first) !== null
+			|| Reflect.getPrototypeOf(Array) !== Function.prototype
+			|| Reflect.getPrototypeOf([]) !== Array.prototype
+			|| Reflect.getPrototypeOf(Math) !== root) throw 0;
+		try { Reflect.getPrototypeOf('value'); throw 1; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		try { check.call(null, {}); }
+		catch (error) { if (error instanceof TypeError) throw 42; }
+	";
+	let mut memory = [0; 96 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	assert_eq!(
+		drive(&mut interpreter),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
 fn bound_functions_prepend_arguments_and_preserve_construction_after_restore() {
 	let source = "
 		function total(first, second, third) {

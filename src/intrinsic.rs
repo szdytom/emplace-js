@@ -102,6 +102,8 @@ pub(crate) enum Builtin {
 	ReflectApply,
 	FunctionBind,
 	BoundFunction,
+	ReflectGetPrototypeOf,
+	ObjectIsPrototypeOf,
 }
 
 impl Builtin {
@@ -180,6 +182,8 @@ impl Builtin {
 			71 => Self::ReflectApply,
 			72 => Self::FunctionBind,
 			73 => Self::BoundFunction,
+			74 => Self::ReflectGetPrototypeOf,
+			75 => Self::ObjectIsPrototypeOf,
 			_ => return None,
 		})
 	}
@@ -191,6 +195,7 @@ impl Builtin {
 				| Self::PropertyIsEnumerable
 				| Self::ObjectToString
 				| Self::ObjectValueOf
+				| Self::ObjectIsPrototypeOf
 				| Self::StringToString
 				| Self::StringValueOf
 		)
@@ -412,7 +417,7 @@ fn property_method(
 		(PROMISE_CONSTRUCTOR, b"any") => Some(Builtin::PromiseAny),
 		(JSON, b"parse") => Some(Builtin::JsonParse),
 		(JSON, b"stringify") => Some(Builtin::JsonStringify),
-		(REFLECT, b"getPrototypeOf") => Some(Builtin::ObjectGetPrototypeOf),
+		(REFLECT, b"getPrototypeOf") => Some(Builtin::ReflectGetPrototypeOf),
 		(REFLECT, b"setPrototypeOf") => Some(Builtin::ReflectSetPrototypeOf),
 		(REFLECT, b"has") => Some(Builtin::ReflectHas),
 		(REFLECT, b"defineProperty") => Some(Builtin::ReflectDefineProperty),

@@ -2753,8 +2753,13 @@ fn invoke<C>(
 			);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
-		Outcome::GetObjectPrototype(owner) => {
-			let prototype = object::prototype(heap, owner)?;
+		Outcome::GetPrototypeOf { input, box_strings } => {
+			let Some(prototype) =
+				object::operand_prototype(heap, input, box_strings)?
+			else {
+				raise_runtime(heap, job, TYPE);
+				return Ok(work);
+			};
 			job.edges[STACK] = if prototype == Id::NONE {
 				native::push_result(heap, frame, job.edges[STACK], Value::Null)
 			} else {
@@ -2767,19 +2772,44 @@ fn invoke<C>(
 			};
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
-		Outcome::GetStringPrototype => {
-			let prototype = object::ordinary(object::string_prototype(heap)?);
-			job.edges[STACK] =
-				native::push_operand(heap, frame, job.edges[STACK], prototype);
-			job.edges[ACTIVE] = instruction.edges[0];
-		}
-		Outcome::GetFunctionPrototype => {
-			let prototype = object::function_prototype_intrinsic(heap)?;
-			job.edges[STACK] = native::push_operand(
+		Outcome::IsPrototypeOf {
+			receiver,
+			candidate,
+			cursor,
+		} => {
+			let mut found = false;
+			if !matches!(
+				candidate.data[0],
+				intrinsic::PRIMITIVE | intrinsic::TEXT
+			) {
+				if receiver.data[0] == intrinsic::PRIMITIVE
+					&& matches!(
+						Value::decode(&receiver),
+						Some(Value::Undefined | Value::Null)
+					) {
+					raise_runtime(heap, job, TYPE);
+					return Ok(work);
+				}
+				if let Some(requested) = object::operand_id(receiver) {
+					let current =
+						object::from_id(heap, cursor).unwrap_or(candidate);
+					if let Some(parent) =
+						object::operand_prototype(heap, current, false)?
+						&& parent != Id::NONE
+					{
+						if parent != requested {
+							native::set_builtin_cursor(heap, frame, parent);
+							return Ok(work);
+						}
+						found = true;
+					}
+				}
+			}
+			job.edges[STACK] = native::push_result(
 				heap,
 				frame,
 				job.edges[STACK],
-				object::from_id(heap, prototype).unwrap(),
+				Value::Boolean(found),
 			);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}

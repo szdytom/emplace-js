@@ -28,7 +28,7 @@ const GLOBAL_OBJECT: usize = 1;
 const STRING_PROTOTYPE: usize = 2;
 const FUNCTION_PROTOTYPE_INTRINSIC: usize = 3;
 const ARRAY_PROTOTYPE: usize = 4;
-const OBJECT_PROTOTYPE_SLOTS: u32 = 12;
+const OBJECT_PROTOTYPE_SLOTS: u32 = 14;
 const STRING_PROTOTYPE_SLOTS: u32 = 8;
 const FUNCTION_PROTOTYPE_SLOTS: u32 = 15;
 const ARRAY_PROTOTYPE_SLOTS: u32 = 7;
@@ -128,6 +128,7 @@ pub(crate) fn object_prototype(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 	)?;
 	for (name, builtin) in [
 		("hasOwnProperty", intrinsic::Builtin::HasOwnProperty),
+		("isPrototypeOf", intrinsic::Builtin::ObjectIsPrototypeOf),
 		(
 			"propertyIsEnumerable",
 			intrinsic::Builtin::PropertyIsEnumerable,
@@ -391,6 +392,26 @@ pub(crate) fn prototype(
 		return object_prototype(heap);
 	}
 	Ok(prototype)
+}
+
+pub(crate) fn operand_prototype(
+	heap: &mut Heap<'_>,
+	value: Record,
+	box_strings: bool,
+) -> Result<Option<Id>, MemoryError> {
+	let parent = if stores_properties(value) {
+		prototype(heap, heap.read(value.edges[1]))?
+	} else if intrinsic::callable(value) {
+		function_prototype_intrinsic(heap)?
+	} else {
+		match value.data[0] {
+			intrinsic::MODULE_NAMESPACE => Id::NONE,
+			intrinsic::NAMESPACE => object_prototype(heap)?,
+			intrinsic::TEXT if box_strings => string_prototype(heap)?,
+			_ => return Ok(None),
+		}
+	};
+	Ok(Some(parent))
 }
 
 pub(crate) fn known_prototype(heap: &Heap<'_>, object: Record) -> Id {

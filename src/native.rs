@@ -338,9 +338,15 @@ pub(crate) enum Outcome {
 		boxed: bool,
 	},
 	CreateWithPrototype(Id),
-	GetObjectPrototype(Record),
-	GetStringPrototype,
-	GetFunctionPrototype,
+	GetPrototypeOf {
+		input: Record,
+		box_strings: bool,
+	},
+	IsPrototypeOf {
+		receiver: Record,
+		candidate: Record,
+		cursor: Id,
+	},
 	HasProperty {
 		owner: Id,
 		key: Id,
@@ -933,25 +939,34 @@ pub(crate) fn step<C>(
 				};
 				return (outcome, 1);
 			}
-			Builtin::ObjectGetPrototypeOf => {
-				let outcome = match heap.get(frame.edges[ARGUMENTS]) {
-					Some(value) if object::stores_properties(value) => {
-						Outcome::GetObjectPrototype(heap.read(value.edges[1]))
-					}
-					Some(value) if intrinsic::callable(value) => {
-						Outcome::GetFunctionPrototype
-					}
-					Some(value) if value.data[0] == intrinsic::TEXT => {
-						Outcome::GetStringPrototype
-					}
-					Some(value)
-						if value.data[0] == intrinsic::MODULE_NAMESPACE =>
-					{
-						Outcome::Return(Value::Null)
-					}
-					_ => Outcome::NotCallable,
+			method @ (Builtin::ObjectGetPrototypeOf
+			| Builtin::ReflectGetPrototypeOf) => {
+				let input = heap
+					.get(frame.edges[ARGUMENTS])
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				return (
+					Outcome::GetPrototypeOf {
+						input,
+						box_strings: matches!(
+							method,
+							Builtin::ObjectGetPrototypeOf
+						),
+					},
+					1,
+				);
+			}
+			Builtin::ObjectIsPrototypeOf => {
+				let value = |id| {
+					heap.get(id).unwrap_or_else(|| Record::new(Kind::Operand))
 				};
-				return (outcome, 1);
+				return (
+					Outcome::IsPrototypeOf {
+						receiver: value(frame.edges[GLOBAL]),
+						candidate: value(frame.edges[ARGUMENTS]),
+						cursor: frame.edges[NAME_CURSOR],
+					},
+					1,
+				);
 			}
 			Builtin::String => {
 				let input = heap.get(frame.edges[ARGUMENTS]).map(|value| {
@@ -2361,6 +2376,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							Some(
 								Builtin::ObjectSetPrototypeOf
 									| Builtin::ReflectSetPrototypeOf
+									| Builtin::ObjectIsPrototypeOf
 							)
 						) =>
 					{
