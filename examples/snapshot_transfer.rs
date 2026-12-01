@@ -131,7 +131,12 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		                               return 0;
 		                             }}, 0);
 		                           } };
-		                           return Number(`${String.raw({raw: [{toString() { return '1'.at(position); }}]})}`);
+		                           return Number(`${String.raw({raw: [{toString() {
+		                             switch ('1') {
+		                               default: return '';
+		                               case '1'.at(position): return '1';
+		                             }
+		                           }}]})}`);
 		                         } };
 		                         Object.defineProperty(parts, 'length', { value: length });
 		                         return key;

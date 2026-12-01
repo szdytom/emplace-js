@@ -22,6 +22,7 @@ const ASYNC_CONTEXT: usize = 12;
 const PARAMETER_CONTEXT: usize = 13;
 const FUNCTION_CONTEXT: usize = 15;
 const NO_RETURN: usize = 16;
+const SWITCH_DEPTH: usize = 20;
 const EXPONENT_PRECEDENCE: u8 = 20;
 const UNARY_PRECEDENCE: u8 = 21;
 const CONSTRUCTOR_HEAD: u8 = 23;
@@ -78,6 +79,11 @@ const PARAMETER_DEFAULTS: usize = 35;
 const ENCLOSING_PARAMETER_CONTEXT: usize = 14;
 const ENCLOSING_FUNCTION_CONTEXT: usize = 16;
 const ENCLOSING_NO_RETURN: usize = 17;
+const ENCLOSING_SWITCHES: usize = 18;
+const HAS_SWITCH_DEFAULT: usize = 3;
+const SWITCH_ENTRY: usize = 2;
+const SWITCH_MISS: usize = 3;
+const SWITCH_CASE_GUARD: usize = 4;
 const CLASS_DECLARATION: usize = 33;
 const CLASS_HAS_CONSTRUCTOR: usize = 2;
 const CLASS_STATIC: usize = 3;
@@ -258,10 +264,15 @@ pub(crate) enum Op {
 	FinishTemplate,
 	TemplateObject,
 	StringRawValue,
+	EnterSwitch,
+	BeginSwitchCase,
+	MatchSwitchCase,
+	SwitchDefault,
+	FinishSwitch,
 }
 
 impl Op {
-	const ALL: [Self; 148] = [
+	const ALL: [Self; 153] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -410,6 +421,11 @@ impl Op {
 		Self::FinishTemplate,
 		Self::TemplateObject,
 		Self::StringRawValue,
+		Self::EnterSwitch,
+		Self::BeginSwitchCase,
+		Self::MatchSwitchCase,
+		Self::SwitchDefault,
+		Self::FinishSwitch,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -550,10 +566,15 @@ enum Task {
 	TaggedTemplateCooked,
 	TaggedTemplateRaw,
 	TaggedTemplateSubstitution,
+	SwitchHead,
+	SwitchSelector,
+	SwitchClause,
+	SwitchCaseTest,
+	SwitchBody,
 }
 
 impl Task {
-	const ALL: [Self; 130] = [
+	const ALL: [Self; 135] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -684,6 +705,11 @@ impl Task {
 		Self::TaggedTemplateCooked,
 		Self::TaggedTemplateRaw,
 		Self::TaggedTemplateSubstitution,
+		Self::SwitchHead,
+		Self::SwitchSelector,
+		Self::SwitchClause,
+		Self::SwitchCaseTest,
+		Self::SwitchBody,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -1276,6 +1302,8 @@ impl Compiler<'_, '_> {
 		task.set_word(8, 0);
 		task.set_word(ENCLOSING_LOOPS, self.state.word(LOOP_DEPTH));
 		self.state.set_word(LOOP_DEPTH, 0);
+		task.set_word(ENCLOSING_SWITCHES, self.state.word(SWITCH_DEPTH));
+		self.state.set_word(SWITCH_DEPTH, 0);
 		task.data[ENCLOSING_NO_RETURN] = self.state.data[NO_RETURN];
 		self.state.data[NO_RETURN] = 0;
 		task.data[ENCLOSING_ASYNC] = self.state.data[ASYNC_CONTEXT];
@@ -1553,10 +1581,12 @@ impl Compiler<'_, '_> {
 			self.state.data[FUNCTION_CONTEXT];
 		initializer.data[ENCLOSING_NO_RETURN] = self.state.data[NO_RETURN];
 		initializer.set_word(ENCLOSING_LOOPS, self.state.word(LOOP_DEPTH));
+		initializer.set_word(ENCLOSING_SWITCHES, self.state.word(SWITCH_DEPTH));
 		self.state.data[ASYNC_CONTEXT] = 0;
 		self.state.data[PARAMETER_CONTEXT] = 0;
 		self.state.data[NO_RETURN] = u8::from(block);
 		self.state.set_word(LOOP_DEPTH, 0);
+		self.state.set_word(SWITCH_DEPTH, 0);
 		self.state.data[FUNCTION_CONTEXT] =
 			HAS_NEW_TARGET | HAS_SUPER_PROPERTY | IN_CLASS_INITIALIZER;
 		self.next_function_depth(true);
@@ -3211,6 +3241,11 @@ impl Compiler<'_, '_> {
 					self.consume(token);
 					self.replace(id, task, Task::ControlStart, 0);
 				}
+				Token::Switch => {
+					self.reset_eval_value(0)?;
+					self.consume(token);
+					self.replace(id, task, Task::SwitchHead, 0);
+				}
 				Token::Do => {
 					self.consume(token);
 					self.open_loop(&mut task, 1)?;
@@ -3233,7 +3268,10 @@ impl Compiler<'_, '_> {
 					self.replace(id, task, Task::ForStart, 0);
 				}
 				Token::Break | Token::Continue => {
-					if self.state.word(LOOP_DEPTH) == 0 {
+					if self.state.word(LOOP_DEPTH) == 0
+						&& (symbol == Token::Continue
+							|| self.state.word(SWITCH_DEPTH) == 0)
+					{
 						return Err(CompileError::Syntax(token.word(4)));
 					}
 					self.consume(token);
@@ -3367,6 +3405,8 @@ impl Compiler<'_, '_> {
 				self.replace(id, task, Task::ControlTest, 0);
 			}
 			Task::ControlTest
+			| Task::SwitchSelector
+			| Task::SwitchCaseTest
 			| Task::DoWhileEnd
 			| Task::ForInitializer
 			| Task::ForUpdate
@@ -3401,6 +3441,86 @@ impl Compiler<'_, '_> {
 				let end = self.append(Op::Nop)?;
 				self.patch(task.edges[1], end);
 				self.pop(task);
+			}
+			Task::SwitchHead => {
+				self.expect(Token::LeftParen)?;
+				self.push(Task::Expression, 0)?;
+				self.replace(id, task, Task::SwitchSelector, 0);
+			}
+			Task::SwitchSelector => {
+				self.expect(Token::RightParen)?;
+				self.expect(Token::LeftBrace)?;
+				self.heap.require(3)?;
+				self.enter_scope(&mut task)?;
+				task.edges[SWITCH_ENTRY] = self.append(Op::EnterSwitch)?;
+				self.state
+					.set_word(SWITCH_DEPTH, self.state.word(SWITCH_DEPTH) + 1);
+				self.replace(id, task, Task::SwitchClause, 0);
+			}
+			Task::SwitchClause => {
+				let previous_miss = task.edges[SWITCH_MISS];
+				let next_clause = match symbol {
+					Token::Case => {
+						self.heap.require(2)?;
+						let guard = self.append(Op::BeginSwitchCase)?;
+						task.edges[SWITCH_CASE_GUARD] = guard;
+						self.consume(token);
+						self.push(Task::Expression, 0)?;
+						self.replace(id, task, Task::SwitchCaseTest, 0);
+						guard
+					}
+					Token::Default if task.data[HAS_SWITCH_DEFAULT] == 0 => {
+						self.consume(token);
+						self.expect(Token::Colon)?;
+						let default = self.append(Op::SwitchDefault)?;
+						task.edges[SWITCH_MISS] = default;
+						task.data[HAS_SWITCH_DEFAULT] = 1;
+						self.replace(id, task, Task::SwitchBody, 0);
+						default
+					}
+					Token::RightBrace => {
+						self.heap.require(2)?;
+						let finish = self.append(Op::FinishSwitch)?;
+						let exit = self.emit(
+							Op::CloseScope,
+							self.current_scope(),
+							Value::Undefined,
+						)?;
+						self.patch(task.edges[SWITCH_ENTRY], exit);
+						self.leave_scope(task.edges[1]);
+						self.state.set_word(
+							SWITCH_DEPTH,
+							self.state.word(SWITCH_DEPTH) - 1,
+						);
+						self.consume(token);
+						self.pop(task);
+						finish
+					}
+					_ => return Err(CompileError::Syntax(token.word(4))),
+				};
+				if previous_miss != Id::NONE {
+					self.patch(previous_miss, next_clause);
+				}
+			}
+			Task::SwitchCaseTest => {
+				self.expect(Token::Colon)?;
+				self.heap.require(3)?;
+				self.append(Op::StrictEqual)?;
+				task.edges[SWITCH_MISS] = self.append(Op::MatchSwitchCase)?;
+				let body = self.append(Op::Nop)?;
+				self.patch(task.edges[SWITCH_CASE_GUARD], body);
+				task.edges[SWITCH_CASE_GUARD] = Id::NONE;
+				self.replace(id, task, Task::SwitchBody, 0);
+			}
+			Task::SwitchBody => {
+				if matches!(
+					symbol,
+					Token::Case | Token::Default | Token::RightBrace
+				) {
+					self.replace(id, task, Task::SwitchClause, 0);
+				} else {
+					self.push(Task::Statement, 1)?;
+				}
 			}
 			Task::DoWhileTest => {
 				self.expect(Token::While)?;
@@ -4879,6 +4999,8 @@ impl Compiler<'_, '_> {
 				}
 				self.next_function_depth(false);
 				self.state.set_word(LOOP_DEPTH, task.word(ENCLOSING_LOOPS));
+				self.state
+					.set_word(SWITCH_DEPTH, task.word(ENCLOSING_SWITCHES));
 				self.state.data[NO_RETURN] = task.data[ENCLOSING_NO_RETURN];
 				self.state.data[ASYNC_CONTEXT] = task.data[ENCLOSING_ASYNC];
 				self.state.data[FUNCTION_CONTEXT] =
@@ -5045,6 +5167,8 @@ impl Compiler<'_, '_> {
 				self.next_function_depth(false);
 				self.set_scope(task.edges[3]);
 				self.state.set_word(LOOP_DEPTH, task.word(ENCLOSING_LOOPS));
+				self.state
+					.set_word(SWITCH_DEPTH, task.word(ENCLOSING_SWITCHES));
 				self.state.data[NO_RETURN] = task.data[ENCLOSING_NO_RETURN];
 				self.state.data[ASYNC_CONTEXT] = task.data[ENCLOSING_ASYNC];
 				self.state.data[PARAMETER_CONTEXT] =
@@ -6033,6 +6157,25 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						&& record.edges[4] == Id::NONE
 						&& record.data[CLASS_INITIALIZER_BLOCK] <= 1
 						&& record.data[ENCLOSING_NO_RETURN] <= 1
+				}
+				Task::SwitchClause
+				| Task::SwitchCaseTest
+				| Task::SwitchBody => {
+					record.data[HAS_SWITCH_DEFAULT] <= 1
+						&& is(record.edges[1], Kind::Instruction)
+						&& is(record.edges[SWITCH_ENTRY], Kind::Instruction)
+						&& optional(
+							record.edges[SWITCH_MISS],
+							Kind::Instruction,
+						)
+						&& if task == Task::SwitchCaseTest {
+							is(
+								record.edges[SWITCH_CASE_GUARD],
+								Kind::Instruction,
+							)
+						} else {
+							record.edges[SWITCH_CASE_GUARD] == Id::NONE
+						}
 				}
 				Task::QuotedModuleName => {
 					record.data[1] <= QUOTED_EXPORT_NAMESPACE

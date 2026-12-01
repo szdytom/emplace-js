@@ -40,7 +40,7 @@ All payload integers are unsigned unless otherwise specified.
 | 6 | Source | Next source chunk | Byte count at 0, UTF-8 bytes from 1 |
 | 7 | Lexer | Input cursor, first token, last token, token start cursor, first significant decimal digit cursor | Lexer state |
 | 8 | Token | Next token, source cursor, matching closing delimiter if known, enclosing unmatched delimiter for an opener, current unmatched delimiter on the latest lexer token | Token state. A decoded module name has no next token and its source cursor points into the decoded WTF-8 name or at the opening quote for an empty name. |
-| 9 | Compiler | Current token, first instruction, last instruction, top task, compiler context | 32-bit function, finally, and loop nesting depths at 0, 4, and 8, function context flags at 15, static block return restriction at 16 |
+| 9 | Compiler | Current token, first instruction, last instruction, top task, compiler context | 32-bit function, finally, loop, and switch nesting depths at 0, 4, 8, and 20, function context flags at 15, static block return restriction at 16 |
 | 10 | Compiler task | Next task, pending branch, loop start | Task state |
 | 11 | Instruction | Next instruction, opcode-specific target, lexical code owner or export aliases, persistent module environment, compiler block metadata or cached import.meta object | Opcode at 0, value or call metadata, function context flags for `Call` at 2 |
 | 12 | Evaluation | Code instance, active phase, operand stack, JavaScript activation, native frame or completion operand | Phase at 0, memory recovery phase at 1, async job flag at 2, exception or await state at 3, error offset at 4 or thrown value, dependency task slot at 16, pending dependency and completion flags at 20 and 21, dependency revision at 24 |
@@ -86,7 +86,7 @@ All payload integers are unsigned unless otherwise specified.
 | 52 | Array | First item, last item, first own property | 32-bit length at 0, shared array prototype flag at 4, read-only length flag at 5, active join flag at 6, 64-bit item-list revision at 8, non-extensible flag at 31 |
 | 53 | Array item | Next item, previous item, referenced value or accessor pair | Value payload, 32-bit index at 24, disabled writable, enumerable, and configurable bits at 29, accessor flag at 30 |
 | 54 | Array index lookup | Next candidate, previous item, optional inherited property search and its text key | 32-bit target index at 0 |
-| 55 | Control-flow handler | Previous stack slot, handler instruction or guarded array or iterator, optional lexical environment, pending abrupt operand or continue target | Handler type at 0, including iterator cleanup (4), array binding (5), array iterator callback (6), and active array join (7), pending completion at 1, saved error payload at 4 |
+| 55 | Control-flow handler | Previous stack slot, handler instruction or guarded array or iterator, optional lexical environment, pending abrupt operand or continue target or switch selector, optional switch default body | Handler type at 0, including iterator cleanup (4), array binding (5), array iterator callback (6), active array join (7), and switch (10), pending completion or switch match flag at 1, saved error payload at 4 |
 | 56 | Error object | Optional message string, errors array for AggregateError | Error phase at 0, explicit error class at 1, source offset at 4 when present |
 | 57 | Promise reaction | Next reaction, source promise or thenable receiver, destination promise or task or combinator, fulfillment callback or original promise or result item, rejection callback or thenable resolver cell | Reaction type at 0, with callback (0), await (1), forwarding (2), adoption (3), finally callback (4), finally completion (5), combinator (6), and thenable job (7) |
 | 58 | Promise reaction queue | First ready reaction, last ready reaction, selected awaiting task | |
@@ -291,6 +291,9 @@ running finally (2), or loop (3). A running
 finally can retain the pending return or exception while its body runs,
 including during a suspension. It also retains pending loop completions.
 A pending tag of zero resumes normal execution.
+A switch handler (10) stores the selector operand, an optional deferred
+default body, and whether a clause has started executing. The saved
+lexical environment and exit instruction handle breaks after suspension.
 Phase 23 validates local export aliases before module loading. The
 active reference holds the current alias and the scratch reference
 holds its validation frame.

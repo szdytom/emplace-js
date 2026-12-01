@@ -126,6 +126,105 @@ fn a_continue_survives_an_await_inside_finally() {
 	assert_portable_completion(source);
 }
 
+#[test]
+fn switch_selects_strictly_and_skips_tests_during_fallthrough() {
+	for source in [
+		"let n = 0;
+		 switch (++n, 3) {
+		   case (n += 10, '3'): throw 900;
+		   default: throw 901;
+		   case (n += 20, 3): n += 4;
+		   case (n += 800, 4): n += 7; break;
+		 }
+		 throw n;",
+		"let n = 0;
+		 switch (null) {
+		   case (n += 5, undefined): throw 900;
+		   default: n += 3;
+		   case (n += 30, false): n += 4;
+		 }
+		 throw n;",
+		"const value = { switch: 40, case: 2 };
+		 switch (value) {
+		   case { switch: 40, case: 2 }: throw 900;
+		   case value: throw value.switch + value.case;
+		 }",
+		"let n = 0;
+		 while (n < 40) {
+		   switch (n += 20) {
+		     case 20: continue;
+		     case 40: switch (n) { case 40: break; }
+		       n += 2; break;
+		   }
+		   break;
+		 }
+		 throw n;",
+		"let n = 40;
+		 switch (n) {
+		   case 40: n++;
+		   default: try { break; } finally { let n = 900; }
+		   case 42: throw 900;
+		 }
+		 throw n + 1;",
+		"function f() { switch (3) { case 3: return 42; } }
+		 throw f();",
+		"let x = 40;
+		 switch (x) { case 40: let x = 42; throw x; }",
+		"try { switch (0) { case x: let x = 0; } }
+		 catch (e) { if (e.constructor === ReferenceError) throw 42; }",
+		"if (eval('99; switch (0) {}') === undefined &&
+		     eval('switch (2) { case 2: 42; break; default: 90; }') === 42 &&
+		     eval('switch (2) { default: 42; case 3: }') === 42)
+		   throw 42;",
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert_eq!(
+			drive(&mut interpreter),
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
+			"{source}"
+		);
+	}
+}
+
+#[test]
+fn switch_checks_the_shared_lexical_scope_and_local_break_targets() {
+	for source in [
+		"switch (0) { default: default: }",
+		"switch (0) { let x; }",
+		"switch (0) { case 0: let x; default: let x; }",
+		"switch (0) { case 0: const x = 1; case 1: var x; }",
+		"switch (0) { case 0: continue; }",
+		"switch (0) { case 0: function f() { break; } }",
+		"switch (0) { case 0: const f = () => { break; }; }",
+		"switch (0) { case 0: class C { static { break; } } }",
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert!(
+			matches!(
+				drive(&mut interpreter),
+				StepStatus::Failed(ScriptError::Syntax { .. })
+			),
+			"{source}"
+		);
+	}
+}
+
+#[test]
+fn switch_retains_the_saved_default_and_break_across_awaits() {
+	assert_portable_completion(
+		"let n = 0;
+		 switch (1) {
+		   default: try { n += 30; break; } finally { n += await 2; }
+		   case (n += await 10, 2): throw 900;
+		 }
+		 throw n;",
+	);
+}
+
 fn assert_portable_completion(source: &str) {
 	let mut bytes = [0; 64 * 1024];
 	let mut other = [0; 64 * 1024];

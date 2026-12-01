@@ -72,8 +72,12 @@ const ARRAY_ITERATOR_HANDLER: u8 = 6;
 const ARRAY_JOIN_HANDLER: u8 = 7;
 const ASYNC_FROM_SYNC_HANDLER: u8 = 8;
 const THENABLE_GETTER_HANDLER: u8 = 9;
+const SWITCH_HANDLER: u8 = 10;
 const BINDING_COMPLETE: u8 = 0;
 const HANDLER_RESULT: usize = 1;
+const SWITCH_MATCHED: usize = 1;
+const SWITCH_SELECTOR: usize = 3;
+const SWITCH_DEFAULT_BODY: usize = 4;
 const DELAY_CLOSE_REJECTION: usize = 2;
 const SCRIPT_ACTIVATION: u8 = 1;
 const PROMISE_ACTIVATION: u8 = 2;
@@ -957,6 +961,13 @@ fn unwind(heap: &mut Heap<'_>, job: &mut Record) -> Result<(), MemoryError> {
 		if entry.data[0] == ARRAY_JOIN_HANDLER {
 			array::set_joining(heap, entry.edges[1], false);
 			job.edges[STACK] = entry.edges[0];
+			return Ok(());
+		}
+		if entry.data[0] == SWITCH_HANDLER {
+			job.edges[STACK] = entry.edges[0];
+			if completion == BREAK_COMPLETION {
+				enter_handler(heap, job, entry);
+			}
 			return Ok(());
 		}
 		if matches!(entry.data[0], LOOP_HANDLER | BINDING_ITERATOR_HANDLER) {
@@ -6143,6 +6154,61 @@ fn execute(
 		Op::LeaveHandler | Op::LeaveLoop => {
 			job.edges[STACK] = heap.read(job.edges[STACK]).edges[0]
 		}
+		Op::EnterSwitch => {
+			let selector = job.edges[STACK];
+			let mut handler = Record::new(Kind::Handler);
+			handler.data[0] = SWITCH_HANDLER;
+			handler.edges[0] = heap.read(selector).edges[0];
+			handler.edges[1] = instruction.edges[1];
+			handler.edges[2] = current_scope(heap, job);
+			handler.edges[SWITCH_SELECTOR] = selector;
+			job.edges[STACK] = heap.allocate(handler)?;
+		}
+		Op::BeginSwitchCase => {
+			let handler_id = job.edges[STACK];
+			let handler = heap.read(handler_id);
+			if handler.data[SWITCH_MATCHED] != 0 {
+				next = instruction.edges[1];
+			} else {
+				let mut selector = heap.read(handler.edges[SWITCH_SELECTOR]);
+				selector.edges[0] = handler_id;
+				job.edges[STACK] = heap.allocate(selector)?;
+			}
+		}
+		Op::MatchSwitchCase => {
+			let result = heap.read(job.edges[STACK]);
+			let handler_id = result.edges[0];
+			let mut handler = heap.read(handler_id);
+			if Value::decode(&result) == Some(Value::Boolean(true)) {
+				handler.data[SWITCH_MATCHED] = 1;
+				heap.write(handler_id, handler);
+			} else {
+				next = instruction.edges[1];
+			}
+			job.edges[STACK] = handler_id;
+		}
+		Op::SwitchDefault => {
+			let handler_id = job.edges[STACK];
+			let mut handler = heap.read(handler_id);
+			if handler.data[SWITCH_MATCHED] == 0 {
+				handler.edges[SWITCH_DEFAULT_BODY] = next;
+				heap.write(handler_id, handler);
+				next = instruction.edges[1];
+			}
+		}
+		Op::FinishSwitch => {
+			let handler_id = job.edges[STACK];
+			let mut handler = heap.read(handler_id);
+			if handler.data[SWITCH_MATCHED] == 0
+				&& handler.edges[SWITCH_DEFAULT_BODY] != Id::NONE
+			{
+				next = handler.edges[SWITCH_DEFAULT_BODY];
+				handler.data[SWITCH_MATCHED] = 1;
+				heap.write(handler_id, handler);
+			} else {
+				job.edges[STACK] = handler.edges[0];
+			}
+		}
 		Op::StartIteration | Op::StartBindingIteration => {
 			use crate::iterator_protocol::{Mode, Step};
 			let binding = op == Op::StartBindingIteration;
@@ -7572,6 +7638,14 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						is(record.edges[3], Kind::ThenableLookup)
 					}
 					LOOP_HANDLER => is(record.edges[3], Kind::Instruction),
+					SWITCH_HANDLER => {
+						record.data[SWITCH_MATCHED] <= 1
+							&& is(record.edges[SWITCH_SELECTOR], Kind::Operand)
+							&& optional(
+								record.edges[SWITCH_DEFAULT_BODY],
+								Kind::Instruction,
+							)
+					}
 					BINDING_ITERATOR_HANDLER => {
 						record.edges[3] == Id::NONE
 							&& heap

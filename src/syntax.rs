@@ -168,10 +168,12 @@ pub(crate) enum Token {
 	TemplateHead,
 	TemplateMiddle,
 	TemplateTail,
+	Switch,
+	Case,
 }
 
 impl Token {
-	const ALL: [Self; 99] = [
+	const ALL: [Self; 101] = [
 		Self::End,
 		Self::Name,
 		Self::Number,
@@ -271,6 +273,8 @@ impl Token {
 		Self::TemplateHead,
 		Self::TemplateMiddle,
 		Self::TemplateTail,
+		Self::Switch,
+		Self::Case,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -358,6 +362,8 @@ impl Token {
 				| Self::Class
 				| Self::Delete
 				| Self::This
+				| Self::Switch
+				| Self::Case
 		)
 	}
 
@@ -395,9 +401,11 @@ impl Token {
 			b"in" => Self::In,
 			b"class" => Self::Class,
 			b"delete" => Self::Delete,
-			b"case" | b"debugger" | b"enum" | b"extends" | b"implements"
+			b"switch" => Self::Switch,
+			b"case" => Self::Case,
+			b"debugger" | b"enum" | b"extends" | b"implements"
 			| b"interface" | b"package" | b"private" | b"protected"
-			| b"public" | b"static" | b"super" | b"switch" | b"yield" => Self::Reserved,
+			| b"public" | b"static" | b"super" | b"yield" => Self::Reserved,
 			_ => Self::Name,
 		}
 	}
