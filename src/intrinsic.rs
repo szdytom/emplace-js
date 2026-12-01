@@ -81,6 +81,8 @@ pub(crate) enum Builtin {
 	ReflectHas,
 	ObjectKeys,
 	JsonStringify,
+	ObjectGetOwnPropertyDescriptor,
+	ReflectGetOwnPropertyDescriptor,
 }
 
 impl Builtin {
@@ -138,6 +140,8 @@ impl Builtin {
 			50 => Self::ReflectHas,
 			51 => Self::ObjectKeys,
 			52 => Self::JsonStringify,
+			53 => Self::ObjectGetOwnPropertyDescriptor,
+			54 => Self::ReflectGetOwnPropertyDescriptor,
 			_ => return None,
 		})
 	}
@@ -146,8 +150,8 @@ impl Builtin {
 pub(crate) fn read_name(
 	heap: &Heap<'_>,
 	instruction: Record,
-) -> ([u8; 20], usize) {
-	let mut word = [0; 20];
+) -> ([u8; 32], usize) {
+	let mut word = [0; 32];
 	let length = instruction.word(16) as usize;
 	if length > word.len() {
 		return (word, 0);
@@ -278,6 +282,9 @@ fn property_method(
 			b"setPrototypeOf" => Some(Builtin::ObjectSetPrototypeOf),
 			b"hasOwn" => Some(Builtin::ObjectHasOwn),
 			b"keys" => Some(Builtin::ObjectKeys),
+			b"getOwnPropertyDescriptor" => {
+				Some(Builtin::ObjectGetOwnPropertyDescriptor)
+			}
 			_ => None,
 		};
 	}
@@ -331,6 +338,9 @@ fn property_method(
 		(REFLECT, b"getPrototypeOf") => Some(Builtin::ObjectGetPrototypeOf),
 		(REFLECT, b"setPrototypeOf") => Some(Builtin::ReflectSetPrototypeOf),
 		(REFLECT, b"has") => Some(Builtin::ReflectHas),
+		(REFLECT, b"getOwnPropertyDescriptor") => {
+			Some(Builtin::ReflectGetOwnPropertyDescriptor)
+		}
 		_ => None,
 	}
 }

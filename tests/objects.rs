@@ -279,6 +279,32 @@ fn object_keys_orders_indices_before_insertion_order_and_survives_snapshots() {
 }
 
 #[test]
+fn descriptors_report_ordinary_class_array_and_string_attributes() {
+	let source = "
+		const obj = {value: 42};
+		const ordinary = Object.getOwnPropertyDescriptor(obj, 'value');
+		const length = Reflect.getOwnPropertyDescriptor([42], 'length');
+		const character = Object.getOwnPropertyDescriptor('🎮', 1);
+		class C { read() { return 42; } }
+		const method = Object.getOwnPropertyDescriptor(C.prototype, 'read');
+		const prototype = Object.getOwnPropertyDescriptor(C, 'prototype');
+		if (ordinary.value === 42 && ordinary.writable && ordinary.enumerable && ordinary.configurable
+			&& length.value === 1 && length.writable && !length.enumerable && !length.configurable
+			&& character.value === '\\uDFae' && !character.writable && character.enumerable && !character.configurable
+			&& method.writable && !method.enumerable && method.configurable && method.value === C.prototype.read
+			&& prototype.value === C.prototype && !prototype.writable && !prototype.enumerable && !prototype.configurable
+			&& Reflect.getOwnPropertyDescriptor(obj, 'constructor') === undefined) throw ordinary.value;
+	";
+	let mut memory = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	assert_eq!(
+		drive(&mut interpreter),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
 fn prototype_mutation_rejects_cycles_and_restores_during_the_check() {
 	let source = "
 		const target = {};

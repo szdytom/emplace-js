@@ -92,6 +92,9 @@ fn namespace_and_import_meta_report_null_prototypes() {
 	let mut interpreter = Interpreter::new(&mut memory).unwrap();
 	interpreter.start_module("import * as ns from './dep.js';
 		if (!('x' in ns) || 'constructor' in ns) throw 0;
+		const entry = Object.getOwnPropertyDescriptor(ns, 'x');
+		if (!entry.writable || !entry.enumerable || entry.configurable || entry.value !== 42
+			|| Reflect.getOwnPropertyDescriptor(ns, 'missing') !== undefined) throw 0;
 		if (ns instanceof Object || Object.getPrototypeOf(ns) !== null || Object.getPrototypeOf(import.meta) !== null) throw 0;
 		if (Object.setPrototypeOf(ns, null) !== ns || !Reflect.setPrototypeOf(ns, null) || Reflect.setPrototypeOf(ns, {})) throw 0;
 		try { Object.setPrototypeOf(ns, {}); } catch (err) { if (err instanceof TypeError) throw ns.x; }").unwrap();

@@ -323,6 +323,8 @@ pub(crate) enum Outcome {
 		owner: Id,
 		cursor: Id,
 		own: bool,
+		describe: bool,
+		box_primitives: bool,
 	},
 	StartPropertyKeys(Record),
 	StepPropertyKeys(Id),
@@ -917,12 +919,25 @@ pub(crate) fn step<C>(
 			Builtin::ObjectSetPrototypeOf | Builtin::ReflectSetPrototypeOf => {
 				return (set_prototype_step(heap, frame_id, frame), 1);
 			}
-			Builtin::ObjectHasOwn | Builtin::ReflectHas => {
+			property @ (Builtin::ObjectHasOwn
+			| Builtin::ReflectHas
+			| Builtin::ObjectGetOwnPropertyDescriptor
+			| Builtin::ReflectGetOwnPropertyDescriptor) => {
 				return (
 					Outcome::HasProperty {
 						owner: frame.edges[ARGUMENTS],
 						cursor: frame.edges[NAME_CURSOR],
-						own: frame.data[BUILTIN] == Builtin::ObjectHasOwn as u8,
+						own: !matches!(property, Builtin::ReflectHas),
+						describe: matches!(
+							property,
+							Builtin::ObjectGetOwnPropertyDescriptor
+								| Builtin::ReflectGetOwnPropertyDescriptor
+						),
+						box_primitives: matches!(
+							property,
+							Builtin::ObjectHasOwn
+								| Builtin::ObjectGetOwnPropertyDescriptor
+						),
 					},
 					1,
 				);
@@ -1956,6 +1971,22 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								heap,
 								record.edges[NAME_CURSOR],
 							)
+					}
+					INVOKE_BUILTIN
+						if matches!(
+							builtin,
+							Some(
+								Builtin::ObjectGetOwnPropertyDescriptor
+									| Builtin::ReflectGetOwnPropertyDescriptor
+							)
+						) =>
+					{
+						record.edges[NAME_CURSOR] == Id::NONE
+							|| evaluation::valid_property_cursor(
+								heap,
+								record.edges[NAME_CURSOR],
+							)
+							|| is(record.edges[NAME_CURSOR], Kind::TextAccess)
 					}
 					INVOKE_BUILTIN
 						if matches!(

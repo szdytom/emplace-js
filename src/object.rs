@@ -25,6 +25,11 @@ const PROTOTYPE_OWNER: usize = 3;
 const COMPARING: u8 = 1;
 const GLOBAL_OBJECT: usize = 1;
 
+pub(crate) const WRITABLE: u8 = 1;
+pub(crate) const ENUMERABLE: u8 = 2;
+pub(crate) const CONFIGURABLE: u8 = 4;
+pub(crate) const DATA_ATTRIBUTES: u8 = WRITABLE | ENUMERABLE | CONFIGURABLE;
+
 pub(crate) enum Search {
 	Pending,
 	Found(Id),
@@ -451,6 +456,37 @@ pub(crate) fn set_hidden_property(
 	entry.data[NON_ENUMERABLE] = 1;
 	heap.write(id, entry);
 	Ok(())
+}
+
+pub(crate) fn data_descriptor(
+	heap: &mut Heap<'_>,
+	value: Record,
+	flags: u8,
+) -> Result<Record, MemoryError> {
+	heap.require(9)?;
+	let descriptor = wrap(heap, None)?;
+	let id = descriptor.edges[1];
+	for (key, flag) in [
+		("value", 0),
+		("writable", WRITABLE),
+		("enumerable", ENUMERABLE),
+		("configurable", CONFIGURABLE),
+	] {
+		let item = if flag == 0 {
+			value
+		} else {
+			let mut operand = Record::new(Kind::Operand);
+			Value::Boolean(flags & flag != 0).encode(&mut operand);
+			operand
+		};
+		let name = Name {
+			cursor: syntax::store_source(heap, key, 0)?,
+			offset: 0,
+			length: key.len() as u32,
+		};
+		set_property(heap, id, Id::NONE, name, item)?;
+	}
+	Ok(descriptor)
 }
 
 pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {

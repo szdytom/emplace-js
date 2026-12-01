@@ -1951,10 +1951,18 @@ fn property_membership(
 		}
 		return Ok(());
 	}
-	let PropertyPresence::Found(found) =
-		has_property(heap, owner, key, &mut job.edges[NATIVE], false)?
-	else {
-		return Ok(());
+	let found = match has_property(
+		heap,
+		owner,
+		key,
+		&mut job.edges[NATIVE],
+		false,
+		false,
+	)? {
+		PropertyPresence::Pending => return Ok(()),
+		PropertyPresence::Absent => false,
+		PropertyPresence::Present(..) => true,
+		PropertyPresence::Uninitialized => unreachable!(),
 	};
 	write_scalar(heap, top, key.edges[0], Value::Boolean(found));
 	job.edges[ACTIVE] = instruction.edges[0];
@@ -1964,7 +1972,8 @@ fn property_membership(
 
 enum PropertyPresence {
 	Pending,
-	Found(bool),
+	Absent,
+	Present(Record, u8),
 	Uninitialized,
 }
 
@@ -1974,10 +1983,12 @@ fn has_property(
 	key: Record,
 	cursor: &mut Id,
 	own: bool,
+	describe: bool,
 ) -> Result<PropertyPresence, MemoryError> {
-	use PropertyPresence::{Found, Pending};
+	use PropertyPresence::{Absent, Pending, Present, Uninitialized};
 	let name = linking::Name::from_text(heap, key).unwrap();
 	let target = owner.edges[1];
+	let empty = Record::new(Kind::Operand);
 	let is_array = owner.data[0] == intrinsic::ARRAY;
 	if is_array && let Some(index) = text::index_key(heap, key) {
 		if *cursor == Id::NONE {
@@ -1986,11 +1997,14 @@ fn has_property(
 		}
 		return Ok(match array::search(heap, *cursor) {
 			array::Search::Pending => Pending,
-			array::Search::Found(_) => Found(true),
-			array::Search::Missing { .. } => Found(false),
+			array::Search::Found(slot) => Present(
+				array::operand(heap.read(slot)),
+				object::DATA_ATTRIBUTES,
+			),
+			array::Search::Missing { .. } => Absent,
 		});
 	}
-	let name_is = |name_bytes: &[u8]| {
+	let name_is = |heap: &Heap<'_>, name_bytes: &[u8]| {
 		syntax::span_matches(
 			heap,
 			name.cursor,
@@ -2001,45 +2015,104 @@ fn has_property(
 	};
 	if own {
 		let unboxed = object::boxed_value(heap, owner).unwrap_or(owner);
-		if unboxed.data[0] == intrinsic::TEXT
-			&& (name_is(b"length")
-				|| text::index_key(heap, key).is_some_and(|index| {
-					index < heap.read(unboxed.edges[1]).word(0)
-				})) {
-			return Ok(Found(true));
+		if unboxed.data[0] == intrinsic::TEXT {
+			let string = heap.read(unboxed.edges[1]);
+			if name_is(heap, b"length") {
+				return Ok(Present(text::length_operand(string), 0));
+			}
+			if let Some(index) = text::index_key(heap, key)
+				.filter(|index| *index < string.word(0))
+			{
+				if !describe {
+					return Ok(Present(empty, object::ENUMERABLE));
+				}
+				if *cursor == Id::NONE {
+					*cursor = text::start_access(heap, string, index)?;
+					return Ok(Pending);
+				}
+				return if let Some(unit) = text::access(heap, *cursor) {
+					Ok(Present(
+						text::operand(text::single_unit(heap, unit)?),
+						object::ENUMERABLE,
+					))
+				} else {
+					Ok(Pending)
+				};
+			}
 		}
 	}
 	let found = match owner.data[0] {
 		intrinsic::ORDINARY_OBJECT
 		| intrinsic::ARRAY
 		| intrinsic::SCRIPT_FUNCTION => {
-			if is_array
-				&& (name_is(b"length")
-					|| !own && (name_is(b"push") || name_is(b"pop")))
-				|| owner.data[0] == intrinsic::SCRIPT_FUNCTION
-					&& (!own && name_is(b"call")
-						|| name_is(b"prototype")
-							&& lexical::is_constructor(heap.read(target)))
+			if is_array && name_is(heap, b"length") {
+				return Ok(Present(
+					array::property(heap, target, b"length"),
+					object::WRITABLE,
+				));
+			}
+			if !own
+				&& (is_array
+					&& (name_is(heap, b"push") || name_is(heap, b"pop"))
+					|| owner.data[0] == intrinsic::SCRIPT_FUNCTION
+						&& name_is(heap, b"call"))
 			{
-				return Ok(Found(true));
+				return Ok(Present(empty, 0));
+			}
+			if owner.data[0] == intrinsic::SCRIPT_FUNCTION
+				&& name_is(heap, b"prototype")
+			{
+				let function = heap.read(target);
+				if lexical::is_constructor(function) {
+					let attributes =
+						if function.data[lexical::CLASS_CLOSURE] == 0 {
+							object::WRITABLE
+						} else {
+							0
+						};
+					let value = if describe {
+						object::function_prototype(heap, target)?
+					} else {
+						empty
+					};
+					return Ok(Present(value, attributes));
+				}
 			}
 			if *cursor == Id::NONE {
 				*cursor = object::prepare_search(heap, target, !own)?;
 				return Ok(Pending);
 			}
 			match object::search(heap, *cursor, name)? {
-				object::Search::Pending => return Ok(Pending),
-				object::Search::Found(_) => true,
+				object::Search::Pending => Pending,
+				object::Search::Found(id) => {
+					let property = heap.read(id);
+					let flags = object::WRITABLE
+						| object::CONFIGURABLE
+						| (object::ENUMERABLE
+							* u8::from(object::enumerable(property)));
+					Present(object::operand(property), flags)
+				}
 				object::Search::Missing
 					if target == object::existing_global(heap) =>
 				{
+					let flags = if name_is(heap, b"undefined")
+						|| name_is(heap, b"Infinity")
+						|| name_is(heap, b"NaN")
+					{
+						0
+					} else {
+						object::WRITABLE | object::CONFIGURABLE
+					};
 					intrinsic::global(
 						heap,
 						name_instruction(Record::new(Kind::Instruction), name),
 					)
-					.is_some()
+					.map_or(Absent, |mut value| {
+						value.data[2] = 0;
+						Present(value, flags)
+					})
 				}
-				object::Search::Missing => false,
+				object::Search::Missing => Absent,
 			}
 		}
 		intrinsic::MODULE_NAMESPACE if name.length != 0 => {
@@ -2050,37 +2123,53 @@ fn has_property(
 			}
 			match export_resolution::step(heap, *cursor)? {
 				export_resolution::Step::Pending
-				| export_resolution::Step::Waiting => return Ok(Pending),
+				| export_resolution::Step::Waiting => Pending,
 				export_resolution::Step::Found(binding) if own => {
 					match lexical::read_binding(heap, binding) {
-						lexical::BindingRead::Value(_) => true,
-						lexical::BindingRead::Uninitialized => {
-							return Ok(PropertyPresence::Uninitialized);
-						}
+						lexical::BindingRead::Value(value) => Present(
+							value,
+							object::ENUMERABLE | object::WRITABLE,
+						),
+						lexical::BindingRead::Uninitialized => Uninitialized,
 						lexical::BindingRead::Indirect(binding) => {
 							export_resolution::follow_binding(
 								heap, *cursor, binding,
 							);
-							return Ok(Pending);
+							Pending
 						}
 					}
 				}
-				export_resolution::Step::Found(_) => true,
+				export_resolution::Step::Found(_) => Present(empty, 0),
 				export_resolution::Step::Missing
-				| export_resolution::Step::Ambiguous => false,
+				| export_resolution::Step::Ambiguous => Absent,
 			}
 		}
 		intrinsic::BUILTIN_FUNCTION | intrinsic::NAMESPACE => {
+			let flags = if name_is(heap, b"prototype") {
+				0
+			} else if name_is(heap, b"length") {
+				object::CONFIGURABLE
+			} else if owner.data[0] == intrinsic::BUILTIN_FUNCTION
+				&& owner.data[1] == intrinsic::Builtin::Number as u8
+				&& !name_is(heap, b"isFinite")
+				&& !name_is(heap, b"isInteger")
+				&& !name_is(heap, b"isSafeInteger")
+				&& !name_is(heap, b"isNaN")
+			{
+				0
+			} else {
+				object::WRITABLE | object::CONFIGURABLE
+			};
 			intrinsic::property(
 				heap,
 				owner,
 				name_instruction(Record::new(Kind::Instruction), name),
 			)?
-			.is_some()
+			.map_or(Absent, |value| Present(value, flags))
 		}
-		_ => false,
+		_ => Absent,
 	};
-	Ok(Found(found))
+	Ok(found)
 }
 
 pub(crate) fn valid_property_cursor(heap: &Heap<'_>, id: Id) -> bool {
@@ -2435,6 +2524,8 @@ fn invoke<C>(
 			owner: owner_id,
 			mut cursor,
 			own,
+			describe,
+			box_primitives,
 		} => {
 			let Some(mut owner) = heap.get(owner_id) else {
 				raise_runtime(heap, job, TYPE);
@@ -2442,12 +2533,13 @@ fn invoke<C>(
 			};
 			let invalid = match owner.data[0] {
 				intrinsic::PRIMITIVE => {
-					!own || matches!(
-						Value::decode(&owner),
-						Some(Value::Undefined | Value::Null)
-					)
+					!box_primitives
+						|| matches!(
+							Value::decode(&owner),
+							Some(Value::Undefined | Value::Null)
+						)
 				}
-				intrinsic::TEXT => !own,
+				intrinsic::TEXT => !box_primitives,
 				_ => false,
 			};
 			if invalid {
@@ -2468,24 +2560,41 @@ fn invoke<C>(
 				}
 				return Ok(work);
 			}
-			match has_property(heap, owner, key, &mut cursor, own)? {
+			let result = match has_property(
+				heap,
+				owner,
+				key,
+				&mut cursor,
+				own,
+				describe,
+			)? {
 				PropertyPresence::Pending => {
 					native::set_builtin_cursor(heap, frame, cursor);
 					return Ok(work);
 				}
-				PropertyPresence::Found(found) => {
-					job.edges[STACK] = native::push_result(
-						heap,
-						frame,
-						job.edges[STACK],
-						Value::Boolean(found),
-					);
-					job.edges[ACTIVE] = instruction.edges[0];
+				PropertyPresence::Present(value, flags) if describe => {
+					object::data_descriptor(heap, value, flags)?
 				}
+				presence @ (PropertyPresence::Present(..)
+				| PropertyPresence::Absent)
+					if !describe =>
+				{
+					let present =
+						matches!(presence, PropertyPresence::Present(..));
+					let mut value = Record::new(Kind::Operand);
+					Value::Boolean(present).encode(&mut value);
+					value
+				}
+				PropertyPresence::Absent => Record::new(Kind::Operand),
 				PropertyPresence::Uninitialized => {
-					raise_runtime(heap, job, REFERENCE)
+					raise_runtime(heap, job, REFERENCE);
+					return Ok(work);
 				}
-			}
+				PropertyPresence::Present(..) => unreachable!(),
+			};
+			job.edges[STACK] =
+				native::push_operand(heap, frame, job.edges[STACK], result);
+			job.edges[ACTIVE] = instruction.edges[0];
 		}
 		Outcome::StartPropertyKeys(input) => {
 			let cursor = crate::property_keys::start(heap, input)?;
