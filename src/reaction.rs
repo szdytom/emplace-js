@@ -132,6 +132,14 @@ pub(crate) fn complete(
 	value: Record,
 ) -> Result<(), MemoryError> {
 	let target = heap.read(reaction).edges[TARGET];
+	resolve(heap, target, value)
+}
+
+pub(crate) fn resolve(
+	heap: &mut Heap<'_>,
+	target: Id,
+	value: Record,
+) -> Result<(), MemoryError> {
 	if value.data[0] != intrinsic::PROMISE {
 		promise::settle_value(heap, target, value, false);
 		return Ok(());
@@ -146,12 +154,14 @@ pub(crate) fn complete(
 		);
 		return Ok(());
 	}
+	reserve_queue(heap, 1)?;
 	let mut new = Record::new(Kind::Reaction);
 	new.data[0] = ADOPT;
 	new.edges[ORIGIN] = origin;
 	new.edges[TARGET] = target;
 	let id = heap.allocate(new)?;
 	enqueue_one(heap, id);
+	promise::mark_resolved(heap, target);
 	Ok(())
 }
 

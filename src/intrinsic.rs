@@ -20,7 +20,7 @@ pub(crate) const ERROR_OBJECT: u8 = 15;
 
 const MATH: u8 = 1;
 pub(crate) const DATE: u8 = 2;
-const PROMISE_CONSTRUCTOR: u8 = 3;
+pub(crate) const PROMISE_CONSTRUCTOR: u8 = 3;
 
 #[derive(Clone, Copy)]
 #[repr(u8)]
@@ -49,6 +49,9 @@ pub(crate) enum Builtin {
 	PromiseReject,
 	PromiseThen,
 	PromiseCatch,
+	PromiseConstructor,
+	PromiseResolveFunction,
+	PromiseRejectFunction,
 }
 
 impl Builtin {
@@ -78,6 +81,9 @@ impl Builtin {
 			22 => Self::PromiseReject,
 			23 => Self::PromiseThen,
 			24 => Self::PromiseCatch,
+			25 => Self::PromiseConstructor,
+			26 => Self::PromiseResolveFunction,
+			27 => Self::PromiseRejectFunction,
 			_ => return None,
 		})
 	}
@@ -274,6 +280,17 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 		TYPED_ARRAY => Some(crate::heap::Kind::TypedArray),
 		ARRAY => Some(crate::heap::Kind::Array),
 		ERROR_OBJECT => Some(crate::heap::Kind::ErrorObject),
+		BUILTIN_FUNCTION
+			if matches!(
+				Builtin::decode(operand.data[1]),
+				Some(
+					Builtin::PromiseResolveFunction
+						| Builtin::PromiseRejectFunction
+				)
+			) =>
+		{
+			Some(crate::heap::Kind::Promise)
+		}
 		_ => None,
 	};
 	if let Some(kind) = target_kind {

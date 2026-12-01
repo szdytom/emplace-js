@@ -49,7 +49,7 @@ All payload integers are unsigned unless otherwise specified.
 | 14 | Global name | Next name, name source, optional object | Global binding state |
 | 15 | Native frame | Argument list, candidate name or reserved host completion, source or argument cursor, candidate cursor, reserved result operand | Native frame state |
 | 16 | Code instance | Full source, entry instruction, module subscribers, first import, last import | Identity-present flag at 0, 64-bit module identity at 8 |
-| 17 | JavaScript activation | Previous activation, saved operand stack, saved instruction, suspended native frame, lexical environment | Root or called activation flag at 0 |
+| 17 | JavaScript activation | Previous activation, saved operand stack, saved instruction, suspended native frame, lexical environment or promise under construction | Activation type at 0, with root (0), function call (1), and promise executor (2) |
 | 18 | Module graph | Active task, first parked task, identity cache, load queues, last parked task | 64-bit request ID counter at 0, 32-bit parked and checked counts at 8 and 12, memory recovery phase at 16 |
 | 19 | Cached module | Next module, evaluation | 64-bit module identity at 0 |
 | 20 | Parent module frame | Previous parent frame, parent evaluation | |
@@ -220,6 +220,12 @@ appends the entire list to the pinned ready queue. A callback runs as a
 task and forwards its return value or rejection to the destination
 promise. Await reactions mark their task eligible and make it the next
 task selected from the parked list.
+
+An executor runs in the activation created by its constructor call.
+Its resolving functions both reference the new promise. Byte 4 of a
+pending promise records whether one of these functions has started
+adopting another promise. Either resolving function can escape the
+executor and retain this state.
 
 A declaration stores flags at byte 0 for constant (bit 0), exported
 (bit 1), imported (bit 2), parameter (bit 3), catch binding (bit 4),

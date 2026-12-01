@@ -76,10 +76,11 @@ pub(crate) enum Op {
 	EnterFinally,
 	BeginFinally,
 	EndFinally,
+	PromiseExecutorResult,
 }
 
 impl Op {
-	const ALL: [Self; 55] = [
+	const ALL: [Self; 56] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -135,6 +136,7 @@ impl Op {
 		Self::EnterFinally,
 		Self::BeginFinally,
 		Self::EndFinally,
+		Self::PromiseExecutorResult,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {

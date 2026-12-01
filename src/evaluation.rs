@@ -48,6 +48,8 @@ const CATCH_HANDLER: u8 = 0;
 const FINALLY_HANDLER: u8 = 1;
 const FINALLY_COMPLETION: u8 = 2;
 const HANDLER_RESULT: usize = 1;
+const SCRIPT_ACTIVATION: u8 = 1;
+const PROMISE_ACTIVATION: u8 = 2;
 
 const NORMAL: u8 = 0;
 const FINISH_COLLECTION: u8 = 1;
@@ -1332,7 +1334,7 @@ fn invoke<C>(
 		}
 		Outcome::Call { code, scope } => {
 			let mut activation = Record::new(Kind::Activation);
-			activation.data[0] = 1;
+			activation.data[0] = SCRIPT_ACTIVATION;
 			activation.edges[lexical::ACT_SCOPE] = scope;
 			activation.edges[0] = job.edges[ACTIVATION];
 			activation.edges[1] = job.edges[STACK];
@@ -1367,6 +1369,30 @@ fn invoke<C>(
 				frame,
 				job.edges[STACK],
 				promise::operand(target),
+			);
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
+		Outcome::PromiseExecutor(callback) => {
+			start_promise_executor(heap, job, callback, instruction.edges[2])?;
+			return Ok(work);
+		}
+		Outcome::PromiseSettlement {
+			target,
+			value,
+			reject,
+		} => {
+			if !promise::already_resolved(heap, target) {
+				if reject {
+					promise::settle_value(heap, target, value, true);
+				} else {
+					reaction::resolve(heap, target, value)?;
+				}
+			}
+			job.edges[STACK] = native::push_result(
+				heap,
+				frame,
+				job.edges[STACK],
+				Value::Undefined,
 			);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
@@ -1563,7 +1589,53 @@ fn invoke<C>(
 
 pub(crate) fn current_scope(heap: &Heap<'_>, job: &Record) -> Id {
 	heap.get(job.edges[ACTIVATION])
+		.filter(|frame| frame.data[0] != PROMISE_ACTIVATION)
 		.map_or(Id::NONE, |frame| frame.edges[lexical::ACT_SCOPE])
+}
+
+fn start_promise_executor(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	mut callback: Record,
+	owner: Id,
+) -> Result<(), MemoryError> {
+	heap.require(7)?;
+	let target = heap.allocate(Record::new(Kind::Promise))?;
+	let mut activation = Record::new(Kind::Activation);
+	activation.data[0] = PROMISE_ACTIVATION;
+	activation.edges = [
+		job.edges[ACTIVATION],
+		job.edges[STACK],
+		job.edges[ACTIVE],
+		job.edges[NATIVE],
+		target,
+	];
+	job.edges[ACTIVATION] = heap.allocate(activation)?;
+	let mut end = Record::new(Kind::Instruction);
+	end.data[0] = Op::PromiseExecutorResult as u8;
+	let mut call = Record::new(Kind::Instruction);
+	call.data[0] = Op::Call as u8;
+	call.set_word(20, 2);
+	call.edges[0] = heap.allocate(end)?;
+	call.edges[2] = owner;
+	job.edges[ACTIVE] = heap.allocate(call)?;
+	job.edges[NATIVE] = Id::NONE;
+
+	callback.edges[0] = Id::NONE;
+	callback.edges[2] = Id::NONE;
+	callback.data[2] = 0;
+	let mut resolve = promise::resolving_function(
+		target,
+		intrinsic::Builtin::PromiseResolveFunction,
+	);
+	resolve.edges[0] = heap.allocate(callback)?;
+	let mut reject = promise::resolving_function(
+		target,
+		intrinsic::Builtin::PromiseRejectFunction,
+	);
+	reject.edges[0] = heap.allocate(resolve)?;
+	job.edges[STACK] = heap.allocate(reject)?;
+	Ok(())
 }
 
 fn scope_step(
@@ -1658,7 +1730,24 @@ fn return_from_call(
 		job.edges[STACK] = activation.edges[1];
 		job.edges[ACTIVE] = activation.edges[2];
 		job.edges[NATIVE] = activation.edges[3];
-		native::deliver(heap, activation.edges[3], result);
+		if activation.data[0] == PROMISE_ACTIVATION {
+			let target = activation.edges[4];
+			if let Err(error) = result
+				&& !promise::already_resolved(heap, target)
+			{
+				promise::settle_value(heap, target, error, true);
+			}
+			job.edges[STACK] = native::push_operand(
+				heap,
+				activation.edges[3],
+				job.edges[STACK],
+				promise::operand(target),
+			);
+			job.edges[ACTIVE] = heap.read(activation.edges[2]).edges[0];
+			job.edges[NATIVE] = Id::NONE;
+		} else {
+			native::deliver(heap, activation.edges[3], result);
+		}
 	} else {
 		unreachable!();
 	}
@@ -1878,6 +1967,10 @@ fn execute(
 		}
 		Op::ReturnUndefined => {
 			begin_return(heap, job, Id::NONE, job.edges[STACK]);
+			return Ok(());
+		}
+		Op::PromiseExecutorResult => {
+			return_from_call(heap, job, Ok(Record::new(Kind::Operand)));
 			return Ok(());
 		}
 		_ => {
@@ -2141,23 +2234,26 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& optional(record.edges[4], Kind::Import)
 		}
 		Kind::Activation => {
-			optional(record.edges[lexical::ACT_SCOPE], Kind::Environment)
-				&& match record.data[0] {
-					0 => record.edges[..4].iter().all(|&edge| edge == Id::NONE),
-					1 => {
-						optional(record.edges[0], Kind::Activation)
-							&& stack(record.edges[1])
-							&& heap.get(record.edges[2]).is_some_and(|entry| {
-								entry.kind == Kind::Instruction
-									&& matches!(
-										Op::decode(entry.data[0]),
-										Some(Op::Call | Op::Construct)
-									)
-							})
-							&& is(record.edges[3], Kind::Native)
-					}
-					_ => false,
+			(if record.data[0] == PROMISE_ACTIVATION {
+				is(record.edges[lexical::ACT_SCOPE], Kind::Promise)
+			} else {
+				optional(record.edges[lexical::ACT_SCOPE], Kind::Environment)
+			}) && match record.data[0] {
+				0 => record.edges[..4].iter().all(|&edge| edge == Id::NONE),
+				SCRIPT_ACTIVATION | PROMISE_ACTIVATION => {
+					optional(record.edges[0], Kind::Activation)
+						&& stack(record.edges[1])
+						&& heap.get(record.edges[2]).is_some_and(|entry| {
+							entry.kind == Kind::Instruction
+								&& matches!(
+									Op::decode(entry.data[0]),
+									Some(Op::Call | Op::Construct)
+								)
+						})
+						&& is(record.edges[3], Kind::Native)
 				}
+				_ => false,
+			}
 		}
 		Kind::Function => {
 			is(record.edges[0], Kind::Instruction)

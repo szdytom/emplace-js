@@ -68,3 +68,60 @@ fn reactions_preserve_values_and_adopt_returned_promises() {
 		assert_eq!(drive(&mut interpreter), thrown(42.0), "{source}");
 	}
 }
+
+#[test]
+fn promise_executors_run_synchronously_and_settle_at_most_once() {
+	for source in [
+		"let n = 0; const p = new Promise(function (resolve) { n = 40; resolve(2); }); if (n === 40) throw n + await p;",
+		"throw await new Promise(function (resolve, reject) { resolve(Promise.resolve(42)); reject(900); throw 800; });",
+		"let resolveLater; const p = new Promise(function (resolve) { resolveLater = resolve; }); Promise.resolve().then(function () { resolveLater(42); }); throw await p;",
+		"const error = {value: 42}; try { await new Promise(function () { throw error; }); } catch (caught) { if (caught === error) throw caught.value; }",
+		"try { await new Promise(function (resolve, reject) { reject(42); resolve(900); }); } catch (n) { throw n; }",
+		"try { new Promise(true); } catch (err) { if (err.name === 'TypeError') throw 42; }",
+		"try { Promise(function () {}); } catch (err) { if (err.name === 'TypeError') throw 42; }",
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert_eq!(drive(&mut interpreter), thrown(42.0), "{source}");
+	}
+}
+
+#[test]
+fn executor_frames_and_escaped_resolvers_survive_snapshots() {
+	let source = "
+		let saved;
+		let n = 39;
+		const p = new Promise(function (resolve) { n = n + 1; saved = resolve; });
+		saved(Promise.resolve(2));
+		saved(900);
+		throw await p + n;
+	";
+	let mut bytes = [0; 64 * 1024];
+	let mut other = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..2000 {
+		if boundary % 7 == 0 {
+			let mut snapshot = vec![0; interpreter.snapshot_size()];
+			interpreter.capture(&mut snapshot).unwrap();
+			let mut restored = Interpreter::restore(&mut other, &snapshot)
+				.unwrap_or_else(|error| {
+					panic!("restore at work step {boundary}: {error:?}")
+				});
+			assert_eq!(
+				drive(&mut restored),
+				thrown(42.0),
+				"work step {boundary}"
+			);
+		}
+		match interpreter.step(1) {
+			StepStatus::BudgetExhausted => {}
+			status => {
+				assert_eq!(status, thrown(42.0));
+				return;
+			}
+		}
+	}
+	panic!("evaluation did not finish");
+}

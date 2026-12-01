@@ -7,6 +7,7 @@ const HOST_SERIAL: usize = 16;
 pub(crate) const UNSETTLED: u8 = 0;
 pub(crate) const FULFILLED: u8 = 1;
 pub(crate) const REJECTED: u8 = 2;
+const RESOLVING: usize = 4;
 
 /// Identifies a host completion within an interpreter and its snapshots.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -139,6 +140,28 @@ pub(crate) fn result(promise: Record) -> Record {
 	value
 }
 
+pub(crate) fn already_resolved(heap: &Heap<'_>, id: Id) -> bool {
+	let promise = heap.read(id);
+	promise.data[0] != UNSETTLED || promise.data[RESOLVING] != 0
+}
+
+pub(crate) fn mark_resolved(heap: &mut Heap<'_>, id: Id) {
+	let mut promise = heap.read(id);
+	promise.data[RESOLVING] = 1;
+	heap.write(id, promise);
+}
+
+pub(crate) fn resolving_function(
+	id: Id,
+	function: intrinsic::Builtin,
+) -> Record {
+	let mut value = Record::new(Kind::Operand);
+	value.data[0] = intrinsic::BUILTIN_FUNCTION;
+	value.data[1] = function as u8;
+	value.edges[1] = id;
+	value
+}
+
 fn publish_result(heap: &mut Heap<'_>, id: Id, mut result: Record) {
 	let previous = heap.read(id);
 	let first = previous.edges[FIRST_REACTION];
@@ -216,6 +239,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			(match record.data[0] {
 				UNSETTLED => {
 					record.edges[0] == Id::NONE
+						&& record.data[RESOLVING] <= 1
 						&& crate::reaction::valid_list(
 							heap,
 							record.edges[FIRST_REACTION],

@@ -323,6 +323,12 @@ pub(crate) enum Outcome {
 		arguments: Id,
 		catch: bool,
 	},
+	PromiseExecutor(Record),
+	PromiseSettlement {
+		target: Id,
+		value: Record,
+		reject: bool,
+	},
 	Binding(Id),
 	Call {
 		code: Id,
@@ -391,6 +397,13 @@ pub(crate) fn step<C>(
 					frame.data[BUILTIN] = Builtin::Date as u8;
 					frame.data[PHASE] = INVOKE_BUILTIN;
 				}
+				intrinsic::NAMESPACE
+					if function.data[1] == intrinsic::PROMISE_CONSTRUCTOR
+						&& frame.data[CONSTRUCT] != 0 =>
+				{
+					frame.data[BUILTIN] = Builtin::PromiseConstructor as u8;
+					frame.data[PHASE] = INVOKE_BUILTIN;
+				}
 				intrinsic::NATIVE_FUNCTION if frame.data[CONSTRUCT] == 0 => {
 					frame.set_number(BINDING, function.number(16));
 					frame.data[PHASE] = RESERVE_COMPLETION;
@@ -416,6 +429,14 @@ pub(crate) fn step<C>(
 						frame.data[BUILTIN_DIRECT] = function.data[3];
 					} else if method == Builtin::TypedArray as u8 {
 						frame.data[BUILTIN_DIRECT] = function.data[3];
+					} else if matches!(
+						Builtin::decode(method),
+						Some(
+							Builtin::PromiseResolveFunction
+								| Builtin::PromiseRejectFunction
+						)
+					) {
+						frame.edges[GLOBAL] = function.edges[1];
 					} else if matches!(
 						Builtin::decode(method),
 						Some(
@@ -549,6 +570,33 @@ pub(crate) fn step<C>(
 			}
 		}
 		INVOKE_BUILTIN => match Builtin::decode(frame.data[BUILTIN]).unwrap() {
+			Builtin::PromiseConstructor => {
+				let result = heap
+					.get(frame.edges[ARGUMENTS])
+					.filter(|&value| intrinsic::callable(value));
+				return (
+					result
+						.map_or(Outcome::NotCallable, Outcome::PromiseExecutor),
+					1,
+				);
+			}
+			method @ (Builtin::PromiseResolveFunction
+			| Builtin::PromiseRejectFunction) => {
+				let value = heap
+					.get(frame.edges[ARGUMENTS])
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				return (
+					Outcome::PromiseSettlement {
+						target: frame.edges[GLOBAL],
+						value,
+						reject: matches!(
+							method,
+							Builtin::PromiseRejectFunction
+						),
+					},
+					1,
+				);
+			}
 			method @ (Builtin::PromiseResolve | Builtin::PromiseReject) => {
 				let value = heap
 					.get(frame.edges[ARGUMENTS])
