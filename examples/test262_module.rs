@@ -368,6 +368,9 @@ mod tests {
 				"evaluated-sentinel",
 			),
 			("import { n } from './dep.js';", Harness::Bare, "complete"),
+			("missing;", Harness::Assertions, "runtime:ReferenceError"),
+			("null.x;", Harness::Assertions, "runtime:TypeError"),
+			("new Array(-1);", Harness::Assertions, "runtime:RangeError"),
 			(
 				"import data from './data.json' with { type: 'json' }; assert.sameValue(data.n, 42);",
 				Harness::Assertions,

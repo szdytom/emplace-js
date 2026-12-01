@@ -36,6 +36,7 @@ ADDITIONAL_HARNESS = re.compile(r"\$262\b|\$DONOTEVALUATE\b|\bprint\b")
 ASYNC_DONE = re.compile(r"\$DONE\b")
 BASIC_ASSERTIONS = {"_isSameValue", "sameValue", "notSameValue", "throws"}
 SUPPORTED_INCLUDES = {"compareArray.js", "propertyHelper.js"}
+RUNTIME_ERROR_TYPES = {"RangeError", "ReferenceError", "TypeError"}
 EXPRESSION_GROUPS = frozenset({
     "addition",
     "bitwise-and",
@@ -99,6 +100,8 @@ def check_source(engine, file, content, metadata, harness_directory):
     includes = set(metadata.get("includes", ()))
     assertion_methods = BASIC_ASSERTIONS | ({"compareArray"} if "compareArray.js" in includes else set())
     phase = negative.get("phase")
+    runtime_negative = (phase == "runtime" and "async" not in flags
+                        and negative.get("type") in RUNTIME_ERROR_TYPES)
     source = FRONTMATTER.sub("", content, count=1)
     if phase in {"parse", "resolution"} and DO_NOT_EVALUATE.search(source):
         expected = f"{phase}:{negative['type']}"
@@ -108,11 +111,11 @@ def check_source(engine, file, content, metadata, harness_directory):
         harness = "bare"
     elif phase in {"parse", "resolution"}:
         return {"result": "unrun", "reason": "missing-early-error-sentinel"}
-    elif ("raw" not in flags and not negative and includes <= SUPPORTED_INCLUDES
+    elif ("raw" not in flags and (not negative or runtime_negative) and includes <= SUPPORTED_INCLUDES
           and not ADDITIONAL_HARNESS.search(source)
           and ("async" in flags) == bool(ASYNC_DONE.search(source))
           and set(ASSERTION_PROPERTIES.findall(source)) <= assertion_methods):
-        expected = "complete"
+        expected = f"runtime:{negative['type']}" if runtime_negative else "complete"
         harness = "assertions-async" if "async" in flags else "assertions"
         if "compareArray.js" in includes:
             harness += "+compare-array"

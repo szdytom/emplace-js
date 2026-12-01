@@ -65,6 +65,9 @@ construct, catch, and compare instances of the same error type that the
 assertion helpers use. [Pinned startup harness](https://github.com/tc39/test262/blob/6a73fa8f114611269ce4442e8f19a31239cb3827/harness/sta.js)
 Supported asynchronous
 cases must also complete successfully through `$DONE()`.
+The runner also checks synchronous runtime negatives for `RangeError`,
+`ReferenceError`, and `TypeError`. It compares the uncaught error class
+against the test metadata.
 The example uses 2 MiB of interpreter memory and up to two million
 logical work units per case. The Python runner imposes a ten-second
 timeout.
