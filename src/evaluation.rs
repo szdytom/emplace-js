@@ -6605,6 +6605,39 @@ fn invoke<C>(
 			native::set_builtin_cursor(heap, frame, conversion);
 			return Ok(work);
 		}
+		Outcome::StartUriConversion { text, mode } => {
+			let cursor = crate::uri::start(heap, text, mode)?;
+			native::set_builtin_cursor(heap, frame, cursor);
+			return Ok(work);
+		}
+		Outcome::StepUriConversion(cursor) => {
+			use crate::uri::Step;
+			match crate::uri::step(heap, cursor)? {
+				Step::Pending => return Ok(work),
+				Step::Done(value) => {
+					job.edges[STACK] = native::push_operand(
+						heap,
+						frame,
+						job.edges[STACK],
+						value,
+					);
+					job.edges[ACTIVE] = instruction.edges[0];
+				}
+				Step::Invalid => {
+					let error = error::allocate(
+						heap,
+						error::Class::Uri,
+						Record::new(Kind::Operand),
+						Id::NONE,
+					)?;
+					let value = object::from_id(heap, error).unwrap();
+					let operand =
+						native::push_operand(heap, frame, Id::NONE, value);
+					raise_operand(heap, job, operand, job.edges[STACK]);
+					return Ok(work);
+				}
+			}
+		}
 		Outcome::ConvertParseIntRadix { text, radix } => {
 			let value = heap
 				.get(radix)

@@ -879,3 +879,90 @@ fn string_split_resumes_output_after_memory_growth() {
 		StepStatus::Failed(ScriptError::Thrown(Value::Boolean(true))),
 	);
 }
+
+#[test]
+fn uri_conversion_resumes_across_percent_escapes_and_utf16_pairs() {
+	let source = r#"
+		const reserved = ";/?:@&=+$,#";
+		const escaped = '%3b%2F%3f%3A%40%26%3d%2B%24%2c%23';
+		if (encodeURI(reserved) !== reserved || decodeURI(escaped) !== escaped ||
+		    decodeURIComponent(escaped) !== reserved || encodeURIComponent(reserved) !== '%3B%2F%3F%3A%40%26%3D%2B%24%2C%23') throw 1;
+		if (encodeURIComponent("-_.!~*'()Az09") !== "-_.!~*'()Az09" ||
+		    encodeURI('é /💩') !== '%C3%A9%20/%F0%9F%92%A9' ||
+		    decodeURIComponent('%00%7f%C2%80%F4%8f%bf%bf') !== '\u0000\u007f\u0080\uDBFF\uDFFF') throw 2;
+		if (decodeURI('\uD800') !== '\uD800' || decodeURIComponent('\uDC00') !== '\uDC00' ||
+		    decodeURI('%252f') !== '%2f') throw 3;
+		for (const invalid of ['%', '%4', '%xx', '%80', '%C0%80', '%E2%82', '%E2x%82%AC',
+		    '%ED%A0%80', '%F4%90%80%80', '%F0%9F%20%A9']) {
+			try { decodeURIComponent(invalid); throw 4; }
+			catch (error) { if (error.constructor !== URIError) throw error; }
+		}
+		for (const invalid of ['\uD800', '\uDC00', '\uD800a', '\uD800\uD800']) {
+			try { encodeURI(invalid); throw 5; }
+			catch (error) { if (error.constructor !== URIError) throw error; }
+		}
+		let conversions = 0;
+		const source = '¢/💩'.repeat(180);
+		const input = { [Symbol.toPrimitive](hint) {
+			if (hint !== 'string') throw 6;
+			conversions++;
+			return source;
+		} };
+		const output = encodeURIComponent(input);
+		if (conversions !== 1 || output.length !== 21 * 180 || decodeURIComponent(output) !== source) throw 7;
+		try { encodeURI(Symbol()); throw 8; }
+		catch (error) { if (error.constructor !== TypeError) throw error; }
+		throw 42;
+	"#;
+	let mut memory = vec![0; 256 * 1024];
+	let mut other = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1000 {
+		let status = interpreter.step(41);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut other);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("URI conversion did not finish");
+}
+
+#[test]
+fn uri_conversion_keeps_the_committed_output_after_memory_growth() {
+	let mut memory = vec![0; 112 * 1024];
+	let mut larger = vec![0; 512 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(r#"
+		let conversions = 0;
+		const text = '💩'.repeat(4096);
+		const encoded = encodeURIComponent({ toString() { conversions++; return text; } });
+		throw conversions === 1 && encoded.length === 49152 &&
+		      encoded.slice(0, 12) === '%F0%9F%92%A9' && encoded.slice(-12) === '%F0%9F%92%A9';
+	"#).unwrap();
+	let run = |vm: &mut Interpreter<'_>| {
+		for _ in 0..4000 {
+			let status = vm.step(89);
+			if status != StepStatus::BudgetExhausted {
+				return status;
+			}
+		}
+		panic!("URI conversion did not finish");
+	};
+	assert_eq!(run(&mut interpreter), StepStatus::MemoryExhausted);
+	let mut interpreter = interpreter.replace_memory(&mut larger).unwrap();
+	assert_eq!(
+		run(&mut interpreter),
+		StepStatus::Failed(ScriptError::Thrown(Value::Boolean(true)))
+	);
+}

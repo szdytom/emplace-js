@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 189 |
+| 8 | 4 | Format version, currently 190 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -185,6 +185,7 @@ All payload integers are unsigned unless otherwise specified.
 | 151 | Grouping state | Optional iterator protocol, callback or result object, group Map operand, optional current element, optional Map lookup or entry cursor | Phase and property-key flag at 0 and 1, 64-bit input index at 8. |
 | 152 | Set operation | Source Set operand, set-like operand state, optional traversal state, optional lookup cursor, optional result Set operand | Method, phase, source-side traversal flag, and removal flag at 0 through 3. |
 | 153 | Set-like operand state | Operand, optional `has` and `keys` methods, optional current key, optional entry to copy | Converted binary64 size at 8. |
+| 154 | URI conversion | Optional input source cursor, output text builder | Mode at 0 and input chunk offset at 1. |
 
 ## Evaluation state
 
@@ -634,6 +635,9 @@ Strings encode each UTF-16 code unit independently using its one-, two-,
 or three-byte UTF-8 form. A surrogate code unit uses its three-byte form.
 A supplementary character uses the independent encodings of its two
 surrogates. The representation preserves lone surrogates.
+
+URI conversion advances the input cursor after appending one code point
+or preserved escape. A step handles at most four percent-encoded octets.
 
 The string builder stores its scanner phase at byte 0, the input chunk
 offset at 1, the hex digit state at 2, and a raw-copy flag at 3. The

@@ -648,6 +648,11 @@ pub(crate) enum Outcome {
 	},
 	StartNumberConversion(Id),
 	StartParseFloat(Id),
+	StartUriConversion {
+		text: Id,
+		mode: crate::uri::Mode,
+	},
+	StepUriConversion(Id),
 	ConvertParseIntRadix {
 		text: Id,
 		radix: Id,
@@ -2069,6 +2074,39 @@ pub(crate) fn step<C>(
 							.get(argument)
 							.map_or(Id::NONE, |value| value.edges[0]),
 					}
+				};
+				return (outcome, 1);
+			}
+			builtin @ (Builtin::EncodeUri
+			| Builtin::EncodeUriComponent
+			| Builtin::DecodeUri
+			| Builtin::DecodeUriComponent) => {
+				let cursor = frame.edges[NAME_CURSOR];
+				if heap
+					.get(cursor)
+					.is_some_and(|record| record.kind == Kind::UriConversion)
+				{
+					return (Outcome::StepUriConversion(cursor), 1);
+				}
+				let input = heap
+					.get(cursor)
+					.or_else(|| heap.get(frame.edges[ARGUMENTS]))
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				let outcome = if input.data[0] == intrinsic::TEXT {
+					use crate::uri::Mode;
+					let mode = match builtin {
+						Builtin::EncodeUri => Mode::Encode,
+						Builtin::EncodeUriComponent => Mode::EncodeComponent,
+						Builtin::DecodeUri => Mode::Decode,
+						Builtin::DecodeUriComponent => Mode::DecodeComponent,
+						_ => unreachable!(),
+					};
+					Outcome::StartUriConversion {
+						text: input.edges[1],
+						mode,
+					}
+				} else {
+					Outcome::ConvertBuiltinInput(input, Op::ToString)
 				};
 				return (outcome, 1);
 			}
@@ -4693,6 +4731,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						let cursor = record.edges[NAME_CURSOR];
 						cursor == Id::NONE || heap.get(cursor).is_some_and(|value| {
 							value.kind == Kind::NumericString || value.kind == Kind::Operand && value.data[0] == intrinsic::TEXT
+						})
+					}
+					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::EncodeUri | Builtin::EncodeUriComponent | Builtin::DecodeUri | Builtin::DecodeUriComponent)) => {
+						let cursor = record.edges[NAME_CURSOR];
+						cursor == Id::NONE || heap.get(cursor).is_some_and(|value| {
+							value.kind == Kind::UriConversion || value.kind == Kind::Operand && value.data[0] == intrinsic::TEXT
 						})
 					}
 					INVOKE_BUILTIN

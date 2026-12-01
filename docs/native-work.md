@@ -29,3 +29,16 @@ smallest positive subnormal in radix 2.
 ```sh
 cargo test --release --lib calibrate_radix_conversion -- --ignored --nocapture
 ```
+
+The URI functions process one character or preserved escape per step
+and charge one work unit. Encoding a supplementary character writes
+twelve ASCII bytes. Decoding one reads four percent escapes and writes
+two UTF-16 code units.
+
+On an x86-64 Intel Xeon Gold 5315Y, a release build measured 99th-percentile
+step times of 282 ns for encoding and 360 ns for decoding 8,192
+supplementary characters.
+
+```sh
+cargo test --release --lib calibrate_uri_steps -- --ignored --nocapture
+```

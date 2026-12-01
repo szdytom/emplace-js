@@ -231,6 +231,10 @@ pub(crate) enum Builtin {
 	ParseInt,
 	GlobalIsFinite,
 	GlobalIsNaN,
+	EncodeUri,
+	EncodeUriComponent,
+	DecodeUri,
+	DecodeUriComponent,
 }
 
 impl Builtin {
@@ -439,6 +443,10 @@ impl Builtin {
 			201 => Self::ParseInt,
 			202 => Self::GlobalIsFinite,
 			203 => Self::GlobalIsNaN,
+			204 => Self::EncodeUri,
+			205 => Self::EncodeUriComponent,
+			206 => Self::DecodeUri,
+			207 => Self::DecodeUriComponent,
 			_ => return None,
 		})
 	}
@@ -677,6 +685,10 @@ impl Builtin {
 			Self::GlobalIsNaN => ("isNaN", 1.0),
 			Self::ParseFloat => ("parseFloat", 1.0),
 			Self::ParseInt => ("parseInt", 2.0),
+			Self::EncodeUri => ("encodeURI", 1.0),
+			Self::EncodeUriComponent => ("encodeURIComponent", 1.0),
+			Self::DecodeUri => ("decodeURI", 1.0),
+			Self::DecodeUriComponent => ("decodeURIComponent", 1.0),
 			Self::NumberIsSafeInteger => ("isSafeInteger", 1.0),
 			Self::DateUtc => ("UTC", 7.0),
 			Self::DateParse => ("parse", 1.0),
@@ -849,6 +861,14 @@ pub(crate) fn global(heap: &Heap<'_>, instruction: Record) -> Option<Record> {
 		b"parseInt" => return Some(callable_value(Builtin::ParseInt)),
 		b"isFinite" => return Some(callable_value(Builtin::GlobalIsFinite)),
 		b"isNaN" => return Some(callable_value(Builtin::GlobalIsNaN)),
+		b"encodeURI" => return Some(callable_value(Builtin::EncodeUri)),
+		b"encodeURIComponent" => {
+			return Some(callable_value(Builtin::EncodeUriComponent));
+		}
+		b"decodeURI" => return Some(callable_value(Builtin::DecodeUri)),
+		b"decodeURIComponent" => {
+			return Some(callable_value(Builtin::DecodeUriComponent));
+		}
 		b"undefined" => Value::Undefined.encode(&mut operand),
 		b"Infinity" => Value::Number(f64::INFINITY).encode(&mut operand),
 		b"NaN" => Value::Number(f64::NAN).encode(&mut operand),
