@@ -157,6 +157,8 @@ fn module_namespace_has_an_immutable_symbol_to_string_tag_after_restore() {
 		if (ns[tag] !== 'Module' || ns[other] !== undefined || !(tag in ns) || !Object.hasOwn(ns, tag)) throw 1;
 		const desc = Reflect.getOwnPropertyDescriptor(ns, tag);
 		if (desc.value !== 'Module' || desc.writable || desc.enumerable || desc.configurable) throw 2;
+		const descriptors = Object.getOwnPropertyDescriptors(ns);
+		if (descriptors.z.value !== 42 || !descriptors.z.writable || descriptors[tag].value !== 'Module') throw 2;
 		const keys = Reflect.ownKeys(ns);
 		if (keys.length !== 3 || keys[0] !== 'a' || keys[1] !== 'z' || keys[2] !== tag) throw 3;
 		const symbols = Object.getOwnPropertySymbols(ns);

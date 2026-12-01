@@ -4,6 +4,7 @@ use crate::heap::{Heap, Id, Kind, Record};
 use crate::intrinsic::{self, Builtin};
 use crate::iterator_object;
 use crate::lexical;
+use crate::own_values;
 use crate::{
 	HostCompletionId, HostValue, Interpreter, MemoryError, ObjectHandle, Value,
 	object, promise, syntax,
@@ -383,7 +384,7 @@ pub(crate) enum Outcome {
 	StepPropertyKeys(Id),
 	StartPropertyValues {
 		input: Record,
-		entries: bool,
+		mode: own_values::Mode,
 	},
 	StepPropertyValues(Id),
 	StartBuiltinIterator {
@@ -1350,14 +1351,19 @@ pub(crate) fn step<C>(
 			| Builtin::ObjectGetOwnPropertySymbols
 			| Builtin::ReflectOwnKeys
 			| Builtin::ObjectValues
+			| Builtin::ObjectGetOwnPropertyDescriptors
 			| Builtin::ObjectEntries) => {
-				let values = matches!(
-					keys,
-					Builtin::ObjectValues | Builtin::ObjectEntries
-				);
+				let values = match keys {
+					Builtin::ObjectValues => Some(own_values::Mode::Values),
+					Builtin::ObjectEntries => Some(own_values::Mode::Entries),
+					Builtin::ObjectGetOwnPropertyDescriptors => {
+						Some(own_values::Mode::Descriptors)
+					}
+					_ => None,
+				};
 				let cursor = frame.edges[NAME_CURSOR];
 				if cursor != Id::NONE {
-					let outcome = if values {
+					let outcome = if values.is_some() {
 						Outcome::StepPropertyValues(cursor)
 					} else {
 						Outcome::StepPropertyKeys(cursor)
@@ -1377,11 +1383,8 @@ pub(crate) fn step<C>(
 					return (Outcome::NotCallable, 1);
 				}
 				return (
-					if values {
-						Outcome::StartPropertyValues {
-							input,
-							entries: matches!(keys, Builtin::ObjectEntries),
-						}
+					if let Some(mode) = values {
+						Outcome::StartPropertyValues { input, mode }
 					} else {
 						Outcome::StartPropertyKeys {
 							input,
@@ -2714,7 +2717,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						if matches!(
 							builtin,
 							Some(
-								Builtin::ObjectValues | Builtin::ObjectEntries
+								Builtin::ObjectValues
+									| Builtin::ObjectEntries
+									| Builtin::ObjectGetOwnPropertyDescriptors
 							)
 						) =>
 					{

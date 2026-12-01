@@ -1562,3 +1562,57 @@ fn bulk_property_definitions_collect_live_descriptors_before_applying_them() {
 	}
 	panic!("bulk property definition did not finish");
 }
+
+#[test]
+fn own_descriptors_include_hidden_and_symbol_keys_without_calling_getters() {
+	let source = r#"
+		const key = Symbol('method');
+		const original = Object.create({ inherited: 1 });
+		let reads = 0;
+		Object.defineProperties(original, {
+			hidden: { value: 40 },
+			[key]: { get() { reads++; return this.hidden + 2; }, configurable: true },
+			['__proto__']: { value: 5, enumerable: true }
+		});
+		const descriptors = Object.getOwnPropertyDescriptors(original);
+		if (reads !== 0 || descriptors.inherited !== undefined
+			|| Object.getPrototypeOf(descriptors) !== Object.prototype
+			|| descriptors['__proto__'].value !== 5) throw 1;
+		if (descriptors.hidden.value !== 40 || descriptors.hidden.writable
+			|| descriptors.hidden.enumerable || descriptors.hidden.configurable) throw 2;
+		const method = descriptors[key];
+		if (method.set !== undefined || Object.hasOwn(method, 'value') || method.enumerable
+			|| !method.configurable || method.get.call(original) !== 42 || reads !== 1) throw 3;
+		const keys = Reflect.ownKeys(descriptors);
+		if (keys.length !== 3 || keys[0] !== 'hidden' || keys[1] !== '__proto__' || keys[2] !== key) throw 4;
+		const units = Object.getOwnPropertyDescriptors('🎮');
+		if (units.length.writable || units.length.value !== 2
+			|| units[0].value + units[1].value !== '🎮' || !units[1].enumerable) throw 5;
+		if (Reflect.ownKeys(Object.getOwnPropertyDescriptors(key)).length !== 0) throw 6;
+		try { Object.getOwnPropertyDescriptors(null); throw 7; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		throw 42;
+	"#;
+	let mut memory = vec![0; 192 * 1024];
+	let mut destination = vec![0; 192 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..600 {
+		let status = interpreter.step(31);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("own property enumeration did not finish");
+}

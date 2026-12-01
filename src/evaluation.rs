@@ -3498,15 +3498,7 @@ fn invoke<C>(
 					return Ok(work);
 				}
 				PropertyPresence::Present(value, flags) if describe => {
-					if value.kind == Kind::Property {
-						object::accessor_descriptor(
-							heap,
-							object::accessor(value).unwrap(),
-							flags,
-						)?
-					} else {
-						object::data_descriptor(heap, value, flags)?
-					}
+					object::descriptor_object(heap, value, flags)?
 				}
 				presence @ (PropertyPresence::Present(..)
 				| PropertyPresence::Absent)
@@ -3691,8 +3683,8 @@ fn invoke<C>(
 				native::push_operand(heap, frame, job.edges[STACK], result);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
-		Outcome::StartPropertyValues { input, entries } => {
-			let cursor = crate::own_values::start(heap, input, entries)?;
+		Outcome::StartPropertyValues { input, mode } => {
+			let cursor = crate::own_values::start(heap, input, mode)?;
 			native::set_builtin_cursor(heap, frame, cursor);
 			return Ok(work);
 		}

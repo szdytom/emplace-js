@@ -128,6 +128,7 @@ pub(crate) enum Builtin {
 	IteratorIdentity,
 	TypedArrayValues,
 	ObjectDefineProperties,
+	ObjectGetOwnPropertyDescriptors,
 }
 
 impl Builtin {
@@ -231,6 +232,7 @@ impl Builtin {
 			96 => Self::IteratorIdentity,
 			97 => Self::TypedArrayValues,
 			98 => Self::ObjectDefineProperties,
+			99 => Self::ObjectGetOwnPropertyDescriptors,
 			_ => return None,
 		})
 	}
@@ -289,6 +291,9 @@ impl Builtin {
 			Self::ObjectValues => ("values", 1.0),
 			Self::ObjectEntries => ("entries", 1.0),
 			Self::ObjectDefineProperties => ("defineProperties", 2.0),
+			Self::ObjectGetOwnPropertyDescriptors => {
+				("getOwnPropertyDescriptors", 1.0)
+			}
 			Self::ObjectCreate => ("create", 2.0),
 			Self::ObjectToString => ("toString", 0.0),
 			Self::ObjectGetOwnPropertySymbols => ("getOwnPropertySymbols", 1.0),
@@ -553,6 +558,9 @@ fn property_method(
 			b"isExtensible" => Some(Builtin::ObjectIsExtensible),
 			b"getOwnPropertyDescriptor" => {
 				Some(Builtin::ObjectGetOwnPropertyDescriptor)
+			}
+			b"getOwnPropertyDescriptors" => {
+				Some(Builtin::ObjectGetOwnPropertyDescriptors)
 			}
 			_ => None,
 		};

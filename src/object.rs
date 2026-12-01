@@ -1074,25 +1074,23 @@ fn property_or_tail(heap: &Heap<'_>, owner: Id, property: Id) -> Id {
 	}
 }
 
-pub(crate) fn data_descriptor(
+pub(crate) fn descriptor_object(
 	heap: &mut Heap<'_>,
 	value: Record,
 	flags: u8,
 ) -> Result<Record, MemoryError> {
-	let mut writable = Record::new(Kind::Operand);
-	Value::Boolean(flags & WRITABLE != 0).encode(&mut writable);
-	descriptor(heap, [("value", value), ("writable", writable)], flags)
-}
-
-pub(crate) fn accessor_descriptor(
-	heap: &mut Heap<'_>,
-	id: Id,
-	flags: u8,
-) -> Result<Record, MemoryError> {
 	let empty = Record::new(Kind::Operand);
-	let getter = accessor_method(heap, id, false).unwrap_or(empty);
-	let setter = accessor_method(heap, id, true).unwrap_or(empty);
-	descriptor(heap, [("get", getter), ("set", setter)], flags)
+	let fields = if value.kind == Kind::Property {
+		let id = accessor(value).unwrap();
+		let getter = accessor_method(heap, id, false).unwrap_or(empty);
+		let setter = accessor_method(heap, id, true).unwrap_or(empty);
+		[("get", getter), ("set", setter)]
+	} else {
+		let mut writable = empty;
+		Value::Boolean(flags & WRITABLE != 0).encode(&mut writable);
+		[("value", value), ("writable", writable)]
+	};
+	descriptor(heap, fields, flags)
 }
 
 fn descriptor(

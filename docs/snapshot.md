@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 76 |
+| 8 | 4 | Format version, currently 77 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -120,7 +120,7 @@ All payload integers are unsigned unless otherwise specified.
 | 86 | Accessor | Optional getter operand, optional setter operand | |
 | 87 | Array join | Array-like reader, output text builder, separator text, current string chunk, pending element | Phase at 0, chunk offset at 1, separator-needed flag at 2, remaining UTF-16 units at 4 |
 | 88 | Primitive coercion | Receiver operand, method lookup, returned method or primitive operand, optional `Symbol.toPrimitive` key | Phase at 0, coercion hint at 1 (default, string, or number), method index at 2 |
-| 89 | Own property value enumeration | Receiver operand, own-name collector or next key, output array, own-property lookup | Entry-pair flag at 0, names-collected flag at 1 |
+| 89 | Own property enumeration | Receiver operand, own-key collector or next key, output array or descriptor object, own-property lookup | Mode at 0 (values, entries, or descriptors), keys-collected flag at 1 |
 | 90 | Symbol | Optional description text, next symbol in the registered or well-known list | Registered flag at 0, one-based well-known symbol index at 1 |
 | 91 | Symbol registry | Registered-symbol list, optional shared `Symbol.prototype`, well-known symbol list, optional iterator prototypes | |
 | 92 | Symbol registry search | Registry key text, current symbol, optional text comparison, initial registered-symbol list head | |
