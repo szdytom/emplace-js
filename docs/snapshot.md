@@ -48,7 +48,7 @@ All payload integers are unsigned unless otherwise specified.
 | 13 | Operand | Next operand, referenced value, optional method receiver | Value or callable |
 | 14 | Global name | Next name, name source, optional object | Global binding state |
 | 15 | Native frame | Argument list, candidate name or reserved host completion, source or argument cursor, candidate cursor or script receiver, reserved result operand | Native frame state |
-| 16 | Code instance | Full source, entry instruction, module subscribers, first import, last import | Identity-present flag at 0, 64-bit module identity at 8 |
+| 16 | Code instance | Full source, entry instruction, module subscribers, first import, last import | Identity-present flag at 0, JSON source flag at 1, 64-bit module identity at 8 |
 | 17 | JavaScript activation | Previous activation or async receiver, saved operand stack, saved instruction, suspended native frame or async arguments, lexical environment or promise under construction | Activation type at 0, with root (0), function call (1), promise callback (2), and async function entry (3) |
 | 18 | Module graph | Active task, first parked task, identity cache, load queues, last parked task | 64-bit request ID counter at 0, 32-bit parked and checked counts at 8 and 12, memory recovery phase at 16, 64-bit evaluation revision at 24 |
 | 19 | Cached module | Next module, evaluation | 64-bit module identity at 0 |

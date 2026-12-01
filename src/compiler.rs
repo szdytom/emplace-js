@@ -284,10 +284,20 @@ enum Task {
 	ImportAttributeCheck,
 	DynamicImportOptions,
 	ObjectStringKey,
+	JsonModule,
+	JsonModuleEnd,
+	JsonValue,
+	JsonNegative,
+	JsonString,
+	JsonArrayValue,
+	JsonArrayNext,
+	JsonObjectKey,
+	JsonObjectString,
+	JsonObjectNext,
 }
 
 impl Task {
-	const ALL: [Self; 77] = [
+	const ALL: [Self; 87] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -365,6 +375,16 @@ impl Task {
 		Self::ImportAttributeCheck,
 		Self::DynamicImportOptions,
 		Self::ObjectStringKey,
+		Self::JsonModule,
+		Self::JsonModuleEnd,
+		Self::JsonValue,
+		Self::JsonNegative,
+		Self::JsonString,
+		Self::JsonArrayValue,
+		Self::JsonArrayNext,
+		Self::JsonObjectKey,
+		Self::JsonObjectString,
+		Self::JsonObjectNext,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -395,6 +415,7 @@ pub(crate) enum Mode {
 	Module,
 	Eval,
 	Function,
+	Json,
 }
 
 impl Mode {
@@ -403,6 +424,7 @@ impl Mode {
 			0 => Self::Module,
 			1 => Self::Eval,
 			2 => Self::Function,
+			3 => Self::Json,
 			_ => return None,
 		})
 	}
@@ -458,6 +480,9 @@ fn start_compilation(
 		task.data[0] = Task::FunctionParameters as u8;
 	} else {
 		compiler.edges[TOKEN] = tokens;
+		if mode == Mode::Json {
+			task.data[0] = Task::JsonModule as u8;
+		}
 	}
 	compiler.edges[FIRST] = scope;
 	compiler.edges[LAST] = scope;
@@ -1344,6 +1369,31 @@ impl Compiler<'_, '_> {
 		Ok(())
 	}
 
+	fn finish_json_member(
+		&mut self,
+		id: Id,
+		task: Record,
+		token: Record,
+		array: bool,
+	) -> Result<(), CompileError> {
+		let (operation, end, next) = if array {
+			(Op::ArrayInsert, Token::RightBracket, Task::JsonArrayValue)
+		} else {
+			(Op::DefineIndex, Token::RightBrace, Task::JsonObjectKey)
+		};
+		if token.data[0] != end as u8 && token.data[0] != Token::Comma as u8 {
+			return Err(CompileError::Syntax(token.word(4)));
+		}
+		self.append(operation)?;
+		self.consume(token);
+		if token.data[0] == end as u8 {
+			self.pop(task);
+		} else {
+			self.replace(id, task, next, 1);
+		}
+		Ok(())
+	}
+
 	fn advance(&mut self) -> Result<(), CompileError> {
 		let id = self.state.edges[TOP];
 		let mut task = self.heap.read(id);
@@ -1352,6 +1402,120 @@ impl Compiler<'_, '_> {
 		let arg = task.data[1];
 
 		match Task::decode(task.data[0]).unwrap() {
+			Task::JsonModule => {
+				let mut declaration = Record::new(Kind::Declaration);
+				declaration.data[0] = lexical::EXPORTED | lexical::CONSTANT;
+				declaration.edges[1] =
+					syntax::store_source(self.heap, "default", 2)?;
+				declaration.set_word(4, 7);
+				task.edges[1] = self.heap.allocate(declaration)?;
+				let scope = self.current_scope();
+				let mut open = self.heap.read(scope);
+				open.edges[1] = task.edges[1];
+				self.heap.write(scope, open);
+				self.push(Task::JsonValue, 0)?;
+				self.replace(id, task, Task::JsonModuleEnd, 0);
+			}
+			Task::JsonModuleEnd => {
+				if symbol != Token::End {
+					return Err(CompileError::Syntax(token.word(4)));
+				}
+				self.emit(Op::Initialize, task.edges[1], Value::Undefined)?;
+				self.pop(task);
+			}
+			Task::JsonValue => {
+				match symbol {
+					Token::LeftBrace => {
+						self.append(Op::CreateObject)?;
+						self.replace(id, task, Task::JsonObjectKey, 0);
+					}
+					Token::LeftBracket => {
+						self.append(Op::CreateArray)?;
+						self.replace(id, task, Task::JsonArrayValue, 0);
+					}
+					Token::String => {
+						task.edges[4] = text::json_literal(self.heap, token)?;
+						task.set_word(4, token.word(4));
+						self.replace(id, task, Task::JsonString, 0);
+					}
+					Token::Minus => {
+						task.set_word(4, token.word(4) + 1);
+						self.replace(id, task, Task::JsonNegative, 0);
+					}
+					_ => {
+						let value = match symbol {
+							Token::Number => {
+								Value::Number(f64::from_bits(token.number(16)))
+							}
+							Token::Null => Value::Null,
+							Token::True => Value::Boolean(true),
+							Token::False => Value::Boolean(false),
+							_ => {
+								return Err(CompileError::Syntax(
+									token.word(4),
+								));
+							}
+						};
+						self.emit(Op::Push, Id::NONE, value)?;
+						self.pop(task);
+					}
+				}
+				self.consume(token);
+			}
+			Task::JsonNegative => {
+				if symbol != Token::Number || token.word(4) != task.word(4) {
+					return Err(CompileError::Syntax(token.word(4)));
+				}
+				let number = -f64::from_bits(token.number(16));
+				self.emit(Op::Push, Id::NONE, Value::Number(number))?;
+				self.consume(token);
+				self.pop(task);
+			}
+			Task::JsonString | Task::JsonObjectString => {
+				if let Some(text) =
+					self.decode_text_step(task.edges[4], task.word(4))?
+				{
+					if task.data[0] == Task::JsonObjectString as u8 {
+						self.expect(Token::Colon)?;
+						self.heap.require(2)?;
+						self.emit(Op::PushText, text, Value::Undefined)?;
+						self.push(Task::JsonValue, 0)?;
+						task.edges[4] = Id::NONE;
+						self.replace(id, task, Task::JsonObjectNext, 0);
+					} else {
+						self.emit(Op::PushText, text, Value::Undefined)?;
+						self.pop(task);
+					}
+				}
+			}
+			Task::JsonArrayValue
+				if arg == 0 && symbol == Token::RightBracket =>
+			{
+				self.consume(token);
+				self.pop(task);
+			}
+			Task::JsonArrayValue => {
+				self.push(Task::JsonValue, 0)?;
+				self.replace(id, task, Task::JsonArrayNext, 0);
+			}
+			Task::JsonObjectKey if arg == 0 && symbol == Token::RightBrace => {
+				self.consume(token);
+				self.pop(task);
+			}
+			Task::JsonObjectKey => {
+				self.expect(Token::String)?;
+				task.edges[4] = text::json_literal(self.heap, token)?;
+				task.set_word(4, token.word(4));
+				self.replace(id, task, Task::JsonObjectString, 0);
+			}
+			Task::JsonArrayNext | Task::JsonObjectNext => {
+				self.finish_json_member(
+					id,
+					task,
+					token,
+					task.data[0] == Task::JsonArrayNext as u8,
+				)?;
+			}
 			Task::Statements if arg == 0 && symbol == Token::End => {
 				match self.mode() {
 					Mode::Module => {}
@@ -1361,6 +1525,7 @@ impl Compiler<'_, '_> {
 					Mode::Function => {
 						self.append(Op::ReturnUndefined)?;
 					}
+					Mode::Json => unreachable!(),
 				}
 				self.pop(task);
 			}
@@ -2860,9 +3025,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				| Task::Assignment
 				| Task::ObjectValue
 				| Task::PropertyAssignment => is(record.edges[3], Kind::Token),
-				Task::StringLiteral | Task::ObjectStringKey => {
-					is(record.edges[4], Kind::TextBuilder)
-				}
+				Task::StringLiteral
+				| Task::ObjectStringKey
+				| Task::JsonString
+				| Task::JsonObjectString => is(record.edges[4], Kind::TextBuilder),
+				Task::JsonModuleEnd => is(record.edges[1], Kind::Declaration),
 				Task::AsyncArrowLookahead => {
 					is(record.edges[3], Kind::Token)
 						&& is(record.edges[4], Kind::Token)

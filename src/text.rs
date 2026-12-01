@@ -14,6 +14,7 @@ const DIGITS: usize = 2;
 const RAW: usize = 3;
 const REMAINING: usize = 4;
 const POINT: usize = 8;
+const JSON_STRING: usize = 12;
 const LENGTH_ORDER: usize = 2;
 
 const NORMAL: u8 = 0;
@@ -42,6 +43,17 @@ pub(crate) fn identifier(
 	token: Record,
 ) -> Result<Id, MemoryError> {
 	build_span(heap, token.edges[1], token.data[2], token.word(8), true)
+}
+
+pub(crate) fn json_literal(
+	heap: &mut Heap<'_>,
+	token: Record,
+) -> Result<Id, MemoryError> {
+	let id = literal(heap, token)?;
+	let mut builder = heap.read(id);
+	builder.data[JSON_STRING] = 1;
+	heap.write(id, builder);
+	Ok(id)
 }
 
 pub(crate) fn copy_name(
@@ -343,6 +355,20 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Build, MemoryError> {
 			}
 		}
 		ESCAPE => {
+			if builder.data[JSON_STRING] != 0
+				&& !matches!(
+					byte,
+					b'"' | b'\\'
+						| b'/'
+						| b'b'
+						| b'f'
+						| b'n'
+						| b'r'
+						| b't'
+						| b'u'
+				) {
+				return Ok(Build::Invalid);
+			}
 			builder.data[MODE] = NORMAL;
 			match byte {
 				b'x' | b'u' => {
@@ -379,7 +405,7 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Build, MemoryError> {
 				}
 			}
 		}
-		UNICODE if byte == b'{' => {
+		UNICODE if byte == b'{' && builder.data[JSON_STRING] == 0 => {
 			builder.data[MODE] = CODE_POINT;
 			builder.data[DIGITS] = 0;
 		}
@@ -608,6 +634,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		}
 		Kind::TextBuilder => {
 			record.data[MODE] <= CODE_POINT
+				&& record.data[JSON_STRING] <= 1
 				&& syntax::valid_cursor(
 					heap,
 					record.edges[INPUT],

@@ -20,6 +20,7 @@ use core::cmp::Ordering;
 
 pub(crate) const JOB: usize = 1;
 pub(crate) const CODE: usize = 0;
+const JSON_SOURCE: usize = 1;
 const ACTIVE: usize = 1;
 const STACK: usize = 2;
 const ACTIVATION: usize = 3;
@@ -309,7 +310,7 @@ pub(crate) fn start(
 		let reserved =
 			3 + u32::from(identity.is_some()) + u32::from(graph_id == Id::NONE);
 		let source = syntax::store_source(heap, source, reserved)?;
-		let job = allocate_job(heap, source, identity)?;
+		let job = allocate_job(heap, source, identity, false)?;
 		if let Some(identity) = identity {
 			module::cache(heap, &mut graph, identity, job)?;
 		}
@@ -330,16 +331,23 @@ pub(crate) fn allocate_job(
 	heap: &mut Heap<'_>,
 	source: Id,
 	identity: Option<ModuleId>,
+	json: bool,
 ) -> Result<Id, MemoryError> {
 	let mut code = Record::new(Kind::Code);
 	code.edges[0] = source;
+	code.data[JSON_SOURCE] = u8::from(json);
 	if let Some(identity) = identity {
 		code.data[0] = 1;
 		code.set_number(8, identity.0);
 	}
 	let mut job = Record::new(Kind::Evaluation);
 	job.edges[CODE] = heap.allocate(code)?;
-	job.edges[ACTIVE] = heap.allocate(syntax::start(source, true))?;
+	let lexer = if json {
+		syntax::start_json(source)
+	} else {
+		syntax::start(source, true)
+	};
+	job.edges[ACTIVE] = heap.allocate(lexer)?;
 	heap.allocate(job)
 }
 
@@ -940,8 +948,17 @@ fn advance<C>(
 		LEX => match syntax::step(heap, job.edges[ACTIVE])? {
 			LexStep::Running => {}
 			LexStep::Finished(tokens) => {
-				job.edges[ACTIVE] =
-					compiler::start(heap, tokens, job.edges[CODE])?;
+				let owner = job.edges[CODE];
+				job.edges[ACTIVE] = if heap.read(owner).data[JSON_SOURCE] != 0 {
+					compiler::start_mode(
+						heap,
+						tokens,
+						owner,
+						compiler::Mode::Json,
+					)?
+				} else {
+					compiler::start(heap, tokens, owner)?
+				};
 				job.data[0] = COMPILE;
 			}
 			LexStep::Syntax(offset) => syntax_error(job, offset),
@@ -3210,6 +3227,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		}
 		Kind::Code => {
 			record.data[0] <= 1
+				&& record.data[JSON_SOURCE] <= 1
 				&& optional(record.edges[0], Kind::Source)
 				&& optional(record.edges[1], Kind::Instruction)
 				&& optional(record.edges[module::SUBSCRIBERS], Kind::LoadNode)

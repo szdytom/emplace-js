@@ -87,6 +87,123 @@ fn waiting(status: StepStatus) -> ModuleRequestId {
 }
 
 #[test]
+fn json_modules_share_their_default_value_between_static_and_dynamic_imports() {
+	struct JsonLoader;
+	impl ModuleLoader for JsonLoader {
+		fn supports_import_attribute(
+			&self,
+			key: &mut dyn Iterator<Item = u16>,
+		) -> bool {
+			key.eq("type".encode_utf16())
+		}
+
+		fn load(&mut self, request: ModuleRequest<'_, '_>) -> ModuleLoad<'_> {
+			assert!(request.specifier_utf16().eq("./data.json".encode_utf16()));
+			let attribute = request.attributes().next().unwrap();
+			assert!(attribute.value_utf16().eq("json".encode_utf16()));
+			ModuleLoad::ReadyJson {
+				id: ModuleId(2),
+				source: r#"{"first":[20,{"n":22}],"zero":-0,"duplicate":0,"duplicate":42,"surrogate":"\ud800","\u0061":"ok","__proto__":{"kept":true}}"#,
+			}
+		}
+	}
+	let mut memory = [0; 128 * 1024];
+	let mut destination = [0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter
+		.start_module(
+			"import data from './data.json' with { type: 'json' };
+		 const ns = await import('./data.json', { with: { type: 'json' } });
+		 if (ns.default === data && ns.first === undefined && data.duplicate === 42 &&
+		     1 / data.zero === -Infinity && data.surrogate.length === 1 &&
+		     data.a === 'ok' && data.__proto__.kept)
+		     throw data.first[0] + data.first[1].n;",
+		)
+		.unwrap();
+	waiting(run(&mut interpreter, &mut Vec::new(), 1));
+	assert!(interpreter.dispatch_module_load(&mut JsonLoader).unwrap());
+
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in 0..600 {
+		match interpreter.step(13) {
+			StepStatus::BudgetExhausted => {
+				let mut image = vec![0; interpreter.snapshot_size()];
+				interpreter.capture(&mut image).unwrap();
+				let mut restored =
+					Interpreter::restore(&mut destination, &image)
+						.unwrap_or_else(|error| {
+							panic!("restore at boundary {boundary}: {error:?}")
+						});
+				match run(&mut restored, &mut Vec::new(), 1) {
+					StepStatus::WaitingForModule(_) => {
+						assert!(
+							restored
+								.dispatch_module_load(&mut JsonLoader)
+								.unwrap()
+						);
+						assert_eq!(
+							run(&mut restored, &mut Vec::new(), 1),
+							expected
+						);
+					}
+					outcome => assert_eq!(outcome, expected),
+				}
+			}
+			StepStatus::WaitingForModule(_) => {
+				assert!(
+					interpreter.dispatch_module_load(&mut JsonLoader).unwrap()
+				);
+			}
+			outcome => {
+				assert_eq!(outcome, expected);
+				return;
+			}
+		}
+	}
+	panic!("JSON module did not finish");
+}
+
+#[test]
+fn json_module_sources_follow_the_json_grammar() {
+	for source in [
+		"'text'",
+		"{unquoted: 1}",
+		r#"{"trailing": 1,}"#,
+		"[1,]",
+		"[1,,2]",
+		"01",
+		"0x10",
+		"1_000",
+		".1",
+		"1.",
+		"1.e2",
+		"+1",
+		"- 1",
+		"/* comment */ 0",
+		"\u{00a0}0",
+		r#""\x61""#,
+		r#""\u{61}""#,
+		"\"raw\tcontrol\"",
+		"0 true",
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module("import './data.json';").unwrap();
+		let request = waiting(run(&mut interpreter, &mut Vec::new(), 1));
+		interpreter
+			.provide_json_module(request, ModuleId(2), source)
+			.unwrap();
+		assert!(
+			matches!(
+				run(&mut interpreter, &mut Vec::new(), 1),
+				StepStatus::Failed(ScriptError::Syntax { .. })
+			),
+			"{source:?}",
+		);
+	}
+}
+
+#[test]
 fn static_attributes_reach_the_host_with_decoded_keys_and_values() {
 	let first = r#"import { n } from './leaf.js'
 		with { type: 'script', "mod\u0065": "\uD800", default: '', };"#;

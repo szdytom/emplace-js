@@ -19,6 +19,7 @@ const WORD: usize = 12;
 const NUMBER: usize = 24;
 const WORD_BYTES: usize = NUMBER - WORD;
 const HASHBANG: usize = 32;
+const JSON_LEXER: usize = 33;
 
 const SCAN: u8 = 0;
 const IDENTIFIER: u8 = 1;
@@ -401,6 +402,12 @@ pub(crate) fn start(source: Id, hashbang: bool) -> Record {
 	record
 }
 
+pub(crate) fn start_json(source: Id) -> Record {
+	let mut lexer = start(source, false);
+	lexer.data[JSON_LEXER] = 1;
+	lexer
+}
+
 fn peek(heap: &Heap<'_>, state: &Record) -> Option<u8> {
 	let chunk = heap.get(state.edges[INPUT])?;
 	Some(chunk.data[1 + state.data[OFFSET] as usize])
@@ -417,6 +424,11 @@ fn advance(heap: &Heap<'_>, state: &mut Record) {
 }
 
 fn spacing(heap: &Heap<'_>, state: &Record, byte: u8) -> (u8, bool) {
+	if state.data[JSON_LEXER] != 0
+		&& !matches!(byte, b' ' | b'\t' | b'\r' | b'\n')
+	{
+		return (0, false);
+	}
 	match byte {
 		b' ' | b'\t' | 0x0b | 0x0c => return (1, false),
 		b'\r' | b'\n' => return (1, true),
@@ -622,9 +634,11 @@ fn decimal_step(
 	let flags = state.data[DECIMAL_FLAGS];
 	let separator = flags & PENDING_SEPARATOR != 0;
 	let literal = state.kind == Kind::Lexer;
+	let json = literal && state.data[JSON_LEXER] != 0;
 	match (phase, input) {
 		(WHOLE, Some(ch))
-			if flags & LEADING_ZERO != 0
+			if !json
+				&& flags & LEADING_ZERO != 0
 				&& length(state) == 1
 				&& let Some(radix) = base_prefix(ch) =>
 		{
@@ -651,7 +665,9 @@ fn decimal_step(
 			state.data[DECIMAL_FLAGS] &= !LAST_DIGIT;
 		}
 		(WHOLE | FRACTION, Some(b'e' | b'E'))
-			if !separator && (literal || flags & MANTISSA_DIGIT != 0) =>
+			if !separator
+				&& (literal || flags & MANTISSA_DIGIT != 0)
+				&& (!json || phase != FRACTION || flags & LAST_DIGIT != 0) =>
 		{
 			state.data[DECIMAL_PHASE] = EXPONENT_SIGN;
 			state.data[DECIMAL_FLAGS] &= !LAST_DIGIT;
@@ -671,6 +687,7 @@ fn decimal_step(
 		}
 		(_, Some(b'_'))
 			if literal
+				&& !json
 				&& flags & LAST_DIGIT != 0
 				&& (phase != WHOLE || flags & LEADING_ZERO == 0) =>
 		{
@@ -680,6 +697,7 @@ fn decimal_step(
 		(_, next) => {
 			if separator
 				|| (!literal && flags & MANTISSA_DIGIT == 0)
+				|| json && phase == FRACTION && flags & LAST_DIGIT == 0
 				|| (phase >= EXPONENT_SIGN && flags & LAST_DIGIT == 0)
 				|| next.is_some_and(|byte| {
 					byte.is_ascii_alphanumeric() || matches!(byte, b'$' | b'_')
@@ -828,6 +846,7 @@ pub(crate) fn step(
 ) -> Result<LexStep, MemoryError> {
 	let mut state = heap.read(id);
 	let input = peek(heap, &state);
+	let json = state.data[JSON_LEXER] != 0;
 	match (state.data[MODE], input) {
 		(DONE, _) => return Ok(LexStep::Finished(state.edges[FIRST])),
 		(SCAN, None) => {
@@ -851,7 +870,7 @@ pub(crate) fn step(
 				state.data[MODE] = LINE_COMMENT;
 			}
 			b'0'..=b'9' => begin(&mut state, DECIMAL),
-			b'.' if {
+			b'.' if !json && {
 				let (_, next, offset) =
 					read_source(heap, state.edges[INPUT], state.data[OFFSET]);
 				next != Id::NONE
@@ -861,6 +880,9 @@ pub(crate) fn step(
 				begin(&mut state, DECIMAL);
 				state.data[DECIMAL_PHASE] = FRACTION;
 				advance(heap, &mut state);
+			}
+			b'/' | b'\'' if json => {
+				return Ok(LexStep::Syntax(state.word(POSITION)));
 			}
 			b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'$' => {
 				begin(&mut state, IDENTIFIER)
@@ -1061,7 +1083,7 @@ pub(crate) fn step(
 			advance(heap, &mut state);
 		}
 		(SINGLE_QUOTE | DOUBLE_QUOTE, Some(ch))
-			if !matches!(ch, b'\r' | b'\n') =>
+			if !matches!(ch, b'\r' | b'\n') && (!json || ch >= 0x20) =>
 		{
 			let single = state.data[MODE] == SINGLE_QUOTE;
 			advance(heap, &mut state);
@@ -1108,6 +1130,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			(if literal {
 				mode <= RADIX_INTEGER
 					&& record.data[HASHBANG] <= 1
+					&& record.data[JSON_LEXER] <= 1
 					&& optional(record.edges[FIRST], Kind::Token)
 					&& optional(record.edges[LAST], Kind::Token)
 			} else {

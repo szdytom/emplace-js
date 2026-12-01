@@ -153,7 +153,15 @@ impl ModuleRequest<'_, '_> {
 
 /// Result of submitting a module-loading request to the host.
 pub enum ModuleLoad<'source> {
-	Ready { id: ModuleId, source: &'source str },
+	Ready {
+		id: ModuleId,
+		source: &'source str,
+	},
+	/// Supplies JSON text as a module whose only export is `default`.
+	ReadyJson {
+		id: ModuleId,
+		source: &'source str,
+	},
 	Pending,
 	Failed,
 }
@@ -366,6 +374,9 @@ impl<'mem> Interpreter<'mem> {
 			ModuleLoad::Ready { id: module, source } => {
 				self.provide_module(id, module, source)?
 			}
+			ModuleLoad::ReadyJson { id: module, source } => {
+				self.provide_json_module(id, module, source)?
+			}
 			ModuleLoad::Pending => {}
 			ModuleLoad::Failed => self.reject_module(id)?,
 		}
@@ -381,6 +392,26 @@ impl<'mem> Interpreter<'mem> {
 		module: ModuleId,
 		source: &str,
 	) -> Result<(), ModuleLoadError> {
+		self.provide_module_source(request, module, source, false)
+	}
+
+	/// Delivers JSON text as the source of a module with one default export.
+	pub fn provide_json_module(
+		&mut self,
+		request: ModuleRequestId,
+		module: ModuleId,
+		source: &str,
+	) -> Result<(), ModuleLoadError> {
+		self.provide_module_source(request, module, source, true)
+	}
+
+	fn provide_module_source(
+		&mut self,
+		request: ModuleRequestId,
+		module: ModuleId,
+		source: &str,
+		json: bool,
+	) -> Result<(), ModuleLoadError> {
 		let (node, _, mut import) = self
 			.pending_nodes()
 			.find(|(_, _, import)| request_id(import) == request)
@@ -391,8 +422,12 @@ impl<'mem> Interpreter<'mem> {
 			job
 		} else {
 			let source = syntax::store_source(&mut self.heap, source, 4)?;
-			let job =
-				evaluation::allocate_job(&mut self.heap, source, Some(module))?;
+			let job = evaluation::allocate_job(
+				&mut self.heap,
+				source,
+				Some(module),
+				json,
+			)?;
 			cache(&mut self.heap, &mut graph, module, job)?;
 			job
 		};
