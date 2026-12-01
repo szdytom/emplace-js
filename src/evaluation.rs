@@ -445,7 +445,7 @@ fn link_step(
 				LINK | LINKED | DEPENDENCIES | RUN | AWAIT | COMPLETE => {
 					match linking::link_step(
 						heap,
-						current_scope(heap, &dependency),
+						module_scope(heap, &dependency),
 						import.edges[module::IMPORT_NAMES],
 						&mut job.edges[NATIVE],
 					)? {
@@ -766,6 +766,9 @@ fn advance<C>(
 			let pc = job.edges[ACTIVE];
 			scope_step(heap, job, heap.read(pc), Op::OpenScope)?;
 			if job.edges[ACTIVE] != pc {
+				let mut root = heap.read(pc);
+				root.edges[3] = current_scope(heap, job);
+				heap.write(pc, root);
 				job.edges[ACTIVE] =
 					heap.read(job.edges[CODE]).edges[module::FIRST_IMPORT];
 				job.data[0] = LINK;
@@ -1270,7 +1273,7 @@ fn namespace_property(
 	let frame = job.edges[NATIVE];
 	if frame == Id::NONE {
 		let module = heap.read(object.edges[1]);
-		let scope = current_scope(heap, &module);
+		let scope = module_scope(heap, &module);
 		job.edges[NATIVE] = linking::prepare_property(heap, scope, name)?;
 		return Ok(());
 	}
@@ -1715,6 +1718,12 @@ pub(crate) fn current_scope(heap: &Heap<'_>, job: &Record) -> Id {
 	heap.get(job.edges[ACTIVATION])
 		.filter(|frame| frame.data[0] != PROMISE_ACTIVATION)
 		.map_or(Id::NONE, |frame| frame.edges[lexical::ACT_SCOPE])
+}
+
+pub(crate) fn module_scope(heap: &Heap<'_>, job: &Record) -> Id {
+	let code = heap.read(job.edges[CODE]);
+	heap.get(code.edges[1])
+		.map_or(Id::NONE, |instruction| instruction.edges[3])
 }
 
 fn start_promise_executor(

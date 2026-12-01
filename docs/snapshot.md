@@ -124,7 +124,9 @@ byte 1. The task's kind determines which references it uses, including
 pending instructions, source cursors, and declaration slots. Task discriminants and instruction opcodes are listed in the
 `Task` and `Op` enumerations in `src/compiler.rs`.
 
-An open-scope instruction points to its declarations. A close-scope
+An open-scope instruction points to its declarations. A module's initial
+open-scope instruction also retains the instantiated environment in its
+fourth reference. A close-scope
 instruction points to the matching open-scope instruction. An
 initialization instruction points to the declaration it initializes.
 A logical branch uses its second reference as the short-circuit target

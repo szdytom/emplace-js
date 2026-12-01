@@ -2223,6 +2223,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						)
 				} else if record.data[0] == Op::OpenScope as u8 {
 					optional(record.edges[1], Kind::Declaration)
+						&& optional(record.edges[3], Kind::Environment)
 				} else if record.data[0] == Op::Initialize as u8 {
 					is(record.edges[1], Kind::Declaration)
 				} else if record.data[0] == Op::PushText as u8 {

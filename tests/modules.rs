@@ -365,6 +365,24 @@ fn dynamic_import_coerces_primitive_specifier_values() {
 }
 
 #[test]
+fn a_module_namespace_reads_the_persistent_module_scope() {
+	let mut bytes = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter.start_named_module(
+		ModuleId(1),
+		"import * as self from './self.js'; export const n = 40; function read() { const n = 900; return self.n + 2; } throw read();",
+	).unwrap();
+	let request = waiting(run(&mut interpreter, &mut Vec::new(), 1));
+	interpreter
+		.provide_module(request, ModuleId(1), "")
+		.unwrap();
+	assert_eq!(
+		run(&mut interpreter, &mut Vec::new(), 1),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
+	);
+}
+
+#[test]
 fn linking_loads_the_graph_before_running_any_module_body() {
 	let mut memory = [0; 32 * 1024];
 	let mut other = [0; 32 * 1024];

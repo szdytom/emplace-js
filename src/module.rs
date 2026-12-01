@@ -170,7 +170,7 @@ impl<'mem> Interpreter<'mem> {
 		else {
 			return Ok(None);
 		};
-		let scope = evaluation::current_scope(&self.heap, &job);
+		let scope = evaluation::module_scope(&self.heap, &job);
 		let Some(environment) = self.heap.get(scope) else {
 			return Ok(None);
 		};
