@@ -68,6 +68,7 @@ const FINALLY_COMPLETION: u8 = 2;
 const LOOP_HANDLER: u8 = 3;
 const ITERATOR_CLOSE_HANDLER: u8 = 4;
 const BINDING_ITERATOR_HANDLER: u8 = 5;
+const ARRAY_ITERATOR_HANDLER: u8 = 6;
 const BINDING_COMPLETE: u8 = 0;
 const HANDLER_RESULT: usize = 1;
 const SCRIPT_ACTIVATION: u8 = 1;
@@ -891,6 +892,11 @@ fn unwind(heap: &mut Heap<'_>, job: &mut Record) -> Result<(), MemoryError> {
 			if catchable(entry.data[HANDLER_RESULT]) {
 				restore_completion(job, entry);
 			}
+			return Ok(());
+		}
+		if entry.data[0] == ARRAY_ITERATOR_HANDLER {
+			crate::iterator_object::abort_getter(heap, entry.edges[1]);
+			job.edges[STACK] = entry.edges[0];
 			return Ok(());
 		}
 		if matches!(entry.data[0], LOOP_HANDLER | BINDING_ITERATOR_HANDLER) {
@@ -1852,6 +1858,22 @@ fn array_index(
 		if matches!(result, array::Search::Pending) {
 			return Ok(());
 		}
+		if let array::Search::Found(item) = result
+			&& let Some(accessor) = object::accessor(heap.read(item))
+		{
+			if let Some(method) = object::accessor_method(heap, accessor, write)
+			{
+				return if write {
+					call_setter(heap, job, method, base, value, next)
+				} else {
+					call_getter(heap, job, method, base, next, true)
+				};
+			}
+			if write {
+				raise_runtime(heap, job, TYPE);
+				return Ok(());
+			}
+		}
 		if write {
 			let receiver = heap.read(base.edges[1]);
 			let writable = match result {
@@ -2755,7 +2777,12 @@ pub(crate) fn has_property(
 			array::Search::Pending => Pending,
 			array::Search::Found(slot) => {
 				let item = heap.read(slot);
-				Present(array::operand(item), object::attributes(item))
+				let value = if describe && object::accessor(item).is_some() {
+					item
+				} else {
+					array::operand(item)
+				};
+				Present(value, object::attributes(item))
 			}
 			array::Search::Missing { .. } => Absent,
 		});
@@ -3398,6 +3425,26 @@ fn invoke<C>(
 			match iterator_object::next(heap, input, string)? {
 				Step::Pending => return Ok(work),
 				Step::Invalid => raise_runtime(heap, job, TYPE),
+				Step::ReadGetter {
+					getter,
+					mut receiver,
+					iterator,
+					index,
+				} => {
+					let mut guard = Record::new(Kind::Handler);
+					guard.data[0] = ARRAY_ITERATOR_HANDLER;
+					guard.edges[0] = job.edges[STACK];
+					guard.edges[1] = iterator;
+					receiver.edges[0] = heap.allocate(guard)?;
+					let mut resume = Record::new(Kind::Instruction);
+					resume.data[0] = Op::ArrayIteratorValue as u8;
+					resume.edges[0] = instruction.edges[0];
+					resume.edges[1] = frame;
+					resume.set_word(20, index);
+					let resume = heap.allocate(resume)?;
+					call_getter(heap, job, getter, receiver, resume, false)?;
+					return Ok(work);
+				}
 				Step::Done(result) => {
 					job.edges[STACK] = native::push_operand(
 						heap,
@@ -4749,6 +4796,22 @@ fn execute(
 			job.edges[STACK] = value.edges[0];
 			job.edges[NATIVE] = instruction.edges[1];
 		}
+		Op::ArrayIteratorValue => {
+			let value = heap.read(job.edges[STACK]);
+			let guard = heap.read(value.edges[0]);
+			let result = crate::iterator_object::finish_getter(
+				heap,
+				guard.edges[1],
+				instruction.word(20),
+				value,
+			)?;
+			job.edges[STACK] = native::push_operand(
+				heap,
+				instruction.edges[1],
+				guard.edges[0],
+				result,
+			);
+		}
 		Op::BulkDescriptorValue => {
 			let value = heap.read(job.edges[STACK]);
 			if !crate::bulk_definitions::receive(
@@ -4957,6 +5020,7 @@ fn execute(
 					crate::iteration::Step::Value(value) => {
 						job.edges[STACK] = value
 					}
+					crate::iteration::Step::ReadGetter { .. } => unreachable!(),
 				}
 			}
 		}
@@ -6037,16 +6101,18 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		}
 		Kind::Handler => {
 			stack(record.edges[0])
-				&& if record.data[0] == BINDING_ITERATOR_HANDLER {
-					optional(record.edges[1], Kind::Instruction)
-				} else {
-					is(record.edges[1], Kind::Instruction)
+				&& match record.data[0] {
+					BINDING_ITERATOR_HANDLER => {
+						optional(record.edges[1], Kind::Instruction)
+					}
+					ARRAY_ITERATOR_HANDLER => is(record.edges[1], Kind::Object),
+					_ => is(record.edges[1], Kind::Instruction),
 				}
 				&& optional(record.edges[2], Kind::Environment)
 				&& match record.data[0] {
-					CATCH_HANDLER | FINALLY_HANDLER => {
-						record.edges[3] == Id::NONE
-					}
+					CATCH_HANDLER
+					| FINALLY_HANDLER
+					| ARRAY_ITERATOR_HANDLER => record.edges[3] == Id::NONE,
 					LOOP_HANDLER => is(record.edges[3], Kind::Instruction),
 					BINDING_ITERATOR_HANDLER => {
 						record.edges[3] == Id::NONE

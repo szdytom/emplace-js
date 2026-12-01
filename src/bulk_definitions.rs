@@ -109,15 +109,13 @@ fn find_descriptor(
 		PropertyPresence::Present(value, flags)
 			if flags & object::ENUMERABLE != 0 =>
 		{
-			if let Some(getter) = (value.kind == Kind::Property)
-				.then(|| object::accessor(value).unwrap())
-				.and_then(|pair| object::accessor_method(heap, pair, false))
-			{
-				return Ok(Step::ReadDescriptor { getter, receiver });
+			if let Some(pair) = object::accessor(value) {
+				return Ok(object::accessor_method(heap, pair, false).map_or(
+					Step::Invalid,
+					|getter| Step::ReadDescriptor { getter, receiver },
+				));
 			}
-			if value.kind == Kind::Property
-				|| !collect_descriptor(heap, state, key, value)?
-			{
+			if !collect_descriptor(heap, state, key, value)? {
 				return Ok(Step::Invalid);
 			}
 		}

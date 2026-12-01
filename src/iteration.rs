@@ -76,6 +76,7 @@ pub(crate) enum Step {
 	Pending,
 	Done,
 	Value(Id),
+	ReadGetter { getter: Record, receiver: Record },
 	Uninitialized,
 }
 
@@ -130,8 +131,13 @@ pub(crate) fn step(
 	let (width, mut value) = match source.kind {
 		Kind::Array => {
 			let revision = array::revision(source);
-			let (next, value) = if entry.number(REVISION) == revision {
-				array::take_at(heap, entry.edges[CURSOR], index)
+			let (next, item) = if entry.number(REVISION) == revision {
+				let cursor = entry.edges[CURSOR];
+				let item = array::item_at(heap, cursor, index);
+				(
+					item.map_or(cursor, |item| array::indexed_item(item).0),
+					item,
+				)
 			} else if lookup == Id::NONE {
 				entry.edges[LOOKUP] =
 					array::start_search(heap, source_id, index)?;
@@ -141,17 +147,28 @@ pub(crate) fn step(
 				match array::search(heap, lookup) {
 					array::Search::Pending => return Ok(Step::Pending),
 					array::Search::Found(item) => {
-						let (next, _, value) =
-							array::indexed_item(heap.read(item));
-						(next, value)
+						let item = heap.read(item);
+						(array::indexed_item(item).0, Some(item))
 					}
-					array::Search::Missing { after, .. } => {
-						(after, Record::new(Kind::Operand))
-					}
+					array::Search::Missing { after, .. } => (after, None),
 				}
 			};
 			entry.edges[CURSOR] = next;
 			entry.set_number(REVISION, revision);
+			if let Some(getter) =
+				item.and_then(object::accessor).and_then(|accessor| {
+					object::accessor_method(heap, accessor, false)
+				}) {
+				entry.set_word(INDEX, index + 1);
+				entry.edges[LOOKUP] = Id::NONE;
+				heap.write(id, entry);
+				return Ok(Step::ReadGetter {
+					getter,
+					receiver: object::from_id(heap, source_id).unwrap(),
+				});
+			}
+			let value =
+				item.map_or_else(|| Record::new(Kind::Operand), array::operand);
 			(1, value)
 		}
 		Kind::TypedArray => {

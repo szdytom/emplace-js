@@ -335,6 +335,8 @@ fn write(
 	current: Id,
 ) -> Result<Step, MemoryError> {
 	let old = heap.get(current);
+	let array_index = state.data[0] == ARRAY_INDEX
+		|| old.is_some_and(|property| property.kind == Kind::ArrayItem);
 	let fields = state.data[PRESENT];
 	let attributes =
 		(old.map_or(0, object::attributes) & !fields) | state.data[ATTRIBUTES];
@@ -356,23 +358,33 @@ fn write(
 			heap.require(1 + u32::from(current == Id::NONE))?;
 			heap.allocate(pair)?
 		};
-		object::set_accessor_property(
-			heap,
-			state.edges[TARGET],
-			current,
-			key,
-			accessor,
-			attributes,
-		)?;
+		if array_index {
+			let item = write_array_item(
+				heap,
+				state,
+				current,
+				Record::new(Kind::Operand),
+			)?;
+			object::set_accessor_slot(heap, item, accessor, attributes);
+		} else {
+			object::set_accessor_property(
+				heap,
+				state.edges[TARGET],
+				current,
+				key,
+				accessor,
+				attributes,
+			)?;
+		}
 		return Ok(Step::Done(true));
 	}
 	let value = heap
 		.get(state.edges[NEW_VALUE])
 		.or_else(|| old.map(object::operand))
 		.unwrap_or_else(|| Record::new(Kind::Operand));
-	if old.is_some_and(|property| property.kind == Kind::ArrayItem) {
-		array::replace_item(heap, current, value);
-		object::set_attributes(heap, current, attributes);
+	if array_index {
+		let item = write_array_item(heap, state, current, value)?;
+		object::set_attributes(heap, item, attributes);
 		return Ok(Step::Done(true));
 	}
 	object::set_data_property(
@@ -384,6 +396,21 @@ fn write(
 		attributes,
 	)?;
 	Ok(Step::Done(true))
+}
+
+fn write_array_item(
+	heap: &mut Heap<'_>,
+	state: Record,
+	current: Id,
+	value: Record,
+) -> Result<Id, MemoryError> {
+	let cursor = state.edges[CURSOR];
+	let result = if current == Id::NONE {
+		array::search(heap, cursor)
+	} else {
+		array::Search::Found(current)
+	};
+	array::put(heap, state.edges[TARGET], cursor, result, value)
 }
 
 fn compare(
@@ -435,9 +462,6 @@ fn check_array_index(
 	state: &mut Record,
 	key: PropertyKey,
 ) -> Result<Step, MemoryError> {
-	if state.data[PRESENT] & ACCESSOR_FIELDS != 0 {
-		return Ok(Step::Invalid);
-	}
 	let cursor = state.edges[CURSOR];
 	let target = state.edges[TARGET];
 	let found = array::search(heap, cursor);
@@ -454,12 +478,7 @@ fn check_array_index(
 			{
 				return Ok(Step::Done(false));
 			}
-			let value = heap
-				.get(state.edges[NEW_VALUE])
-				.unwrap_or_else(|| Record::new(Kind::Operand));
-			let property = array::put(heap, target, cursor, found, value)?;
-			object::set_attributes(heap, property, state.data[ATTRIBUTES]);
-			Ok(Step::Done(true))
+			write(heap, *state, key, Id::NONE)
 		}
 	}
 }

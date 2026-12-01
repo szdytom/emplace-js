@@ -105,8 +105,7 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 		PropertyPresence::Present(value, flags)
 			if flags & object::ENUMERABLE != 0 =>
 		{
-			let value = if value.kind == Kind::Property {
-				let accessor = object::accessor(value).unwrap();
+			let value = if let Some(accessor) = object::accessor(value) {
 				if let Some(getter) =
 					object::accessor_method(heap, accessor, false)
 				{

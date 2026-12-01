@@ -103,14 +103,18 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		               return '' + { [Symbol.toPrimitive](hint) {
 		                 const tag = Object.prototype.toString.call({
 		                   get [Symbol.toStringTag]() {
-		                     let conversions = 0;
 		                     const parts = [key, 'unused'];
 		                     Object.defineProperty(parts, '1', { enumerable: false });
-		                     const length = { valueOf() {
-		                       if (++conversions === 1) checkpoint();
-		                       return 1;
-		                     } };
-		                     return Object.defineProperty(parts, 'length', { value: length }).join();
+		                     Object.defineProperty(parts, '0', { get() {
+		                       let conversions = 0;
+		                       const length = { valueOf() {
+		                         if (++conversions === 1) checkpoint();
+		                         return 1;
+		                       } };
+		                       Object.defineProperty(parts, 'length', { value: length });
+		                       return key;
+		                     } });
+		                     return [parts.values().next().value].join();
 		                   }
 		                 });
 		                 return hint === 'default' && tag === '[object enabled]' ? key : '';

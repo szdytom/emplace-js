@@ -764,7 +764,9 @@ pub(crate) fn set_attributes(heap: &mut Heap<'_>, id: Id, flags: u8) {
 }
 
 pub(crate) fn accessor(property: Record) -> Option<Id> {
-	(property.data[ACCESSOR] != 0).then_some(property.edges[VALUE])
+	(matches!(property.kind, Kind::Property | Kind::ArrayItem)
+		&& property.data[ACCESSOR] != 0)
+		.then_some(property.edges[VALUE])
 }
 
 pub(crate) fn accessor_method(
@@ -941,7 +943,7 @@ pub(crate) fn operand(property: Record) -> Record {
 	value
 }
 
-fn record_value(property: &mut Record, value: Record) {
+pub(crate) fn record_value(property: &mut Record, value: Record) {
 	property.edges[VALUE] = value.edges[1];
 	property.data[..LENGTH].copy_from_slice(&value.data[..LENGTH]);
 	property.data[2] = 0;
@@ -1039,12 +1041,21 @@ pub(crate) fn set_accessor_property(
 ) -> Result<(), MemoryError> {
 	set_property(heap, owner, property, key, Record::new(Kind::Operand))?;
 	let id = property_or_tail(heap, owner, property);
+	set_accessor_slot(heap, id, accessor, flags);
+	Ok(())
+}
+
+pub(crate) fn set_accessor_slot(
+	heap: &mut Heap<'_>,
+	id: Id,
+	accessor: Id,
+	flags: u8,
+) {
 	let mut entry = heap.read(id);
 	entry.edges[VALUE] = accessor;
 	entry.data[ACCESSOR] = 1;
 	entry.data[DISABLED_ATTRIBUTES] = DATA_ATTRIBUTES ^ (flags & !WRITABLE);
 	heap.write(id, entry);
-	Ok(())
 }
 
 pub(crate) fn define_accessor_method(
@@ -1084,8 +1095,7 @@ pub(crate) fn descriptor_object(
 	flags: u8,
 ) -> Result<Record, MemoryError> {
 	let empty = Record::new(Kind::Operand);
-	let fields = if value.kind == Kind::Property {
-		let id = accessor(value).unwrap();
+	let fields = if let Some(id) = accessor(value) {
 		let getter = accessor_method(heap, id, false).unwrap_or(empty);
 		let setter = accessor_method(heap, id, true).unwrap_or(empty);
 		[("get", getter), ("set", setter)]
@@ -1124,6 +1134,18 @@ fn descriptor(
 	Ok(descriptor)
 }
 
+pub(crate) fn valid_property_value(heap: &Heap<'_>, property: Record) -> bool {
+	let value = operand(property);
+	property.data[DISABLED_ATTRIBUTES] & !DATA_ATTRIBUTES == 0
+		&& property.data[ACCESSOR] <= 1
+		&& Value::decode(&value).is_some()
+		&& intrinsic::valid_operand(heap, value)
+		&& accessor(property).is_none_or(|id| {
+			heap.get(id).is_some_and(|pair| pair.kind == Kind::Accessor)
+				&& attributes(property) & WRITABLE == 0
+		})
+}
+
 pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	let is = |id, kind| heap.get(id).is_some_and(|state| state.kind == kind);
 	let optional = |id, kind| id == Id::NONE || is(id, kind);
@@ -1156,11 +1178,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				}
 		}
 		Kind::Property => {
-			let value = operand(record);
 			optional(record.edges[NEXT], Kind::Property)
 				&& optional(record.edges[LAST_PROPERTY], Kind::Property)
-				&& record.data[DISABLED_ATTRIBUTES] & !DATA_ATTRIBUTES == 0
-				&& record.data[ACCESSOR] <= 1
+				&& valid_property_value(heap, record)
 				&& match property_key(record) {
 					PropertyKey::Name(name) => {
 						(name.length != 0 || name.cursor == Id::NONE)
@@ -1182,11 +1202,6 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							&& record.word(ARRAY_INDEX) == u32::MAX
 					}
 				}
-				&& Value::decode(&value).is_some()
-				&& intrinsic::valid_operand(heap, value)
-				&& accessor(record).is_none_or(|id| {
-					is(id, Kind::Accessor) && attributes(record) & WRITABLE == 0
-				})
 		}
 		Kind::Accessor => {
 			record.edges[..2].iter().all(|&id| {

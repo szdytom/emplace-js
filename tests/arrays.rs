@@ -118,6 +118,71 @@ fn array_index_descriptors_control_writes_enumeration_and_shrinking() {
 	panic!("array index definition did not finish");
 }
 
+#[test]
+fn array_accessors_participate_in_property_operations_and_live_iteration() {
+	let source = r#"
+		let stored = 10;
+		let reads = 0;
+		let reentrant;
+		const items = [0, 22];
+		function get() {
+			if (this !== items) throw 1;
+			reads++;
+			if (reentrant) {
+				try { reentrant.next(); throw 2; }
+				catch (err) { if (!(err instanceof TypeError)) throw err; }
+			}
+			return stored;
+		}
+		function set(value) { if (this !== items) throw 3; stored = value; }
+		Object.defineProperty(items, "0", {get, set, configurable: false});
+		const descriptor = Object.getOwnPropertyDescriptors(items)["0"];
+		if (reads !== 0 || descriptor.get !== get || descriptor.set !== set || "value" in descriptor) throw 4;
+		if (!Reflect.defineProperty(items, "0", {get}) ||
+		    Reflect.defineProperty(items, "0", {get() { return 0; }})) throw 5;
+		items[0] = 20;
+		if (items[0] !== 20 || Object.values(items)[0] !== 20 || Object.assign({}, items)[0] !== 20) throw 6;
+		const iterator = items.entries();
+		reentrant = iterator;
+		const first = iterator.next().value;
+		reentrant = undefined;
+		if (first[0] !== 0 || first[1] !== 20 || iterator.next().value[1] !== 22 || !iterator.next().done) throw 7;
+		const sink = [];
+		Object.defineProperty(sink, "0", {set});
+		if (sink[0] !== undefined || sink.length !== 1) throw 8;
+		const failing = [0, 1];
+		Object.defineProperty(failing, "0", {get() { throw 99; }});
+		const stopped = failing.values();
+		try { stopped.next(); throw 9; } catch (err) { if (err !== 99) throw err; }
+		if (!stopped.next().done || reads !== 4) throw 10;
+		const values = [...items];
+		if (reads !== 5) throw 11;
+		throw values[0] + values[1];
+	"#;
+	let mut memory = vec![0; 192 * 1024];
+	let mut destination = vec![0; 192 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1200 {
+		let status = interpreter.step(29);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("array accessor evaluation did not finish");
+}
+
 fn run(interpreter: &mut Interpreter<'_>) -> StepStatus {
 	for _ in 0..20_000 {
 		match interpreter.step(1) {

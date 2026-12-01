@@ -109,8 +109,7 @@ fn read_property(
 		PropertyPresence::Present(mut value, flags)
 			if flags & object::ENUMERABLE != 0 =>
 		{
-			if value.kind == Kind::Property {
-				let accessor = object::accessor(value).unwrap();
+			if let Some(accessor) = object::accessor(value) {
 				if let Some(getter) =
 					object::accessor_method(heap, accessor, false)
 				{

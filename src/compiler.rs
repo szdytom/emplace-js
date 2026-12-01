@@ -206,10 +206,11 @@ pub(crate) enum Op {
 	ReadParameter,
 	RotateBindingInputs,
 	ArrayLengthValue,
+	ArrayIteratorValue,
 }
 
 impl Op {
-	const ALL: [Self; 118] = [
+	const ALL: [Self; 119] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -328,6 +329,7 @@ impl Op {
 		Self::ReadParameter,
 		Self::RotateBindingInputs,
 		Self::ArrayLengthValue,
+		Self::ArrayIteratorValue,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -5518,6 +5520,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Op::decode(record.data[0]),
 					Some(
 						Op::DescriptorField
+							| Op::ArrayIteratorValue
 							| Op::OwnValueResult
 							| Op::ObjectTagResult
 							| Op::BulkDescriptorValue

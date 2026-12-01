@@ -1,5 +1,5 @@
 use crate::heap::{Heap, Id, Kind, Record};
-use crate::{MemoryError, Value, intrinsic, iterator_protocol, object, symbol};
+use crate::{MemoryError, Value, iterator_protocol, object, symbol};
 
 const HEAD: usize = 0;
 const TAIL: usize = 1;
@@ -8,7 +8,6 @@ pub(crate) const ARRAY_INTRINSIC: usize = 4;
 const LENGTH_READONLY: usize = 5;
 const NEXT: usize = 0;
 const PREVIOUS: usize = 1;
-const VALUE: usize = 2;
 const INDEX: usize = 24;
 const REVISION: usize = 8;
 const SPREAD_PROTOCOL: usize = 0;
@@ -48,10 +47,7 @@ pub(crate) fn array_length(value: f64) -> Option<u32> {
 }
 
 pub(crate) fn operand(item: Record) -> Record {
-	let mut value = Record::new(Kind::Operand);
-	value.edges[1] = item.edges[VALUE];
-	value.data[..INDEX].copy_from_slice(&item.data[..INDEX]);
-	value
+	object::operand(item)
 }
 
 pub(crate) fn first_item(array: Record) -> Id {
@@ -67,13 +63,19 @@ pub(crate) fn last_item(array: Record) -> Id {
 }
 
 pub(crate) fn take_at(heap: &Heap<'_>, cursor: Id, index: u32) -> (Id, Record) {
-	if let Some(item) =
-		heap.get(cursor).filter(|item| item.word(INDEX) == index)
-	{
+	if let Some(item) = item_at(heap, cursor, index) {
 		(item.edges[NEXT], operand(item))
 	} else {
 		(cursor, Record::new(Kind::Operand))
 	}
+}
+
+pub(crate) fn item_at(
+	heap: &Heap<'_>,
+	cursor: Id,
+	index: u32,
+) -> Option<Record> {
+	heap.get(cursor).filter(|item| item.word(INDEX) == index)
 }
 
 pub(crate) fn previous_item(item: Record) -> Id {
@@ -134,14 +136,8 @@ pub(crate) fn spread_begin(heap: &mut Heap<'_>, frame: Id) {
 
 pub(crate) fn replace_item(heap: &mut Heap<'_>, id: Id, value: Record) {
 	let mut item = heap.read(id);
-	set_value(&mut item, value);
+	object::record_value(&mut item, value);
 	heap.write(id, item);
-}
-
-fn set_value(item: &mut Record, value: Record) {
-	item.edges[VALUE] = value.edges[1];
-	item.data[..INDEX].copy_from_slice(&value.data[..INDEX]);
-	item.data[2] = 0;
 }
 
 fn insert(
@@ -157,7 +153,7 @@ fn insert(
 	item.edges[PREVIOUS] = before;
 	item.edges[NEXT] = after;
 	item.set_word(INDEX, index);
-	set_value(&mut item, value);
+	object::record_value(&mut item, value);
 	let item = heap.allocate(item)?;
 	if let Some(mut predecessor) = heap.get(before) {
 		predecessor.edges[NEXT] = item;
@@ -377,12 +373,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& optional(record.edges[PROPERTIES], Kind::Property)
 		}
 		Kind::ArrayItem => {
-			let value = operand(record);
 			optional(record.edges[NEXT], Kind::ArrayItem)
 				&& optional(record.edges[PREVIOUS], Kind::ArrayItem)
-				&& object::attributes(record) & !object::DATA_ATTRIBUTES == 0
-				&& Value::decode(&value).is_some()
-				&& intrinsic::valid_operand(heap, value)
+				&& object::valid_property_value(heap, record)
 		}
 		Kind::ArraySearch => {
 			optional(record.edges[0], Kind::ArrayItem)
