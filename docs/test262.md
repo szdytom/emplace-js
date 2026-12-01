@@ -85,7 +85,7 @@ logical work units per case. The Python runner imposes a ten-second
 timeout.
 
 The diagnostic covers 658 module checks using interpreter commit
-`24ba8bb` and runner commit `68bec8f`.
+`628eeb9` and runner commit `306d45e`.
 
 | Check | Passed | Failed |
 | --- | ---: | ---: |
@@ -118,9 +118,9 @@ the module checks.
 
 | Expression probes | Cases |
 | --- | ---: |
-| Passed | 595 |
+| Passed | 599 |
 | Failed | 250 |
-| Awaiting Script context review | 37 |
+| Awaiting Script context review | 33 |
 | Total selected | 882 |
 
 The probe manifest includes individual outcomes and reasons for unrun
@@ -141,9 +141,9 @@ interpreter and runner commits as the module checks.
 
 | Script probe outcome | Cases |
 | --- | ---: |
-| Passed | 21,666 |
-| Failed | 5,550 |
-| Unrun pending Script context review | 8,884 |
+| Passed | 23,271 |
+| Failed | 8,168 |
+| Unrun pending Script context review | 4,661 |
 | Unrun pending runtime harness support | 1,970 |
 | Unrun without the early-error sentinel | 20 |
 
@@ -159,7 +159,11 @@ runs each source under strict Script and Module semantics in Node.js,
 then repeats both runs and compares the observed assertion traces.
 Matching nonempty traces allow the original source to run against Emplace
 JS. The manifest records the reference outcome for each attempted case.
-The summary records the Node.js version. [Node.js VM documentation](https://nodejs.org/download/release/v24.0.0/docs/api/vm.html)
+The run above used Node.js v24.22.2 and admitted 4,223 additional probes.
+Emplace JS passed 1,512 of these and failed 2,711. The reference check
+left 680 attempted cases pending because one run did not complete,
+the tests recorded no assertions, or their assertion traces differed.
+[Node.js VM documentation](https://nodejs.org/download/release/v24.0.0/docs/api/vm.html)
 
 The release report is pending. Unsupported syntax can satisfy a parse
 negative. Ordinary Script adaptation and the remaining harness APIs
