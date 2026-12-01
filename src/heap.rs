@@ -141,6 +141,8 @@ pub(crate) enum Kind {
 	TemplateFragment = 113,
 	StringRaw = 114,
 	StringAssembly = 115,
+	DataView = 116,
+	DataViewOperation = 117,
 }
 
 impl Kind {
@@ -261,6 +263,8 @@ impl Kind {
 			113 => Self::TemplateFragment,
 			114 => Self::StringRaw,
 			115 => Self::StringAssembly,
+			116 => Self::DataView,
+			117 => Self::DataViewOperation,
 			_ => return None,
 		})
 	}

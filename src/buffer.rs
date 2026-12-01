@@ -5,6 +5,7 @@ const PAGE: u32 = 32;
 const LENGTH: usize = 0;
 const OFFSET: usize = 4;
 const ELEMENT: usize = 8;
+const BIG_ENDIAN: usize = 9;
 
 #[derive(Clone, Copy)]
 #[repr(u8)]
@@ -54,7 +55,7 @@ impl Element {
 		})
 	}
 
-	fn bytes(self) -> u32 {
+	pub(crate) fn bytes(self) -> u32 {
 		match self {
 			Self::U8 | Self::U8Clamped | Self::I8 => 1,
 			Self::U16 | Self::I16 | Self::F16 => 2,
@@ -327,6 +328,14 @@ pub(crate) fn element_count(view: Record) -> u32 {
 	view.word(LENGTH)
 }
 
+pub(crate) fn byte_length(buffer: Record) -> u32 {
+	buffer.word(LENGTH)
+}
+
+pub(crate) fn allocated(buffer: Record) -> bool {
+	buffer.word(4) == byte_length(buffer).div_ceil(PAGE)
+}
+
 pub(crate) fn object_tag(heap: &Heap<'_>, id: Id) -> &'static str {
 	match Element::decode(heap.read(id).data[ELEMENT]).unwrap() {
 		Element::U8 => "[object Uint8Array]",
@@ -380,12 +389,23 @@ pub(crate) fn start_access(
 	};
 	let element = Element::decode(view.data[ELEMENT]).unwrap();
 	let position = view.word(OFFSET) + element.bytes() * index;
-	let buffer = heap.read(view.edges[0]);
+	start_byte_access(heap, view.edges[0], position, element, false)
+}
+
+pub(crate) fn start_byte_access(
+	heap: &mut Heap<'_>,
+	buffer: Id,
+	position: u32,
+	element: Element,
+	big_endian: bool,
+) -> Result<Id, MemoryError> {
+	let buffer = heap.read(buffer);
 	let mut access = Record::new(Kind::ByteAccess);
 	access.edges[0] = buffer.edges[0];
 	access.set_word(0, position / PAGE);
 	access.set_word(4, position % PAGE);
 	access.data[ELEMENT] = element as u8;
+	access.data[BIG_ENDIAN] = u8::from(big_endian);
 	heap.allocate(access)
 }
 
@@ -406,12 +426,32 @@ pub(crate) fn access(
 	}
 	let element = Element::decode(access.data[ELEMENT]).unwrap();
 	let offset = access.word(4) as usize;
-	let bytes = &mut page.data[offset..offset + element.bytes() as usize];
+	let mut bytes = [0; 8];
+	let bytes = &mut bytes[..element.bytes() as usize];
+	let first = bytes.len().min(PAGE as usize - offset);
+	let (head, tail) = bytes.split_at_mut(first);
+	let second = (!tail.is_empty()).then(|| heap.read(page.edges[0]));
 	if let Some(write) = write {
 		element.write(bytes, write);
+		if access.data[BIG_ENDIAN] != 0 {
+			bytes.reverse();
+		}
+		let (head, tail) = bytes.split_at(first);
+		page.data[offset..offset + first].copy_from_slice(head);
 		heap.write(page_id, page);
+		if let Some(mut second) = second {
+			second.data[..tail.len()].copy_from_slice(tail);
+			heap.write(page.edges[0], second);
+		}
 		Some(Value::Undefined)
 	} else {
+		head.copy_from_slice(&page.data[offset..offset + first]);
+		if let Some(second) = second {
+			tail.copy_from_slice(&second.data[..tail.len()]);
+		}
+		if access.data[BIG_ENDIAN] != 0 {
+			bytes.reverse();
+		}
 		Some(Value::Number(element.read(bytes)))
 	}
 }
@@ -451,7 +491,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		) {
 			(Some(buffer), Some(element)) => {
 				buffer.kind == Kind::ArrayBuffer
-					&& buffer.word(4) == buffer.word(LENGTH).div_ceil(PAGE)
+					&& allocated(buffer)
 					&& record.word(OFFSET).is_multiple_of(element.bytes())
 					&& record
 						.word(LENGTH)
@@ -465,10 +505,16 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		},
 		Kind::ByteAccess => {
 			is(record.edges[0], Kind::Bytes)
+				&& record.data[BIG_ENDIAN] <= 1
+				&& record.word(4) < PAGE
 				&& Element::decode(record.data[ELEMENT]).is_some_and(
 					|element| {
-						record.word(4) <= PAGE - element.bytes()
-							&& record.word(4).is_multiple_of(element.bytes())
+						record.word(0) != 0
+							|| record.word(4) + element.bytes() <= PAGE
+							|| is(
+								heap.read(record.edges[0]).edges[0],
+								Kind::Bytes,
+							)
 					},
 				)
 		}

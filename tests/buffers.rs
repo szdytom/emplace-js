@@ -92,3 +92,118 @@ fn float16_uses_round_to_nearest_even_and_preserves_subnormals() {
 		StepStatus::Failed(ScriptError::Thrown(Value::Boolean(true)))
 	);
 }
+
+#[test]
+fn data_views_share_unaligned_bytes_in_both_byte_orders() {
+	let mut bytes = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter.start_module("
+		const buffer = new ArrayBuffer(128);
+		const octets = new Uint8Array(buffer);
+		const view = new DataView(buffer, 3, 90);
+		if (view.buffer !== buffer || view.byteOffset !== 3 || view.byteLength !== 90 ||
+		    !(view instanceof DataView) || Object.getPrototypeOf(view) !== DataView.prototype ||
+		    Object.prototype.toString.call(view) !== '[object DataView]') throw 1;
+		view.setUint32(27, 0xFEDCBA98);
+		if (octets[30] !== 0xFE || octets[31] !== 0xDC ||
+		    octets[32] !== 0xBA || octets[33] !== 0x98 ||
+		    view.getUint32(27, true) !== 0x98BADCFE ||
+		    view.getInt16(27) !== -292) throw 2;
+		view.setFloat64(60, 42.5, true);
+		view.setFloat16(31, 2051 / 2048);
+		view.setInt8(0, 255);
+		view.setFloat32(3, -0, true);
+		view.stamp = 42;
+		if (view.getFloat64(60, true) !== 42.5 || view.getFloat16(31) !== 513 / 512 ||
+		    view.getInt8(0) !== -1 || view.getUint8(0) !== 255 ||
+		    !Object.is(view.getFloat32(3, true), -0) ||
+		    Object.getOwnPropertyDescriptor(DataView.prototype, 'byteLength').get.call(view) !== 90 ||
+		    view.setFloat64.name !== 'setFloat64' || view.getFloat64.length !== 1 ||
+		    view.setFloat64.length !== 2 || DataView.length !== 1) throw 3;
+		throw view.stamp;
+	").unwrap();
+	assert_eq!(
+		drive(&mut interpreter, 1),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
+fn data_view_checks_receiver_and_coercions_in_abstract_operation_order() {
+	let mut bytes = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter
+		.start_module(
+			"
+		let effects = '';
+		const buffer = new ArrayBuffer(12);
+		const offset = {valueOf() { effects += 'o'; return 2.8; }};
+		const length = {valueOf() { effects += 'l'; return 5.7; }};
+		const view = new DataView(buffer, offset, length);
+		if (view.byteOffset !== 2 || view.byteLength !== 5 ||
+		    new DataView(buffer, -0.5).byteLength !== 12 ||
+		    new DataView(buffer, 12).byteLength !== 0 ||
+		    new DataView(buffer, 1, null).byteLength !== 0) throw 1;
+		try { DataView(buffer, offset); throw 2; }
+		catch (e) { if (e.constructor !== TypeError) throw e; }
+		try { new DataView({}, offset, length); throw 3; }
+		catch (e) { if (e.constructor !== TypeError) throw e; }
+		try { new DataView(buffer, 13, length); throw 4; }
+		catch (e) { if (e.constructor !== RangeError) throw e; }
+		try { view.getUint8.call({}, offset); throw 5; }
+		catch (e) { if (e.constructor !== TypeError) throw e; }
+		const value = {valueOf() { effects += 'v'; return 42; }};
+		try { view.setInt16(4294967296, value); throw 6; }
+		catch (e) { if (e.constructor !== RangeError) throw e; }
+		try { view.setUint8(-1, value); throw 7; }
+		catch (e) { if (e.constructor !== RangeError) throw e; }
+		try { view.setUint8(90, Symbol()); throw 8; }
+		catch (e) { if (e.constructor !== TypeError) throw e; }
+		try { DataView.prototype.byteLength; throw 9; }
+		catch (e) { if (e.constructor !== TypeError) throw e; }
+		view.setUint16(0, 42, {valueOf() { throw 10; }});
+		if (effects === 'olv') throw view.getUint16(0, true);
+	",
+		)
+		.unwrap();
+	assert_eq!(
+		drive(&mut interpreter, 1),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
+fn data_view_saves_numeric_conversion_and_page_access_progress() {
+	let mut bytes = [0; 64 * 1024];
+	let mut destination = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter
+		.start_module(
+			"
+		let calls = 0;
+		const buffer = new ArrayBuffer(512);
+		const view = new DataView(buffer, 1);
+		view.setFloat64({valueOf() { calls++; return 190; }},
+		    {valueOf() { calls++; return 21; }});
+		const alias = new DataView(buffer, 191, 8);
+		throw calls === 2 ? alias.getFloat64() + view.getFloat64(190) : 900;
+	",
+		)
+		.unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in 0..1800 {
+		let status = interpreter.step(7);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		let mut restored = Interpreter::restore(&mut destination, &image)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+		assert_eq!(drive(&mut restored, 1), expected);
+	}
+	panic!("data view did not finish");
+}

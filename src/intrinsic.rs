@@ -159,6 +159,8 @@ pub(crate) enum Builtin {
 	StringSubstring,
 	StringConcat,
 	StringRepeat,
+	DataView,
+	DataViewMethod,
 }
 
 impl Builtin {
@@ -293,6 +295,8 @@ impl Builtin {
 			127 => Self::StringSubstring,
 			128 => Self::StringConcat,
 			129 => Self::StringRepeat,
+			130 => Self::DataView,
+			131 => Self::DataViewMethod,
 			_ => return None,
 		})
 	}
@@ -331,6 +335,7 @@ impl Builtin {
 				| Self::StringIteratorNext
 				| Self::IteratorIdentity
 				| Self::TypedArrayValues
+				| Self::DataViewMethod
 		)
 	}
 
@@ -452,6 +457,8 @@ impl Builtin {
 			Self::StringSubstring => ("substring", 2.0),
 			Self::StringConcat => ("concat", 1.0),
 			Self::StringRepeat => ("repeat", 1.0),
+			Self::DataView => ("DataView", 1.0),
+			Self::DataViewMethod => return crate::data_view::signature(method),
 			Self::StringRaw => ("raw", 1.0),
 			_ => return None,
 		})
@@ -526,6 +533,7 @@ pub(crate) fn global(heap: &Heap<'_>, instruction: Record) -> Option<Record> {
 			operand.data[1] = Builtin::Number as u8;
 		}
 		b"String" => return Some(callable_value(Builtin::String)),
+		b"DataView" => return Some(callable_value(Builtin::DataView)),
 		b"Symbol" => return Some(callable_value(Builtin::Symbol)),
 		b"undefined" => Value::Undefined.encode(&mut operand),
 		b"Infinity" => Value::Number(f64::INFINITY).encode(&mut operand),
@@ -602,6 +610,11 @@ pub(crate) fn property(
 		}
 		if owner.data[1] == Builtin::String as u8 && name == b"prototype" {
 			return Ok(Some(object::ordinary(object::string_prototype(heap)?)));
+		}
+		if owner.data[1] == Builtin::DataView as u8 && name == b"prototype" {
+			return Ok(Some(object::ordinary(object::data_view_prototype(
+				heap,
+			)?)));
 		}
 		if owner.data[1] == Builtin::Symbol as u8 {
 			if name == b"prototype" {
@@ -848,6 +861,7 @@ pub(crate) fn constructable(heap: &Heap<'_>, value: Record) -> bool {
 					| Builtin::WeakRef
 					| Builtin::FinalizationRegistry
 					| Builtin::ArrayBuffer
+					| Builtin::DataView
 					| Builtin::TypedArray
 					| Builtin::Array
 					| Builtin::Object
@@ -1164,10 +1178,15 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 						)
 				}
 				Some(builtin) if builtin.object_receiver() => {
-					operand.edges[SCRIPT_RECEIVER] == Id::NONE
-						|| heap.get(operand.edges[SCRIPT_RECEIVER]).is_some_and(
-							|owner| owner.kind == crate::heap::Kind::Operand,
-						)
+					(!matches!(builtin, Builtin::DataViewMethod)
+						|| crate::data_view::signature(operand.data[3])
+							.is_some())
+						&& (operand.edges[SCRIPT_RECEIVER] == Id::NONE
+							|| heap
+								.get(operand.edges[SCRIPT_RECEIVER])
+								.is_some_and(|owner| {
+									owner.kind == crate::heap::Kind::Operand
+								}))
 				}
 				Some(Builtin::WeakDeref) => {
 					operand.edges[2] == Id::NONE

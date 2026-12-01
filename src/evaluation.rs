@@ -3779,6 +3779,10 @@ fn instance_of(
 			&& right.data[1] == intrinsic::Builtin::Array as u8
 		{
 			object::array_prototype(heap)?
+		} else if right.data[0] == intrinsic::BUILTIN_FUNCTION
+			&& right.data[1] == intrinsic::Builtin::DataView as u8
+		{
+			object::data_view_prototype(heap)?
 		} else if intrinsic::is_promise_constructor(right) {
 			object::promise_prototype(heap)?
 		} else if right.data[0] == intrinsic::SCRIPT_FUNCTION
@@ -4895,6 +4899,40 @@ fn invoke<C>(
 					resume.edges[1] = frame;
 					resume.edges[2] = cursor;
 					request_conversion(heap, job, resume, op, value)?;
+					return Ok(work);
+				}
+				Step::Done(value) => {
+					job.edges[STACK] = native::push_operand(
+						heap,
+						frame,
+						job.edges[STACK],
+						value,
+					);
+					job.edges[ACTIVE] = instruction.edges[0];
+				}
+				Step::RangeError => raise_runtime(heap, job, RANGE),
+			}
+		}
+		Outcome::StartDataView {
+			target,
+			arguments,
+			method,
+		} => {
+			let cursor =
+				crate::data_view::start(heap, target, arguments, method)?;
+			native::set_builtin_cursor(heap, frame, cursor);
+			return Ok(work);
+		}
+		Outcome::StepDataView(cursor) => {
+			use crate::data_view::Step;
+			match crate::data_view::step(heap, cursor)? {
+				Step::Pending => return Ok(work),
+				Step::Convert(value) => {
+					let mut resume = Record::new(Kind::Instruction);
+					resume.data[0] = Op::DataViewValue as u8;
+					resume.edges[1] = frame;
+					resume.edges[2] = cursor;
+					request_conversion(heap, job, resume, Op::Positive, value)?;
 					return Ok(work);
 				}
 				Step::Done(value) => {
@@ -6065,6 +6103,12 @@ fn execute(
 		Op::StringAssemblyValue => {
 			let result = heap.read(job.edges[STACK]);
 			crate::string_assembly::receive(heap, instruction.edges[2], result);
+			job.edges[STACK] = result.edges[0];
+			job.edges[NATIVE] = instruction.edges[1];
+		}
+		Op::DataViewValue => {
+			let result = heap.read(job.edges[STACK]);
+			crate::data_view::receive(heap, instruction.edges[2], result);
 			job.edges[STACK] = result.edges[0];
 			job.edges[NATIVE] = instruction.edges[1];
 		}

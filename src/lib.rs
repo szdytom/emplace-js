@@ -18,6 +18,7 @@ mod class;
 mod coercion;
 mod combinator;
 mod compiler;
+mod data_view;
 mod date;
 mod error;
 mod evaluation;
@@ -275,7 +276,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 128;
+const VERSION: u32 = 129;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -701,6 +702,9 @@ impl<'mem> Interpreter<'mem> {
 					Kind::StringRaw => string_raw::valid(&heap, record),
 					Kind::StringAssembly => {
 						string_assembly::valid(&heap, record)
+					}
+					Kind::DataView | Kind::DataViewOperation => {
+						data_view::valid(&heap, record)
 					}
 					Kind::TemplateSite | Kind::TemplateFragment => {
 						template::valid(&heap, record)

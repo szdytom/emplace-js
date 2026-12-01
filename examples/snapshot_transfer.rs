@@ -126,10 +126,15 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 		                         let conversions = 0;
 		                         const length = { valueOf() {
 		                           const position = { valueOf() {
-		                             return Array.prototype.at.call({length: 1, get 0() {
-		                               if (++conversions === 1) checkpoint();
-		                               return 0;
-		                             }}, 0);
+		                             const view = new DataView(new ArrayBuffer(40));
+		                             view.setUint32(31, 1);
+		                             view.setUint32(31, {valueOf() {
+		                               return Array.prototype.at.call({length: 1, get 0() {
+		                                 if (++conversions === 1) checkpoint();
+		                                 return 0;
+		                               }}, 0);
+		                             }});
+		                             return view.getUint32(31);
 		                           } };
 		                           return Number(`${String.raw({raw: [{toString() {
 		                             switch ('1') {

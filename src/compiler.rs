@@ -270,10 +270,11 @@ pub(crate) enum Op {
 	SwitchDefault,
 	FinishSwitch,
 	StringAssemblyValue,
+	DataViewValue,
 }
 
 impl Op {
-	const ALL: [Self; 154] = [
+	const ALL: [Self; 155] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -428,6 +429,7 @@ impl Op {
 		Self::SwitchDefault,
 		Self::FinishSwitch,
 		Self::StringAssemblyValue,
+		Self::DataViewValue,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -6327,6 +6329,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::StringAssemblyValue) => {
 						is(record.edges[2], Kind::StringAssembly)
 					}
+					Some(Op::DataViewValue) => {
+						is(record.edges[2], Kind::DataViewOperation)
+					}
 					Some(Op::Call | Op::Construct) => {
 						optional(record.edges[2], Kind::Code)
 							&& record.data[SUPER_CALL]
@@ -6515,6 +6520,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							| Op::StringIndexValue
 							| Op::StringRawValue
 							| Op::StringAssemblyValue
+							| Op::DataViewValue
 							| Op::OwnValueResult
 							| Op::ObjectTagResult
 							| Op::BulkDescriptorValue

@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 128 |
+| 8 | 4 | Format version, currently 129 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -35,7 +35,7 @@ All payload integers are unsigned unless otherwise specified.
 | 1 | Root | Snapshot registration list, entry evaluation, native names, module graph, pending host completions | Two 64-bit xoroshiro128++ state words at 0 and 8, 64-bit host completion counter at 16 |
 | 2 | Host handle | Object | 64-bit handle serial |
 | 3 | Snapshot registration | Object, next registration | 64-bit snapshot key |
-| 4 | Object | First own property, optional boxed string or symbol, explicit prototype, optional iterator cursor | Null prototype flag at 0, boxed value type at 1, arguments object flag at 2, iterator mode at 3, iterator callback running at 4, optional scalar value at 7, non-extensible flag at 31 |
+| 4 | Object | First own property, optional boxed string or symbol, explicit prototype, optional iterator cursor, optional DataView backing record | Null prototype flag at 0, boxed value type at 1, arguments object flag at 2, iterator mode at 3, iterator callback running at 4, optional scalar value at 7, non-extensible flag at 31 |
 | 5 | Weak edge | Target (weak) | |
 | 6 | Source | Next source chunk | Byte count at 0, UTF-8 bytes from 1 |
 | 7 | Lexer | Input cursor, first token, last token, token start cursor, first significant decimal digit cursor | Lexer state |
@@ -82,7 +82,7 @@ All payload integers are unsigned unless otherwise specified.
 | 48 | Buffer page | Next buffer page | 32 bytes at 0 |
 | 49 | Typed array | Backing buffer | 32-bit element count and byte offset at 0 and 4, element kind at 8 |
 | 50 | Buffer builder | Partially allocated buffer | 32-bit remaining page count at 0, optional view element kind at 8 |
-| 51 | Buffer access | Current page | 32-bit remaining page count and in-page byte offset at 0 and 4, element kind at 8 |
+| 51 | Buffer access | Current page | 32-bit remaining page count and in-page byte offset at 0 and 4, element kind at 8, big-endian flag at 9 |
 | 52 | Array | First item, last item, first own property | 32-bit length at 0, shared array prototype flag at 4, read-only length flag at 5, active join flag at 6, 64-bit item-list revision at 8, non-extensible flag at 31 |
 | 53 | Array item | Next item, previous item, referenced value or accessor pair | Value payload, 32-bit index at 24, disabled writable, enumerable, and configurable bits at 29, accessor flag at 30 |
 | 54 | Array index lookup | Next candidate, previous item, optional inherited property search and its text key | 32-bit target index at 0 |
@@ -134,7 +134,7 @@ All payload integers are unsigned unless otherwise specified.
 | 100 | Parameter access | Current argument operand, optional array under construction for a rest pattern | Remaining positional offset at 0 |
 | 101 | Array length change | Array, optional original length operand | Conversion or application phase at 0, requested attribute flags at 1, converted 32-bit length at 4 |
 | 102 | Array traversal | Receiver operand, optional argument list, optional pending length, constructor, or element operand, optional reduction accumulator, string comparison, or array output, optional own array item cursor | Built-in at 0, phase at 1, 64-bit offset from the start of traversal at 8, captured length at 16, observed array revision at 24. The built-in selects the direction of traversal. |
-| 103 | Additional intrinsic prototypes | Optional `Array.prototype`, optional `Promise.prototype` | |
+| 103 | Additional intrinsic prototypes | Optional `Array.prototype`, optional `Promise.prototype`, optional `DataView.prototype` | |
 | 104 | Class metadata | Instance prototype operand, optional superclass constructor or null operand, pending static elements, instance fields | Explicit derived constructor flag at 0 |
 | 105 | Lexical receiver | Optional receiver operand, optional original construction target, optional class whose derived constructor owns the binding, optional home object | |
 | 106 | Super property reference | Previous stack slot, method home object pending a computed key or resolved prototype, optional actual receiver operand, original key operand for a computed compound assignment | Lookup phase at 0, with base lookup (0) and own receiver lookup (1) |
@@ -147,6 +147,8 @@ All payload integers are unsigned unless otherwise specified.
 | 113 | Tagged template fragment | Next fragment, optional cooked string, raw string | |
 | 114 | Raw string assembly | Template or raw operand, next substitution operand, optional pending length or segment operand, text builder | Phase at 0, 64-bit segment index at 8 and captured length at 16 |
 | 115 | String assembly | Receiver operand or converted string, remaining argument cursor, optional output writer | Built-in at 0, phase at 1, binary64 converted repetition count or 32-bit remaining repetitions at 8 |
+| 116 | DataView | Viewed ArrayBuffer | 32-bit byte length at 0 and byte offset at 4 |
+| 117 | DataView operation | Buffer being constructed over or DataView backing record, next argument operand, optional byte access cursor | Operation at 0, phase at 1, converted position at 8 as binary64 until validated and then as a 64-bit integer, optional binary64 length or value at 16 |
 
 ## Evaluation state
 
@@ -322,6 +324,12 @@ and Number, respectively. Numbers use IEEE 754 binary64 bits. In an evaluation r
 stores a syntax error offset or a thrown value.
 
 ## Native calls
+
+A DataView constructor or numeric method retains pending arguments and
+the converted position during coercion. Numeric reads and writes walk
+the shared buffer pages under the evaluation budget. The final transfer
+copies at most eight bytes across at most two adjacent pages and applies
+the saved byte order.
 
 An object integrity operation stores its target in the argument list
 and its current array item or named property in the third reference.

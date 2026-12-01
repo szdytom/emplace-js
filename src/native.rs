@@ -348,6 +348,12 @@ pub(crate) enum Outcome {
 	},
 	Buffer(buffer::Request),
 	BufferStep(Id),
+	StartDataView {
+		target: Id,
+		arguments: Id,
+		method: Option<u8>,
+	},
+	StepDataView(Id),
 	WrapObject(Option<Record>),
 	ConvertString {
 		input: Option<Record>,
@@ -666,7 +672,10 @@ pub(crate) fn step<C>(
 					{
 						return (Outcome::NotCallable, 1);
 					}
-					if method == Builtin::DateMethod as u8 {
+					if matches!(
+						Builtin::decode(method),
+						Some(Builtin::DateMethod | Builtin::DataViewMethod)
+					) {
 						frame.edges[GLOBAL] = function.edges[2];
 						frame.data[BUILTIN_DIRECT] = function.data[3];
 					} else if matches!(
@@ -1790,6 +1799,41 @@ pub(crate) fn step<C>(
 					)),
 					1,
 				);
+			}
+			Builtin::DataView | Builtin::DataViewMethod => {
+				let cursor = frame.edges[NAME_CURSOR];
+				if cursor != Id::NONE {
+					return (Outcome::StepDataView(cursor), 1);
+				}
+				let arguments = frame.edges[ARGUMENTS];
+				let result = if frame.data[BUILTIN] == Builtin::DataView as u8 {
+					if frame.data[CONSTRUCT] == 0 {
+						return (Outcome::NotCallable, 1);
+					}
+					let Some(buffer) = heap.get(arguments).filter(|value| {
+						value.data[0] == intrinsic::ARRAY_BUFFER
+					}) else {
+						return (Outcome::NotCallable, 1);
+					};
+					Outcome::StartDataView {
+						target: buffer.edges[1],
+						arguments: buffer.edges[0],
+						method: None,
+					}
+				} else {
+					let Some(view) = heap
+						.get(frame.edges[GLOBAL])
+						.and_then(|value| crate::data_view::view(heap, value))
+					else {
+						return (Outcome::NotCallable, 1);
+					};
+					Outcome::StartDataView {
+						target: view,
+						arguments,
+						method: Some(frame.data[BUILTIN_DIRECT]),
+					}
+				};
+				return (result, 1);
 			}
 			Builtin::FinalizationRegistry => {
 				let Some(callback) = heap
@@ -3106,6 +3150,21 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							record.edges[NAME_CURSOR],
 							Kind::StringAssembly,
 						)
+					}
+					INVOKE_BUILTIN
+						if matches!(
+							builtin,
+							Some(Builtin::DataView | Builtin::DataViewMethod)
+						) =>
+					{
+						optional(
+							record.edges[NAME_CURSOR],
+							Kind::DataViewOperation,
+						) && (!matches!(builtin, Some(Builtin::DataViewMethod))
+							|| crate::data_view::signature(
+								record.data[BUILTIN_DIRECT],
+							)
+							.is_some())
 					}
 					INVOKE_BUILTIN
 						if matches!(builtin, Some(Builtin::StringRaw)) =>

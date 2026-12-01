@@ -35,11 +35,14 @@ const FUNCTION_PROTOTYPE_INTRINSIC: usize = 3;
 const REALM_EXTRAS: usize = 4;
 const ARRAY_PROTOTYPE: usize = 0;
 const PROMISE_PROTOTYPE: usize = 1;
+const DATA_VIEW_PROTOTYPE: usize = 2;
 const OBJECT_PROTOTYPE_SLOTS: u32 = 14;
 const STRING_PROTOTYPE_SLOTS: u32 = 25;
 const FUNCTION_PROTOTYPE_SLOTS: u32 = 15;
 const ARRAY_PROTOTYPE_SLOTS: u32 = 48;
 const PROMISE_PROTOTYPE_SLOTS: u32 = 12;
+const DATA_VIEW_PROTOTYPE_SLOTS: u32 =
+	12 + 2 * crate::data_view::METHODS.len() as u32;
 pub(crate) const NON_EXTENSIBLE: usize = 31;
 
 pub(crate) const WRITABLE: u8 = 1;
@@ -519,6 +522,73 @@ fn realm_extras(heap: &Heap<'_>) -> Id {
 		.map_or(Id::NONE, |realm| realm.edges[REALM_EXTRAS])
 }
 
+pub(crate) fn data_view_prototype(
+	heap: &mut Heap<'_>,
+) -> Result<Id, MemoryError> {
+	use crate::data_view::{METHODS, Operation, method_operand};
+	let existing = extra_intrinsic(heap, DATA_VIEW_PROTOTYPE);
+	if existing != Id::NONE {
+		return Ok(existing);
+	}
+	heap.require(
+		DATA_VIEW_PROTOTYPE_SLOTS
+			+ crate::symbol::well_known_slots(
+				heap,
+				crate::symbol::TO_STRING_TAG,
+			)
+			+ OBJECT_PROTOTYPE_SLOTS * u32::from(heap.realm() == Id::NONE)
+			+ u32::from(realm_extras(heap) == Id::NONE),
+	)?;
+	let parent = object_prototype(heap)?;
+	let prototype = with_prototype(heap, parent)?;
+	add_intrinsic_property(
+		heap,
+		prototype,
+		"constructor",
+		intrinsic::callable_value(intrinsic::Builtin::DataView),
+		WRITABLE | CONFIGURABLE,
+	)?;
+	for (method, &(name, operation)) in METHODS.iter().enumerate() {
+		let value = method_operand(method as u8);
+		if matches!(operation, Operation::Get(_) | Operation::Set(_)) {
+			add_intrinsic_property(
+				heap,
+				prototype,
+				name,
+				value,
+				WRITABLE | CONFIGURABLE,
+			)?;
+		} else {
+			let key = Name {
+				cursor: syntax::store_source(heap, name, 0)?,
+				offset: 0,
+				length: name.len() as u32,
+			};
+			define_accessor_method(
+				heap,
+				prototype,
+				Id::NONE,
+				key,
+				value,
+				false,
+				CONFIGURABLE,
+			)?;
+		}
+	}
+	let tag = crate::symbol::well_known(heap, crate::symbol::TO_STRING_TAG)?;
+	let value = crate::text::operand(crate::text::ascii(heap, "DataView")?);
+	set_data_property(
+		heap,
+		prototype,
+		Id::NONE,
+		PropertyKey::Symbol(tag),
+		value,
+		CONFIGURABLE,
+	)?;
+	set_extra_intrinsic(heap, DATA_VIEW_PROTOTYPE, prototype)?;
+	Ok(prototype)
+}
+
 fn extra_intrinsic(heap: &Heap<'_>, index: usize) -> Id {
 	heap.get(realm_extras(heap))
 		.map_or(Id::NONE, |extras| extras.edges[index])
@@ -848,6 +918,7 @@ pub(crate) fn valid_realm(heap: &Heap<'_>, realm: Record) -> bool {
 pub(crate) fn valid_realm_extras(heap: &Heap<'_>, extras: Record) -> bool {
 	let array = extras.edges[ARRAY_PROTOTYPE];
 	let promise = extras.edges[PROMISE_PROTOTYPE];
+	let data_view = extras.edges[DATA_VIEW_PROTOTYPE];
 	(array == Id::NONE
 		|| heap.get(array).is_some_and(|value| {
 			value.kind == Kind::Array
@@ -857,8 +928,12 @@ pub(crate) fn valid_realm_extras(heap: &Heap<'_>, extras: Record) -> bool {
 			|| heap
 				.get(promise)
 				.is_some_and(|value| value.kind == Kind::Object))
-		&& (array != Id::NONE || promise != Id::NONE)
-		&& extras.edges[2..].iter().all(|&edge| edge == Id::NONE)
+		&& (data_view == Id::NONE
+			|| heap
+				.get(data_view)
+				.is_some_and(|value| value.kind == Kind::Object))
+		&& (array != Id::NONE || promise != Id::NONE || data_view != Id::NONE)
+		&& extras.edges[3..].iter().all(|&edge| edge == Id::NONE)
 }
 
 pub(crate) fn from_id(heap: &Heap<'_>, object: Id) -> Option<Record> {
@@ -1389,6 +1464,14 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& (record.data[ARGUMENTS] == 0
 					|| is_arguments(record) && record.data[BOXED] == 0)
 				&& record.data[NON_EXTENSIBLE] <= 1
+				&& (record.edges[crate::data_view::INTERNAL] == Id::NONE
+					|| record.data[BOXED] == 0
+						&& record.data[ARGUMENTS] == 0
+						&& record.edges[3] == Id::NONE
+						&& is(
+							record.edges[crate::data_view::INTERNAL],
+							Kind::DataView,
+						))
 				&& optional(record.edges[PROPERTIES], Kind::Property)
 				&& (optional(record.edges[PROTOTYPE], Kind::Object)
 					|| is(record.edges[PROTOTYPE], Kind::Array)
