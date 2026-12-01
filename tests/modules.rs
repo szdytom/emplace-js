@@ -124,6 +124,43 @@ fn namespace_own_property_queries_check_uninitialized_exports() {
 }
 
 #[test]
+fn static_and_dynamic_modules_share_the_restored_global_object() {
+	let mut memory = [0; 64 * 1024];
+	let mut destination = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module("import {global} from './static.js';
+		if (global !== globalThis || answer !== 40) throw 0;
+		const late = await import('./late.js');
+		if (late.global === global && late.global === globalThis) throw answer;").unwrap();
+	let request = waiting(run(&mut interpreter, &mut Vec::new(), 1));
+	interpreter
+		.provide_module(
+			request,
+			ModuleId(2),
+			"export const global = globalThis; globalThis.answer = 40;",
+		)
+		.unwrap();
+	let status = run(&mut interpreter, &mut Vec::new(), 1);
+	assert!(matches!(status, StepStatus::WaitingForModule(_)));
+	let mut snapshot = vec![0; interpreter.snapshot_size()];
+	interpreter.capture(&mut snapshot).unwrap();
+	let mut restored =
+		Interpreter::restore(&mut destination, &snapshot).unwrap();
+	let request = waiting(run(&mut restored, &mut Vec::new(), 1));
+	restored
+		.provide_module(
+			request,
+			ModuleId(3),
+			"export const global = globalThis; answer = answer + 2;",
+		)
+		.unwrap();
+	assert_eq!(
+		run(&mut restored, &mut Vec::new(), 1),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
 fn dynamic_import_resolves_a_callable_namespace_export_across_snapshots() {
 	struct ThenLoader;
 	impl ModuleLoader for ThenLoader {

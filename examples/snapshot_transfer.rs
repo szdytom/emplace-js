@@ -66,14 +66,15 @@ fn capture(throws: bool, snapshot: &mut [u8]) -> usize {
 	let source = if throws {
 		"throw 100 + bridge(function () { checkpoint(); throw 83; });"
 	} else {
-		"const root = Object.prototype;
+		"const root = globalThis.Object.prototype;
 		 function Box(...values) { this.value = values[0]; }
 		 Box.prototype.read = function () { return this.value; };
 		 const object = new Box(...[JSON.parse('1')]);
+		 globalThis.saved = object;
 		 Math.random();
 		 throw 100 + bridge(function () {
 		   checkpoint();
-		   if (!(object instanceof Box) || !('value' in object) || Object.getPrototypeOf(Box.prototype) !== root) throw 0;
+		   if (!(saved instanceof Box) || !('value' in object) || Object.getPrototypeOf(Box.prototype) !== root) throw 0;
 		   return object.read();
 		 }) + Math.random();"
 	};

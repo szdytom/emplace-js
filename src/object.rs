@@ -23,6 +23,7 @@ const LEFT: usize = 1;
 const RIGHT: usize = 2;
 const PROTOTYPE_OWNER: usize = 3;
 const COMPARING: u8 = 1;
+const GLOBAL_OBJECT: usize = 1;
 
 pub(crate) enum Search {
 	Pending,
@@ -93,9 +94,10 @@ pub(crate) fn object_prototype(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 	}
 	heap.require(4)?;
 	let prototype = with_prototype(heap, Id::NONE)?;
-	constructor_property(
+	add_intrinsic_property(
 		heap,
 		prototype,
+		"constructor",
 		intrinsic::callable_value(intrinsic::Builtin::Object),
 	)?;
 	let mut realm = Record::new(Kind::Realm);
@@ -105,22 +107,45 @@ pub(crate) fn object_prototype(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 	Ok(prototype)
 }
 
-fn constructor_property(
+fn add_intrinsic_property(
 	heap: &mut Heap<'_>,
-	prototype: Id,
-	constructor: Record,
+	owner: Id,
+	name: &str,
+	value: Record,
 ) -> Result<(), MemoryError> {
-	let name = Name {
-		cursor: syntax::store_source(heap, "constructor", 0)?,
+	let key = Name {
+		cursor: syntax::store_source(heap, name, 0)?,
 		offset: 0,
-		length: 11,
+		length: name.len() as u32,
 	};
-	set_property(heap, prototype, Id::NONE, name, constructor)?;
-	let property_id = first_property(heap.read(prototype));
+	set_property(heap, owner, Id::NONE, key, value)?;
+	let property_id = first_property(heap.read(owner));
 	let mut property = heap.read(property_id);
 	property.data[NON_ENUMERABLE] = 1;
 	heap.write(property_id, property);
 	Ok(())
+}
+
+pub(crate) fn existing_global(heap: &Heap<'_>) -> Id {
+	heap.get(heap.realm())
+		.map_or(Id::NONE, |realm| realm.edges[GLOBAL_OBJECT])
+}
+
+pub(crate) fn global_object(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
+	let global = existing_global(heap);
+	if global != Id::NONE {
+		return Ok(global);
+	}
+	heap.require(3 + if heap.realm() == Id::NONE { 4 } else { 0 })?;
+	object_prototype(heap)?;
+	let global = wrap(heap, None)?;
+	let id = global.edges[1];
+	add_intrinsic_property(heap, id, "globalThis", global)?;
+	let realm_id = heap.realm();
+	let mut realm = heap.read(realm_id);
+	realm.edges[GLOBAL_OBJECT] = id;
+	heap.write(realm_id, realm);
+	Ok(id)
 }
 
 pub(crate) fn function_prototype(
@@ -135,7 +160,12 @@ pub(crate) fn function_prototype(
 	}
 	heap.require(4)?;
 	let prototype = wrap(heap, None)?;
-	constructor_property(heap, prototype.edges[1], from_id(heap, id).unwrap())?;
+	add_intrinsic_property(
+		heap,
+		prototype.edges[1],
+		"constructor",
+		from_id(heap, id).unwrap(),
+	)?;
 	function.edges[lexical::FUNCTION_PROTOTYPE] = heap.allocate(prototype)?;
 	heap.write(id, function);
 	Ok(prototype)
@@ -194,11 +224,17 @@ pub(crate) fn set_prototype(heap: &mut Heap<'_>, id: Id, parent: Id) {
 }
 
 pub(crate) fn valid_realm(heap: &Heap<'_>, realm: Record) -> bool {
-	heap.get(realm.edges[0]).is_some_and(|prototype| {
-		prototype.kind == Kind::Object
-			&& prototype.data[NULL_PROTOTYPE] == 1
-			&& prototype.edges[PROTOTYPE] == Id::NONE
-	})
+	let global = realm.edges[GLOBAL_OBJECT];
+	(global == Id::NONE
+		|| global != realm.edges[0]
+			&& heap
+				.get(global)
+				.is_some_and(|value| value.kind == Kind::Object))
+		&& heap.get(realm.edges[0]).is_some_and(|prototype| {
+			prototype.kind == Kind::Object
+				&& prototype.data[NULL_PROTOTYPE] == 1
+				&& prototype.edges[PROTOTYPE] == Id::NONE
+		})
 }
 
 pub(crate) fn from_id(heap: &Heap<'_>, object: Id) -> Option<Record> {

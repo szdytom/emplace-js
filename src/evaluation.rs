@@ -1844,6 +1844,12 @@ fn object_property(
 			} else {
 				Record::new(Kind::Operand)
 			}
+		} else if target.edges[1] == object::existing_global(heap) {
+			let mut result =
+				intrinsic::global(heap, name_instruction(instruction, name))
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+			result.data[2] = 0;
+			result
 		} else {
 			Record::new(Kind::Operand)
 		};
@@ -1983,6 +1989,15 @@ fn has_property(
 			match object::search(heap, *cursor, name)? {
 				object::Search::Pending => return Ok(Pending),
 				object::Search::Found(_) => true,
+				object::Search::Missing
+					if target == object::existing_global(heap) =>
+				{
+					intrinsic::global(
+						heap,
+						name_instruction(Record::new(Kind::Instruction), name),
+					)
+					.is_some()
+				}
 				object::Search::Missing => false,
 			}
 		}
@@ -2235,6 +2250,24 @@ fn invoke<C>(
 	);
 	match outcome {
 		Outcome::Pending => return Ok(work),
+		Outcome::StartGlobalProperty => {
+			let owner = object::global_object(heap)?;
+			native::start_global_property(heap, frame, owner)?;
+			return Ok(work);
+		}
+		Outcome::FindGlobalProperty { object, search } => {
+			if !global_property(
+				heap,
+				job,
+				frame,
+				instruction,
+				op,
+				object,
+				search,
+			)? {
+				return Ok(work);
+			}
+		}
 		Outcome::GatherSpread => {
 			native::gather_spread(heap, frame)?;
 			return Ok(work);
@@ -2263,15 +2296,26 @@ fn invoke<C>(
 					raise_runtime(heap, job, SYNTAX);
 					job.set_word(4, offset);
 				}
-				generated::Step::Ready { function, run } => {
-					let function = heap.allocate(function)?;
-					if run {
-						let receiver = current_receiver(heap, job);
+				generated::Step::Ready { function, receiver } => {
+					if let Some(receiver) = receiver {
+						let receiver = match receiver {
+							generated::Receiver::CallSite => {
+								current_receiver(heap, job)
+							}
+							generated::Receiver::Global => {
+								let global = object::global_object(heap)?;
+								heap.require(2)?;
+								heap.allocate(object::ordinary(global))?
+							}
+							generated::Receiver::Undefined => Id::NONE,
+						};
+						let function = heap.allocate(function)?;
 						native::invoke_generated(
 							heap, frame, function, receiver,
 						);
 						return Ok(work);
 					}
+					let function = heap.allocate(function)?;
 					let mut result = Record::new(Kind::Operand);
 					result.data[0] = intrinsic::SCRIPT_FUNCTION;
 					result.edges[1] = function;
@@ -2706,17 +2750,7 @@ fn invoke<C>(
 					let value = if op == Op::UpdateName {
 						let mode = instruction.data[compiler::UPDATE_MODE];
 						let old = Value::decode(&cell).unwrap().numeric();
-						let updated = if mode & compiler::UPDATE_DECREMENT == 0
-						{
-							old + 1.0
-						} else {
-							old - 1.0
-						};
-						let result = if mode & compiler::UPDATE_PREFIX == 0 {
-							old
-						} else {
-							updated
-						};
+						let (updated, result) = update_number(old, mode);
 						job.edges[STACK] = native::push_result(
 							heap,
 							frame,
@@ -2808,6 +2842,78 @@ fn invoke<C>(
 	}
 	job.edges[NATIVE] = Id::NONE;
 	Ok(work)
+}
+
+fn global_property(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	frame: Id,
+	instruction: Record,
+	op: Op,
+	owner: Id,
+	search: Id,
+) -> Result<bool, MemoryError> {
+	let name = linking::Name::from_instruction(instruction);
+	let existing = match object::search(heap, search, name)? {
+		object::Search::Pending => return Ok(false),
+		object::Search::Found(property) => Some(property),
+		object::Search::Missing => None,
+	};
+	let value = existing
+		.map(|id| object::operand(heap.read(id)))
+		.or_else(|| intrinsic::global(heap, instruction));
+	let optional =
+		op == Op::ResolveName && instruction.data[compiler::OPTIONAL_NAME] != 0;
+	if value.is_none() && !optional {
+		raise_runtime(heap, job, REFERENCE);
+		job.set_word(4, instruction.word(24));
+		return Ok(true);
+	}
+	if op == Op::ResolveName {
+		let operand = value.unwrap_or_else(|| Record::new(Kind::Operand));
+		job.edges[STACK] =
+			native::push_operand(heap, frame, job.edges[STACK], operand);
+	} else if let Some(property) = existing {
+		let assigned = if op == Op::UpdateName {
+			let old = Value::decode(&value.unwrap()).unwrap().numeric();
+			let mode = instruction.data[compiler::UPDATE_MODE];
+			let (updated, result) = update_number(old, mode);
+			job.edges[STACK] = native::push_result(
+				heap,
+				frame,
+				job.edges[STACK],
+				Value::Number(result),
+			);
+			let mut operand = Record::new(Kind::Operand);
+			Value::Number(updated).encode(&mut operand);
+			operand
+		} else {
+			let mut operand = heap.read(job.edges[STACK]);
+			intrinsic::detach_receiver(&mut operand);
+			heap.write(job.edges[STACK], operand);
+			operand
+		};
+		object::set_property(heap, owner, property, name, assigned)?;
+	} else {
+		raise_runtime(heap, job, TYPE);
+		return Ok(true);
+	}
+	job.edges[ACTIVE] = instruction.edges[0];
+	Ok(true)
+}
+
+fn update_number(old: f64, mode: u8) -> (f64, f64) {
+	let updated = if mode & compiler::UPDATE_DECREMENT == 0 {
+		old + 1.0
+	} else {
+		old - 1.0
+	};
+	let result = if mode & compiler::UPDATE_PREFIX == 0 {
+		old
+	} else {
+		updated
+	};
+	(updated, result)
 }
 
 pub(crate) fn current_scope(heap: &Heap<'_>, job: &Record) -> Id {

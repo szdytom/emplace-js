@@ -48,7 +48,16 @@ impl Mode {
 pub(crate) enum Step {
 	Pending,
 	Invalid(u32),
-	Ready { function: Record, run: bool },
+	Ready {
+		function: Record,
+		receiver: Option<Receiver>,
+	},
+}
+
+pub(crate) enum Receiver {
+	CallSite,
+	Global,
+	Undefined,
 }
 
 pub(crate) enum Input {
@@ -248,7 +257,12 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 				function.edges[2] = state.edges[OWNER];
 				return Ok(Step::Ready {
 					function,
-					run: mode != Mode::Function,
+					receiver: match mode {
+						Mode::DirectEval => Some(Receiver::CallSite),
+						Mode::IndirectEval => Some(Receiver::Global),
+						Mode::JsonParse => Some(Receiver::Undefined),
+						Mode::Function => None,
+					},
 				});
 			}
 		},

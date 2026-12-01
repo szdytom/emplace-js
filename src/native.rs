@@ -43,6 +43,7 @@ const GENERATING: u8 = 9;
 const FOLLOW_BINDING: u8 = 10;
 const CREATE_SCRIPT_RECEIVER: u8 = 11;
 const GATHER_SPREAD: u8 = 12;
+const GLOBAL_PROPERTY: u8 = 13;
 
 /// Stable identifier of a native implementation.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -287,6 +288,11 @@ fn same_name(heap: &Heap<'_>, global: &Record, name: &str) -> bool {
 pub(crate) enum Outcome {
 	Pending,
 	GatherSpread,
+	StartGlobalProperty,
+	FindGlobalProperty {
+		object: Id,
+		search: Id,
+	},
 	Resolved(Record),
 	ReserveCompletion,
 	StartGenerated(generated::Input),
@@ -613,6 +619,16 @@ pub(crate) fn step<C>(
 				frame.edges[GLOBAL] = heap.read(host.root).edges[GLOBALS];
 				frame.data[LOOKUP_GLOBALS] = 1;
 			} else {
+				if object::existing_global(heap) != Id::NONE
+					|| syntax::span_matches(
+						heap,
+						instruction.edges[1],
+						instruction.data[1],
+						instruction.word(16),
+						b"globalThis",
+					) {
+					return (Outcome::StartGlobalProperty, 1);
+				}
 				let value = intrinsic::global(heap, instruction);
 				return (
 					value.map_or(Outcome::UnknownName, Outcome::Resolved),
@@ -1349,6 +1365,15 @@ pub(crate) fn step<C>(
 		}
 		CREATE_SCRIPT_RECEIVER => return (Outcome::CreateScriptReceiver, 1),
 		GATHER_SPREAD => return (Outcome::GatherSpread, 1),
+		GLOBAL_PROPERTY => {
+			return (
+				Outcome::FindGlobalProperty {
+					object: frame.edges[GLOBAL],
+					search: frame.edges[NAME_CURSOR],
+				},
+				1,
+			);
+		}
 		INVOKE_SCRIPT => {
 			let function = heap.read(frame.edges[NAME_CURSOR]);
 			return (
@@ -1620,13 +1645,22 @@ pub(crate) fn invoke_generated(
 ) {
 	let mut native = heap.read(frame);
 	native.edges[NAME_CURSOR] = function;
-	native.edges[GLOBAL_CURSOR] = if native.data[BUILTIN_DIRECT] != 0 {
-		receiver
-	} else {
-		Id::NONE
-	};
+	native.edges[GLOBAL_CURSOR] = receiver;
 	native.data[PHASE] = INVOKE_SCRIPT;
 	heap.write(frame, native);
+}
+
+pub(crate) fn start_global_property(
+	heap: &mut Heap<'_>,
+	id: Id,
+	owner: Id,
+) -> Result<(), MemoryError> {
+	let mut frame = heap.read(id);
+	frame.edges[NAME_CURSOR] = object::prepare_search(heap, owner, false)?;
+	frame.edges[GLOBAL] = owner;
+	frame.data[PHASE] = GLOBAL_PROPERTY;
+	heap.write(id, frame);
+	Ok(())
 }
 
 pub(crate) fn gather_spread(
@@ -1825,7 +1859,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					builtin,
 					Some(Builtin::WeakRef | Builtin::WeakDeref)
 				);
-			record.data[PHASE] <= GATHER_SPREAD
+			record.data[PHASE] <= GLOBAL_PROPERTY
 				&& record.data[RESUME] <= 3
 				&& if resolving {
 					optional(record.edges[ARGUMENTS], Kind::Environment)
@@ -1835,6 +1869,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					optional(record.edges[ARGUMENTS], Kind::Operand)
 						&& if matches!(phase, INVOKE | SEEK_CALLBACK) {
 							is(record.edges[GLOBAL], Kind::HostCompletion)
+						} else if phase == GLOBAL_PROPERTY {
+							is(record.edges[GLOBAL], Kind::Object)
 						} else if phase == INVOKE_BUILTIN {
 							optional(record.edges[GLOBAL], Kind::DateObject)
 								|| is(record.edges[GLOBAL], Kind::Weak)
@@ -2011,6 +2047,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					}
 					GATHER_SPREAD => {
 						is(record.edges[NAME_CURSOR], Kind::ArrayItem)
+					}
+					GLOBAL_PROPERTY => {
+						is(record.edges[NAME_CURSOR], Kind::PropertySearch)
 					}
 					SCRIPT_RETURNED => {
 						matches!(record.data[RESUME], 1 | 2)

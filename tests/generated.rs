@@ -38,6 +38,23 @@ fn direct_eval_uses_the_strict_lexical_environment() {
 }
 
 #[test]
+fn strict_indirect_eval_uses_the_shared_global_receiver() {
+	let mut memory = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(r#"const global = globalThis;
+		globalThis.answer = 40;
+		const other = globalThis.eval("'use strict'; this.answer = answer + 1; this;");
+		answer++;
+		if (globalThis === globalThis.globalThis && globalThis === other && eval('this;') === undefined
+			&& globalThis.JSON === JSON && Reflect.has(globalThis, 'Math') && Object.hasOwn(globalThis, 'JSON')
+			&& typeof missing === 'undefined') throw global.answer;"#).unwrap();
+	assert_eq!(
+		drive(&mut interpreter),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
 fn indirect_eval_and_function_require_a_strict_directive() {
 	let cases = [
 		(
