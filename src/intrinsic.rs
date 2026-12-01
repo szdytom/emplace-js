@@ -130,6 +130,7 @@ pub(crate) enum Builtin {
 	ObjectDefineProperties,
 	ObjectGetOwnPropertyDescriptors,
 	ObjectAssign,
+	ArrayToString,
 }
 
 impl Builtin {
@@ -235,6 +236,7 @@ impl Builtin {
 			98 => Self::ObjectDefineProperties,
 			99 => Self::ObjectGetOwnPropertyDescriptors,
 			100 => Self::ObjectAssign,
+			101 => Self::ArrayToString,
 			_ => return None,
 		})
 	}
@@ -248,6 +250,7 @@ impl Builtin {
 				| Self::ObjectValueOf
 				| Self::ObjectIsPrototypeOf
 				| Self::ArrayJoin
+				| Self::ArrayToString
 				| Self::SymbolToString
 				| Self::SymbolValueOf
 				| Self::SymbolDescription
@@ -291,6 +294,7 @@ impl Builtin {
 			Self::Hypot => ("hypot", 2.0),
 			Self::Random => ("random", 0.0),
 			Self::ArrayJoin => ("join", 1.0),
+			Self::ArrayToString => ("toString", 0.0),
 			Self::ObjectValues => ("values", 1.0),
 			Self::ObjectEntries => ("entries", 1.0),
 			Self::ObjectDefineProperties => ("defineProperties", 2.0),

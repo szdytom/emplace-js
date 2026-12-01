@@ -420,6 +420,63 @@ fn join_coerces_the_separator_after_length_and_each_element_after_get() {
 	panic!("array join coercion did not finish");
 }
 
+#[test]
+fn arrays_stringify_through_live_join_methods_and_release_recursive_guards() {
+	let source = r#"
+		if (String([1, [2, 3], null]) !== "1,2,3," || +[42] !== 42) throw 1;
+		const actual = [0];
+		let accesses = 0;
+		Object.defineProperty(actual, "join", {configurable: true, get() {
+			accesses++;
+			return function () {
+				if (this !== actual || arguments.length !== 0) throw 2;
+				return 37;
+			};
+		}});
+		if (actual.toString() !== 37 || accesses !== 1) throw 3;
+		const method = Array.prototype.toString;
+		if (method.call({join: null, [Symbol.toStringTag]: "Sample"}) !== "[object Sample]") throw 4;
+		actual[0] = Symbol();
+		delete actual.join;
+		try { actual.join(); throw 5; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		actual[0] = 4;
+		actual[1] = actual;
+		if (actual.join("|") !== "4|" || actual.join() !== "4,") throw 6;
+		const nested = [actual, 2];
+		if (nested.join(";") !== "4,;2") throw 7;
+		const plain = [1, 2];
+		const separator = {toString() {
+			if (plain.join() !== "1,2") throw 8;
+			return "-";
+		}};
+		if (plain.join(separator) !== "1-2") throw 9;
+		throw 42;
+	"#;
+	let mut memory = vec![0; 192 * 1024];
+	let mut destination = vec![0; 192 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1200 {
+		let status = interpreter.step(31);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("array stringification did not finish");
+}
+
 fn run(interpreter: &mut Interpreter<'_>) -> StepStatus {
 	for _ in 0..20_000 {
 		match interpreter.step(1) {

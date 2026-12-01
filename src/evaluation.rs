@@ -69,6 +69,7 @@ const LOOP_HANDLER: u8 = 3;
 const ITERATOR_CLOSE_HANDLER: u8 = 4;
 const BINDING_ITERATOR_HANDLER: u8 = 5;
 const ARRAY_ITERATOR_HANDLER: u8 = 6;
+const ARRAY_JOIN_HANDLER: u8 = 7;
 const BINDING_COMPLETE: u8 = 0;
 const HANDLER_RESULT: usize = 1;
 const SCRIPT_ACTIVATION: u8 = 1;
@@ -896,6 +897,11 @@ fn unwind(heap: &mut Heap<'_>, job: &mut Record) -> Result<(), MemoryError> {
 		}
 		if entry.data[0] == ARRAY_ITERATOR_HANDLER {
 			crate::iterator_object::abort_getter(heap, entry.edges[1]);
+			job.edges[STACK] = entry.edges[0];
+			return Ok(());
+		}
+		if entry.data[0] == ARRAY_JOIN_HANDLER {
+			array::set_joining(heap, entry.edges[1], false);
 			job.edges[STACK] = entry.edges[0];
 			return Ok(());
 		}
@@ -4049,9 +4055,54 @@ fn invoke<C>(
 			}
 			return Ok(work);
 		}
+		Outcome::ArrayToString(mut receiver) => {
+			if object::is_nullish(receiver) {
+				raise_runtime(heap, job, TYPE);
+				return Ok(work);
+			}
+			let wrapper_slots = object::wrapper_slots(heap, receiver);
+			heap.require(5 + wrapper_slots)?;
+			if wrapper_slots != 0 {
+				receiver = object::wrap(heap, Some(receiver))?;
+			}
+			let mut resume = Record::new(Kind::Instruction);
+			resume.data[0] = Op::ArrayToStringMethod as u8;
+			resume.edges[0] = instruction.edges[0];
+			let mut read = Record::new(Kind::Instruction);
+			read.data[0] = Op::GetProperty as u8;
+			read.edges[0] = heap.allocate(resume)?;
+			let name = linking::Name {
+				cursor: syntax::store_source(heap, "join", 0)?,
+				offset: 0,
+				length: 4,
+			};
+			job.edges[ACTIVE] = heap.allocate(name_instruction(read, name))?;
+			receiver.edges[0] = job.edges[STACK];
+			receiver.edges[0] = heap.allocate(receiver)?;
+			job.edges[STACK] = heap.allocate(receiver)?;
+			job.edges[NATIVE] = Id::NONE;
+			return Ok(work);
+		}
 		Outcome::StepArrayJoin(cursor) => {
 			let result = match crate::array_join::step(heap, cursor)? {
 				crate::array_join::Step::Pending => return Ok(work),
+				crate::array_join::Step::Enter(array)
+					if array != Id::NONE && array::is_joining(heap, array) =>
+				{
+					text::operand(text::ascii(heap, "")?)
+				}
+				crate::array_join::Step::Enter(array) => {
+					if array != Id::NONE {
+						let mut guard = Record::new(Kind::Handler);
+						guard.data[0] = ARRAY_JOIN_HANDLER;
+						guard.edges[0] = job.edges[STACK];
+						guard.edges[1] = array;
+						job.edges[STACK] = heap.allocate(guard)?;
+						array::set_joining(heap, array, true);
+					}
+					crate::array_join::enter(heap, cursor);
+					return Ok(work);
+				}
 				crate::array_join::Step::Request { sequence, request } => {
 					request_array_like(heap, job, frame, sequence, request)?;
 					return Ok(work);
@@ -4064,7 +4115,14 @@ fn invoke<C>(
 					request_conversion(heap, job, resume, Op::ToString, value)?;
 					return Ok(work);
 				}
-				crate::array_join::Step::Done(result) => result,
+				crate::array_join::Step::Done(result) => {
+					let array = crate::array_join::source_array(heap, cursor);
+					if array != Id::NONE {
+						array::set_joining(heap, array, false);
+						job.edges[STACK] = heap.read(job.edges[STACK]).edges[0];
+					}
+					result
+				}
 			};
 			job.edges[STACK] =
 				native::push_operand(heap, frame, job.edges[STACK], result);
@@ -4943,6 +5001,17 @@ fn execute(
 			);
 			job.edges[STACK] = value.edges[0];
 			job.edges[NATIVE] = instruction.edges[1];
+		}
+		Op::ArrayToStringMethod => {
+			let method = heap.read(job.edges[STACK]);
+			let receiver = heap.read(method.edges[0]);
+			let callable = if intrinsic::callable(method) {
+				method
+			} else {
+				intrinsic::callable_value(intrinsic::Builtin::ObjectToString)
+			};
+			call_getter(heap, job, callable, receiver, next, false)?;
+			return Ok(());
 		}
 		Op::BulkDescriptorValue => {
 			let value = heap.read(job.edges[STACK]);
@@ -6258,13 +6327,15 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						optional(record.edges[1], Kind::Instruction)
 					}
 					ARRAY_ITERATOR_HANDLER => is(record.edges[1], Kind::Object),
+					ARRAY_JOIN_HANDLER => is(record.edges[1], Kind::Array),
 					_ => is(record.edges[1], Kind::Instruction),
 				}
 				&& optional(record.edges[2], Kind::Environment)
 				&& match record.data[0] {
 					CATCH_HANDLER
 					| FINALLY_HANDLER
-					| ARRAY_ITERATOR_HANDLER => record.edges[3] == Id::NONE,
+					| ARRAY_ITERATOR_HANDLER
+					| ARRAY_JOIN_HANDLER => record.edges[3] == Id::NONE,
 					LOOP_HANDLER => is(record.edges[3], Kind::Instruction),
 					BINDING_ITERATOR_HANDLER => {
 						record.edges[3] == Id::NONE

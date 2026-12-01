@@ -36,7 +36,7 @@ const ARRAY_PROTOTYPE: usize = 4;
 const OBJECT_PROTOTYPE_SLOTS: u32 = 14;
 const STRING_PROTOTYPE_SLOTS: u32 = 9;
 const FUNCTION_PROTOTYPE_SLOTS: u32 = 15;
-const ARRAY_PROTOTYPE_SLOTS: u32 = 16;
+const ARRAY_PROTOTYPE_SLOTS: u32 = 18;
 pub(crate) const NON_EXTENSIBLE: usize = 31;
 
 pub(crate) const WRITABLE: u8 = 1;
@@ -124,6 +124,20 @@ pub(crate) fn wrap(
 		}
 	}
 	Ok(ordinary(heap.allocate(object)?))
+}
+
+pub(crate) fn wrapper_slots(heap: &Heap<'_>, input: Record) -> u32 {
+	match input.data[0] {
+		intrinsic::PRIMITIVE => 1,
+		intrinsic::TEXT => string_wrapper_slots(heap),
+		intrinsic::SYMBOL => 1 + crate::symbol::prototype_slots(heap),
+		_ => 0,
+	}
+}
+
+pub(crate) fn is_nullish(input: Record) -> bool {
+	input.data[0] == intrinsic::PRIMITIVE
+		&& matches!(Value::decode(&input), Some(Value::Null | Value::Undefined))
 }
 
 pub(crate) fn arguments_object(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
@@ -391,6 +405,7 @@ pub(crate) fn array_prototype(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 	for (name, builtin) in [
 		("constructor", intrinsic::Builtin::Array),
 		("join", intrinsic::Builtin::ArrayJoin),
+		("toString", intrinsic::Builtin::ArrayToString),
 		("pop", intrinsic::Builtin::ArrayPop),
 		("push", intrinsic::Builtin::ArrayPush),
 		("entries", intrinsic::Builtin::ArrayEntries),

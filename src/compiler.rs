@@ -211,10 +211,11 @@ pub(crate) enum Op {
 	ArrayLikeValue,
 	ToString,
 	ArrayJoinString,
+	ArrayToStringMethod,
 }
 
 impl Op {
-	const ALL: [Self; 123] = [
+	const ALL: [Self; 124] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -338,6 +339,7 @@ impl Op {
 		Self::ArrayLikeValue,
 		Self::ToString,
 		Self::ArrayJoinString,
+		Self::ArrayToStringMethod,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {

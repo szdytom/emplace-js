@@ -133,6 +133,15 @@ pub(crate) fn length_ready(heap: &Heap<'_>, id: Id) -> bool {
 	heap.read(id).data[0] != FIND_LENGTH
 }
 
+pub(crate) fn source_array(heap: &Heap<'_>, id: Id) -> Id {
+	let input = heap.read(id);
+	if input.data[0] == ARRAY {
+		input.edges[SOURCE]
+	} else {
+		Id::NONE
+	}
+}
+
 pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) {
 	let mut value = heap.read(slot);
 	value.edges[0] = Id::NONE;

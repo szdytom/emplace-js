@@ -54,20 +54,10 @@ pub(crate) fn start(
 	mut receiver: Record,
 ) -> Result<Option<Running>, MemoryError> {
 	let array = receiver.data[0] == intrinsic::ARRAY;
-	let wrapper = match receiver.data[0] {
-		intrinsic::PRIMITIVE => {
-			if matches!(
-				Value::decode(&receiver),
-				Some(Value::Null | Value::Undefined)
-			) {
-				return Ok(None);
-			}
-			1
-		}
-		intrinsic::TEXT => object::string_wrapper_slots(heap),
-		intrinsic::SYMBOL => 1 + crate::symbol::prototype_slots(heap),
-		_ => 0,
-	};
+	if object::is_nullish(receiver) {
+		return Ok(None);
+	}
+	let wrapper = object::wrapper_slots(heap, receiver);
 	heap.require(if array { 4 } else { 6 + wrapper })?;
 	if coercion::is_primitive(receiver) {
 		receiver = object::wrap(heap, Some(receiver))?;

@@ -8,6 +8,7 @@ const TAIL: usize = 1;
 pub(crate) const PROPERTIES: usize = 2;
 pub(crate) const ARRAY_INTRINSIC: usize = 4;
 const LENGTH_READONLY: usize = 5;
+const JOINING: usize = 6;
 const NEXT: usize = 0;
 const PREVIOUS: usize = 1;
 const INDEX: usize = 24;
@@ -38,6 +39,16 @@ pub(crate) fn length_writable(array: Record) -> bool {
 pub(crate) fn make_length_readonly(heap: &mut Heap<'_>, id: Id) {
 	let mut array = heap.read(id);
 	array.data[LENGTH_READONLY] = 1;
+	heap.write(id, array);
+}
+
+pub(crate) fn is_joining(heap: &Heap<'_>, id: Id) -> bool {
+	heap.read(id).data[JOINING] != 0
+}
+
+pub(crate) fn set_joining(heap: &mut Heap<'_>, id: Id, joining: bool) {
+	let mut array = heap.read(id);
+	array.data[JOINING] = u8::from(joining);
 	heap.write(id, array);
 }
 
@@ -375,6 +386,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			next == Id::NONE
 				&& record.data[ARRAY_INTRINSIC] <= 1
 				&& record.data[LENGTH_READONLY] <= 1
+				&& record.data[JOINING] <= 1
 				&& record.data[crate::object::NON_EXTENSIBLE] <= 1
 				&& previous == record.edges[TAIL]
 				&& optional(record.edges[PROPERTIES], Kind::Property)

@@ -16,9 +16,11 @@ const COPY_SEPARATOR: u8 = 1;
 const COERCE: u8 = 2;
 const COPY_ELEMENT: u8 = 3;
 const PREPARE: u8 = 4;
+const ENTER: u8 = 5;
 
 pub(crate) enum Step {
 	Pending,
+	Enter(Id),
 	Request { sequence: Id, request: Request },
 	ToString(Record),
 	Done(Record),
@@ -29,10 +31,10 @@ pub(crate) fn start(
 	mut receiver: Record,
 	mut separator: Record,
 ) -> Result<Id, MemoryError> {
-	let wrapper_slots = match receiver.data[0] {
-		intrinsic::PRIMITIVE => 1,
-		intrinsic::SYMBOL => 1 + crate::symbol::prototype_slots(heap),
-		_ => 0,
+	let wrapper_slots = if receiver.data[0] == intrinsic::TEXT {
+		0
+	} else {
+		object::wrapper_slots(heap, receiver)
 	};
 	heap.require(5 + wrapper_slots)?;
 	if wrapper_slots != 0 {
@@ -57,7 +59,17 @@ fn copy(state: &mut Record, source: Record, phase: u8) {
 
 fn set_separator(state: &mut Record, text: Id) {
 	state.edges[SEPARATOR] = text;
+	state.data[0] = ENTER;
+}
+
+pub(crate) fn source_array(heap: &Heap<'_>, id: Id) -> Id {
+	apply_arguments::source_array(heap, heap.read(id).edges[INPUT])
+}
+
+pub(crate) fn enter(heap: &mut Heap<'_>, id: Id) {
+	let mut state = heap.read(id);
 	state.data[0] = NEXT;
+	heap.write(id, state);
 }
 
 pub(crate) fn receive_string(heap: &mut Heap<'_>, id: Id, text: Id) {
@@ -74,6 +86,7 @@ pub(crate) fn receive_string(heap: &mut Heap<'_>, id: Id, text: Id) {
 pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 	let mut state = heap.read(id);
 	match state.data[0] {
+		ENTER => return Ok(Step::Enter(source_array(heap, id))),
 		PREPARE => {
 			let sequence = state.edges[INPUT];
 			if !apply_arguments::length_ready(heap, sequence) {
@@ -165,7 +178,7 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 	let is = |id, kind| heap.get(id).is_some_and(|record| record.kind == kind);
 	let phase = state.data[0];
 	let copy_text = matches!(phase, COPY_SEPARATOR | COPY_ELEMENT);
-	phase <= PREPARE
+	phase <= ENTER
 		&& state.data[SEPARATE] <= 1
 		&& is(state.edges[INPUT], Kind::ApplyArguments)
 		&& is(state.edges[OUTPUT], Kind::TextBuilder)
