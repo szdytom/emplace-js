@@ -68,17 +68,17 @@ The example uses 2 MiB of interpreter memory and up to two million
 logical work units per case. The Python runner imposes a ten-second
 timeout.
 
-The report at commit `3511850` covers 651 module checks.
+The report at commit `83fd937` covers 651 module checks.
 
 | Check | Passed | Failed |
 | --- | ---: | ---: |
 | Parse and resolution negatives with the sentinel | 224 | 7 |
 | Synchronous positives with basic assertions | 261 | 87 |
 | Synchronous positives with the property helper | 3 | 0 |
-| Asynchronous positives with basic assertions | 47 | 19 |
+| Asynchronous positives with basic assertions | 48 | 18 |
 | Asynchronous positives with array comparison | 2 | 0 |
 | Synchronous raw positives | 1 | 0 |
-| Total run | 538 | 113 |
+| Total run | 539 | 112 |
 
 The other 33 module candidates are awaiting more harness support or
 lack the early-error sentinel. The manifest records each result and the
@@ -95,7 +95,7 @@ The runner uses the strict Module entry point with their original source.
 The manifest records any case whose source refers to Script context, such
 as top-level `this` or `eval`, for manual review.
 
-The expression probes ran at interpreter commit `3511850`.
+The expression probes ran at interpreter commit `83fd937`.
 
 | Expression probes | Cases |
 | --- | ---: |
@@ -117,13 +117,13 @@ source filter flags references to Script context for review. Reviewing
 whether conversion to a Module preserves each test's original behavior
 remains part of validating the release denominator.
 
-The diagnostic at interpreter commit `3511850` covered all 38,090
+The diagnostic at interpreter commit `83fd937` covered all 38,090
 Script candidates.
 
 | Script probe outcome | Cases |
 | --- | ---: |
-| Passed | 11,159 |
-| Failed | 11,994 |
+| Passed | 11,181 |
+| Failed | 11,972 |
 | Unrun pending Script context review | 9,089 |
 | Unrun pending runtime harness support | 5,828 |
 | Unrun without the early-error sentinel | 20 |

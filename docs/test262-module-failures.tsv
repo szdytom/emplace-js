@@ -54,7 +54,6 @@ language/module-code/namespace/internals/set.js	assertions	complete	runtime:Type
 language/module-code/privatename-valid-no-earlyerr.js	assertions	complete	parse:SyntaxError
 language/module-code/top-level-await/await-expr-func-expression.js	assertions-async	complete	parse:SyntaxError
 language/module-code/top-level-await/await-expr-regexp.js	assertions-async	complete	parse:SyntaxError
-language/module-code/top-level-await/module-import-unwrapped.js	assertions-async	complete	runtime:TypeError
 language/module-code/top-level-await/new-await-parens.js	assertions-async	complete	runtime:throw
 language/module-code/top-level-await/syntax/block-await-expr-regexp.js	assertions	complete	parse:SyntaxError
 language/module-code/top-level-await/syntax/block-await-expr-template-literal.js	assertions	complete	parse:SyntaxError
