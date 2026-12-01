@@ -104,6 +104,7 @@ pub(crate) enum Builtin {
 	BoundFunction,
 	ReflectGetPrototypeOf,
 	ObjectIsPrototypeOf,
+	Hypot,
 }
 
 impl Builtin {
@@ -184,6 +185,7 @@ impl Builtin {
 			73 => Self::BoundFunction,
 			74 => Self::ReflectGetPrototypeOf,
 			75 => Self::ObjectIsPrototypeOf,
+			76 => Self::Hypot,
 			_ => return None,
 		})
 	}
@@ -199,6 +201,34 @@ impl Builtin {
 				| Self::StringToString
 				| Self::StringValueOf
 		)
+	}
+
+	pub(crate) fn math_aggregate(self) -> Option<math::Aggregate> {
+		Some(match self {
+			Self::Max => math::Aggregate::Max,
+			Self::Min => math::Aggregate::Min,
+			Self::Hypot => math::Aggregate::Hypot,
+			_ => return None,
+		})
+	}
+
+	fn math_signature(self, method: u8) -> Option<(&'static str, f64)> {
+		Some(match self {
+			Self::MathNumeric => {
+				let (name, operation) = math::method(method)?;
+				let length = if matches!(operation, math::Operation::Unary(_)) {
+					1.0
+				} else {
+					2.0
+				};
+				(name, length)
+			}
+			Self::Max => ("max", 2.0),
+			Self::Min => ("min", 2.0),
+			Self::Hypot => ("hypot", 2.0),
+			Self::Random => ("random", 0.0),
+			_ => return None,
+		})
 	}
 }
 
@@ -319,17 +349,13 @@ pub(crate) fn property(
 		}
 	}
 	if owner.data[0] == BUILTIN_FUNCTION {
-		if owner.data[1] == Builtin::MathNumeric as u8 {
-			let (method, operation) = math::method(owner.data[3]).unwrap();
+		if let Some((method, length)) = Builtin::decode(owner.data[1])
+			.and_then(|builtin| builtin.math_signature(owner.data[3]))
+		{
 			if name == b"name" {
 				return Ok(Some(text::operand(text::ascii(heap, method)?)));
 			}
 			if name == b"length" {
-				let length = if matches!(operation, math::Operation::Unary(_)) {
-					1.0
-				} else {
-					2.0
-				};
 				return Ok(Some(number_operand(length)));
 			}
 		}
@@ -447,6 +473,7 @@ fn property_method(
 		(MATH, b"random") => Some(Builtin::Random),
 		(MATH, b"max") => Some(Builtin::Max),
 		(MATH, b"min") => Some(Builtin::Min),
+		(MATH, b"hypot") => Some(Builtin::Hypot),
 		(DATE, b"now") => Some(Builtin::Now),
 		(PROMISE_CONSTRUCTOR, b"resolve") => Some(Builtin::PromiseResolve),
 		(PROMISE_CONSTRUCTOR, b"reject") => Some(Builtin::PromiseReject),
@@ -739,44 +766,29 @@ pub(crate) fn random(heap: &mut Heap<'_>, root: Id) -> f64 {
 	(result >> 11) as f64 * (1.0 / ((1u64 << 53) as f64))
 }
 
-pub(crate) const EXTREMUM_CHUNK: u64 = 1024;
+pub(crate) const MATH_ARGUMENT_CHUNK: u64 = 1024;
 
-pub(crate) fn initial_extremum(is_max: bool) -> f64 {
-	if is_max {
-		f64::NEG_INFINITY
-	} else {
-		f64::INFINITY
-	}
-}
-
-pub(crate) fn extremum_chunk(
+pub(crate) fn math_argument_chunk(
 	heap: &Heap<'_>,
 	mut next: Id,
-	mut result: f64,
-	is_max: bool,
-) -> (Id, f64, u64) {
+	state: &mut [f64; 2],
+	operation: math::Aggregate,
+) -> (Id, u64) {
 	let mut work = 0;
-	while work < EXTREMUM_CHUNK && next != Id::NONE {
+	while work < MATH_ARGUMENT_CHUNK && next != Id::NONE {
 		let argument = heap.read(next);
+		let value = object::boxed_value(heap, argument).unwrap_or(argument);
+		if value.data[0] == TEXT {
+			break;
+		}
 		next = argument.edges[0];
 		work += 1;
-		let value = Value::decode(&argument).unwrap().numeric();
-		if value.is_nan()
-			|| (is_max
-				&& (value > result
-					|| (value == 0.0
-						&& value.is_sign_positive()
-						&& result == 0.0)))
-			|| (!is_max
-				&& (value < result
-					|| (value == 0.0
-						&& value.is_sign_negative()
-						&& result == 0.0)))
-		{
-			result = value;
-		}
+		operation.add(
+			state,
+			Value::decode(&value).unwrap_or(Value::Undefined).numeric(),
+		);
 	}
-	(next, result, work.max(1))
+	(next, work)
 }
 
 pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
@@ -925,19 +937,23 @@ mod tests {
 
 	#[test]
 	fn variadic_scan_reports_bounded_work_and_a_resumable_cursor() {
-		let count = EXTREMUM_CHUNK as u32 * 2 + 3;
+		let count = MATH_ARGUMENT_CHUNK as u32 * 2 + 3;
 		let mut bytes = vec![0; count as usize * SLOT_BYTES];
 		let (heap, head) = arguments(&mut bytes, count);
-		let (next, highest, work) =
-			extremum_chunk(&heap, head, f64::NEG_INFINITY, true);
-		assert_eq!(work, EXTREMUM_CHUNK);
-		assert_eq!(highest, (EXTREMUM_CHUNK - 1) as f64);
-		let (next, highest, work) = extremum_chunk(&heap, next, highest, true);
-		assert_eq!(work, EXTREMUM_CHUNK);
-		let (next, highest, work) = extremum_chunk(&heap, next, highest, true);
+		let operation = math::Aggregate::Max;
+		let mut state = operation.initial();
+		let (next, work) =
+			math_argument_chunk(&heap, head, &mut state, operation);
+		assert_eq!(work, MATH_ARGUMENT_CHUNK);
+		assert_eq!(operation.finish(state), (MATH_ARGUMENT_CHUNK - 1) as f64);
+		let (next, work) =
+			math_argument_chunk(&heap, next, &mut state, operation);
+		assert_eq!(work, MATH_ARGUMENT_CHUNK);
+		let (next, work) =
+			math_argument_chunk(&heap, next, &mut state, operation);
 		assert_eq!(next, Id::NONE);
 		assert_eq!(work, 3);
-		assert_eq!(highest, f64::from(count - 1));
+		assert_eq!(operation.finish(state), f64::from(count - 1));
 	}
 
 	#[test]
@@ -946,22 +962,28 @@ mod tests {
 		use std::hint::black_box;
 		use std::time::Instant;
 
-		let mut bytes = vec![0; EXTREMUM_CHUNK as usize * SLOT_BYTES];
-		let (heap, head) = arguments(&mut bytes, EXTREMUM_CHUNK as u32);
+		let mut bytes = vec![0; MATH_ARGUMENT_CHUNK as usize * SLOT_BYTES];
+		let (heap, head) = arguments(&mut bytes, MATH_ARGUMENT_CHUNK as u32);
 		let repeats = 100_000;
-		let start = Instant::now();
-		for _ in 0..repeats {
-			black_box(extremum_chunk(
-				black_box(&heap),
-				black_box(head),
-				f64::NEG_INFINITY,
-				true,
-			));
+		for (name, operation) in [
+			("max", math::Aggregate::Max),
+			("hypot", math::Aggregate::Hypot),
+		] {
+			let start = Instant::now();
+			for _ in 0..repeats {
+				let mut state = operation.initial();
+				black_box(math_argument_chunk(
+					black_box(&heap),
+					black_box(head),
+					&mut state,
+					operation,
+				));
+				black_box(operation.finish(state));
+			}
+			eprintln!(
+				"{name}: {MATH_ARGUMENT_CHUNK} arguments per chunk, {:?} per chunk",
+				start.elapsed() / repeats
+			);
 		}
-		eprintln!(
-			"{} arguments per chunk, {:?} per chunk",
-			EXTREMUM_CHUNK,
-			start.elapsed() / repeats
-		);
 	}
 }

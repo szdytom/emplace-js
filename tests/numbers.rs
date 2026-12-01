@@ -170,10 +170,11 @@ fn math_methods_preserve_signed_zero_and_ecmascript_rounding() {
 }
 
 #[test]
-fn math_resumes_both_string_conversions_from_snapshots() {
+fn math_resumes_fixed_and_variadic_string_conversions_from_snapshots() {
 	let blanks = " ".repeat(600);
-	let source =
-		format!("throw Math.pow(new String('{blanks} 2'), '5 {blanks}');");
+	let source = format!(
+		"throw Math.pow(new String('{blanks} 2'), '5 {blanks}') + Math.hypot(3, '4{blanks}') + Math.min(9, '{blanks} 5');"
+	);
 	let mut bytes = vec![0; 64 * 1024];
 	let mut other = vec![0; bytes.len()];
 	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
@@ -182,7 +183,7 @@ fn math_resumes_both_string_conversions_from_snapshots() {
 	loop {
 		let status = interpreter.step(101);
 		if status != StepStatus::BudgetExhausted {
-			assert_eq!(status, number(32.0));
+			assert_eq!(status, number(42.0));
 			break;
 		}
 		pauses += 1;

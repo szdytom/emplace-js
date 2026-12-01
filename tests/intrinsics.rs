@@ -23,6 +23,17 @@ fn variadic_math_handles_zero_nan_and_infinities() {
 		("throw Math.min();", f64::INFINITY),
 		("throw 1 / Math.max(-0, 0);", f64::INFINITY),
 		("throw 1 / Math.min(0, -0);", f64::NEG_INFINITY),
+		(
+			"throw Math.max(1, new String('0x2a'), new Number(9));",
+			42.0,
+		),
+		("throw 1 / Math.min('0', '-0');", f64::NEG_INFINITY),
+		("throw Math.hypot();", 0.0),
+		("throw 1 / Math.hypot(-0, -0);", f64::INFINITY),
+		("throw Math.hypot(NaN, -Infinity, 42);", f64::INFINITY),
+		("throw Math.hypot(3, '-4', 12);", 13.0),
+		("throw Math.hypot(-1e308);", 1e308),
+		("throw Math.hypot(5e-324);", f64::from_bits(1)),
 		("throw (function () { return 42; })();", 42.0),
 	] {
 		interpreter.start_module(source).unwrap();
@@ -30,6 +41,10 @@ fn variadic_math_handles_zero_nan_and_infinities() {
 	}
 	interpreter
 		.start_module("throw Math.max(undefined, 1, NaN);")
+		.unwrap();
+	assert!(thrown_number(&mut interpreter).is_nan());
+	interpreter
+		.start_module("throw Math.hypot(0, 'invalid', 1);")
 		.unwrap();
 	assert!(thrown_number(&mut interpreter).is_nan());
 }

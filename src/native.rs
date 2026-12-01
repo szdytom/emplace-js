@@ -604,16 +604,11 @@ pub(crate) fn step<C>(
 					}
 					frame.data[BUILTIN] = method;
 					frame.data[PHASE] = INVOKE_BUILTIN;
-					if matches!(
-						Builtin::decode(method),
-						Some(Builtin::Max | Builtin::Min)
-					) {
+					if let Some(operation) = Builtin::decode(method)
+						.and_then(Builtin::math_aggregate)
+					{
 						frame.edges[NAME_CURSOR] = frame.edges[ARGUMENTS];
-						let is_max = method == Builtin::Max as u8;
-						frame.set_number(
-							STATE,
-							intrinsic::initial_extremum(is_max).to_bits(),
-						);
+						store_math_state(&mut frame, operation.initial());
 					}
 				}
 				intrinsic::SCRIPT_FUNCTION => {
@@ -1568,21 +1563,13 @@ pub(crate) fn step<C>(
 					1,
 				);
 			}
-			builtin @ (Builtin::Max | Builtin::Min) => {
-				let previous = f64::from_bits(frame.number(STATE));
-				let (next, value, work) = intrinsic::extremum_chunk(
+			builtin @ (Builtin::Max | Builtin::Min | Builtin::Hypot) => {
+				return math_arguments(
 					heap,
-					frame.edges[NAME_CURSOR],
-					previous,
-					matches!(builtin, Builtin::Max),
+					frame_id,
+					frame,
+					builtin.math_aggregate().unwrap(),
 				);
-				if next == Id::NONE {
-					return (Outcome::Return(Value::Number(value)), work);
-				}
-				frame.edges[NAME_CURSOR] = next;
-				frame.set_number(STATE, value.to_bits());
-				heap.write(frame_id, frame);
-				return (Outcome::Pending, work);
 			}
 		},
 		GENERATING => {
@@ -1712,6 +1699,49 @@ pub(crate) fn step<C>(
 	}
 	heap.write(frame_id, frame);
 	(Outcome::Pending, 1)
+}
+
+fn math_arguments(
+	heap: &mut Heap<'_>,
+	id: Id,
+	mut frame: Record,
+	operation: math::Aggregate,
+) -> (Outcome, u64) {
+	let next = frame.edges[NAME_CURSOR];
+	let mut state = [
+		f64::from_bits(frame.number(STATE)),
+		f64::from_bits(frame.number(STATE + 8)),
+	];
+	let (next, work) =
+		intrinsic::math_argument_chunk(heap, next, &mut state, operation);
+	let (next, work) = if next != Id::NONE && work == 0 {
+		let argument = heap.read(next);
+		let value = match to_number(heap, frame.edges[GLOBAL_CURSOR], argument)
+		{
+			Ok(value) => value,
+			Err(outcome) => return (outcome, 1),
+		};
+		operation.add(&mut state, value);
+		frame.edges[GLOBAL_CURSOR] = Id::NONE;
+		(argument.edges[0], 1)
+	} else {
+		(next, work.max(1))
+	};
+	if next == Id::NONE {
+		return (
+			Outcome::Return(Value::Number(operation.finish(state))),
+			work,
+		);
+	}
+	frame.edges[NAME_CURSOR] = next;
+	store_math_state(&mut frame, state);
+	heap.write(id, frame);
+	(Outcome::Pending, work)
+}
+
+fn store_math_state(frame: &mut Record, [first, second]: [f64; 2]) {
+	frame.set_number(STATE, first.to_bits());
+	frame.set_number(STATE + 8, second.to_bits());
 }
 
 fn to_number(
@@ -2124,6 +2154,20 @@ pub(crate) fn set_builtin_cursor(heap: &mut Heap<'_>, frame: Id, cursor: Id) {
 	heap.write(frame, record);
 }
 
+pub(crate) fn set_number_cursor(heap: &mut Heap<'_>, frame: Id, cursor: Id) {
+	let mut record = heap.read(frame);
+	let slot = if Builtin::decode(record.data[BUILTIN])
+		.and_then(Builtin::math_aggregate)
+		.is_some()
+	{
+		GLOBAL_CURSOR
+	} else {
+		NAME_CURSOR
+	};
+	record.edges[slot] = cursor;
+	heap.write(frame, record);
+}
+
 pub(crate) fn set_apply_cursor(heap: &mut Heap<'_>, frame: Id, cursor: Id) {
 	let mut record = heap.read(frame);
 	record.edges[GLOBAL_CURSOR] = cursor;
@@ -2238,6 +2282,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			let phase = record.data[PHASE];
 			let resolving = matches!(phase, FIND | COMPARE);
 			let builtin = Builtin::decode(record.data[BUILTIN]);
+			let math_aggregate = phase == INVOKE_BUILTIN
+				&& builtin.and_then(Builtin::math_aggregate).is_some();
 			let object_method = phase == INVOKE_BUILTIN
 				&& builtin.is_some_and(Builtin::object_receiver);
 			let property_query = object_method
@@ -2553,6 +2599,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					),
 				}
 				&& (weak_reference
+					|| math_aggregate
+						&& is(record.edges[NAME_CURSOR], Kind::Operand)
+						&& is(record.edges[GLOBAL_CURSOR], Kind::NumericString)
 					|| phase == INVOKE_SCRIPT
 					|| phase == APPLY_ARGUMENTS
 						&& optional(
@@ -2592,7 +2641,7 @@ mod tests {
 		use core::fmt::Write;
 
 		let mut source = String::from("throw Math.max(");
-		let count = 2 * intrinsic::EXTREMUM_CHUNK;
+		let count = 2 * intrinsic::MATH_ARGUMENT_CHUNK;
 		for base in 0..count {
 			write!(&mut source, "{base},").unwrap();
 		}
@@ -2624,7 +2673,7 @@ mod tests {
 				assert_eq!(frame.data[PHASE], INVOKE_BUILTIN);
 				assert_eq!(
 					f64::from_bits(frame.number(STATE)),
-					(intrinsic::EXTREMUM_CHUNK - 1) as f64
+					(intrinsic::MATH_ARGUMENT_CHUNK - 1) as f64
 				);
 
 				let mut image = vec![0; interpreter.snapshot_size()];

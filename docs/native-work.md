@@ -1,9 +1,10 @@
 # Native work chunks
 
-`Math.max` and `Math.min` process up to 1,024 primitive operands in a step.
-The saved native frame holds the next argument and the running result.
-Evaluation charges one work unit per operand or one unit for an empty
-call. The host may observe a budget pause after a whole chunk has run.
+`Math.max`, `Math.min`, and `Math.hypot` process up to 1,024 numeric
+operands in a step. Evaluation charges one unit per operand or one unit
+for an empty call. Strings and boxed strings use the incremental numeric
+parser, with one unit per conversion step. The native frame saves the
+argument cursor, accumulator, and any active string conversion.
 
 The release-mode calibration is available through Cargo.
 
@@ -11,6 +12,6 @@ The release-mode calibration is available through Cargo.
 cargo test --release intrinsic::tests::calibrate_variadic_chunk -- --ignored --nocapture
 ```
 
-An x86-64 run on an Intel Xeon Gold 5315Y averaged about 4.8 µs for a
-full chunk with warm operands. This measures the scan and helps select
-the chunk size. The runtime uses the logical operand count for accounting.
+An x86-64 run averaged 4.6 µs for a full `max` chunk and 5.1 µs for a
+full `hypot` chunk with warm operands. The runtime uses logical work units
+for accounting.

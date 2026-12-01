@@ -73,6 +73,73 @@ pub(crate) fn constant(name: &[u8]) -> Option<f64> {
 	})
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Aggregate {
+	Max,
+	Min,
+	Hypot,
+}
+
+impl Aggregate {
+	pub(crate) fn initial(self) -> [f64; 2] {
+		[
+			match self {
+				Self::Max => f64::NEG_INFINITY,
+				Self::Min => f64::INFINITY,
+				Self::Hypot => 0.0,
+			},
+			0.0,
+		]
+	}
+
+	pub(crate) fn add(self, [result, sum]: &mut [f64; 2], value: f64) {
+		match self {
+			Self::Max
+				if value > *result
+					|| (value == 0.0
+						&& *result == 0.0
+						&& value.is_sign_positive()) =>
+			{
+				*result = value
+			}
+			Self::Min
+				if value < *result
+					|| (value == 0.0
+						&& *result == 0.0
+						&& value.is_sign_negative()) =>
+			{
+				*result = value
+			}
+			Self::Max | Self::Min if value.is_nan() => *result = value,
+			Self::Hypot => {
+				let value = value.abs();
+				// `result` scales the sum of squares to avoid intermediate overflow and underflow.
+				if value.is_infinite() {
+					*result = f64::INFINITY;
+				} else if value.is_nan() {
+					*sum = f64::NAN;
+				} else if value > *result {
+					let ratio = *result / value;
+					*sum = 1.0 + *sum * ratio * ratio;
+					*result = value;
+				} else if value != 0.0 {
+					let ratio = value / *result;
+					*sum += ratio * ratio;
+				}
+			}
+			_ => {}
+		}
+	}
+
+	pub(crate) fn finish(self, [result, sum]: [f64; 2]) -> f64 {
+		if matches!(self, Self::Hypot) && !result.is_infinite() {
+			result * libm::sqrt(sum)
+		} else {
+			result
+		}
+	}
+}
+
 fn imul(x: f64, y: f64) -> f64 {
 	f64::from(
 		truncated_modulo(x, 32).wrapping_mul(truncated_modulo(y, 32)) as i32,

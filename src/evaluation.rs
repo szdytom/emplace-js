@@ -3076,7 +3076,7 @@ fn invoke<C>(
 		}
 		Outcome::StartNumberConversion(text) => {
 			let conversion = syntax::start_numeric(heap, text)?;
-			native::set_builtin_cursor(heap, frame, conversion);
+			native::set_number_cursor(heap, frame, conversion);
 			return Ok(work);
 		}
 		Outcome::StartTextComparison { left, right } => {
