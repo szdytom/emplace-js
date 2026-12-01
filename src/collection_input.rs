@@ -2,7 +2,7 @@ use crate::apply_arguments::Request;
 use crate::collection::{self, Flavor};
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::iterator_protocol::{self, Mode};
-use crate::{MemoryError, coercion, intrinsic};
+use crate::{MemoryError, coercion, intrinsic, object};
 
 const TARGET: usize = 0;
 const INPUT: usize = 1;
@@ -20,12 +20,17 @@ const READ_KEY: u8 = 4;
 const READ_VALUE: u8 = 5;
 const CALL_ADDER: u8 = 6;
 const INVALID: u8 = 7;
+const COERCE_KEY: u8 = 8;
+const PUT_PROPERTY: u8 = 9;
+const OBJECT_ENTRIES: u8 = 2;
 
 pub(crate) enum Step {
 	Pending,
 	Request(Request),
 	Iterate { protocol: Id, mode: Mode },
 	Call,
+	CoerceKey(Id),
+	Stored(Id),
 	TypeError,
 }
 
@@ -35,9 +40,31 @@ pub(crate) fn start(
 	target: Record,
 	input: Id,
 ) -> Result<Id, MemoryError> {
+	start_input(heap, flavor as u8, target, input)
+}
+
+pub(crate) fn start_object(
+	heap: &mut Heap<'_>,
+	input: Id,
+) -> Result<Id, MemoryError> {
+	let prototype = object::object_prototype(heap)?;
+	heap.require(3)?;
+	let output = object::ordinary(object::with_prototype(heap, prototype)?);
+	start_input(heap, OBJECT_ENTRIES, output, input)
+}
+
+fn start_input(
+	heap: &mut Heap<'_>,
+	flavor: u8,
+	target: Record,
+	input: Id,
+) -> Result<Id, MemoryError> {
 	heap.require(2)?;
 	let mut state = Record::new(Kind::CollectionInput);
-	state.data[FLAVOR] = flavor as u8;
+	state.data[FLAVOR] = flavor;
+	if flavor == OBJECT_ENTRIES {
+		state.data[PHASE] = START_ITERATOR;
+	}
 	state.edges[TARGET] = heap.allocate(target)?;
 	state.edges[INPUT] = input;
 	heap.allocate(state)
@@ -74,9 +101,48 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			index: u64::from(state.data[PHASE] == READ_VALUE),
 		}),
 		CALL_ADDER => Step::Call,
+		COERCE_KEY => Step::CoerceKey(state.edges[KEY]),
+		PUT_PROPERTY => return put_property(heap, id, state),
 		INVALID => Step::TypeError,
 		_ => unreachable!(),
 	})
+}
+
+fn put_property(
+	heap: &mut Heap<'_>,
+	id: Id,
+	mut state: Record,
+) -> Result<Step, MemoryError> {
+	let target = heap.read(state.edges[TARGET]).edges[1];
+	let search = state.edges[ADDER];
+	if search == Id::NONE {
+		state.edges[ADDER] = object::prepare_search(heap, target, false)?;
+		heap.write(id, state);
+		return Ok(Step::Pending);
+	}
+	let key =
+		object::PropertyKey::from_operand(heap, heap.read(state.edges[KEY]))
+			.unwrap();
+	let property = match object::search(heap, search, key)? {
+		object::Search::Pending => return Ok(Step::Pending),
+		object::Search::Found(property) => property,
+		object::Search::Missing => Id::NONE,
+	};
+	let value = heap.read(state.edges[ENTRY]);
+	object::set_data_property(
+		heap,
+		target,
+		property,
+		key,
+		value,
+		object::DATA_ATTRIBUTES,
+	)?;
+	state.edges[ADDER] = Id::NONE;
+	state.edges[ENTRY] = Id::NONE;
+	state.edges[KEY] = Id::NONE;
+	state.data[PHASE] = READ;
+	heap.write(id, state);
+	Ok(Step::Stored(state.edges[INPUT]))
 }
 
 pub(crate) fn acquired(heap: &mut Heap<'_>, id: Id) {
@@ -87,12 +153,12 @@ pub(crate) fn acquired(heap: &mut Heap<'_>, id: Id) {
 
 pub(crate) fn entry(heap: &mut Heap<'_>, id: Id, value: Id) -> bool {
 	let mut state = heap.read(id);
-	let map = state.data[FLAVOR] == Flavor::Map as u8;
-	if map && coercion::is_primitive(heap.read(value)) {
+	let pair = state.data[FLAVOR] != Flavor::Set as u8;
+	if pair && coercion::is_primitive(heap.read(value)) {
 		return false;
 	}
 	state.edges[ENTRY] = value;
-	state.data[PHASE] = if map { READ_KEY } else { CALL_ADDER };
+	state.data[PHASE] = if pair { READ_KEY } else { CALL_ADDER };
 	heap.write(id, state);
 	true
 }
@@ -150,7 +216,15 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> (Id, bool) {
 		}
 		READ_VALUE => {
 			state.edges[ENTRY] = slot;
-			CALL_ADDER
+			if state.data[FLAVOR] == OBJECT_ENTRIES {
+				COERCE_KEY
+			} else {
+				CALL_ADDER
+			}
+		}
+		COERCE_KEY => {
+			state.edges[KEY] = slot;
+			PUT_PROPERTY
 		}
 		CALL_ADDER => {
 			state.edges[KEY] = Id::NONE;
@@ -165,39 +239,52 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> (Id, bool) {
 }
 
 pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
-	let Some(flavor) = Flavor::decode(state.data[FLAVOR]) else {
-		return false;
-	};
+	let flavor = Flavor::decode(state.data[FLAVOR]);
+	let object_entries = state.data[FLAVOR] == OBJECT_ENTRIES;
+	let pair = flavor == Some(Flavor::Map) || object_entries;
 	let is = |id, kind| heap.get(id).is_some_and(|value| value.kind == kind);
 	let operand = |id| heap.get(id).filter(|value| value.kind == Kind::Operand);
 	let phase = state.data[PHASE];
-	phase <= INVALID
-		&& operand(state.edges[TARGET]).is_some_and(|target| {
+	let adder = state.edges[ADDER];
+	(if object_entries {
+		matches!(
+			phase,
+			START_ITERATOR..=READ_VALUE | COERCE_KEY | PUT_PROPERTY
+		)
+	} else {
+		flavor.is_some() && phase <= INVALID
+	}) && operand(state.edges[TARGET]).is_some_and(|target| {
+		if let Some(flavor) = flavor {
 			collection::backing(heap, target, flavor).is_some()
-		})
-		&& (if matches!(phase, GET_ADDER | START_ITERATOR | INVALID) {
-			is(state.edges[INPUT], Kind::Operand)
 		} else {
-			is(state.edges[INPUT], Kind::IteratorProtocol)
-		})
-		&& (if matches!(phase, GET_ADDER | INVALID) {
-			state.edges[ADDER] == Id::NONE
-		} else {
-			operand(state.edges[ADDER]).is_some_and(intrinsic::callable)
-		})
-		&& (if matches!(phase, READ_KEY | READ_VALUE) {
-			flavor == Flavor::Map
-				&& operand(state.edges[ENTRY])
-					.is_some_and(|entry| !coercion::is_primitive(entry))
-		} else if phase == CALL_ADDER {
-			is(state.edges[ENTRY], Kind::Operand)
-		} else {
-			state.edges[ENTRY] == Id::NONE
-		})
-		&& if flavor == Flavor::Map && matches!(phase, READ_VALUE | CALL_ADDER)
-		{
-			is(state.edges[KEY], Kind::Operand)
-		} else {
-			state.edges[KEY] == Id::NONE
+			target.data[0] == intrinsic::ORDINARY_OBJECT
+				&& is(target.edges[1], Kind::Object)
 		}
+	}) && (if matches!(phase, GET_ADDER | START_ITERATOR | INVALID) {
+		is(state.edges[INPUT], Kind::Operand)
+	} else {
+		is(state.edges[INPUT], Kind::IteratorProtocol)
+	}) && (if object_entries {
+		adder == Id::NONE
+			|| phase == PUT_PROPERTY && is(adder, Kind::PropertySearch)
+	} else if matches!(phase, GET_ADDER | INVALID) {
+		adder == Id::NONE
+	} else {
+		operand(adder).is_some_and(intrinsic::callable)
+	}) && (if matches!(phase, READ_KEY | READ_VALUE) {
+		pair && operand(state.edges[ENTRY])
+			.is_some_and(|entry| !coercion::is_primitive(entry))
+	} else if matches!(phase, CALL_ADDER | COERCE_KEY | PUT_PROPERTY) {
+		is(state.edges[ENTRY], Kind::Operand)
+	} else {
+		state.edges[ENTRY] == Id::NONE
+	}) && match phase {
+		PUT_PROPERTY => operand(state.edges[KEY]).is_some_and(|key| {
+			matches!(key.data[0], intrinsic::TEXT | intrinsic::SYMBOL)
+		}),
+		READ_VALUE | CALL_ADDER | COERCE_KEY if pair => {
+			is(state.edges[KEY], Kind::Operand)
+		}
+		_ => state.edges[KEY] == Id::NONE,
+	}
 }

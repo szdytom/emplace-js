@@ -566,6 +566,7 @@ pub(crate) enum Outcome {
 		flavor: crate::collection::Flavor,
 		input: Id,
 	},
+	StartObjectFromEntries(Id),
 	StartGroupBy {
 		input: Id,
 		callback: Id,
@@ -1264,6 +1265,18 @@ pub(crate) fn step<C>(
 					Outcome::StartObjectAssign(target)
 				} else {
 					Outcome::StepObjectAssign(cursor)
+				};
+				return (outcome, 1);
+			}
+			Builtin::ObjectFromEntries => {
+				let cursor = frame.edges[NAME_CURSOR];
+				let input = frame.edges[ARGUMENTS];
+				let outcome = if cursor != Id::NONE {
+					Outcome::StepCollectionInput(cursor)
+				} else if heap.get(input).is_none_or(object::is_nullish) {
+					Outcome::NotCallable
+				} else {
+					Outcome::StartObjectFromEntries(input)
 				};
 				return (outcome, 1);
 			}
@@ -4589,6 +4602,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								record.edges[NAME_CURSOR],
 								Kind::CollectionInput,
 							)
+					}
+					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::ObjectFromEntries)) => {
+						optional(record.edges[NAME_CURSOR], Kind::CollectionInput)
 					}
 					INVOKE_BUILTIN
 						if matches!(builtin, Some(Builtin::CollectionNext)) =>

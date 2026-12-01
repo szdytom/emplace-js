@@ -413,3 +413,53 @@ fn set_intersections_handle_mutations_duplicates_and_key_identity() {
 	"#,
 	);
 }
+
+#[test]
+fn entries_define_own_properties_after_ordered_reads_and_key_conversion() {
+	check_snapshots(
+		r#"
+		let trace = '';
+		const symbol = Symbol('entry');
+		const key = { [Symbol.toPrimitive](hint) {
+			if (hint !== 'string') throw 1;
+			trace += 'key;';
+			return 'inherited';
+		} };
+		Object.defineProperty(Object.prototype, 'inherited', {
+			set() { throw 2; }, configurable: true
+		});
+		const pair = Object.create({
+			get 0() { trace += '0;'; return key; },
+			get 1() { trace += '1;'; return 1; }
+		});
+		const result = Object.fromEntries.call(null, [
+			pair, [symbol, 19], ['__proto__', 'data'], ['inherited', 42], ['7', 'index']
+		]);
+		const descriptor = Object.getOwnPropertyDescriptor(result, 'inherited');
+		if (trace !== '0;1;key;' || Object.getPrototypeOf(result) !== Object.prototype ||
+		    result.__proto__ !== 'data' || result[symbol] !== 19 || result.inherited !== 42 ||
+		    Object.keys(result).join(',') !== '7,inherited,__proto__' ||
+		    !descriptor.enumerable || !descriptor.writable || !descriptor.configurable) throw 3;
+		if (Object.fromEntries(new Map([['word', 42]])).word !== 42) throw 4;
+
+		const sentinel = {};
+		function* source(value) {
+			try { yield value; yield ['ignored', false]; }
+			finally { trace += 'close;'; }
+		}
+		try { Object.fromEntries(source(42)); throw 5; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		try { Object.fromEntries(source({0: key, get 1() { throw sentinel; }})); throw 6; }
+		catch (error) { if (error !== sentinel) throw error; }
+		try { Object.fromEntries(source([{ toString() { throw sentinel; } }, 1])); throw 7; }
+		catch (error) { if (error !== sentinel) throw error; }
+		if (trace !== '0;1;key;close;close;close;') throw 8;
+		const broken = { [Symbol.iterator]() { return this; },
+			next() { throw sentinel; }, return() { trace += 'unexpected;'; return {}; }
+		};
+		try { Object.fromEntries(broken); throw 9; }
+		catch (error) { if (error !== sentinel || trace.endsWith('unexpected;')) throw error; }
+		throw result.inherited;
+	"#,
+	);
+}

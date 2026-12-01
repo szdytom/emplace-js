@@ -235,6 +235,7 @@ pub(crate) enum Builtin {
 	EncodeUriComponent,
 	DecodeUri,
 	DecodeUriComponent,
+	ObjectFromEntries,
 }
 
 impl Builtin {
@@ -447,6 +448,7 @@ impl Builtin {
 			205 => Self::EncodeUriComponent,
 			206 => Self::DecodeUri,
 			207 => Self::DecodeUriComponent,
+			208 => Self::ObjectFromEntries,
 			_ => return None,
 		})
 	}
@@ -709,6 +711,7 @@ impl Builtin {
 			}
 			Self::ObjectCreate => ("create", 2.0),
 			Self::ObjectAssign => ("assign", 2.0),
+			Self::ObjectFromEntries => ("fromEntries", 1.0),
 			Self::ObjectGroupBy | Self::MapGroupBy => ("groupBy", 2.0),
 			Self::ObjectSeal => ("seal", 1.0),
 			Self::ObjectFreeze => ("freeze", 1.0),
@@ -1126,6 +1129,7 @@ fn property_method(
 			b"create" => Some(Builtin::ObjectCreate),
 			b"assign" => Some(Builtin::ObjectAssign),
 			b"groupBy" => Some(Builtin::ObjectGroupBy),
+			b"fromEntries" => Some(Builtin::ObjectFromEntries),
 			b"getPrototypeOf" => Some(Builtin::ObjectGetPrototypeOf),
 			b"setPrototypeOf" => Some(Builtin::ObjectSetPrototypeOf),
 			b"hasOwn" => Some(Builtin::ObjectHasOwn),

@@ -6010,8 +6010,31 @@ fn invoke<C>(
 					)?;
 					return Ok(work);
 				}
+				Step::CoerceKey(key) => {
+					let mut resume = Record::new(Kind::Instruction);
+					resume.data[0] = Op::CollectionInputValue as u8;
+					resume.edges[1] = frame;
+					resume.edges[2] = state;
+					request_conversion(
+						heap,
+						job,
+						resume,
+						Op::ToPropertyKey,
+						heap.read(key),
+					)?;
+					return Ok(work);
+				}
+				Step::Stored(protocol) => {
+					leave_iterator_body(heap, job, protocol);
+					return Ok(work);
+				}
 				Step::TypeError => raise_runtime(heap, job, TYPE),
 			}
+		}
+		Outcome::StartObjectFromEntries(input) => {
+			let state = crate::collection_input::start_object(heap, input)?;
+			native::set_builtin_cursor(heap, frame, state);
+			return Ok(work);
 		}
 		Outcome::CreateCollectionIterator {
 			receiver,
