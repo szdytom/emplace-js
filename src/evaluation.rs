@@ -8289,7 +8289,14 @@ fn invoke<C>(
 			return Ok(work);
 		}
 		Outcome::PromiseExecutor(callback) => {
-			start_promise_executor(heap, job, callback, instruction.edges[2])?;
+			let prototype = script_construction_prototype(heap, frame)?;
+			start_promise_executor(
+				heap,
+				job,
+				callback,
+				instruction.edges[2],
+				prototype,
+			)?;
 			return Ok(work);
 		}
 		Outcome::PromiseTry {
@@ -9472,10 +9479,14 @@ fn start_promise_executor(
 	job: &mut Record,
 	callback: Record,
 	owner: Id,
+	prototype: Option<Id>,
 ) -> Result<(), MemoryError> {
 	heap.require(8)?;
 	let target =
 		install_promise_call(heap, job, owner, 2, Op::PromiseExecutorResult)?;
+	if let Some(prototype) = prototype {
+		object::set_prototype(heap, target, prototype);
+	}
 	let resolver = promise::resolver(heap, target)?;
 	let mut resolve = promise::resolving_function(
 		resolver,

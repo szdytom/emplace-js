@@ -1,5 +1,38 @@
 use emplace_js::{Interpreter, ScriptError, StepStatus, Value};
 
+#[test]
+fn promise_constructor_preserves_descriptors_species_and_subclass_prototypes() {
+	assert_snapshot_result(
+		r#"
+		const keys = Object.getOwnPropertyNames(Promise);
+		const species = Object.getOwnPropertyDescriptor(Promise, Symbol.species);
+		if (Object.getPrototypeOf(Promise) !== Function.prototype ||
+		    keys[0] !== 'length' || keys[1] !== 'name' || Promise.name !== 'Promise' ||
+		    Promise.length !== 1 || Promise.resolve.length !== 1 ||
+		    Promise.withResolvers.name !== 'withResolvers' || !species.get ||
+		    species.enumerable || !species.configurable || Promise[Symbol.species] !== Promise) throw 1;
+
+		class Derived extends Promise {
+			constructor(executor) { super(executor); }
+		}
+		const first = new Derived((resolve) => resolve(20));
+		if (Object.getPrototypeOf(first) !== Derived.prototype ||
+		    !(first instanceof Derived) || !(first instanceof Promise) ||
+		    first.constructor !== Derived || Derived[Symbol.species] !== Derived) throw 2;
+		function Alternative() {}
+		Alternative.prototype = Object.create(Promise.prototype);
+		const second = Reflect.construct(Promise, [(resolve) => resolve(22)], Alternative);
+		if (Object.getPrototypeOf(second) !== Alternative.prototype ||
+		    !(second instanceof Alternative) || !(second instanceof Promise)) throw 3;
+		try { Promise(() => {}); throw 4; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		throw await first + await second;
+		"#,
+		384 * 1024,
+		29,
+	);
+}
+
 fn thrown(number: f64) -> StepStatus {
 	StepStatus::Failed(ScriptError::Thrown(Value::Number(number)))
 }

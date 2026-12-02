@@ -22,7 +22,6 @@ pub(crate) const SYMBOL: u8 = 16;
 pub(crate) const BIGINT: u8 = 17;
 
 const MATH: u8 = 1;
-pub(crate) const PROMISE_CONSTRUCTOR: u8 = 3;
 const JSON: u8 = 4;
 const REFLECT: u8 = 5;
 const BUILTIN_LOW: usize = 1;
@@ -597,6 +596,7 @@ impl Builtin {
 				| Self::Iterator
 				| Self::RegExp
 				| Self::ErrorConstructor
+				| Self::PromiseConstructor
 		)
 	}
 
@@ -931,6 +931,14 @@ impl Builtin {
 			Self::PromiseThen => ("then", 2.0),
 			Self::PromiseCatch => ("catch", 1.0),
 			Self::PromiseFinally => ("finally", 1.0),
+			Self::PromiseAll => ("all", 1.0),
+			Self::PromiseAllSettled => ("allSettled", 1.0),
+			Self::PromiseAny => ("any", 1.0),
+			Self::PromiseRace => ("race", 1.0),
+			Self::PromiseReject => ("reject", 1.0),
+			Self::PromiseResolve => ("resolve", 1.0),
+			Self::PromiseTry => ("try", 1.0),
+			Self::PromiseWithResolvers => ("withResolvers", 0.0),
 			Self::ObjectValues => ("values", 1.0),
 			Self::ObjectEntries => ("entries", 1.0),
 			Self::ObjectDefineProperties => ("defineProperties", 2.0),
@@ -1185,6 +1193,7 @@ pub(crate) fn materialize(
 		Some(Builtin::Boolean) => crate::boolean::constructor(heap)?,
 		Some(Builtin::BigInt) => crate::bigint::constructor(heap)?,
 		Some(Builtin::RegExp) => crate::regexp::constructor(heap)?,
+		Some(Builtin::PromiseConstructor) => object::promise_constructor(heap)?,
 		Some(Builtin::ErrorConstructor) => error::constructor(
 			heap,
 			error::Class::decode(value.data[3]).unwrap(),
@@ -1244,20 +1253,6 @@ pub(crate) fn property(
 	let (name, length) = read_name(heap, instruction);
 	let name = &name[..length];
 
-	if is_promise_constructor(owner) {
-		match name {
-			b"prototype" => {
-				return Ok(Some(object::ordinary(object::promise_prototype(
-					heap,
-				)?)));
-			}
-			b"name" => {
-				return Ok(Some(text::operand(text::ascii(heap, "Promise")?)));
-			}
-			b"length" => return Ok(Some(number_operand(1.0))),
-			_ => {}
-		}
-	}
 	if callable(owner) {
 		let method = match name {
 			b"call" => Some(Builtin::FunctionCall),
@@ -1343,14 +1338,11 @@ pub(crate) fn property(
 }
 
 pub(crate) fn promise_constructor() -> Record {
-	let mut value = Record::new(crate::heap::Kind::Operand);
-	value.data[0] = NAMESPACE;
-	value.data[1] = PROMISE_CONSTRUCTOR;
-	value
+	callable_value(Builtin::PromiseConstructor)
 }
 
 pub(crate) fn is_promise_constructor(value: Record) -> bool {
-	value.data[0] == NAMESPACE && value.data[1] == PROMISE_CONSTRUCTOR
+	Builtin::from_operand(value) == Some(Builtin::PromiseConstructor)
 }
 
 fn is_math(owner: Record) -> bool {
@@ -1463,18 +1455,6 @@ fn property_method(
 		(MATH, b"max") => Some(Builtin::Max),
 		(MATH, b"min") => Some(Builtin::Min),
 		(MATH, b"hypot") => Some(Builtin::Hypot),
-		(PROMISE_CONSTRUCTOR, b"resolve") => Some(Builtin::PromiseResolve),
-		(PROMISE_CONSTRUCTOR, b"reject") => Some(Builtin::PromiseReject),
-		(PROMISE_CONSTRUCTOR, b"withResolvers") => {
-			Some(Builtin::PromiseWithResolvers)
-		}
-		(PROMISE_CONSTRUCTOR, b"all") => Some(Builtin::PromiseAll),
-		(PROMISE_CONSTRUCTOR, b"race") => Some(Builtin::PromiseRace),
-		(PROMISE_CONSTRUCTOR, b"try") => Some(Builtin::PromiseTry),
-		(PROMISE_CONSTRUCTOR, b"allSettled") => {
-			Some(Builtin::PromiseAllSettled)
-		}
-		(PROMISE_CONSTRUCTOR, b"any") => Some(Builtin::PromiseAny),
 		(JSON, b"parse") => Some(Builtin::JsonParse),
 		(JSON, b"stringify") => Some(Builtin::JsonStringify),
 		(REFLECT, b"getPrototypeOf") => Some(Builtin::ReflectGetPrototypeOf),
@@ -1500,7 +1480,7 @@ pub(crate) fn callable(value: Record) -> bool {
 	matches!(
 		value.data[0],
 		SCRIPT_FUNCTION | NATIVE_FUNCTION | BUILTIN_FUNCTION
-	) || value.data[0] == NAMESPACE && value.data[1] == PROMISE_CONSTRUCTOR
+	)
 }
 
 pub(crate) fn is_bound(value: Record) -> bool {
@@ -1512,7 +1492,6 @@ pub(crate) fn constructable(heap: &Heap<'_>, value: Record) -> bool {
 		SCRIPT_FUNCTION => {
 			crate::lexical::is_constructor(heap.read(value.edges[1]))
 		}
-		NAMESPACE => value.data[1] == PROMISE_CONSTRUCTOR,
 		BUILTIN_FUNCTION if is_bound(value) => {
 			crate::bound::constructable(heap.read(value.edges[1]))
 		}
@@ -1542,6 +1521,7 @@ pub(crate) fn constructable(heap: &Heap<'_>, value: Record) -> bool {
 					| Builtin::Symbol
 					| Builtin::String
 					| Builtin::ErrorConstructor
+					| Builtin::PromiseConstructor
 			)
 		),
 		_ => false,
@@ -1813,10 +1793,7 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 		&& match operand.data[0] {
 			PRIMITIVE | NATIVE_FUNCTION => true,
 			NAMESPACE => {
-				matches!(
-					operand.data[1],
-					MATH | PROMISE_CONSTRUCTOR | JSON | REFLECT
-				)
+				matches!(operand.data[1], MATH | JSON | REFLECT)
 			}
 			BUILTIN_FUNCTION => match Builtin::from_operand(operand) {
 				Some(

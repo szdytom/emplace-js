@@ -990,13 +990,6 @@ pub(crate) fn step<C>(
 				}
 			}
 			match function.data[0] {
-				intrinsic::NAMESPACE
-					if function.data[1] == intrinsic::PROMISE_CONSTRUCTOR
-						&& frame.data[CONSTRUCT] != 0 =>
-				{
-					set_frame_builtin(&mut frame, Builtin::PromiseConstructor);
-					frame.data[PHASE] = INVOKE_BUILTIN;
-				}
 				intrinsic::NATIVE_FUNCTION if frame.data[CONSTRUCT] == 0 => {
 					frame.set_number(BINDING, function.number(16));
 					frame.data[PHASE] = RESERVE_COMPLETION;
@@ -1265,6 +1258,9 @@ pub(crate) fn step<C>(
 				return (outcome, 1);
 			}
 			Builtin::PromiseConstructor => {
+				if frame.data[CONSTRUCT] == 0 {
+					return (Outcome::NotCallable, 1);
+				}
 				let result = heap
 					.get(frame.edges[ARGUMENTS])
 					.filter(|&value| intrinsic::callable(value));

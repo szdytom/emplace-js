@@ -729,6 +729,52 @@ pub(crate) fn promise_prototype(
 	Ok(prototype)
 }
 
+pub(crate) fn promise_constructor(
+	heap: &mut Heap<'_>,
+) -> Result<Id, MemoryError> {
+	use crate::intrinsic::Builtin;
+	let existing = find_builtin(heap, Builtin::PromiseConstructor, 0);
+	if existing != Id::NONE {
+		return Ok(existing);
+	}
+	const METHODS: &[(&str, Builtin)] = &[
+		("all", Builtin::PromiseAll),
+		("allSettled", Builtin::PromiseAllSettled),
+		("any", Builtin::PromiseAny),
+		("race", Builtin::PromiseRace),
+		("reject", Builtin::PromiseReject),
+		("resolve", Builtin::PromiseResolve),
+		("try", Builtin::PromiseTry),
+		("withResolvers", Builtin::PromiseWithResolvers),
+	];
+	let parent = function_prototype_intrinsic(heap)?;
+	let prototype = promise_prototype(heap)?;
+	heap.require(
+		builtin_slots(heap)
+			+ 10
+			+ packed_intrinsic_slots(METHODS.iter().map(|&(name, _)| name))
+			+ crate::symbol::well_known_slots(heap, crate::symbol::SPECIES),
+	)?;
+	let constructor = allocate_builtin(
+		heap,
+		Builtin::PromiseConstructor,
+		0,
+		parent,
+		prototype,
+	)?;
+	define_constructor_metadata(heap, constructor, prototype, "Promise", 1.0)?;
+	add_packed_intrinsics(
+		heap,
+		constructor,
+		METHODS
+			.iter()
+			.map(|&(name, method)| (name, intrinsic::callable_value(method))),
+	)?;
+	add_species_getter(heap, constructor)?;
+	publish_builtin(heap, constructor)?;
+	Ok(constructor)
+}
+
 fn realm_extras(heap: &Heap<'_>) -> Id {
 	heap.get(heap.realm())
 		.map_or(Id::NONE, |realm| realm.edges[REALM_EXTRAS])
@@ -1640,6 +1686,7 @@ fn valid_constructor_variant(record: Record) -> bool {
 			| Builtin::Iterator
 			| Builtin::BigInt
 			| Builtin::RegExp
+			| Builtin::PromiseConstructor
 			| Builtin::Boolean,
 		) => variant == 0,
 		_ => false,

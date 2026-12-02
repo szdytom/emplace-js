@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 244 |
+| 8 | 4 | Format version, currently 245 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -247,6 +247,10 @@ All payload integers are unsigned unless otherwise specified.
 Error construction retains the newly allocated object through message
 conversion and cause lookup. AggregateError then consumes its iterable
 into the errors array one element at a time.
+
+The Promise constructor uses the realm's built-in function registry.
+A promise constructed with a different new target records the target's
+instance prototype before invoking the executor.
 
 A Date parser or single-value constructor retains its converted operand in
 the native frame. Calendar construction uses the Date calendar record for
