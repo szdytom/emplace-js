@@ -1379,7 +1379,7 @@ fn advance<C>(
 			}
 			if matches!(op, Op::DefineProperty | Op::SetProperty) {
 				let rhs = heap.read(job.edges[STACK]);
-				let target = heap.read(rhs.edges[0]);
+				let target = property_owner_operand(heap, rhs.edges[0], None)?;
 				if target.kind == Kind::SuperReference {
 					set_super_property(
 						heap,
@@ -1411,7 +1411,11 @@ fn advance<C>(
 				return Ok(1);
 			}
 			if op == Op::GetProperty {
-				let target = heap.read(job.edges[STACK]);
+				let target = property_owner_operand(
+					heap,
+					job.edges[STACK],
+					Some(instruction),
+				)?;
 				match target.data[0] {
 					intrinsic::MODULE_NAMESPACE => {
 						namespace_property(
@@ -1950,7 +1954,7 @@ fn index_property(
 	let write = op != Op::GetIndex;
 	let index_id = if write { value.edges[0] } else { top };
 	let index = heap.read(index_id);
-	let base = heap.read(index.edges[0]);
+	let base = property_owner_operand(heap, index.edges[0], None)?;
 	if base.kind == Kind::SuperReference {
 		if base.edges[1] == Id::NONE {
 			raise_runtime(heap, job, TYPE);
@@ -2079,7 +2083,8 @@ fn index_property(
 			&& let Some(name) = key.name()
 		{
 			let named = name_instruction(instruction, name);
-			if let Some(mut result) = intrinsic::property(heap, base, named)? {
+			if let Some(result) = intrinsic::property(heap, base, named)? {
+				let mut result = intrinsic::materialize(heap, result)?;
 				result.edges[0] = base.edges[0];
 				heap.write(top, result);
 				job.edges[ACTIVE] = instruction.edges[0];
@@ -3213,6 +3218,7 @@ fn object_property(
 			Record::new(Kind::Operand)
 		};
 		attach_receiver(heap, &mut value, receiver)?;
+		let mut value = intrinsic::materialize(heap, value)?;
 		value.edges[0] = target.edges[0];
 		heap.write(id, value);
 	} else {
@@ -4517,6 +4523,7 @@ fn delete_own_property(
 	key: PropertyKey,
 	cursor: &mut Id,
 ) -> Result<Option<bool>, MemoryError> {
+	let owner = intrinsic::materialize_method_owner(heap, owner)?;
 	let id = owner.edges[1];
 	let name = key.name();
 	if owner.data[0] == intrinsic::TYPED_ARRAY
@@ -4749,6 +4756,7 @@ pub(crate) fn has_property(
 	describe: bool,
 ) -> Result<PropertyPresence, MemoryError> {
 	use PropertyPresence::{Absent, Pending, Present, Uninitialized};
+	let owner = intrinsic::materialize_method_owner(heap, owner)?;
 	let property_key = PropertyKey::from_operand(heap, key).unwrap();
 	let own = own || property_key.is_private(heap);
 	let name = property_key.name();
@@ -5160,6 +5168,34 @@ fn attach_receiver(
 	Ok(())
 }
 
+fn property_owner_operand(
+	heap: &mut Heap<'_>,
+	slot: Id,
+	read: Option<Record>,
+) -> Result<Record, MemoryError> {
+	let original = heap.read(slot);
+	if original.kind != Kind::Operand
+		|| original.data[0] != intrinsic::BUILTIN_FUNCTION
+		|| original.edges[1] != Id::NONE
+	{
+		return Ok(original);
+	}
+	let call_reference = read.is_some_and(|instruction| {
+		named(heap, instruction, b"call")
+			|| named(heap, instruction, b"apply")
+			|| named(heap, instruction, b"bind")
+	});
+	let value = if call_reference {
+		intrinsic::materialize(heap, original)?
+	} else {
+		intrinsic::materialize_method_owner(heap, original)?
+	};
+	if value.edges[1] != original.edges[1] {
+		heap.write(slot, value);
+	}
+	Ok(value)
+}
+
 pub(crate) fn release_await(heap: &mut Heap<'_>, task: Id) {
 	let id = heap.read(task).edges[module::CURRENT];
 	let mut job = heap.read(id);
@@ -5229,6 +5265,9 @@ fn invoke<C>(
 			}
 		}
 		job.edges[NATIVE] = frame;
+		return Ok(1);
+	}
+	if native::prepare_property_target(heap, frame)? {
 		return Ok(1);
 	}
 	let (outcome, mut work) = native::step(
@@ -11365,6 +11404,7 @@ fn execute(
 				value.edges[0] = operand.edges[0];
 				property = value;
 			}
+			let property = intrinsic::materialize(heap, property)?;
 			heap.write(id, property);
 		}
 		Op::ReturnEval => {
@@ -11570,7 +11610,11 @@ pub(crate) fn equal(left: &Record, right: &Record) -> bool {
 			intrinsic::Builtin::from_operand(*left)
 				== intrinsic::Builtin::from_operand(*right)
 				&& left.data[3] == right.data[3]
-				&& left.edges[1] == right.edges[1]
+				&& (left.edges[1] == right.edges[1]
+					|| left.edges[1] == Id::NONE
+						&& object::backed_builtin(*right)
+					|| right.edges[1] == Id::NONE
+						&& object::backed_builtin(*left))
 		}
 		intrinsic::SCRIPT_FUNCTION
 		| intrinsic::TEXT

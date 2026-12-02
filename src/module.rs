@@ -327,6 +327,11 @@ impl<'mem> Interpreter<'mem> {
 				lexical::BindingRead::Indirect(target) => binding = target,
 				lexical::BindingRead::Uninitialized => break,
 				lexical::BindingRead::Value(operand) => {
+					let operand = crate::intrinsic::materialize_method_owner(
+						&mut self.heap,
+						operand,
+					)
+					.map_err(ExportError::Memory)?;
 					if let Some(object) = object::operand_id(operand) {
 						return self
 							.retain(object)

@@ -17,6 +17,84 @@ fn drive(interpreter: &mut Interpreter<'_>) -> StepStatus {
 }
 
 #[test]
+fn intrinsic_methods_keep_mutable_properties_and_aliases_across_snapshots() {
+	let mut memory = vec![0; 192 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(r#"
+		const method = String.prototype.toUpperCase;
+		const signature = Object.getOwnPropertyDescriptor(method, 'length');
+		if (signature.value !== 0 || signature.writable || signature.enumerable ||
+		    !signature.configurable || Object.getPrototypeOf(method) !== Function.prototype ||
+		    Object.getOwnPropertyDescriptor(String.prototype, 'toUpperCase').value !== method)
+		    throw 1;
+		Object.defineProperty(method, 'name', {value: 'upper', configurable: true});
+		method.extra = 42;
+		delete method.length;
+		if (String.prototype.toUpperCase !== method || ''.toUpperCase.extra !== 42 ||
+		    method.name !== 'upper' || method.hasOwnProperty('length') ||
+		    String.prototype.toLowerCase.extra !== undefined ||
+		    method.call('ß') !== 'SS') throw 2;
+		const iterator = Array.prototype[Symbol.iterator];
+		iterator.extra = 'shared';
+		if (iterator !== Array.prototype.values || [].values.extra !== 'shared' ||
+		    Object.getOwnPropertyDescriptor(Array.prototype, Symbol.iterator).value !== iterator ||
+		    [7].values().next().value !== 7) throw 3;
+		const get = Object.getOwnPropertyDescriptor(
+			Object.getPrototypeOf(Uint8Array).prototype, 'length').get;
+		get.tag = 'getter';
+		if (get !== Object.getOwnPropertyDescriptor(
+			Object.getPrototypeOf(Uint8Array).prototype, 'length').get ||
+			get.tag !== 'getter' || get.call(new Uint8Array(2)) !== 2) throw 4;
+		throw method.extra;
+	"#).unwrap();
+	for boundary in 0..1800 {
+		let status = interpreter.step(29);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("intrinsic method property test did not finish");
+}
+
+#[test]
+fn a_builtin_method_export_can_be_retained_by_the_host() {
+	let mut memory = [0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	let module = ModuleId(17);
+	interpreter
+		.start_named_module(
+			module,
+			"export const upper = String.prototype.toUpperCase;",
+		)
+		.unwrap();
+	assert_eq!(drive(&mut interpreter), StepStatus::Complete);
+	let value = interpreter.module_export(module, "upper").unwrap().unwrap();
+	assert!(matches!(value, HostValue::Object(_)));
+	interpreter.define_global("upper", value).unwrap();
+	interpreter
+		.start_module(
+			"throw upper === String.prototype.toUpperCase && upper.call('ß') === 'SS';",
+		)
+		.unwrap();
+	assert_eq!(
+		drive(&mut interpreter),
+		StepStatus::Failed(ScriptError::Thrown(Value::Boolean(true)))
+	);
+}
+
+#[test]
 fn boolean_wrappers_share_prototypes_and_retain_internal_values_on_restore() {
 	let source = r#"
 		if (Boolean() || Boolean(null) || Boolean(false) || Boolean(0n) ||

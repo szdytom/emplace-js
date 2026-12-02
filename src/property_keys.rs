@@ -79,6 +79,7 @@ pub(crate) fn start(
 	input: Record,
 	mode: Mode,
 ) -> Result<Id, MemoryError> {
+	let input = intrinsic::materialize_method_owner(heap, input)?;
 	heap.require(2)?;
 	let mut state = Record::new(Kind::PropertyKeys);
 	state.edges[RESULT] = array::allocate(heap, 0)?;

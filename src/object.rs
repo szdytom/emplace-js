@@ -1049,28 +1049,16 @@ pub(crate) fn add_species_getter(
 }
 
 pub(crate) fn backed_builtin(value: Record) -> bool {
-	value.data[0] == intrinsic::BUILTIN_FUNCTION
-		&& value.edges[1] != Id::NONE
-		&& matches!(
-			intrinsic::Builtin::from_operand(value),
-			Some(
-				intrinsic::Builtin::TypedArray
-					| intrinsic::Builtin::TypedArrayIntrinsic
-					| intrinsic::Builtin::ArrayBuffer
-					| intrinsic::Builtin::Function
-					| intrinsic::Builtin::GeneratorFunction
-					| intrinsic::Builtin::AsyncFunction
-					| intrinsic::Builtin::AsyncGeneratorFunction
-					| intrinsic::Builtin::Map
-					| intrinsic::Builtin::Set
-					| intrinsic::Builtin::Date
-					| intrinsic::Builtin::Number
-					| intrinsic::Builtin::Boolean
-					| intrinsic::Builtin::BigInt
-					| intrinsic::Builtin::RegExp
-					| intrinsic::Builtin::Iterator
+	use crate::intrinsic::Builtin;
+	value.edges[1] != Id::NONE
+		&& Builtin::from_operand(value).is_some_and(|builtin| {
+			!matches!(
+				builtin,
+				Builtin::BoundFunction
+					| Builtin::PromiseResolveFunction
+					| Builtin::PromiseRejectFunction
 			)
-		)
+		})
 }
 
 fn builtin_code(record: Record) -> Option<intrinsic::Builtin> {
@@ -1126,6 +1114,30 @@ pub(crate) fn publish_builtin(
 	record.edges[BUILTIN_NEXT] = extra_intrinsic(heap, BUILTIN_OBJECTS);
 	heap.write(id, record);
 	set_extra_intrinsic(heap, BUILTIN_OBJECTS, id)
+}
+
+pub(crate) fn builtin_method(
+	heap: &mut Heap<'_>,
+	builtin: intrinsic::Builtin,
+	variant: u8,
+	name: &str,
+	length: f64,
+) -> Result<Id, MemoryError> {
+	let existing = find_builtin(heap, builtin, variant);
+	if existing != Id::NONE {
+		return Ok(existing);
+	}
+	let prototype = function_prototype_intrinsic(heap)?;
+	let name_chunks = name.len().div_ceil(syntax::CHUNK_BYTES) as u32;
+	heap.require(5 + name_chunks + builtin_slots(heap))?;
+	let method = allocate_builtin(heap, builtin, variant, prototype, Id::NONE)?;
+	let mut arity = Record::new(Kind::Operand);
+	Value::Number(length).encode(&mut arity);
+	add_intrinsic_property(heap, method, "length", arity, CONFIGURABLE)?;
+	let name = crate::text::operand(crate::text::ascii(heap, name)?);
+	add_intrinsic_property(heap, method, "name", name, CONFIGURABLE)?;
+	publish_builtin(heap, method)?;
+	Ok(method)
 }
 
 pub(crate) fn builtin_instance_prototype(
@@ -1350,6 +1362,7 @@ pub(crate) fn operand_prototype(
 	value: Record,
 	box_strings: bool,
 ) -> Result<Option<Id>, MemoryError> {
+	let value = intrinsic::materialize(heap, value)?;
 	let parent = if stores_properties(value) {
 		prototype(heap, heap.read(value.edges[1]))?
 	} else if intrinsic::callable(value) {
@@ -1581,38 +1594,36 @@ pub(crate) fn valid_realm_extras(heap: &Heap<'_>, extras: Record) -> bool {
 		&& valid_builtin_list(heap, extras.edges[BUILTIN_OBJECTS])
 }
 
-fn builtin_index(record: Record) -> Option<u8> {
+fn valid_constructor_variant(record: Record) -> bool {
+	use crate::intrinsic::Builtin;
 	let variant = record.data[BUILTIN_VARIANT];
-	match builtin_code(record)? {
-		intrinsic::Builtin::TypedArray => {
-			crate::buffer::Element::decode(variant).map(|element| {
-				if element.uses_bigint() {
-					variant + 11
-				} else {
-					variant
-				}
-			})
+	match builtin_code(record) {
+		Some(Builtin::TypedArray) => {
+			crate::buffer::Element::decode(variant).is_some()
 		}
-		intrinsic::Builtin::TypedArrayIntrinsic if variant == 0 => Some(0),
-		intrinsic::Builtin::ArrayBuffer if variant == 0 => Some(11),
-		intrinsic::Builtin::Function if variant == 0 => Some(12),
-		intrinsic::Builtin::GeneratorFunction if variant == 0 => Some(13),
-		intrinsic::Builtin::AsyncFunction if variant == 0 => Some(14),
-		intrinsic::Builtin::AsyncGeneratorFunction if variant == 0 => Some(15),
-		intrinsic::Builtin::Map if variant == 0 => Some(16),
-		intrinsic::Builtin::Set if variant == 0 => Some(17),
-		intrinsic::Builtin::Date if variant == 0 => Some(18),
-		intrinsic::Builtin::Number if variant == 0 => Some(19),
-		intrinsic::Builtin::Iterator if variant == 0 => Some(20),
-		intrinsic::Builtin::BigInt if variant == 0 => Some(21),
-		intrinsic::Builtin::RegExp if variant == 0 => Some(24),
-		intrinsic::Builtin::Boolean if variant == 0 => Some(25),
-		_ => None,
+		Some(
+			Builtin::TypedArrayIntrinsic
+			| Builtin::ArrayBuffer
+			| Builtin::Function
+			| Builtin::GeneratorFunction
+			| Builtin::AsyncFunction
+			| Builtin::AsyncGeneratorFunction
+			| Builtin::Map
+			| Builtin::Set
+			| Builtin::Date
+			| Builtin::Number
+			| Builtin::Iterator
+			| Builtin::BigInt
+			| Builtin::RegExp
+			| Builtin::Boolean,
+		) => variant == 0,
+		_ => false,
 	}
 }
 
-fn valid_builtin_list(heap: &Heap<'_>, mut next: Id) -> bool {
-	let mut seen = 0u32;
+fn valid_builtin_list(heap: &Heap<'_>, head: Id) -> bool {
+	let mut next = head;
+	let mut limit = heap.end();
 	while next != Id::NONE {
 		let Some(record) = heap
 			.get(next)
@@ -1620,14 +1631,24 @@ fn valid_builtin_list(heap: &Heap<'_>, mut next: Id) -> bool {
 		else {
 			return false;
 		};
-		let Some(index) = builtin_index(record) else {
+		let Some(code) = builtin_code(record) else {
 			return false;
 		};
-		let mask = 1 << index;
-		if seen & mask != 0 {
+		if limit == 0 {
 			return false;
 		}
-		seen |= mask;
+		limit -= 1;
+		let mut prior = head;
+		while prior != next {
+			let previous = heap.read(prior);
+			if builtin_code(previous) == Some(code)
+				&& previous.data[BUILTIN_VARIANT]
+					== record.data[BUILTIN_VARIANT]
+			{
+				return false;
+			}
+			prior = previous.edges[BUILTIN_NEXT];
+		}
 		next = record.edges[BUILTIN_NEXT];
 	}
 	true
@@ -1637,7 +1658,12 @@ pub(crate) fn valid_builtin(heap: &Heap<'_>, record: Record) -> bool {
 	let kind =
 		|id, expected| heap.get(id).is_some_and(|value| value.kind == expected);
 	let parent = record.edges[PROTOTYPE];
-	builtin_index(record).is_some()
+	let constructor = valid_constructor_variant(record);
+	(constructor
+		|| builtin_code(record).is_some_and(|code| {
+			intrinsic::method_metadata(heap, code, record.data[BUILTIN_VARIANT])
+				.is_some()
+		}))
 		&& (record.edges[PROPERTIES] == Id::NONE
 			|| kind(record.edges[PROPERTIES], Kind::Property))
 		&& (record.edges[BUILTIN_NEXT] == Id::NONE
@@ -1653,8 +1679,10 @@ pub(crate) fn valid_builtin(heap: &Heap<'_>, record: Record) -> bool {
 					instance.kind == Kind::Function
 						&& instance.data[lexical::FUNCTION_INTRINSIC] == 1
 				})
-		} else {
+		} else if constructor {
 			kind(record.edges[BUILTIN_INSTANCE], Kind::Object)
+		} else {
+			record.edges[BUILTIN_INSTANCE] == Id::NONE
 		}
 		&& match builtin_code(record) {
 			Some(intrinsic::Builtin::Iterator) => {
@@ -1670,13 +1698,11 @@ pub(crate) fn valid_builtin(heap: &Heap<'_>, record: Record) -> bool {
 }
 
 pub(crate) fn valid_builtin_operand(heap: &Heap<'_>, operand: Record) -> bool {
-	operand.edges[2] == Id::NONE
-		&& heap.get(operand.edges[1]).is_some_and(|record| {
-			record.kind == Kind::BuiltinObject
-				&& builtin_code(record)
-					== intrinsic::Builtin::from_operand(operand)
-				&& record.data[BUILTIN_VARIANT] == operand.data[3]
-		})
+	heap.get(operand.edges[1]).is_some_and(|record| {
+		record.kind == Kind::BuiltinObject
+			&& builtin_code(record) == intrinsic::Builtin::from_operand(operand)
+			&& record.data[BUILTIN_VARIANT] == operand.data[3]
+	})
 }
 
 pub(crate) fn from_id(heap: &Heap<'_>, object: Id) -> Option<Record> {
@@ -2155,7 +2181,10 @@ pub(crate) fn descriptor_object(
 		Value::Boolean(flags & WRITABLE != 0).encode(&mut writable);
 		[("value", value), ("writable", writable)]
 	};
-	descriptor(heap, fields, flags)
+	let [(first_name, first), (second_name, second)] = fields;
+	let first = intrinsic::materialize(heap, first)?;
+	let second = intrinsic::materialize(heap, second)?;
+	descriptor(heap, [(first_name, first), (second_name, second)], flags)
 }
 
 fn descriptor(

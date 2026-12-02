@@ -1112,6 +1112,24 @@ pub(crate) fn callable_value(builtin: Builtin) -> Record {
 	operand
 }
 
+pub(crate) fn method_metadata(
+	heap: &Heap<'_>,
+	builtin: Builtin,
+	variant: u8,
+) -> Option<(&'static str, f64)> {
+	if matches!(
+		builtin,
+		Builtin::Symbol
+			| Builtin::BoundFunction
+			| Builtin::PromiseResolveFunction
+			| Builtin::PromiseRejectFunction
+	) || constructable(heap, callable_value(builtin))
+	{
+		return None;
+	}
+	builtin.signature(variant)
+}
+
 pub(crate) fn materialize(
 	heap: &mut Heap<'_>,
 	value: Record,
@@ -1152,11 +1170,33 @@ pub(crate) fn materialize(
 		Some(Builtin::AsyncGeneratorFunction) => {
 			crate::async_generator::constructor(heap)?
 		}
-		_ => return Ok(value),
+		Some(builtin) => object::find_builtin(heap, builtin, value.data[3]),
+		None => return Ok(value),
 	};
+	if id == Id::NONE {
+		return Ok(value);
+	}
 	let mut result = object::from_id(heap, id).unwrap();
+	result.data[2] = value.data[2];
 	result.edges[0] = value.edges[0];
+	result.edges[SCRIPT_RECEIVER] = value.edges[SCRIPT_RECEIVER];
 	Ok(result)
+}
+
+pub(crate) fn materialize_method_owner(
+	heap: &mut Heap<'_>,
+	mut value: Record,
+) -> Result<Record, MemoryError> {
+	if value.kind == crate::heap::Kind::Operand
+		&& value.edges[1] == Id::NONE
+		&& let Some(builtin) = Builtin::from_operand(value)
+		&& let Some((name, length)) =
+			method_metadata(heap, builtin, value.data[3])
+	{
+		value.edges[1] =
+			object::builtin_method(heap, builtin, value.data[3], name, length)?;
+	}
+	Ok(value)
 }
 
 pub(crate) fn property(
@@ -1687,6 +1727,10 @@ pub(crate) fn math_argument_chunk(
 }
 
 pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
+	let backed = object::backed_builtin(operand);
+	if backed && !object::valid_builtin_operand(heap, operand) {
+		return false;
+	}
 	if operand.data[SPREAD_ARGUMENT] > u8::from(operand.data[0] == ARRAY) {
 		return false;
 	}
@@ -1711,9 +1755,6 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 		BUILTIN_FUNCTION if is_bound(operand) => {
 			Some(crate::heap::Kind::BoundFunction)
 		}
-		BUILTIN_FUNCTION if object::backed_builtin(operand) => {
-			return object::valid_builtin_operand(heap, operand);
-		}
 		BUILTIN_FUNCTION
 			if matches!(
 				Builtin::from_operand(operand),
@@ -1737,7 +1778,7 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 					|receiver| receiver.kind == crate::heap::Kind::Operand,
 				));
 	}
-	operand.edges[1] == Id::NONE
+	(operand.edges[1] == Id::NONE || backed)
 		&& match operand.data[0] {
 			PRIMITIVE | NATIVE_FUNCTION => true,
 			NAMESPACE => {
@@ -1800,7 +1841,9 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 						&& crate::buffer::Element::decode(operand.data[3])
 							.is_some()
 				}
-				Some(Builtin::TypedArrayIntrinsic) => false,
+				Some(Builtin::TypedArrayIntrinsic) => {
+					backed && operand.edges[2] == Id::NONE
+				}
 				Some(Builtin::MathNumeric) => {
 					operand.edges[2] == Id::NONE
 						&& math::method(operand.data[3]).is_some()

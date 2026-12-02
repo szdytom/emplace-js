@@ -69,6 +69,87 @@ fn set_frame_builtin(frame: &mut Record, builtin: Builtin) {
 		.copy_from_slice(&(builtin as u16).to_le_bytes());
 }
 
+pub(crate) fn prepare_property_target(
+	heap: &mut Heap<'_>,
+	frame: Id,
+) -> Result<bool, MemoryError> {
+	let frame = heap.read(frame);
+	if frame.data[PHASE] != INVOKE_BUILTIN {
+		return Ok(false);
+	}
+	let builtin = frame_builtin(frame);
+	let target = match builtin {
+		Some(
+			Builtin::HasOwnProperty
+			| Builtin::PropertyIsEnumerable
+			| Builtin::ObjectIsPrototypeOf
+			| Builtin::ObjectToString
+			| Builtin::ObjectValueOf,
+		) => frame.edges[GLOBAL],
+		Some(
+			Builtin::ObjectCreate
+			| Builtin::ObjectAssign
+			| Builtin::ObjectGetPrototypeOf
+			| Builtin::ReflectGetPrototypeOf
+			| Builtin::ObjectSetPrototypeOf
+			| Builtin::ReflectSetPrototypeOf
+			| Builtin::ObjectHasOwn
+			| Builtin::ReflectHas
+			| Builtin::ObjectKeys
+			| Builtin::ObjectValues
+			| Builtin::ObjectEntries
+			| Builtin::ObjectGetOwnPropertyNames
+			| Builtin::ObjectGetOwnPropertySymbols
+			| Builtin::ReflectOwnKeys
+			| Builtin::ObjectGetOwnPropertyDescriptor
+			| Builtin::ReflectGetOwnPropertyDescriptor
+			| Builtin::ObjectGetOwnPropertyDescriptors
+			| Builtin::ObjectDefineProperty
+			| Builtin::ReflectDefineProperty
+			| Builtin::ObjectDefineProperties
+			| Builtin::ReflectDeleteProperty
+			| Builtin::ObjectPreventExtensions
+			| Builtin::ReflectPreventExtensions
+			| Builtin::ObjectIsExtensible
+			| Builtin::ReflectIsExtensible
+			| Builtin::ObjectSeal
+			| Builtin::ObjectFreeze
+			| Builtin::ObjectIsSealed
+			| Builtin::ObjectIsFrozen,
+		) => frame.edges[ARGUMENTS],
+		_ => return Ok(false),
+	};
+	if materialize_target(heap, target)? {
+		return Ok(true);
+	}
+	let extra = match builtin {
+		Some(
+			Builtin::ObjectSetPrototypeOf | Builtin::ReflectSetPrototypeOf,
+		) => heap.get(target).map_or(Id::NONE, |value| value.edges[0]),
+		Some(Builtin::ObjectIsPrototypeOf) => frame.edges[ARGUMENTS],
+		_ => Id::NONE,
+	};
+	materialize_target(heap, extra)
+}
+
+fn materialize_target(
+	heap: &mut Heap<'_>,
+	target: Id,
+) -> Result<bool, MemoryError> {
+	let Some(value) = heap.get(target) else {
+		return Ok(false);
+	};
+	if value.edges[1] != Id::NONE {
+		return Ok(false);
+	}
+	let value = intrinsic::materialize_method_owner(heap, value)?;
+	if value.edges[1] == Id::NONE {
+		return Ok(false);
+	}
+	heap.write(target, value);
+	Ok(true)
+}
+
 /// Stable identifier of a native implementation.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct BindingId(pub u64);
