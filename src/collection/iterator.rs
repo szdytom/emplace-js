@@ -58,6 +58,7 @@ fn prototype(heap: &mut Heap<'_>, flavor: Flavor) -> Result<Id, MemoryError> {
 	let name = match flavor {
 		Flavor::Map => "Map Iterator",
 		Flavor::Set => "Set Iterator",
+		_ => unreachable!(),
 	};
 	let label = text::operand(text::ascii(heap, name)?);
 	object::set_data_property(
@@ -308,7 +309,9 @@ pub(crate) fn is_callback_cursor(state: Record) -> bool {
 }
 
 pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
-	let Some(flavor) = Flavor::decode(state.data[FLAVOR]) else {
+	let Some(flavor) =
+		Flavor::decode(state.data[FLAVOR]).filter(|flavor| !flavor.weak())
+	else {
 		return false;
 	};
 	let source = state.edges[SOURCE];

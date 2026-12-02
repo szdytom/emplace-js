@@ -7701,8 +7701,14 @@ fn invoke<C>(
 			return Ok(work);
 		}
 		Outcome::StepCollectionMethod(state) => {
-			let Some(value) = crate::collection::step(heap, state)? else {
-				return Ok(work);
+			use crate::collection::MethodStep;
+			let value = match crate::collection::step(heap, state)? {
+				MethodStep::Pending => return Ok(work),
+				MethodStep::Done(value) => value,
+				MethodStep::Type => {
+					raise_runtime(heap, job, TYPE);
+					return Ok(work);
+				}
 			};
 			job.edges[STACK] =
 				native::push_operand(heap, frame, job.edges[STACK], value);

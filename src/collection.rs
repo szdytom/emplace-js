@@ -1,6 +1,7 @@
 pub(crate) mod group_by;
 pub(crate) mod iterator;
 pub(crate) mod set_operation;
+pub(crate) mod weak_keys;
 
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::intrinsic::{self, Builtin};
@@ -30,13 +31,27 @@ const COMPARISON: usize = 4;
 pub(crate) enum Flavor {
 	Map,
 	Set,
+	WeakMap = 3,
+	WeakSet = 4,
 }
 
 impl Flavor {
+	pub(crate) fn from_builtin(builtin: Builtin) -> Option<Self> {
+		Some(match builtin {
+			Builtin::Map => Self::Map,
+			Builtin::Set => Self::Set,
+			Builtin::WeakMap => Self::WeakMap,
+			Builtin::WeakSet => Self::WeakSet,
+			_ => return None,
+		})
+	}
+
 	pub(crate) fn decode(value: u8) -> Option<Self> {
 		Some(match value {
 			0 => Self::Map,
 			1 => Self::Set,
+			3 => Self::WeakMap,
+			4 => Self::WeakSet,
 			_ => return None,
 		})
 	}
@@ -45,6 +60,8 @@ impl Flavor {
 		match self {
 			Self::Map => Builtin::Map,
 			Self::Set => Builtin::Set,
+			Self::WeakMap => Builtin::WeakMap,
+			Self::WeakSet => Builtin::WeakSet,
 		}
 	}
 
@@ -52,7 +69,17 @@ impl Flavor {
 		match self {
 			Self::Map => "Map",
 			Self::Set => "Set",
+			Self::WeakMap => "WeakMap",
+			Self::WeakSet => "WeakSet",
 		}
+	}
+
+	pub(crate) fn map(self) -> bool {
+		matches!(self, Self::Map | Self::WeakMap)
+	}
+
+	pub(crate) fn weak(self) -> bool {
+		matches!(self, Self::WeakMap | Self::WeakSet)
 	}
 }
 
@@ -77,10 +104,17 @@ pub(crate) enum Method {
 	SetValues,
 	MapForEach,
 	SetForEach,
+	WeakMapGet,
+	WeakMapSet,
+	WeakMapHas,
+	WeakMapDelete,
+	WeakSetAdd,
+	WeakSetHas,
+	WeakSetDelete,
 }
 
 impl Method {
-	const ALL: [Self; 18] = [
+	const ALL: [Self; 25] = [
 		Self::MapGet,
 		Self::MapSet,
 		Self::MapHas,
@@ -99,6 +133,13 @@ impl Method {
 		Self::SetValues,
 		Self::MapForEach,
 		Self::SetForEach,
+		Self::WeakMapGet,
+		Self::WeakMapSet,
+		Self::WeakMapHas,
+		Self::WeakMapDelete,
+		Self::WeakSetAdd,
+		Self::WeakSetHas,
+		Self::WeakSetDelete,
 	];
 
 	pub(crate) fn decode(tag: u8) -> Option<Self> {
@@ -117,17 +158,30 @@ impl Method {
 			| Self::MapKeys
 			| Self::MapValues
 			| Self::MapForEach => Flavor::Map,
+			Self::WeakMapGet
+			| Self::WeakMapSet
+			| Self::WeakMapHas
+			| Self::WeakMapDelete => Flavor::WeakMap,
+			Self::WeakSetAdd | Self::WeakSetHas | Self::WeakSetDelete => {
+				Flavor::WeakSet
+			}
 			_ => Flavor::Set,
 		}
 	}
 
 	pub(crate) fn signature(self) -> (&'static str, f64) {
 		match self {
-			Self::MapGet => ("get", 1.0),
-			Self::MapSet => ("set", 2.0),
-			Self::SetAdd => ("add", 1.0),
-			Self::MapHas | Self::SetHas => ("has", 1.0),
-			Self::MapDelete | Self::SetDelete => ("delete", 1.0),
+			Self::MapGet | Self::WeakMapGet => ("get", 1.0),
+			Self::MapSet | Self::WeakMapSet => ("set", 2.0),
+			Self::SetAdd | Self::WeakSetAdd => ("add", 1.0),
+			Self::MapHas
+			| Self::SetHas
+			| Self::WeakMapHas
+			| Self::WeakSetHas => ("has", 1.0),
+			Self::MapDelete
+			| Self::SetDelete
+			| Self::WeakMapDelete
+			| Self::WeakSetDelete => ("delete", 1.0),
 			Self::MapClear | Self::SetClear => ("clear", 0.0),
 			Self::MapSize | Self::SetSize => ("get size", 0.0),
 			Self::MapEntries | Self::SetEntries => ("entries", 0.0),
@@ -174,23 +228,23 @@ pub(crate) fn constructor(
 	}
 	let function_prototype = object::function_prototype_intrinsic(heap)?;
 	let parent = object::object_prototype(heap)?;
-	let species = symbol::well_known_slots(heap, symbol::SPECIES);
 	let tag = symbol::well_known_slots(heap, symbol::TO_STRING_TAG);
 	let methods = Method::ALL
 		.into_iter()
 		.filter(|method| method.flavor() == flavor);
-	// Prototype, constructor metadata, species, prototype link, size, and tag.
-	let iterator = symbol::well_known_slots(heap, symbol::ITERATOR);
-	let slots = object::builtin_slots(heap)
-		+ 20
-		+ 2 * methods.clone().count() as u32
-		+ 2
-		+ if flavor == Flavor::Set {
-			2 * set_operation::METHODS.len() as u32
-		} else {
-			0
-		};
-	heap.require(slots + species + tag + iterator)?;
+	let iterable = !flavor.weak();
+	let slots =
+		object::builtin_slots(heap) + 20 + 2 * methods.clone().count() as u32;
+	let iterable_slots = if iterable {
+		symbol::well_known_slots(heap, symbol::SPECIES)
+			+ symbol::well_known_slots(heap, symbol::ITERATOR)
+			+ 2
+			+ 2 * set_operation::METHODS.len() as u32
+				* u32::from(flavor == Flavor::Set)
+	} else {
+		0
+	};
+	heap.require(slots + tag + iterable_slots)?;
 	let prototype = object::with_prototype(heap, parent)?;
 	let constructor = object::allocate_builtin(
 		heap,
@@ -206,14 +260,9 @@ pub(crate) fn constructor(
 		flavor.name(),
 		0.0,
 	)?;
-	object::add_species_getter(heap, constructor)?;
-	object::add_intrinsic_property(
-		heap,
-		prototype,
-		"constructor",
-		object::from_id(heap, constructor).unwrap(),
-		object::WRITABLE | object::CONFIGURABLE,
-	)?;
+	if iterable {
+		object::add_species_getter(heap, constructor)?;
+	}
 	for method in methods {
 		let value = method.operand();
 		if method.size() {
@@ -228,7 +277,30 @@ pub(crate) fn constructor(
 			)?;
 		}
 	}
-	let iterating = if flavor == Flavor::Map {
+	if iterable {
+		add_iteration_properties(heap, flavor, prototype, constructor)?;
+	}
+	let tag = symbol::well_known(heap, symbol::TO_STRING_TAG)?;
+	let name = text::operand(text::ascii(heap, flavor.name())?);
+	object::set_data_property(
+		heap,
+		prototype,
+		Id::NONE,
+		object::PropertyKey::Symbol(tag),
+		name,
+		object::CONFIGURABLE,
+	)?;
+	object::publish_builtin(heap, constructor)?;
+	Ok(constructor)
+}
+
+fn add_iteration_properties(
+	heap: &mut Heap<'_>,
+	flavor: Flavor,
+	prototype: Id,
+	constructor: Id,
+) -> Result<(), MemoryError> {
+	let iterating = if flavor.map() {
 		Method::MapEntries
 	} else {
 		Method::SetValues
@@ -271,18 +343,7 @@ pub(crate) fn constructor(
 			object::WRITABLE | object::CONFIGURABLE,
 		)?;
 	}
-	let tag = symbol::well_known(heap, symbol::TO_STRING_TAG)?;
-	let name = text::operand(text::ascii(heap, flavor.name())?);
-	object::set_data_property(
-		heap,
-		prototype,
-		Id::NONE,
-		object::PropertyKey::Symbol(tag),
-		name,
-		object::CONFIGURABLE,
-	)?;
-	object::publish_builtin(heap, constructor)?;
-	Ok(constructor)
+	Ok(())
 }
 
 pub(crate) fn create(
@@ -408,12 +469,31 @@ fn search(
 	Ok(Search::Pending)
 }
 
+pub(crate) enum MethodStep {
+	Pending,
+	Done(Record),
+	Type,
+}
+
 pub(crate) fn step(
 	heap: &mut Heap<'_>,
 	id: Id,
-) -> Result<Option<Record>, MemoryError> {
-	let mut operation = heap.read(id);
+) -> Result<MethodStep, MemoryError> {
+	let operation = heap.read(id);
 	let method = Method::decode(operation.data[0]).unwrap();
+	if method.flavor().weak() {
+		return weak_keys::step(heap, id, operation, method);
+	}
+	Ok(step_strong(heap, id, operation, method)?
+		.map_or(MethodStep::Pending, MethodStep::Done))
+}
+
+fn step_strong(
+	heap: &mut Heap<'_>,
+	id: Id,
+	mut operation: Record,
+	method: Method,
+) -> Result<Option<Record>, MemoryError> {
 	let collection = operation.edges[COLLECTION];
 	if matches!(method, Method::MapClear | Method::SetClear) {
 		let head = heap.read(collection).edges[HEAD];
@@ -540,7 +620,7 @@ fn remove(heap: &mut Heap<'_>, id: Id, entry: Id) {
 	heap.write(id, collection);
 }
 
-pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
+pub(crate) fn valid(heap: &Heap<'_>, id: Id, record: Record) -> bool {
 	let is = |id, kind| heap.get(id).is_some_and(|entry| entry.kind == kind);
 	let optional = |id, kind| id == Id::NONE || is(id, kind);
 	match record.kind {
@@ -548,6 +628,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			let Some(flavor) = Flavor::decode(record.data[FLAVOR]) else {
 				return false;
 			};
+			if flavor.weak() {
+				return weak_keys::valid_collection(heap, id, record);
+			}
 			let count = record.word(SIZE);
 			if count > heap.end()
 				|| record.edges[2..].iter().any(|&edge| edge != Id::NONE)
@@ -609,11 +692,17 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					&& backing(heap, receiver, method.flavor())
 						== Some(record.edges[COLLECTION])
 			}) && optional(record.edges[ARGUMENTS], Kind::Operand)
-				&& optional(record.edges[CANDIDATE], Kind::CollectionEntry)
-				&& (record.edges[COMPARISON] == Id::NONE
-					|| equality::valid_cursor(heap, record.edges[COMPARISON]))
-				&& (record.edges[COMPARISON] == Id::NONE
-					|| record.edges[CANDIDATE] != Id::NONE)
+				&& if method.flavor().weak() {
+					weak_keys::valid_operation(heap, record, method)
+				} else {
+					optional(record.edges[CANDIDATE], Kind::CollectionEntry)
+						&& (record.edges[COMPARISON] == Id::NONE
+							|| record.edges[CANDIDATE] != Id::NONE
+								&& equality::valid_cursor(
+									heap,
+									record.edges[COMPARISON],
+								))
+				}
 		}
 		_ => unreachable!(),
 	}

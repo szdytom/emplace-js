@@ -61,6 +61,12 @@ pub(crate) fn is_well_known(symbol: Record) -> bool {
 	symbol.kind == Kind::Symbol && symbol.data[WELL_KNOWN] != 0
 }
 
+pub(crate) fn can_be_held_weakly(symbol: Record) -> bool {
+	symbol.kind == Kind::Symbol
+		&& symbol.data[REGISTERED] == 0
+		&& symbol.data[PRIVATE] == 0
+}
+
 pub(crate) fn has_well_known_index(symbol: Record, index: usize) -> bool {
 	symbol.kind == Kind::Symbol && symbol.data[WELL_KNOWN] == index as u8 + 1
 }

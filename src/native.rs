@@ -1859,16 +1859,16 @@ pub(crate) fn step<C>(
 					.unwrap_or_else(|| Record::new(Kind::Operand));
 				return (Outcome::Resolved(input), 1);
 			}
-			Builtin::Map | Builtin::Set => {
+			builtin @ (Builtin::Map
+			| Builtin::Set
+			| Builtin::WeakMap
+			| Builtin::WeakSet) => {
 				let cursor = frame.edges[NAME_CURSOR];
 				if cursor != Id::NONE {
 					return (Outcome::StepCollectionInput(cursor), 1);
 				}
-				let flavor = if frame_builtin(frame) == Some(Builtin::Map) {
-					crate::collection::Flavor::Map
-				} else {
-					crate::collection::Flavor::Set
-				};
+				let flavor =
+					crate::collection::Flavor::from_builtin(builtin).unwrap();
 				if frame.data[CONSTRUCT] == 0 {
 					return (Outcome::NotCallable, 1);
 				}
@@ -3551,7 +3551,7 @@ pub(crate) fn step<C>(
 						else {
 							return (Outcome::NotCallable, 1);
 						};
-						if reference.edges[0] == Id::NONE {
+						if !heap.weak_target_live(reference.edges[0]) {
 							return (Outcome::Return(Value::Undefined), 1);
 						}
 						reference.edges[0]
@@ -5288,7 +5288,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					INVOKE_BUILTIN
 						if matches!(
 							builtin,
-							Some(Builtin::Map | Builtin::Set)
+							Some(Builtin::Map | Builtin::Set | Builtin::WeakMap | Builtin::WeakSet)
 						) =>
 					{
 						(record.data[CONSTRUCT] == 1
@@ -5308,7 +5308,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							&& crate::collection::Flavor::decode(
 								record.data[BUILTIN_DIRECT],
 							)
-							.is_some()
+								.is_some_and(|flavor| !flavor.weak())
 					}
 					INVOKE_BUILTIN
 						if matches!(builtin, Some(Builtin::ObjectGroupBy | Builtin::MapGroupBy)) =>

@@ -1,6 +1,42 @@
 use emplace_js::{Interpreter, ScriptError, StepStatus, Value};
 
 #[test]
+fn weak_collections_resume_identity_lookups_and_constructor_iteration() {
+	check_snapshots_with_capacity(
+		r#"
+		class Derived extends WeakMap {}
+		const a = Symbol('a');
+		const b = Symbol('a');
+		const keys = [a, b, Symbol.iterator, {}, () => {}];
+		for (let n = 0; n < 8; n++) keys.push({});
+		const map = new Derived(keys.map((key, n) => [key, n]));
+		const set = new WeakSet(keys);
+		if (Object.getPrototypeOf(map) !== Derived.prototype ||
+		    Object.prototype.toString.call(map) !== '[object WeakMap]' ||
+		    Object.prototype.toString.call(set) !== '[object WeakSet]' ||
+		    map.size !== undefined || set[Symbol.iterator] !== undefined) throw 1;
+		for (let n = 0; n < keys.length; n++) {
+			if (map.get(keys[n]) !== n || !set.has(keys[n])) throw 2;
+		}
+		for (let n = 0; n < keys.length; n += 2) {
+			if (!map.delete(keys[n]) || !set.delete(keys[n]) || map.has(keys[n]) || set.has(keys[n])) throw 3;
+			map.set(keys[n], 42);
+		}
+		const registered = Symbol.for('a');
+		if (map.get(registered) !== undefined || map.has(registered) || set.delete(registered)) throw 4;
+		try { set.add(registered); throw 5; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		try { WeakSet.prototype.has.call(map, a); throw 6; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		delete WeakMap.prototype.constructor;
+		if (Object.hasOwn(WeakMap.prototype, 'constructor')) throw 7;
+		throw map.get(a);
+		"#,
+		512 * 1024,
+	);
+}
+
+#[test]
 fn map_and_set_lookup_and_clear_resume_across_snapshots() {
 	let source = r#"
 		const map = new Map();
@@ -53,8 +89,12 @@ fn map_and_set_lookup_and_clear_resume_across_snapshots() {
 }
 
 fn check_snapshots(source: &str) {
-	let mut memory = vec![0; 256 * 1024];
-	let mut destination = vec![0; 256 * 1024];
+	check_snapshots_with_capacity(source, 256 * 1024);
+}
+
+fn check_snapshots_with_capacity(source: &str, capacity: usize) {
+	let mut memory = vec![0; capacity];
+	let mut destination = vec![0; capacity];
 	let mut interpreter = Interpreter::new(&mut memory).unwrap();
 	interpreter.start_module(source).unwrap();
 	for boundary in 0..2400 {

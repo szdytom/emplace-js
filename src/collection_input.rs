@@ -75,7 +75,7 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 	Ok(match state.data[PHASE] {
 		GET_ADDER => Step::Request(Request::Named {
 			receiver: heap.read(state.edges[TARGET]),
-			name: if state.data[FLAVOR] == Flavor::Map as u8 {
+			name: if Flavor::decode(state.data[FLAVOR]).unwrap().map() {
 				"set"
 			} else {
 				"add"
@@ -153,7 +153,7 @@ pub(crate) fn acquired(heap: &mut Heap<'_>, id: Id) {
 
 pub(crate) fn entry(heap: &mut Heap<'_>, id: Id, value: Id) -> bool {
 	let mut state = heap.read(id);
-	let pair = state.data[FLAVOR] != Flavor::Set as u8;
+	let pair = Flavor::decode(state.data[FLAVOR]).is_none_or(Flavor::map);
 	if pair && coercion::is_primitive(heap.read(value)) {
 		return false;
 	}
@@ -241,7 +241,7 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> (Id, bool) {
 pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 	let flavor = Flavor::decode(state.data[FLAVOR]);
 	let object_entries = state.data[FLAVOR] == OBJECT_ENTRIES;
-	let pair = flavor == Some(Flavor::Map) || object_entries;
+	let pair = flavor.is_some_and(Flavor::map) || object_entries;
 	let is = |id, kind| heap.get(id).is_some_and(|value| value.kind == kind);
 	let operand = |id| heap.get(id).filter(|value| value.kind == Kind::Operand);
 	let phase = state.data[PHASE];

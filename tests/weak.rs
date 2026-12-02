@@ -22,12 +22,74 @@ const BINDINGS: [NativeBinding<u32>; 1] = [NativeBinding {
 }];
 
 fn collect(interpreter: &mut Interpreter<'_>) {
-	for _ in 0..5000 {
+	for _ in 0..15_000 {
 		if interpreter.collect_step() == Collection::Complete {
 			return;
 		}
 	}
 	panic!("collection did not finish");
+}
+
+#[test]
+fn weak_map_reaches_an_ephemeron_fixed_point_and_clears_a_key_value_cycle() {
+	let mut bytes = vec![0; 128 * 1024];
+	let mut other = vec![0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter
+		.define_native("checkpoint", BindingId(1))
+		.unwrap();
+	interpreter.start_module(
+		r#"
+		const rooted = {};
+		let shared = {};
+		const first = new WeakMap([[shared, { result: 42 }]]);
+		const second = new WeakMap([[rooted, shared]]);
+		shared = null;
+		let key = {};
+		let value = {key};
+		const cycle = new WeakMap([[key, value]]);
+		const weakKey = new WeakRef(key);
+		const weakValue = new WeakRef(value);
+		key = null;
+		value = null;
+		await 0;
+		checkpoint();
+		if (weakKey.deref() !== undefined || weakValue.deref() !== undefined || cycle.has(rooted)) throw 1;
+		throw first.get(second.get(rooted)).result;
+		"#,
+	).unwrap();
+	let mut checkpoints = 0;
+	for _ in 0..10 {
+		assert_eq!(
+			interpreter.step_with(1000, &mut checkpoints, &BINDINGS),
+			StepStatus::BudgetExhausted,
+		);
+		if checkpoints == 1 {
+			break;
+		}
+	}
+	assert_eq!(checkpoints, 1);
+	let mut image = vec![0; interpreter.snapshot_size()];
+	for _ in 0..10_000 {
+		assert_eq!(interpreter.collect_step(), Collection::InProgress);
+		interpreter.capture(&mut image).unwrap();
+		let cleared = image[16..]
+			.as_chunks::<64>()
+			.0
+			.iter()
+			.any(|record| record[0] == 215 && record[8..12] == [0; 4]);
+		if cleared {
+			let mut restored =
+				Interpreter::restore(&mut other, &image).unwrap();
+			collect(&mut restored);
+			assert_eq!(
+				restored.step(1000),
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
+			);
+			return;
+		}
+	}
+	panic!("collection did not clear the weak map entry");
 }
 
 #[test]

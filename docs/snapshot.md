@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 249 |
+| 8 | 4 | Format version, currently 250 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -167,10 +167,10 @@ All payload integers are unsigned unless otherwise specified.
 | 133 | String search | Receiver operand or string, search operand or string, optional position operand, optional matcher | Built-in at 0, phase at 1, binary64 coerced position at 8 and latest 32-bit match or no-match sentinel at 16. The matcher retains both strings during the search. |
 | 134 | Text match | Source, needle, candidate chunk, optional comparison chunks for source and needle | Candidate and comparison chunk offsets at 0 through 2, matched flag at 3, 32-bit first and current candidate positions at 4 and 8, and inclusive candidate limit at 12. When matched, the source comparison cursor points just past the matched span. |
 | 135 | String split | Receiver operand or string, optional separator operand or string or output builder, optional limit operand or matcher, optional hook operand or hook result or output array, optional source chunk | Phase at 0, source chunk offset at 1, 32-bit output limit at 4, current source position at 8, current fragment end at 12, and delimiter length at 16. |
-| 136 | Keyed collection | First and last live entries | Collection type at 0 (Map or Set), 32-bit size at 4, 64-bit mutation revision at 8 and next insertion position at 16. |
+| 136 | Keyed collection | First and last live entries for Map and Set, optional root node for WeakMap and WeakSet | Collection type at 0 (Map 0, Set 1, WeakMap 3, WeakSet 4), 32-bit size at 4, 64-bit mutation revision at 8 and next insertion position at 16. Weak collections use only the type and revision. |
 | 137 | Collection entry | Next and previous live entries, key operand, optional Map value operand | 64-bit insertion position at 0. Removing an entry clears its references. |
-| 138 | Collection operation | Receiver operand, backing collection, optional candidate entry, optional argument list, optional text or BigInt comparison | Built-in method at 0. Clear removes at most one entry per step. |
-| 139 | Collection input | Result operand, iterable operand or iterator protocol, optional adder or property lookup, optional iterator item or value, optional entry key | Construction phase at 0 and result type at 1 (Map, Set, or ordinary object). The iterator close handler stays on the operand stack while a pair is read, its property key is converted, or an adder runs. |
+| 138 | Collection operation | Receiver operand, backing collection, optional candidate entry or weak collection node, optional argument list, optional text or BigInt comparison or weak key | Built-in method at 0. Weak collection operations use an insertion flag at 1, distinguishing bit at 2, and 64-bit observed revision at 8. Clear removes at most one entry per step. |
+| 139 | Collection input | Result operand, iterable operand or iterator protocol, optional adder or property lookup, optional iterator item or value, optional entry key | Construction phase at 0 and result type at 1 (Map 0, Set 1, ordinary object 2, WeakMap 3, WeakSet 4). The iterator close handler stays on the operand stack while a pair is read, its property key is converted, or an adder runs. |
 | 140 | Collection cursor | Optional source collection operand, optional candidate entry, optional callback operand | Collection type at 0, iterator projection or callback mode at 1, 64-bit next insertion position at 8 and observed collection revision at 16. Iterator completion clears the references. |
 | 141 | Date calendar | Optional next argument operand | Component index at 0. Binary64 values at 8 and 16 hold the year and month until the date has been converted, after which they hold the computed day and accumulated time in milliseconds. |
 | 142 | Date setter | Date time backing, optional next argument, optional fourth converted numeric operand | Method and consumed argument count at 0 and 1, initial binary64 time at 4, and the first three converted numbers at 12, 20, and 28. |
@@ -245,6 +245,8 @@ All payload integers are unsigned unless otherwise specified.
 | 211 | Promise static operation | Constructor operand, optional input operand, optional promise capability, optional callback result or failure | Phase and method at 0 and 1, callback rejection flag at 2 |
 | 212 | Promise combinator group | Promise capability and optional result array | Mode at 0 with all (0), race (1), allSettled (2), and any (3), 64-bit pending element count at 4 |
 | 213 | Promise combinator element | Optional settlement group and result array item | Already called flag at 0 |
+| 214 | Weak collection branch | Two children, optional parent, unused edge, collection | Distinguishing key bit at 0. A detached node has no references. |
+| 215 | Weak collection entry | Weak object or symbol identity, optional conditional WeakMap value operand, optional parent, unused edge, collection | A detached entry has no references. |
 
 ## Evaluation state
 
@@ -266,6 +268,14 @@ Promise combinators retain iterator and property lookup progress. Their
 element callbacks share a pending count and write to reserved result
 positions. Both callbacks for an allSettled element share the same
 already-called flag.
+
+Weak collections use a compressed binary trie over heap identities. An
+operation can retain one node between steps and restart its lookup if
+collection removes a key. The collector marks a WeakMap value only when
+the entry and key are both marked. It repeats this phase to a fixed
+point before weak references are cleared and dead entries are detached.
+From that point, reads and snapshots treat unmarked WeakRef targets as
+cleared while the collector updates their slots.
 
 A Date parser or single-value constructor retains its converted operand in
 the native frame. Calendar construction uses the Date calendar record for

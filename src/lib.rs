@@ -311,7 +311,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 249;
+const VERSION: u32 = 250;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -867,7 +867,10 @@ impl<'mem> Interpreter<'mem> {
 					Kind::StringSplit => string_split::valid(&heap, record),
 					Kind::Collection
 					| Kind::CollectionEntry
-					| Kind::CollectionOperation => collection::valid(&heap, record),
+					| Kind::CollectionOperation => collection::valid(&heap, id, record),
+					Kind::WeakKeyBranch | Kind::WeakKeyEntry => {
+						collection::weak_keys::valid(&heap, id, record)
+					}
 					Kind::CollectionCursor => {
 						collection::iterator::valid(&heap, record)
 					}

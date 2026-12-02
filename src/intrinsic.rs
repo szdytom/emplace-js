@@ -299,6 +299,8 @@ pub(crate) enum Builtin {
 	PromiseCapabilityExecutor,
 	PromiseElementResolve,
 	PromiseElementReject,
+	WeakMap,
+	WeakSet,
 }
 
 impl Builtin {
@@ -587,6 +589,8 @@ impl Builtin {
 			267 => Self::PromiseCapabilityExecutor,
 			268 => Self::PromiseElementResolve,
 			269 => Self::PromiseElementReject,
+			270 => Self::WeakMap,
+			271 => Self::WeakSet,
 			_ => return None,
 		})
 	}
@@ -610,6 +614,8 @@ impl Builtin {
 				| Self::TypedArray
 				| Self::Map
 				| Self::Set
+				| Self::WeakMap
+				| Self::WeakSet
 				| Self::Date
 				| Self::Number
 				| Self::Boolean
@@ -877,6 +883,8 @@ impl Builtin {
 			Self::ArraySlice => ("slice", 2.0),
 			Self::Map => ("Map", 0.0),
 			Self::Set => ("Set", 0.0),
+			Self::WeakMap => ("WeakMap", 0.0),
+			Self::WeakSet => ("WeakSet", 0.0),
 			Self::CollectionMethod => {
 				crate::collection::Method::decode(method)?.signature()
 			}
@@ -951,7 +959,8 @@ impl Builtin {
 			Self::DateUtc => ("UTC", 7.0),
 			Self::DateParse => ("parse", 1.0),
 			Self::CollectionNext => {
-				crate::collection::Flavor::decode(method)?;
+				crate::collection::Flavor::decode(method)
+					.filter(|flavor| !flavor.weak())?;
 				("next", 0.0)
 			}
 			Self::ArrayMap => ("map", 1.0),
@@ -1147,6 +1156,8 @@ pub(crate) fn global(heap: &Heap<'_>, instruction: Record) -> Option<Record> {
 		b"RegExp" => return Some(callable_value(Builtin::RegExp)),
 		b"Map" => return Some(callable_value(Builtin::Map)),
 		b"Set" => return Some(callable_value(Builtin::Set)),
+		b"WeakMap" => return Some(callable_value(Builtin::WeakMap)),
+		b"WeakSet" => return Some(callable_value(Builtin::WeakSet)),
 		b"DataView" => return Some(callable_value(Builtin::DataView)),
 		b"Symbol" => return Some(callable_value(Builtin::Symbol)),
 		b"parseFloat" => return Some(callable_value(Builtin::ParseFloat)),
@@ -1227,13 +1238,14 @@ pub(crate) fn materialize(
 			heap,
 			error::Class::decode(value.data[3]).unwrap(),
 		)?,
-		Some(Builtin::Map) => crate::collection::constructor(
+		Some(
+			builtin @ (Builtin::Map
+			| Builtin::Set
+			| Builtin::WeakMap
+			| Builtin::WeakSet),
+		) => crate::collection::constructor(
 			heap,
-			crate::collection::Flavor::Map,
-		)?,
-		Some(Builtin::Set) => crate::collection::constructor(
-			heap,
-			crate::collection::Flavor::Set,
+			crate::collection::Flavor::from_builtin(builtin).unwrap(),
 		)?,
 		Some(Builtin::Function) => object::function_constructor(heap)?,
 		Some(Builtin::GeneratorFunction) => {
@@ -1549,6 +1561,8 @@ pub(crate) fn constructable(heap: &Heap<'_>, value: Record) -> bool {
 					| Builtin::Array
 					| Builtin::Map
 					| Builtin::Set
+					| Builtin::WeakMap
+					| Builtin::WeakSet
 					| Builtin::Date
 					| Builtin::Iterator
 					| Builtin::Object

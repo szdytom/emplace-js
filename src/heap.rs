@@ -239,6 +239,8 @@ pub(crate) enum Kind {
 	PromiseStatic = 211,
 	PromiseCombinatorGroup = 212,
 	PromiseCombinatorElement = 213,
+	WeakKeyBranch = 214,
+	WeakKeyEntry = 215,
 }
 
 impl Kind {
@@ -457,6 +459,8 @@ impl Kind {
 			211 => Self::PromiseStatic,
 			212 => Self::PromiseCombinatorGroup,
 			213 => Self::PromiseCombinatorElement,
+			214 => Self::WeakKeyBranch,
+			215 => Self::WeakKeyEntry,
 			_ => return None,
 		})
 	}
@@ -481,6 +485,10 @@ impl Record {
 	fn is_strong(&self, edge: usize) -> bool {
 		match self.kind {
 			Kind::Weak => edge != 0,
+			Kind::WeakKeyEntry => {
+				use crate::collection::weak_keys::{KEY, VALUE};
+				edge != KEY && edge != VALUE
+			}
 			Kind::Registration => {
 				edge != 1
 					&& (edge != 0
@@ -536,6 +544,7 @@ enum Phase {
 	Idle,
 	Roots,
 	Mark,
+	Ephemeron,
 	Weak,
 	Sweep,
 }
@@ -554,6 +563,8 @@ pub(crate) struct Heap<'mem> {
 	color: u8,
 	cursor: u32,
 	phase: Phase,
+	weak_entries: u32,
+	ephemeron_changed: bool,
 }
 
 impl<'mem> Heap<'mem> {
@@ -581,6 +592,8 @@ impl<'mem> Heap<'mem> {
 			color: 0,
 			cursor: 0,
 			phase: Phase::Idle,
+			weak_entries: 0,
+			ephemeron_changed: false,
 		})
 	}
 
@@ -605,6 +618,8 @@ impl<'mem> Heap<'mem> {
 			color: self.color,
 			cursor: self.cursor,
 			phase: self.phase,
+			weak_entries: self.weak_entries,
+			ephemeron_changed: self.ephemeron_changed,
 		}
 	}
 
@@ -648,6 +663,7 @@ impl<'mem> Heap<'mem> {
 			return Err(MemoryError::Exhausted);
 		};
 		self.used += 1;
+		self.weak_entries += u32::from(record.kind == Kind::WeakKeyEntry);
 		let color = self.color;
 		let slot = self.slot_mut(id);
 		slot.fill(0);
@@ -675,6 +691,7 @@ impl<'mem> Heap<'mem> {
 					self.shade(edge);
 				}
 			}
+			self.trace_ephemeron(record);
 		}
 	}
 
@@ -700,6 +717,11 @@ impl<'mem> Heap<'mem> {
 		slot[1] = color;
 		write_word(slot, 4, previous.0);
 		self.gray = id;
+		if self.weak_entries != 0
+			&& matches!(self.phase, Phase::Ephemeron | Phase::Weak)
+		{
+			self.ephemeron_changed = true;
+		}
 	}
 
 	fn trace(&mut self) {
@@ -715,6 +737,8 @@ impl<'mem> Heap<'mem> {
 
 	fn reclaim(&mut self, id: Id) {
 		self.used -= 1;
+		self.weak_entries -=
+			u32::from(self.slot(id)[0] == Kind::WeakKeyEntry as u8);
 		let previous = self.free;
 		let slot = self.slot_mut(id);
 		slot.fill(0);
@@ -796,7 +820,12 @@ impl<'mem> Heap<'mem> {
 		let Some(mut record) = self.get(id) else {
 			return;
 		};
-		if record.kind == Kind::Weak
+		if record.kind == Kind::WeakKeyEntry {
+			let key = record.edges[crate::collection::weak_keys::KEY];
+			if key != Id::NONE && self.white(key) {
+				crate::collection::weak_keys::remove(self, id, record);
+			}
+		} else if record.kind == Kind::Weak
 			&& record.edges[0] != Id::NONE
 			&& self.white(record.edges[0])
 		{
@@ -827,6 +856,32 @@ impl<'mem> Heap<'mem> {
 		self.phase != Phase::Idle
 	}
 
+	pub(crate) fn weak_target_live(&self, target: Id) -> bool {
+		target != Id::NONE
+			&& (!matches!(self.phase, Phase::Weak | Phase::Sweep)
+				|| !self.white(target))
+	}
+
+	fn trace_ephemeron(&mut self, record: Record) {
+		use crate::collection::weak_keys::{KEY, VALUE};
+		if record.kind == Kind::WeakKeyEntry
+			&& record.edges[VALUE] != Id::NONE
+			&& !self.white(record.edges[KEY])
+		{
+			self.shade(record.edges[VALUE]);
+		}
+	}
+
+	fn start_weak_scan(&mut self) {
+		self.phase = if self.weak_entries == 0 {
+			Phase::Weak
+		} else {
+			Phase::Ephemeron
+		};
+		self.cursor = 1;
+		self.ephemeron_changed = false;
+	}
+
 	/// Inspects at most one slot and its fixed set of edges.
 	pub(crate) fn collect_step(&mut self) -> bool {
 		if self.phase != Phase::Roots && self.gray != Id::NONE {
@@ -849,10 +904,26 @@ impl<'mem> Heap<'mem> {
 				}
 				self.cursor += 1;
 			}
-			Phase::Mark => {
+			Phase::Mark => self.start_weak_scan(),
+			Phase::Ephemeron
+				if self.cursor > self.end && self.ephemeron_changed =>
+			{
+				self.start_weak_scan();
+			}
+			Phase::Ephemeron if self.cursor > self.end => {
 				self.phase = Phase::Weak;
 				self.cursor = 1;
 			}
+			Phase::Ephemeron => {
+				let id = Id(self.cursor);
+				if !self.white(id)
+					&& let Some(record) = self.get(id)
+				{
+					self.trace_ephemeron(record);
+				}
+				self.cursor += 1;
+			}
+			Phase::Weak if self.ephemeron_changed => self.start_weak_scan(),
 			Phase::Weak if self.cursor > self.end => {
 				self.phase = Phase::Sweep;
 				self.cursor = 1;
@@ -895,7 +966,12 @@ impl<'mem> Heap<'mem> {
 			{
 				continue;
 			}
-			if let Some(record) = self.get(id) {
+			if let Some(mut record) = self.get(id) {
+				if record.kind == Kind::Weak
+					&& !self.weak_target_live(record.edges[0])
+				{
+					record.edges[0] = Id::NONE;
+				}
 				record.encode(slot);
 				slot[2] = self.slot(id)[2];
 			}
@@ -936,6 +1012,7 @@ impl<'mem> Heap<'mem> {
 			{
 				return Err(SnapshotError::Malformed);
 			}
+			heap.weak_entries += u32::from(record.kind == Kind::WeakKeyEntry);
 		}
 		Ok(heap)
 	}
@@ -944,6 +1021,63 @@ impl<'mem> Heap<'mem> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn ephemeron_marking_restarts_when_a_host_root_changes_during_weak_scan() {
+		use crate::collection::{Flavor, weak_keys};
+		let mut memory = [0; SLOT_BYTES * 8];
+		let mut heap = Heap::new(&mut memory).unwrap();
+		let key = heap.allocate(Record::new(Kind::Object)).unwrap();
+		let value = heap.allocate(Record::new(Kind::Operand)).unwrap();
+		let mut collection = Record::new(Kind::Collection);
+		collection.data[0] = Flavor::WeakMap as u8;
+		let owner = heap.allocate(collection).unwrap();
+		let mut leaf = Record::new(Kind::WeakKeyEntry);
+		leaf.edges[weak_keys::KEY] = key;
+		leaf.edges[weak_keys::VALUE] = value;
+		leaf.edges[4] = owner;
+		let leaf = heap.allocate(leaf).unwrap();
+		collection.edges[0] = leaf;
+		heap.write(owner, collection);
+		heap.pin(owner, true);
+		while heap.phase != Phase::Weak {
+			assert!(!heap.collect_step());
+		}
+		assert!(heap.white(key));
+		assert!(heap.white(value));
+		heap.pin(key, true);
+		while !heap.collect_step() {}
+		assert_eq!(heap.read(leaf).edges[weak_keys::VALUE], value);
+		assert!(heap.get(value).is_some());
+
+		heap.pin(key, false);
+		while !heap.collect_step() {}
+		assert_eq!(heap.read(owner).edges[0], Id::NONE);
+		assert!(heap.get(key).is_none());
+		assert!(heap.get(value).is_none());
+	}
+
+	#[test]
+	fn weak_targets_become_inaccessible_before_the_slot_is_cleared() {
+		let mut bytes = [0; SLOT_BYTES * 4];
+		let mut other = [0; SLOT_BYTES * 4];
+		let mut snapshot = [0; SLOT_BYTES * 2];
+		let mut heap = Heap::new(&mut bytes).unwrap();
+		let target = heap.allocate(Record::new(Kind::Object)).unwrap();
+		let mut weak = Record::new(Kind::Weak);
+		weak.edges[0] = target;
+		let reference = heap.allocate(weak).unwrap();
+		heap.pin(reference, true);
+		while heap.phase != Phase::Weak {
+			assert!(!heap.collect_step());
+		}
+		assert_eq!(heap.read(reference).edges[0], target);
+		assert!(!heap.weak_target_live(target));
+		heap.capture(&mut snapshot);
+		let restored =
+			Heap::restore(&mut other, &snapshot, heap.end()).unwrap();
+		assert_eq!(restored.read(reference).edges[0], Id::NONE);
+	}
 
 	#[test]
 	fn marking_tracks_variable_graphs_and_a_mutated_root() {

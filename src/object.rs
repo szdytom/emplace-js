@@ -1710,6 +1710,8 @@ fn valid_constructor_variant(record: Record) -> bool {
 			| Builtin::AsyncGeneratorFunction
 			| Builtin::Map
 			| Builtin::Set
+			| Builtin::WeakMap
+			| Builtin::WeakSet
 			| Builtin::Date
 			| Builtin::Number
 			| Builtin::Iterator
