@@ -270,6 +270,49 @@ fn regexp_lookahead_restores_input_and_preserves_the_correct_captures() {
 }
 
 #[test]
+fn regexp_modifiers_preserve_lexical_flags_across_groups_and_backtracking() {
+	let source = r#"
+		const mixed = /^(?i:a(?-i:b)c)D$/;
+		if (!mixed.test('AbCD') || mixed.test('ABCD') ||
+		    mixed.test('AbCd') || mixed.ignoreCase || mixed.flags !== '') throw 1;
+		if (!/^(?-i:a)(?i:b-)(?i-:c)$/i.test('aB-C') ||
+		    /^(?-i:a)(?i:b-)(?i-:c)$/i.test('AB-C')) throw 2;
+		if (/(?m:^b$)/.exec('a\nb\nc').index !== 2 ||
+		    /(?-m:^b$)/m.test('a\nb\nc')) throw 3;
+		if (!/^(?s:.)a.$/.test('\na!') || /^(?s:.)a.$/.test('\na\n') ||
+		    /^(?-s:.)$/s.test('\n')) throw 4;
+		if (!/^(?i:([a-z])\1)$/u.test('aA') ||
+		    /^(a)(?-i:\1)$/iu.test('aA') || !/^(?i:\w\b)$/u.test('ſ')) throw 5;
+		if (!new RegExp('^(?i:a)+?b|c$').test('AAb') ||
+		    /^(?i:a)+?b|c$/.test('AAB') ||
+		    !/^(?i-m:([a-z])(?=b))b$/.test('Ab')) throw 6;
+		throw 42;
+	"#;
+	let mut memory = vec![0; 192 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..2200 {
+		let status = interpreter.step(9);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter =
+			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("RegExp modifiers evaluation did not finish");
+}
+
+#[test]
 fn regexp_search_resumes_symbol_dispatch_and_index_restoration() {
 	let source = r#"
 		const method = RegExp.prototype[Symbol.search];
@@ -539,6 +582,10 @@ fn invalid_regexp_literals_are_early_errors() {
 		"const re = /a/uv;",
 		"const re = /(?=a)+/u;",
 		"const re = /(?!a)?/v;",
+		"const re = /(?i-i:a)/;",
+		"const re = /(?ss:a)/;",
+		"const re = /(?-:a)/;",
+		"const re = /(?g:a)/;",
 		"const re = /a\nb/;",
 		"const re = /a\\\nb/;",
 		"const re = /[a/;",

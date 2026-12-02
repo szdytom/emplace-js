@@ -423,8 +423,8 @@ fn repeat(
 pub(super) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 	let mut matcher = heap.read(id);
 	let program = heap.read(matcher.edges[PROGRAM]);
-	let flags = program.data[PROGRAM_FLAGS];
-	let unicode = flags & UNICODE_MODE != 0;
+	let program_flags = program.data[PROGRAM_FLAGS];
+	let unicode = program_flags & UNICODE_MODE != 0;
 	let current = matcher.edges[CURRENT];
 	if matcher.data[MODE] == SEEK {
 		if matcher.word(START_INDEX) < matcher.word(SEEK_TO) {
@@ -447,6 +447,7 @@ pub(super) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 	let mut position = heap.read(current);
 	let node = heap.read(position.edges[INSTRUCTION]);
 	let op = Op::decode(node.data[0]).unwrap();
+	let flags = (program_flags & !SCOPED_FLAGS) | node.data[LOCAL_FLAGS];
 	let input = input_cursor(position);
 	let character = input.read(heap, unicode);
 	let point = character.map(|(point, _)| point);

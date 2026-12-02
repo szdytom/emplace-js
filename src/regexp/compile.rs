@@ -25,6 +25,7 @@ const JOIN: usize = 2;
 const TAIL: usize = 3;
 const LAST_ATOM: usize = 4;
 const LAST_CAPTURES: usize = 4;
+const GROUP_FLAGS: usize = 0;
 const SET_SYNTAX: &[u8] = b"()[]{}/-\\|";
 const SET_RESERVED: &[u8] = b"&-!#%,:;<=>@`~";
 const SET_RESERVED_PAIRS: &[u8] = b"&!#$%*+,.:;<=>?@^`~";
@@ -32,6 +33,7 @@ const SET_RESERVED_PAIRS: &[u8] = b"&!#$%*+,.:;<=>?@^`~";
 enum GroupKind {
 	Capture,
 	Plain,
+	Modified { add: u8, remove: u8 },
 	LookAhead { negated: bool },
 }
 
@@ -105,12 +107,13 @@ fn atom(
 	heap: &mut Heap<'_>,
 	state: Record,
 	program: Record,
-	node: Record,
+	mut node: Record,
 	quantifiable: bool,
 ) -> Result<Id, MemoryError> {
 	heap.require(1 + u32::from(quantifiable))?;
 	let group_id = state.edges[GROUP];
 	let mut group = heap.read(group_id);
+	node.data[LOCAL_FLAGS] = group.data[GROUP_FLAGS];
 	let start = if quantifiable {
 		begin_atom(heap, &mut group, program.word(CAPTURE_COUNT))?
 	} else {
@@ -154,7 +157,9 @@ fn open_group(
 			tail.set_word(ARGUMENT, capture);
 			(heap.allocate(tail)?, head)
 		}
-		GroupKind::Plain => (heap.allocate(Op::Next.instruction())?, entry),
+		GroupKind::Plain | GroupKind::Modified { .. } => {
+			(heap.allocate(Op::Next.instruction())?, entry)
+		}
 		GroupKind::LookAhead { negated } => {
 			let mut tail = Op::LookAheadEnd.instruction();
 			tail.data[NEGATED] = u8::from(negated);
@@ -170,6 +175,11 @@ fn open_group(
 	heap.write(parent_id, parent);
 	let mut group = Record::new(Kind::RegExpGroup);
 	group.edges = [parent_id, entry, join, entry, Id::NONE];
+	let flags = parent.data[GROUP_FLAGS];
+	group.data[GROUP_FLAGS] = match kind {
+		GroupKind::Modified { add, remove } => (flags | add) & !remove,
+		_ => flags,
+	};
 	state.edges[GROUP] = heap.allocate(group)?;
 	Ok(())
 }
@@ -392,6 +402,10 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 		if position.chunk == Id::NONE {
 			state.data[MODE] = PATTERN_BODY;
 			state.edges[INPUT] = heap.read(program.edges[PATTERN]).edges[0];
+			let group_id = state.edges[GROUP];
+			let mut group = heap.read(group_id);
+			group.data[GROUP_FLAGS] = flags & SCOPED_FLAGS;
+			heap.write(group_id, group);
 		} else if let Some((byte, next)) = position.ascii(heap)
 			&& let Some(index) = FLAGS.iter().position(|&flag| flag == byte)
 		{
@@ -474,6 +488,7 @@ pub(super) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		}
 		Kind::RegExpGroup => {
 			optional(heap, record.edges[PARENT], Kind::RegExpGroup)
+				&& record.data[GROUP_FLAGS] & !SCOPED_FLAGS == 0
 				&& record.edges[CHOICE..=TAIL]
 					.iter()
 					.all(|&id| is(heap, id, Kind::RegExpInstruction))
@@ -554,6 +569,41 @@ fn decimal_escape(
 	Ok(())
 }
 
+fn modifiers(
+	heap: &Heap<'_>,
+	mut position: Position,
+) -> Option<(GroupKind, Position)> {
+	let mut add = 0;
+	let mut remove = 0;
+	let mut removing = false;
+	for _ in 0..5 {
+		let (byte, next) = position.ascii(heap)?;
+		position = next;
+		let flag = match byte {
+			b':' if add | remove != 0 => {
+				return Some((GroupKind::Modified { add, remove }, next));
+			}
+			b'-' if !removing => {
+				removing = true;
+				continue;
+			}
+			b'i' => IGNORE_CASE,
+			b'm' => MULTILINE,
+			b's' => DOT_ALL,
+			_ => return None,
+		};
+		if (add | remove) & flag != 0 {
+			return None;
+		}
+		if removing {
+			remove |= flag;
+		} else {
+			add |= flag;
+		}
+	}
+	None
+}
+
 fn pattern_step(
 	heap: &mut Heap<'_>,
 	state: &mut Record,
@@ -569,14 +619,23 @@ fn pattern_step(
 				let Some((marker, body)) = prefix.ascii(heap) else {
 					return Ok(false);
 				};
+				let (kind, body) = match marker {
+					b':' => (GroupKind::Plain, body),
+					b'=' | b'!' => (
+						GroupKind::LookAhead {
+							negated: marker == b'!',
+						},
+						body,
+					),
+					_ => {
+						let Some(modified) = modifiers(heap, prefix) else {
+							return Ok(false);
+						};
+						modified
+					}
+				};
 				next = body;
-				match marker {
-					b':' => GroupKind::Plain,
-					b'=' | b'!' => GroupKind::LookAhead {
-						negated: marker == b'!',
-					},
-					_ => return Ok(false),
-				}
+				kind
 			} else {
 				GroupKind::Capture
 			};

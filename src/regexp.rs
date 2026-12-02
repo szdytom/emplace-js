@@ -24,6 +24,7 @@ const UNICODE: u8 = 1 << 5;
 const UNICODE_SETS: u8 = 1 << 6;
 const STICKY: u8 = 1 << 7;
 const UNICODE_MODE: u8 = UNICODE | UNICODE_SETS;
+const SCOPED_FLAGS: u8 = IGNORE_CASE | MULTILINE | DOT_ALL;
 const FLAGS: &[u8] = b"dgimsuvy";
 
 const PATTERN: usize = 0;
@@ -40,6 +41,7 @@ const LIMIT: usize = 8;
 const FIRST_CAPTURE: usize = 12;
 const END_CAPTURE: usize = 16;
 const NEGATED: usize = 1;
+const LOCAL_FLAGS: usize = 2;
 
 const INSTANCE_PROGRAM: usize = 0;
 const LAST_INDEX: usize = 1;
@@ -308,6 +310,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							Op::Backreference,
 						))
 				&& record.data[NEGATED] <= 1
+				&& record.data[LOCAL_FLAGS] & !SCOPED_FLAGS == 0
 				&& match op {
 					Op::Accept => {
 						record.edges[NEXT] == Id::NONE
