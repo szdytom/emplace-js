@@ -26,6 +26,71 @@ fn check_traversal_snapshots(source: &str, scenario: &str) {
 }
 
 #[test]
+fn array_reversal_and_copy_keep_property_order_and_holes_across_snapshots() {
+	let source = r#"
+		const array = [, 2, , 4];
+		if (array.reverse() !== array || array.length !== 4 || array[0] !== 4 ||
+		    1 in array || array[2] !== 2 || 3 in array) throw 1;
+		const dense = array.toReversed();
+		if (dense.length !== 4 || dense[1] !== 2 || dense[3] !== 4 ||
+		    !Object.hasOwn(dense, 0) || !Object.hasOwn(dense, 2) ||
+		    dense[0] !== undefined || dense[2] !== undefined) throw 2;
+		if (Array.prototype.toReversed.call('abc').join('') !== 'cba') throw 3;
+		let trace = '';
+		const accessor = {
+			get length() { trace += 'length;'; return 2; },
+			get 0() { trace += 'get0;'; return 'zero'; },
+			get 1() { trace += 'get1;'; return 'one'; },
+			set 0(x) { if (x !== 'one') throw 4; trace += 'set0;'; },
+			set 1(x) { if (x !== 'zero') throw 5; trace += 'set1;'; },
+		};
+		if (Array.prototype.reverse.call(accessor) !== accessor ||
+		    trace !== 'length;get0;get1;set0;set1;') throw 6;
+		const fixedUpper = { length: 2 };
+		Object.defineProperty(fixedUpper, '1', { value: 24 });
+		try { Array.prototype.reverse.call(fixedUpper); throw 7; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		if (fixedUpper[0] !== 24 || fixedUpper[1] !== 24) throw 8;
+		const fixedLower = { length: 2 };
+		Object.defineProperty(fixedLower, '0', { value: 24 });
+		try { Array.prototype.reverse.call(fixedLower); throw 9; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		if (1 in fixedLower) throw 10;
+		const inherited = Object.create({ 0: 'inherited' });
+		inherited.length = 2;
+		Array.prototype.reverse.call(inherited);
+		if (inherited[1] !== 'inherited' || Object.hasOwn(inherited, 0)) throw 11;
+		trace = '';
+		const marker = {};
+		const receiver = {
+			get length() { trace += 'length;'; return 3; },
+			get 0() { trace += 'get0;'; return 40; },
+			get 1() { throw 12; },
+			get 2() { trace += 'get2;'; return 42; },
+			get constructor() { throw 13; },
+		};
+		const index = { valueOf() { trace += 'index;'; return -2.4; } };
+		const modified = Array.prototype.with.call(receiver, index, marker);
+		if (trace !== 'length;index;get0;get2;' || modified.length !== 3 ||
+		    modified[0] !== 40 || modified[1] !== marker ||
+		    modified[2] !== 42 || Object.getPrototypeOf(modified) !== Array.prototype) throw 14;
+		if ([1].with()[0] !== undefined || !Object.hasOwn([, 1].with(1, 2), 0)) throw 15;
+		for (const check of [
+			() => [1].with(1, 2),
+			() => [1].with(-2, 2),
+			() => [1].with(Infinity, 2),
+			() => Array.prototype.toReversed.call({length: 4294967296}),
+			() => Array.prototype.with.call({length: 4294967296}, 0, 1),
+		]) {
+			try { check(); throw 16; }
+			catch (error) { if (!(error instanceof RangeError)) throw error; }
+		}
+		throw 42;
+	"#;
+	check_traversal_snapshots(source, "array reversal and copy");
+}
+
+#[test]
 fn array_at_uses_captured_length_and_reads_one_live_property() {
 	let source = r#"
 		const at = Array.prototype.at;

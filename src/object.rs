@@ -584,6 +584,9 @@ pub(crate) fn array_prototype(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 
 	const METHODS: &[(&str, Builtin)] = &[
 		("constructor", Builtin::Array),
+		("reverse", Builtin::ArrayReverse),
+		("toReversed", Builtin::ArrayToReversed),
+		("with", Builtin::ArrayWith),
 		("join", Builtin::ArrayJoin),
 		("toString", Builtin::ArrayToString),
 		("pop", Builtin::ArrayPop),

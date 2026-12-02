@@ -6649,6 +6649,43 @@ fn invoke<C>(
 				}
 			}
 		}
+		Outcome::StartArrayReorder {
+			method,
+			receiver,
+			arguments,
+		} => {
+			let state =
+				crate::array_reorder::start(heap, method, receiver, arguments)?;
+			native::set_builtin_cursor(heap, frame, state);
+			return Ok(work);
+		}
+		Outcome::StepArrayReorder(state) => {
+			use crate::array_reorder::{self, Step};
+			match array_reorder::step(heap, state)? {
+				Step::Request(request) => {
+					request_array_like(
+						heap,
+						job,
+						frame,
+						state,
+						Op::ArrayReorderValue,
+						request,
+					)?;
+					return Ok(work);
+				}
+				Step::Pending => return Ok(work),
+				Step::Range => raise_runtime(heap, job, RANGE),
+				Step::Done(value) => {
+					job.edges[STACK] = native::push_operand(
+						heap,
+						frame,
+						job.edges[STACK],
+						value,
+					);
+					job.edges[ACTIVE] = instruction.edges[0];
+				}
+			}
+		}
 		Outcome::StepArrayConcat(cursor) => {
 			use crate::array_concat::{self, Step};
 			match array_concat::step(heap, cursor)? {
@@ -9774,6 +9811,14 @@ fn execute(
 		}
 		Op::ArrayMutationValue => {
 			job.edges[STACK] = crate::array_mutation::receive(
+				heap,
+				instruction.edges[2],
+				job.edges[STACK],
+			);
+			job.edges[NATIVE] = instruction.edges[1];
+		}
+		Op::ArrayReorderValue => {
+			job.edges[STACK] = crate::array_reorder::receive(
 				heap,
 				instruction.edges[2],
 				job.edges[STACK],

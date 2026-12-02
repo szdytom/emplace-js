@@ -265,6 +265,9 @@ pub(crate) enum Builtin {
 	Boolean,
 	BooleanToString,
 	BooleanValueOf,
+	ArrayReverse,
+	ArrayToReversed,
+	ArrayWith,
 }
 
 impl Builtin {
@@ -506,6 +509,9 @@ impl Builtin {
 			234 => Self::Boolean,
 			235 => Self::BooleanToString,
 			236 => Self::BooleanValueOf,
+			237 => Self::ArrayReverse,
+			238 => Self::ArrayToReversed,
+			239 => Self::ArrayWith,
 			_ => return None,
 		})
 	}
@@ -628,6 +634,9 @@ impl Builtin {
 				| Self::ArrayOf
 				| Self::ArrayFill
 				| Self::ArrayCopyWithin
+				| Self::ArrayReverse
+				| Self::ArrayToReversed
+				| Self::ArrayWith
 				| Self::Species
 				| Self::TypedArrayGetter
 				| Self::TypedArrayJoin
@@ -897,6 +906,9 @@ impl Builtin {
 			Self::ArrayFrom => ("from", 1.0),
 			Self::ArrayOf => ("of", 0.0),
 			Self::ArrayFill => ("fill", 1.0),
+			Self::ArrayReverse => ("reverse", 0.0),
+			Self::ArrayToReversed => ("toReversed", 0.0),
+			Self::ArrayWith => ("with", 2.0),
 			Self::ArrayCopyWithin => ("copyWithin", 2.0),
 			Self::TypedArrayIntrinsic => ("TypedArray", 0.0),
 			Self::Species => ("get [Symbol.species]", 0.0),

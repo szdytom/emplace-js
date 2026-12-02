@@ -583,6 +583,12 @@ pub(crate) enum Outcome {
 		arguments: Id,
 	},
 	StepArrayMutation(Id),
+	StartArrayReorder {
+		method: Builtin,
+		receiver: Record,
+		arguments: Id,
+	},
+	StepArrayReorder(Id),
 	StartCollection {
 		flavor: crate::collection::Flavor,
 		input: Id,
@@ -2614,6 +2620,28 @@ pub(crate) fn step<C>(
 					}
 				};
 				return (outcome, 1);
+			}
+			builtin @ (Builtin::ArrayReverse
+			| Builtin::ArrayToReversed
+			| Builtin::ArrayWith) => {
+				let cursor = frame.edges[NAME_CURSOR];
+				if cursor != Id::NONE {
+					return (Outcome::StepArrayReorder(cursor), 1);
+				}
+				let receiver = heap
+					.get(frame.edges[GLOBAL])
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				if object::is_nullish(receiver) {
+					return (Outcome::NotCallable, 1);
+				}
+				return (
+					Outcome::StartArrayReorder {
+						method: builtin,
+						receiver,
+						arguments: frame.edges[ARGUMENTS],
+					},
+					1,
+				);
 			}
 			builtin @ (Builtin::ArrayFill | Builtin::ArrayCopyWithin) => {
 				let cursor = frame.edges[NAME_CURSOR];
@@ -4993,6 +5021,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					}
 					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::ArrayFill | Builtin::ArrayCopyWithin)) => {
 						optional(record.edges[NAME_CURSOR], Kind::ArrayMutation)
+					}
+					INVOKE_BUILTIN if builtin.is_some_and(crate::array_reorder::supports) => {
+						optional(record.edges[NAME_CURSOR], Kind::ArrayReorder)
 					}
 					INVOKE_BUILTIN
 						if builtin.is_some_and(Builtin::array_traversal) =>
