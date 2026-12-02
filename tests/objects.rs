@@ -2833,6 +2833,75 @@ fn proxy_extensibility_and_revocation_survive_snapshots() {
 }
 
 #[test]
+fn proxy_property_reads_preserve_receivers_and_enforce_target_invariants() {
+	let mut memory = vec![0; 256 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(r#"
+		let events = '';
+		const symbol = Symbol();
+		const target = { get identity() { return this; } };
+		Object.defineProperties(target, {
+			fixed: { value: 'iced' },
+			zero: { value: -0 },
+			writeOnly: { set(value) {} }
+		});
+		const transparent = new Proxy(target, { get: null });
+		const receiver = {};
+		if (transparent.identity !== transparent ||
+		    Reflect.get(transparent, 'identity', receiver) !== receiver) throw 1;
+		const original = {
+			get get() {
+				events += 'g';
+				return function (object, key, custom) {
+					if (this !== handler || object !== target) throw 2;
+					events += 'c';
+					switch (key) {
+						case symbol: return custom;
+						case 'fixed': return 'ic' + 'ed';
+						case 'zero': return 0;
+						case 'writeOnly': return 1;
+						case 'member': return function () { return this; };
+					}
+				};
+			}
+		};
+		const handler = new Proxy(original, { get(object, key, custom) {
+			events += 'h';
+			return Reflect.get(object, key, custom);
+		}});
+		const proxy = new Proxy(target, handler);
+		if (proxy[symbol] !== proxy || Reflect.get(proxy, symbol, receiver) !== receiver ||
+		    proxy.fixed !== 'iced' || proxy.member() !== proxy) throw 3;
+		for (const key of ['zero', 'writeOnly']) {
+			try { proxy[key]; throw 4; }
+			catch (error) { if (!(error instanceof TypeError)) throw error; }
+		}
+		if (events !== 'hgchgchgchgchgchgc') throw 5;
+		const revoked = Proxy.revocable(target, {});
+		revoked.revoke();
+		const reason = {};
+		try { Reflect.get(revoked.proxy, { toString() { throw reason; } }); }
+		catch (error) { if (error !== reason) throw 6; }
+		try { revoked.proxy.fixed; }
+		catch (error) { if (error instanceof TypeError) throw 42; }
+	"#).unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for _ in 0..2000 {
+		let status = interpreter.step(29);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &image).unwrap();
+	}
+	panic!("Proxy property reads did not finish");
+}
+
+#[test]
 fn sealing_and_freezing_update_own_descriptors_across_snapshots() {
 	let mut memory = [0; 96 * 1024];
 	let mut destination = [0; 96 * 1024];

@@ -1518,7 +1518,10 @@ fn advance<C>(
 					}
 					tag if matches!(
 						tag,
-						intrinsic::TEXT | intrinsic::SYMBOL | intrinsic::BIGINT
+						intrinsic::TEXT
+							| intrinsic::SYMBOL
+							| intrinsic::BIGINT
+							| intrinsic::PROXY
 					) || object::stores_properties(target)
 						|| crate::number::primitive(target).is_some()
 						|| crate::boolean::primitive(target).is_some()
@@ -2201,6 +2204,7 @@ fn index_property(
 		);
 	}
 	let named_properties = (object::stores_properties(base) && !typed_numeric)
+		|| !write && base.data[0] == intrinsic::PROXY
 		|| op == Op::SetIndex
 			&& (base.data[0] == intrinsic::BIGINT
 				|| crate::boolean::primitive(base).is_some());
@@ -2776,6 +2780,48 @@ fn finish_proxy_extensibility(
 	}
 }
 
+fn start_proxy_get(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	next: Id,
+	proxy: Record,
+	key: Record,
+	receiver: Record,
+	attach: bool,
+) -> Result<(), MemoryError> {
+	let Some((target, handler)) = crate::proxy::parts(heap, proxy) else {
+		raise_runtime(heap, job, TYPE);
+		return Ok(());
+	};
+	heap.require(7)?;
+	let state = crate::proxy::get::start(heap, target, key, receiver, attach)?;
+	let mut resume = Record::new(Kind::Instruction);
+	resume.data[0] = Op::ProxyGetTrap as u8;
+	resume.edges[0] = next;
+	resume.edges[2] = state;
+	let resume = heap.allocate(resume)?;
+	schedule_named_read(heap, job, resume, handler, "get")
+}
+
+fn finish_proxy_get(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	instruction: Record,
+	mut value: Record,
+) -> Result<(), MemoryError> {
+	intrinsic::detach_receiver(&mut value);
+	if let Some(receiver) =
+		crate::proxy::get::receiver(heap, instruction.edges[2])
+	{
+		attach_receiver(heap, &mut value, receiver)?;
+	}
+	let slot = job.edges[STACK];
+	value.edges[0] = heap.read(slot).edges[0];
+	heap.write(slot, value);
+	job.edges[ACTIVE] = instruction.edges[0];
+	Ok(())
+}
+
 fn guard_array_iterator(
 	heap: &mut Heap<'_>,
 	stack: Id,
@@ -3270,6 +3316,35 @@ fn object_property(
 	let frame = job.edges[NATIVE];
 	let read = matches!(op, Op::GetProperty | Op::GetIndex);
 	let assignment = matches!(op, Op::SetProperty | Op::SetIndex);
+	if read && target.data[0] == intrinsic::PROXY {
+		if private {
+			raise_runtime(heap, job, TYPE);
+			return Ok(());
+		}
+		let key = if op == Op::GetIndex {
+			heap.read(job.edges[STACK])
+		} else {
+			if frame == Id::NONE {
+				job.edges[NATIVE] = text::copy_name(heap, key.name().unwrap())?;
+				return Ok(());
+			}
+			match text::step(heap, frame)? {
+				text::Build::Running => return Ok(()),
+				text::Build::Done(value) => text::operand(value),
+				text::Build::Invalid => unreachable!(),
+			}
+		};
+		job.edges[STACK] = target.edges[0];
+		return start_proxy_get(
+			heap,
+			job,
+			instruction.edges[0],
+			target,
+			key,
+			receiver,
+			true,
+		);
+	}
 	if read
 		&& let Some(mut value) = crate::builtin_namespace::read_initial_property(
 			heap,
@@ -5580,6 +5655,7 @@ fn attach_receiver(
 ) -> Result<(), MemoryError> {
 	if value.data[0] == intrinsic::SCRIPT_FUNCTION
 		&& heap.read(value.edges[1]).data[lexical::ARROW_CLOSURE] == 0
+		|| crate::proxy::callable(*value)
 	{
 		receiver.edges[0] = Id::NONE;
 		intrinsic::detach_receiver(&mut receiver);
@@ -6366,6 +6442,18 @@ fn invoke<C>(
 			};
 			if !matches!(operand.data[0], intrinsic::TEXT | intrinsic::SYMBOL) {
 				convert_native_key(heap, job, frame, key, operand, cursor)?;
+				return Ok(work);
+			}
+			if target.data[0] == intrinsic::PROXY {
+				start_proxy_get(
+					heap,
+					job,
+					instruction.edges[0],
+					target,
+					operand,
+					heap.read(receiver),
+					false,
+				)?;
 				return Ok(work);
 			}
 			let value = match has_property(
@@ -11856,6 +11944,106 @@ fn execute(
 			}
 			return Ok(());
 		}
+		Op::ProxyGetTrap => {
+			let trap = heap.read(job.edges[STACK]);
+			let mut resume = instruction;
+			let arguments =
+				crate::proxy::get::arguments(heap, instruction.edges[2]);
+			if object::is_nullish(trap) {
+				heap.require(7)?;
+				resume.data[0] = Op::ProxyGetFinish as u8;
+				job.edges[STACK] = trap.edges[0];
+				call_with_arguments_to(
+					heap,
+					job,
+					resume,
+					intrinsic::callable_value(intrinsic::Builtin::ReflectGet),
+					Record::new(Kind::Operand),
+					&arguments,
+				)?;
+			} else {
+				heap.require(5)?;
+				resume.data[0] = Op::ProxyGetTrapResult as u8;
+				let resume = heap.allocate(resume)?;
+				let mut stack = job.edges[STACK];
+				for mut argument in arguments {
+					argument.edges[0] = stack;
+					stack = heap.allocate(argument)?;
+				}
+				install_accessor_call(heap, job, stack, resume, 3)?;
+			}
+			return Ok(());
+		}
+		Op::ProxyGetTrapResult => {
+			heap.require(6)?;
+			let state = instruction.edges[2];
+			let slot = job.edges[STACK];
+			job.edges[STACK] = heap.read(slot).edges[0];
+			crate::proxy::get::receive(heap, state, slot);
+			let arguments = crate::proxy::get::arguments(heap, state);
+			let mut resume = instruction;
+			resume.data[0] = Op::ProxyGetDescriptor as u8;
+			call_with_arguments_to(
+				heap,
+				job,
+				resume,
+				intrinsic::callable_value(
+					intrinsic::Builtin::ReflectGetOwnPropertyDescriptor,
+				),
+				Record::new(Kind::Operand),
+				&arguments[..2],
+			)?;
+			return Ok(());
+		}
+		Op::ProxyGetDescriptor => {
+			use crate::proxy::get::{self, Invariant};
+			let descriptor = heap.read(job.edges[STACK]);
+			let result = get::result(heap, instruction.edges[2]);
+			match get::invariant(heap, descriptor) {
+				Invariant::None => {
+					finish_proxy_get(heap, job, instruction, result)?
+				}
+				Invariant::MissingGetter => {
+					if result.data[0] == intrinsic::PRIMITIVE
+						&& Value::decode(&result) == Some(Value::Undefined)
+					{
+						finish_proxy_get(heap, job, instruction, result)?;
+					} else {
+						raise_runtime(heap, job, TYPE);
+					}
+				}
+				Invariant::FixedData(value) => {
+					heap.require(6)?;
+					job.edges[STACK] = descriptor.edges[0];
+					let mut resume = instruction;
+					resume.data[0] = Op::ProxyGetCompare as u8;
+					call_with_arguments_to(
+						heap,
+						job,
+						resume,
+						intrinsic::callable_value(intrinsic::Builtin::ObjectIs),
+						Record::new(Kind::Operand),
+						&[value, result],
+					)?;
+				}
+			}
+			return Ok(());
+		}
+		Op::ProxyGetCompare => {
+			if truthy(heap, &heap.read(job.edges[STACK])) {
+				let result =
+					crate::proxy::get::result(heap, instruction.edges[2]);
+				finish_proxy_get(heap, job, instruction, result)?;
+			} else {
+				raise_runtime(heap, job, TYPE);
+			}
+			return Ok(());
+		}
+		Op::ProxyGetFinish => {
+			let result = heap.read(job.edges[STACK]);
+			finish_proxy_get(heap, job, instruction, result)?;
+			return Ok(());
+		}
 		Op::FinishAsyncThenable => {
 			stop(job, COMPLETE);
 			job.edges[STACK] = instruction.edges[2];
@@ -13252,7 +13440,20 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 									) || is(
 										record.edges[NATIVE],
 										Kind::PropertySearch,
-									)
+									) || is(
+										record.edges[NATIVE],
+										Kind::TextBuilder,
+									) && heap
+										.get(record.edges[STACK])
+										.is_some_and(|input| {
+											input.data[0] == intrinsic::PROXY
+												|| input.kind
+													== Kind::SuperReference
+													&& is(
+														input.edges[1],
+														Kind::Proxy,
+													)
+										})
 								}
 								Some(
 									Op::InitializeStaticElements

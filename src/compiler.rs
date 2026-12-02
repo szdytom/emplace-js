@@ -345,10 +345,15 @@ pub(crate) enum Op {
 	ProxyExtensibilityTrap,
 	ProxyExtensibilityResult,
 	ProxyExtensibilityInvariant,
+	ProxyGetTrap,
+	ProxyGetTrapResult,
+	ProxyGetDescriptor,
+	ProxyGetCompare,
+	ProxyGetFinish,
 }
 
 impl Op {
-	const ALL: [Self; 218] = [
+	const ALL: [Self; 223] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -567,6 +572,11 @@ impl Op {
 		Self::ProxyExtensibilityTrap,
 		Self::ProxyExtensibilityResult,
 		Self::ProxyExtensibilityInvariant,
+		Self::ProxyGetTrap,
+		Self::ProxyGetTrapResult,
+		Self::ProxyGetDescriptor,
+		Self::ProxyGetCompare,
+		Self::ProxyGetFinish,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -7273,6 +7283,13 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::PromiseSpeciesValue) => {
 						is(record.edges[2], Kind::PromiseSpecies)
 					}
+					Some(
+						Op::ProxyGetTrap
+						| Op::ProxyGetTrapResult
+						| Op::ProxyGetDescriptor
+						| Op::ProxyGetCompare
+						| Op::ProxyGetFinish,
+					) => is(record.edges[2], Kind::ProxyGet),
 					Some(
 						op @ (Op::ProxyExtensibilityTrap
 						| Op::ProxyExtensibilityResult
