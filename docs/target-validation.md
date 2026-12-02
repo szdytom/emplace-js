@@ -29,9 +29,13 @@ name.
 
 ## Core release checks
 
+All core scenarios passed for release candidate `d6cdfc8`. The transfer
+harness passed all 18 combinations of source target, destination target,
+and completion type. The WebAssembly build also passed
+`cargo check --no-default-features --target wasm32v1-none`.
+
 Run the native integration suite with `cargo test --all-targets` and the
-three-target transfer harness above. The integration suite covers these
-scenarios.
+three-target transfer harness above.
 
 | Scenario | Test |
 | --- | --- |

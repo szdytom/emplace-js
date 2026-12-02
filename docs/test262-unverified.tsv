@@ -56,9 +56,9 @@ built-ins/Function/prototype/call/S15.3.4.4_A6_T8.js	requires-script-context-rev
 built-ins/Function/prototype/call/S15.3.4.4_A6_T9.js	requires-script-context-review	{"script":"complete","module":"throw"}
 built-ins/Infinity/15.1.1.2-0.js	requires-script-context-review	{"script":"complete","module":"throw"}
 built-ins/Infinity/S15.1.1.2_A4.js	requires-script-context-review	{"script":"complete","module":"complete","assertions":"differ"}
-built-ins/Iterator/from/get-return-method-when-call-return.js	requires-runtime-harness	
-built-ins/Iterator/from/return-method-calls-base-return-method.js	requires-runtime-harness	
-built-ins/Iterator/from/return-method-throws-for-invalid-this.js	requires-runtime-harness	
+built-ins/Iterator/from/get-return-method-when-call-return.js	requires-runtime-harness	{}
+built-ins/Iterator/from/return-method-calls-base-return-method.js	requires-runtime-harness	{}
+built-ins/Iterator/from/return-method-throws-for-invalid-this.js	requires-runtime-harness	{}
 built-ins/Map/map.js	requires-script-context-review	{"script":"complete","module":"throw"}
 built-ins/NaN/15.1.1.1-0.js	requires-script-context-review	{"script":"complete","module":"throw"}
 built-ins/NaN/S15.1.1.1_A4.js	requires-script-context-review	{"script":"complete","module":"complete","assertions":"differ"}
@@ -122,7 +122,7 @@ built-ins/Promise/prototype/finally/rejected-observable-then-calls-argument.js	r
 built-ins/Promise/prototype/finally/resolved-observable-then-calls-PromiseResolve.js	requires-script-context-review	{"script":"complete","module":"async-failure"}
 built-ins/Promise/prototype/finally/resolved-observable-then-calls-argument.js	requires-script-context-review	{"script":"complete","module":"async-failure"}
 built-ins/Promise/race/S25.4.4.3_A5.1_T1.js	requires-script-context-review	{"script":"complete","module":"complete","assertions":"none","guard_coverage":"differ"}
-built-ins/RegExp/prototype/Symbol.replace/coerce-global.js	requires-runtime-harness	
+built-ins/RegExp/prototype/Symbol.replace/coerce-global.js	requires-runtime-harness	{}
 built-ins/RegExp/prototype/toString/called-as-function.js	requires-script-context-review	{"script":"complete","module":"throw"}
 built-ins/Set/prototype/forEach/this-arg-explicit-cannot-override-lexical-this-arrow.js	requires-script-context-review	{"script":"complete","module":"complete","assertions":"differ"}
 built-ins/Set/set.js	requires-script-context-review	{"script":"complete","module":"throw"}
@@ -131,14 +131,14 @@ built-ins/String/fromCharCode/S15.5.3.2_A4.js	requires-script-context-review	{"s
 built-ins/String/prototype/match/S15.5.4.10_A1_T3.js	requires-script-context-review	{"script":"complete","module":"throw"}
 built-ins/String/prototype/split/checking-by-using-eval.js	requires-script-context-review	{"script":"complete","module":"throw"}
 built-ins/Symbol/symbol.js	requires-script-context-review	{"script":"complete","module":"throw"}
-built-ins/TypedArrayConstructors/internals/Delete/BigInt/detached-buffer-key-is-not-numeric-index.js	requires-script-context-review	
-built-ins/TypedArrayConstructors/internals/Delete/BigInt/detached-buffer-key-is-symbol.js	requires-script-context-review	
-built-ins/TypedArrayConstructors/internals/Delete/BigInt/detached-buffer.js	requires-script-context-review	
-built-ins/TypedArrayConstructors/internals/Delete/BigInt/infinity-detached-buffer.js	requires-script-context-review	
-built-ins/TypedArrayConstructors/internals/Delete/detached-buffer-key-is-not-numeric-index.js	requires-script-context-review	
-built-ins/TypedArrayConstructors/internals/Delete/detached-buffer-key-is-symbol.js	requires-script-context-review	
-built-ins/TypedArrayConstructors/internals/Delete/detached-buffer.js	requires-script-context-review	
-built-ins/TypedArrayConstructors/internals/Delete/infinity-detached-buffer.js	requires-script-context-review	
+built-ins/TypedArrayConstructors/internals/Delete/BigInt/detached-buffer-key-is-not-numeric-index.js	requires-script-context-review	{}
+built-ins/TypedArrayConstructors/internals/Delete/BigInt/detached-buffer-key-is-symbol.js	requires-script-context-review	{}
+built-ins/TypedArrayConstructors/internals/Delete/BigInt/detached-buffer.js	requires-script-context-review	{}
+built-ins/TypedArrayConstructors/internals/Delete/BigInt/infinity-detached-buffer.js	requires-script-context-review	{}
+built-ins/TypedArrayConstructors/internals/Delete/detached-buffer-key-is-not-numeric-index.js	requires-script-context-review	{}
+built-ins/TypedArrayConstructors/internals/Delete/detached-buffer-key-is-symbol.js	requires-script-context-review	{}
+built-ins/TypedArrayConstructors/internals/Delete/detached-buffer.js	requires-script-context-review	{}
+built-ins/TypedArrayConstructors/internals/Delete/infinity-detached-buffer.js	requires-script-context-review	{}
 built-ins/TypedArrayConstructors/internals/Set/BigInt/key-is-canonical-invalid-index-prototype-chain-set.js	requires-script-context-review	{"script":"throw","module":"throw"}
 built-ins/TypedArrayConstructors/internals/Set/BigInt/key-is-canonical-invalid-index-reflect-set.js	requires-script-context-review	{"script":"throw","module":"throw"}
 built-ins/TypedArrayConstructors/internals/Set/key-is-canonical-invalid-index-prototype-chain-set.js	requires-script-context-review	{"script":"throw","module":"throw"}
@@ -176,12 +176,12 @@ language/comments/S7.4_A1_T1.js	requires-script-context-review	{"script":"comple
 language/comments/S7.4_A2_T1.js	requires-script-context-review	{"script":"complete","module":"throw"}
 language/comments/S7.4_A5.js	requires-script-context-review	{"script":"timeout","module":"timeout"}
 language/comments/S7.4_A6.js	requires-script-context-review	{"script":"timeout","module":"complete"}
-language/comments/hashbang/line-terminator-carriage-return.js	requires-script-context-review	
-language/comments/hashbang/line-terminator-line-separator.js	requires-script-context-review	
-language/comments/hashbang/line-terminator-paragraph-separator.js	requires-script-context-review	
-language/directive-prologue/14.1-4gs.js	requires-script-context-review	
-language/directive-prologue/14.1-5gs.js	requires-script-context-review	
-language/eval-code/direct/strict-caller-global.js	requires-script-context-review	
+language/comments/hashbang/line-terminator-carriage-return.js	requires-script-context-review	{}
+language/comments/hashbang/line-terminator-line-separator.js	requires-script-context-review	{}
+language/comments/hashbang/line-terminator-paragraph-separator.js	requires-script-context-review	{}
+language/directive-prologue/14.1-4gs.js	requires-script-context-review	{}
+language/directive-prologue/14.1-5gs.js	requires-script-context-review	{}
+language/eval-code/direct/strict-caller-global.js	requires-script-context-review	{}
 language/eval-code/direct/this-value-global.js	requires-script-context-review	{"script":"complete","module":"complete","assertions":"differ"}
 language/eval-code/direct/var-env-gloabl-lex-strict-caller.js	requires-script-context-review	{"script":"complete","module":"complete","assertions":"none"}
 language/eval-code/direct/var-env-global-lex-strict-source.js	requires-script-context-review	{"script":"complete","module":"complete","assertions":"none"}
@@ -197,7 +197,7 @@ language/eval-code/indirect/lex-env-heritage.js	requires-script-context-review	{
 language/eval-code/indirect/non-definable-function-with-function.js	requires-script-context-review	{"script":"throw","module":"throw"}
 language/eval-code/indirect/non-definable-function-with-variable.js	requires-script-context-review	{"script":"throw","module":"throw"}
 language/eval-code/indirect/non-definable-global-var.js	requires-script-context-review	{"script":"complete","module":"throw"}
-language/eval-code/indirect/parse-failure-2.js	requires-script-context-review	
+language/eval-code/indirect/parse-failure-2.js	requires-script-context-review	{}
 language/eval-code/indirect/this-value-func.js	requires-script-context-review	{"script":"complete","module":"throw"}
 language/eval-code/indirect/this-value-global.js	requires-script-context-review	{"script":"complete","module":"throw"}
 language/eval-code/indirect/var-env-func-init-global-new.js	requires-script-context-review	{"script":"complete","module":"throw"}
@@ -305,18 +305,18 @@ language/global-code/decl-lex.js	requires-script-context-review	{"script":"compl
 language/global-code/decl-var.js	requires-script-context-review	{"script":"complete","module":"throw"}
 language/global-code/export.js	requires-script-context-review	{"script":"SyntaxError","module":"parsed","syntax":"differ"}
 language/global-code/import.js	requires-script-context-review	{"script":"SyntaxError","module":"parsed","syntax":"differ"}
-language/global-code/script-decl-func-err-non-configurable.js	requires-script-context-review	
-language/global-code/script-decl-func-err-non-extensible.js	requires-script-context-review	
-language/global-code/script-decl-func.js	requires-script-context-review	
-language/global-code/script-decl-lex-restricted-global.js	requires-script-context-review	
-language/global-code/script-decl-lex-var-declared-via-eval.js	requires-script-context-review	
-language/global-code/script-decl-lex.js	requires-script-context-review	
-language/global-code/script-decl-var-err.js	requires-script-context-review	
-language/global-code/script-decl-var.js	requires-script-context-review	
+language/global-code/script-decl-func-err-non-configurable.js	requires-script-context-review	{}
+language/global-code/script-decl-func-err-non-extensible.js	requires-script-context-review	{}
+language/global-code/script-decl-func.js	requires-script-context-review	{}
+language/global-code/script-decl-lex-restricted-global.js	requires-script-context-review	{}
+language/global-code/script-decl-lex-var-declared-via-eval.js	requires-script-context-review	{}
+language/global-code/script-decl-lex.js	requires-script-context-review	{}
+language/global-code/script-decl-var-err.js	requires-script-context-review	{}
+language/global-code/script-decl-var.js	requires-script-context-review	{}
 language/global-code/unscopables-ignored.js	requires-script-context-review	{"script":"complete","module":"throw"}
 language/identifier-resolution/S11.1.2_A1_T1.js	requires-script-context-review	{"script":"complete","module":"throw"}
 language/identifier-resolution/S11.1.2_A1_T2.js	requires-script-context-review	{"script":"complete","module":"throw"}
-language/identifier-resolution/assign-to-global-undefined.js	requires-script-context-review	
+language/identifier-resolution/assign-to-global-undefined.js	requires-script-context-review	{}
 language/identifier-resolution/unscopables.js	requires-script-context-review	{"script":"complete","module":"throw"}
 language/literals/regexp/S7.8.5_A1.1_T2.js	requires-script-context-review	{"script":"timeout","module":"timeout"}
 language/literals/regexp/S7.8.5_A1.4_T2.js	requires-script-context-review	{"script":"timeout","module":"timeout"}
@@ -373,13 +373,13 @@ language/types/reference/8.7.2-3-1-s.js	requires-script-context-review	{"script"
 language/types/reference/S8.7.1_A1.js	requires-script-context-review	{"script":"complete","module":"throw"}
 language/types/reference/S8.7.2_A3.js	requires-script-context-review	{"script":"complete","module":"throw"}
 language/types/string/S8.4_A11.js	requires-script-context-review	{"script":"complete","module":"complete","assertions":"none"}
-staging/sm/TypedArray/seal-and-freeze.js	requires-runtime-harness	
-staging/sm/eval/exhaustive-global-strictcaller-direct-normalcode.js	requires-script-context-review	
-staging/sm/eval/exhaustive-global-strictcaller-direct-strictcode.js	requires-script-context-review	
-staging/sm/eval/exhaustive-global-strictcaller-indirect-normalcode.js	requires-script-context-review	
-staging/sm/eval/exhaustive-global-strictcaller-indirect-strictcode.js	requires-script-context-review	
-staging/sm/eval/undeclared-name-in-nested-strict-eval.js	requires-script-context-review	
-staging/sm/extensions/element-setting-ToNumber-detaches.js	requires-script-context-review	
+staging/sm/TypedArray/seal-and-freeze.js	requires-runtime-harness	{}
+staging/sm/eval/exhaustive-global-strictcaller-direct-normalcode.js	requires-script-context-review	{}
+staging/sm/eval/exhaustive-global-strictcaller-direct-strictcode.js	requires-script-context-review	{}
+staging/sm/eval/exhaustive-global-strictcaller-indirect-normalcode.js	requires-script-context-review	{}
+staging/sm/eval/exhaustive-global-strictcaller-indirect-strictcode.js	requires-script-context-review	{}
+staging/sm/eval/undeclared-name-in-nested-strict-eval.js	requires-script-context-review	{}
+staging/sm/extensions/element-setting-ToNumber-detaches.js	requires-script-context-review	{}
 staging/sm/fields/await-identifier-script.js	requires-script-context-review	{"script":"complete","module":"throw"}
-staging/sm/global/delete-global-NaN-property.js	requires-script-context-review	
+staging/sm/global/delete-global-NaN-property.js	requires-script-context-review	{}
 staging/sm/regress/regress-640075.js	requires-script-context-review	{"script":"complete","module":"complete","assertions":"none"}

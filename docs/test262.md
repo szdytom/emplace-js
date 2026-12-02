@@ -6,6 +6,37 @@ and execution protocol come from the pinned suite. [Pinned Test262
 interpretation guide](https://github.com/tc39/test262/blob/6a73fa8f114611269ce4442e8f19a31239cb3827/INTERPRETING.md)
 [ECMAScript 2025](https://262.ecma-international.org/16.0/)
 
+## Release results
+
+The release build at interpreter and inventory runner commit `d6cdfc8`
+passed **36,595 of 38,501 cases (95.05%)** on the pinned
+Test262 revision. The run used Rust 1.100.0 and Node.js 24.22.2 on x86-64 Linux.
+
+| Counted cases | Passed | Known failures | Unverified | Total |
+| --- | ---: | ---: | ---: | ---: |
+| Module | 684 | 0 | 0 | 684 |
+| Strict Script candidates | 35,911 | 1,522 | 384 | 37,817 |
+| Total | 36,595 | 1,522 | 384 | 38,501 |
+
+This is a conservative rate. Each candidate file counts once, and the
+denominator includes every known failure and all 384 unverified cases.
+The 12,341 excluded files, including fixtures, are described below.
+The strict expression probes overlap the Script candidates.
+
+The standard and extended run reached a resource limit on 530 distinct
+cases. Exhaustive retries against the same release build recovered
+192 of the 196 cases retried. The other 4 retries and the
+334 cases at their last observed resource limit remain in the failure
+count. The retry table records each extended and exhaustive outcome.
+[Individual Script failures](test262-script-probe-failures.tsv),
+[individual unverified cases](test262-unverified.tsv),
+[exhaustive retry results](test262-exhaustive-retries.tsv)
+
+All six designated core release scenarios passed, including the 18
+cross-target snapshot transfers. [Core release checks](target-validation.md)
+
+## Scope
+
 Use Git, Python 3, and PyYAML to reproduce the file inventory from the
 repository root.
 
@@ -182,11 +213,11 @@ as top-level `this` or `eval`, for manual review.
 The expression probes use the same interpreter and runner commits as
 the module checks.
 
-| Expression probes | Cases |
-| --- | ---: |
-| Passed | 879 |
-| Failed | 3 |
-| Total selected | 882 |
+| Expression probes | Standard and extended | After exhaustive retries |
+| --- | ---: | ---: |
+| Passed | 879 | 881 |
+| Failed | 3 | 1 |
+| Total selected | 882 | 882 |
 
 The probe manifest includes individual outcomes and reasons for unrun
 cases. [Individual expression failures](test262-expression-failures.tsv)
@@ -197,12 +228,11 @@ Add `--script-probes` to inventory all Script candidates with the same
 diagnostic entry point and harness rules. The manifest includes a
 `script_probe` result or an unrun reason for each candidate. The static
 source filter checks for references to Script context after leading comments
-and whitespace. The runner executes the original source. Reviewing
-whether conversion to a Module preserves each test's original behavior
-remains part of validating the release denominator.
+and whitespace. The reference checks below verify whether strict Module
+entry preserves the behavior under test for additional candidates.
 
-This diagnostic covered 37,817 Script candidates using the same
-interpreter and runner commits as the module checks.
+The standard and extended diagnostic covered 37,817 Script candidates
+using the same interpreter and runner commits as the module checks.
 
 | Script probe outcome | Cases |
 | --- | ---: |
@@ -213,9 +243,7 @@ interpreter and runner commits as the module checks.
 
 The pass count includes 4,030 early-error probes and 34 passes on the
 extended resource limits. The manifest retains the harness and
-expected and actual outcomes for each case. [Individual
-Script probe failures](test262-script-probe-failures.tsv)
-[Individual unverified cases](test262-unverified.tsv)
+expected and actual outcomes for each case.
 
 Compared with `b33e668`, the Script diagnostic recovered 73 failures
 and retained all 35,627 prior passes. Scope review added 19 passing
@@ -270,7 +298,7 @@ The reference check left 348 attempted cases pending because a run did
 not complete, the tests recorded no assertions, or the results differed.
 [Node.js VM documentation](https://nodejs.org/download/release/v24.0.0/docs/api/vm.html)
 
-## Exhaustive resource retries
+## Earlier exhaustive resource retries
 
 The earlier diagnostic at commit `e45cbeb` reached its extended budget
 in 530 distinct cases. An exhaustive retry against the same binary
@@ -294,8 +322,7 @@ work limit on these six cases.
 | `built-ins/decodeURI/S15.1.3.1_A2.5_T1.js` | `work-limit` |
 | `built-ins/decodeURIComponent/S15.1.3.2_A2.5_T1.js` | `work-limit` |
 
-The release report is pending. Unsupported syntax can satisfy a parse
-negative. Ordinary Script adaptation and the remaining harness APIs
-still need validation. The release
-pass-rate denominator includes every applicable case, including
-failures from unsupported language features.
+A parse-negative pass records the expected error in the expected phase
+and checks that the body sentinel was never evaluated. Related positive
+probes provide independent evidence that the interpreter accepts valid
+uses of the tested syntax.
