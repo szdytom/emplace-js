@@ -300,6 +300,7 @@ pub(crate) enum Builtin {
 	WeakSet,
 	ReflectGet,
 	ReflectSet,
+	FunctionToString,
 }
 
 impl Builtin {
@@ -592,6 +593,7 @@ impl Builtin {
 			271 => Self::WeakSet,
 			272 => Self::ReflectGet,
 			273 => Self::ReflectSet,
+			274 => Self::FunctionToString,
 			_ => return None,
 		})
 	}
@@ -658,6 +660,7 @@ impl Builtin {
 			Self::HasOwnProperty
 				| Self::PropertyIsEnumerable
 				| Self::ObjectToString
+				| Self::FunctionToString
 				| Self::ObjectValueOf
 				| Self::ObjectIsPrototypeOf
 				| Self::PromiseThen
@@ -1011,7 +1014,7 @@ impl Builtin {
 			Self::ObjectFreeze => ("freeze", 1.0),
 			Self::ObjectIsSealed => ("isSealed", 1.0),
 			Self::ObjectIsFrozen => ("isFrozen", 1.0),
-			Self::ObjectToString => ("toString", 0.0),
+			Self::ObjectToString | Self::FunctionToString => ("toString", 0.0),
 			Self::ObjectGetOwnPropertySymbols => ("getOwnPropertySymbols", 1.0),
 			Self::ReflectOwnKeys => ("ownKeys", 1.0),
 			Self::Symbol => ("Symbol", 0.0),

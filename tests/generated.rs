@@ -1,4 +1,6 @@
-use emplace_js::{Interpreter, ScriptError, StartError, StepStatus, Value};
+use emplace_js::{
+	BindingId, Interpreter, ScriptError, StartError, StepStatus, Value,
+};
 
 fn drive(interpreter: &mut Interpreter<'_>) -> StepStatus {
 	for _ in 0..20_000 {
@@ -8,6 +10,37 @@ fn drive(interpreter: &mut Interpreter<'_>) -> StepStatus {
 		}
 	}
 	panic!("evaluation did not finish");
+}
+
+#[test]
+fn function_to_string_uses_builtin_initial_names_and_accepts_native_bindings() {
+	let mut memory = [0; 96 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter
+		.define_native("hostFunction", BindingId(7))
+		.unwrap();
+	interpreter
+		.start_module(
+			"const stringify = Function.prototype.toString;
+			const desc = Object.getOwnPropertyDescriptor(Function.prototype, 'toString');
+			if (desc.value !== stringify || desc.enumerable || !desc.writable ||
+			    !desc.configurable || stringify.length !== 0 || stringify.name !== 'toString') throw 1;
+			const builtin = Math.abs;
+			if (String(builtin) !== 'function abs() { [native code] }') throw 2;
+			Object.defineProperty(builtin, 'name', {value: 'renamed'});
+			if (stringify.call(builtin) !== 'function abs() { [native code] }') throw 3;
+			const bound = (() => 42).bind(null);
+			if (String(bound) !== 'function () { [native code] }' ||
+			    String(hostFunction) !== 'function () { [native code] }') throw 4;
+			try { stringify.call({}); throw 5; }
+			catch (error) { if (!(error instanceof TypeError)) throw error; }
+			throw bound();",
+		)
+		.unwrap();
+	assert_eq!(
+		drive(&mut interpreter),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
 }
 
 #[test]

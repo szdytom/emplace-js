@@ -119,7 +119,7 @@ const STRING_NAMES: &str = match core::str::from_utf8(&STRING_NAMES_BYTES) {
 const STRING_PROTOTYPE_SLOTS: u32 = 3
 	+ (STRING_METHODS.len() + STRING_NAME_BYTES.div_ceil(syntax::CHUNK_BYTES))
 		as u32;
-const FUNCTION_PROTOTYPE_SLOTS: u32 = 23;
+const FUNCTION_PROTOTYPE_SLOTS: u32 = 25;
 const PROMISE_PROTOTYPE_SLOTS: u32 = 12;
 const DATA_VIEW_PROTOTYPE_SLOTS: u32 =
 	12 + 2 * crate::data_view::METHODS.len() as u32;
@@ -532,6 +532,7 @@ pub(crate) fn function_prototype_intrinsic(
 		("call", intrinsic::Builtin::FunctionCall),
 		("apply", intrinsic::Builtin::FunctionApply),
 		("bind", intrinsic::Builtin::FunctionBind),
+		("toString", intrinsic::Builtin::FunctionToString),
 	] {
 		add_intrinsic_property(
 			heap,

@@ -6670,6 +6670,26 @@ fn invoke<C>(
 			native::set_builtin_cursor(heap, frame, cursor);
 			return Ok(work);
 		}
+		Outcome::FunctionSource(function) => {
+			let name = intrinsic::Builtin::from_operand(function)
+				.filter(|builtin| *builtin != intrinsic::Builtin::BoundFunction)
+				.and_then(|builtin| {
+					intrinsic::method_metadata(heap, builtin, function.data[3])
+				})
+				.map_or("", |(name, _)| name);
+			let mut source = [0; 96];
+			let mut length = 0;
+			for part in ["function ", name, "() { [native code] }"] {
+				let end = length + part.len();
+				source[length..end].copy_from_slice(part.as_bytes());
+				length = end;
+			}
+			let source = core::str::from_utf8(&source[..length]).unwrap();
+			let result = text::operand(text::ascii(heap, source)?);
+			job.edges[STACK] =
+				native::push_operand(heap, frame, job.edges[STACK], result);
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
 		Outcome::ObjectTag { input, cursor } => {
 			use crate::object_tag::{self, Step};
 			let result = if cursor == Id::NONE {

@@ -656,6 +656,7 @@ pub(crate) enum Outcome {
 		input: Record,
 		cursor: Id,
 	},
+	FunctionSource(Record),
 	StartStringify(Id),
 	StartArrayJoin {
 		receiver: Record,
@@ -2279,6 +2280,13 @@ pub(crate) fn step<C>(
 				frame.edges[NAME_CURSOR] = target_id;
 				frame.edges[ARGUMENTS] = arguments;
 				frame.data[PHASE] = APPLY_CONSTRUCT;
+			}
+			Builtin::FunctionToString => {
+				let outcome = heap
+					.get(frame.edges[GLOBAL])
+					.filter(|value| intrinsic::callable(*value))
+					.map_or(Outcome::NotCallable, Outcome::FunctionSource);
+				return (outcome, 1);
 			}
 			method @ (Builtin::ObjectToString | Builtin::ObjectValueOf) => {
 				let mut value = heap

@@ -62,6 +62,7 @@ pub(crate) fn is_primitive(value: Record) -> bool {
 pub(crate) fn supports_object(value: Record) -> bool {
 	object::stores_properties(value)
 		|| value.data[0] == intrinsic::MODULE_NAMESPACE
+		|| intrinsic::callable(value)
 }
 
 pub(crate) fn integer_or_infinity(number: f64) -> f64 {
@@ -180,6 +181,30 @@ fn use_method(state: &mut Record, receiver: Record, callable: Record) -> Step {
 	}
 }
 
+fn read_method(
+	heap: &Heap<'_>,
+	state: &mut Record,
+	receiver: Record,
+	value: Record,
+) -> Step {
+	if let Some(getter) = object::accessor(value)
+		.and_then(|pair| object::accessor_method(heap, pair, false))
+	{
+		return Step::Call {
+			callable: getter,
+			receiver,
+			getter: true,
+			argument: None,
+		};
+	}
+	let callable = if value.kind == Kind::Property {
+		object::operand(value)
+	} else {
+		value
+	};
+	use_method(state, receiver, callable)
+}
+
 fn find_method(
 	heap: &mut Heap<'_>,
 	state: &mut Record,
@@ -195,24 +220,28 @@ fn find_method(
 	} else {
 		"valueOf"
 	};
-	if receiver.data[0] == intrinsic::MODULE_NAMESPACE {
-		if state.edges[VALUE] == Id::NONE {
-			state.edges[VALUE] = text::ascii(heap, method)?;
-			return Ok(Step::Pending);
-		}
-		let key = text::operand(state.edges[VALUE]);
+	if !object::stores_properties(receiver) {
+		let key = if index == EXOTIC {
+			symbol::operand(state.edges[HOOK])
+		} else {
+			if state.edges[VALUE] == Id::NONE {
+				state.edges[VALUE] = text::ascii(heap, method)?;
+				return Ok(Step::Pending);
+			}
+			text::operand(state.edges[VALUE])
+		};
 		return Ok(
 			match has_property(
 				heap,
 				receiver,
 				key,
 				&mut state.edges[SEARCH],
-				true,
+				receiver.data[0] == intrinsic::MODULE_NAMESPACE,
 				true,
 			)? {
 				PropertyPresence::Pending => Step::Pending,
 				PropertyPresence::Present(value, _) => {
-					use_method(state, receiver, value)
+					read_method(heap, state, receiver, value)
 				}
 				PropertyPresence::Uninitialized => Step::Uninitialized,
 				PropertyPresence::Absent => {
@@ -248,19 +277,7 @@ fn find_method(
 	Ok(match search {
 		object::Search::Pending => Step::Pending,
 		object::Search::Found(id) => {
-			let property = heap.read(id);
-			if let Some(getter) = object::accessor(property)
-				.and_then(|pair| object::accessor_method(heap, pair, false))
-			{
-				Step::Call {
-					callable: getter,
-					receiver,
-					getter: true,
-					argument: None,
-				}
-			} else {
-				use_method(state, receiver, object::operand(property))
-			}
+			read_method(heap, state, receiver, heap.read(id))
 		}
 		object::Search::Missing => {
 			next_method(state);
@@ -335,13 +352,21 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 			})
 		}
 		&& match state.data[0] {
-			FIND_METHOD if namespace => {
+			FIND_METHOD if !object::stores_properties(input) => {
 				let key = state.edges[VALUE];
 				key == Id::NONE && cursor == Id::NONE
 					|| index < EXHAUSTED
-						&& is(key, Kind::Text)
+						&& (index == EXOTIC && key == Id::NONE
+							|| is(key, Kind::Text))
 						&& (cursor == Id::NONE
-							|| is(cursor, Kind::ExportResolution))
+							|| is(
+								cursor,
+								if namespace {
+									Kind::ExportResolution
+								} else {
+									Kind::PropertySearch
+								},
+							))
 			}
 			FIND_METHOD => {
 				state.edges[VALUE] == Id::NONE
