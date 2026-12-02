@@ -116,23 +116,25 @@ timeout. The manifest records the second attempt as `extended_actual`.
 The inventory tool accepts `--jobs N` to run separate cases concurrently
 and writes the manifest in path order.
 
-The diagnostic covers 658 module checks using interpreter and inventory
-runner commit `5ee564e`.
+The standard and extended diagnostic covers 679 module checks using
+interpreter and inventory runner commit `e45cbeb`.
 
 | Check | Passed | Failed |
 | --- | ---: | ---: |
-| Parse and resolution negatives with the sentinel | 224 | 7 |
+| Parse and resolution negatives with the sentinel | 225 | 7 |
 | Synchronous positives with basic assertions | 341 | 7 |
 | Synchronous positives with the property helper | 3 | 0 |
-| Asynchronous positives with basic assertions | 66 | 1 |
+| Synchronous positives with the global lookup helper | 14 | 5 |
+| Asynchronous positives with basic assertions | 67 | 0 |
 | Asynchronous positives with array comparison | 2 | 0 |
+| Asynchronous positives with the global lookup helper | 1 | 0 |
 | Synchronous raw positives | 1 | 0 |
 | Synchronous runtime negatives | 6 | 0 |
-| Total run | 643 | 15 |
+| Total run | 660 | 19 |
 
-The other 26 module candidates are awaiting more harness support or
-lack the early-error sentinel. The manifest records each result and the
-expected and observed outcome. [Individual module failures](test262-module-failures.tsv)
+The other five module candidates are awaiting more harness support. The
+manifest records each result and the expected and observed outcome.
+[Individual module failures](test262-module-failures.tsv)
 
 The driver records an invalid JSON fixture as a dependency parse
 failure. Test262 expects a resolution failure for that case.
@@ -168,25 +170,23 @@ and whitespace. The runner executes the original source. Reviewing
 whether conversion to a Module preserves each test's original behavior
 remains part of validating the release denominator.
 
-This diagnostic covered 38,066 Script candidates using the same
+This diagnostic covered 38,045 Script candidates using the same
 interpreter and runner commits as the module checks.
 
 | Script probe outcome | Cases |
 | --- | ---: |
-| Passed | 34,691 |
-| Failed | 2,231 |
-| Unrun pending Script context review | 998 |
-| Unrun pending runtime harness support | 126 |
-| Unrun without the early-error sentinel | 20 |
+| Passed | 34,929 |
+| Failed | 2,131 |
+| Unrun pending Script context review | 875 |
+| Unrun pending runtime harness support | 110 |
 
-The pass count includes 3,991 early-error probes and 32 passes on the
+The pass count includes 4,011 early-error probes and 32 passes on the
 extended resource limits. The manifest retains the harness and
 expected and actual outcomes for each case. [Individual
 Script probe failures](test262-script-probe-failures.tsv)
 
-The RegExp and native-function helpers admitted 644 previously pending
-cases. The extended work limit was reached by 431 generated RegExp
-code-point property probes.
+The extended work limit was reached by 431 generated RegExp code-point
+property probes. Exhaustive retries are pending.
 
 Use `--script-reference-node "$(command -v node)"` with the probe command
 to run additional Script candidates when their assertions survive Module
@@ -209,10 +209,11 @@ error.
 For generated positive dynamic import syntax tests, the current driver
 checks that both reference parsers accept the source. The Emplace JS
 probe then runs the original source through Module entry.
-The run above used Node.js v24.22.2 with `--jobs 8`. Assertion matching
-admitted 7,051 probes. Emplace JS passed 6,644 of these and failed 407.
-All 835 probes admitted by syntax matching passed.
-The reference check left 852 attempted cases pending because a run did
+The run above used Node.js v24.22.2 with `--jobs 10`. Assertion matching
+admitted 7,078 probes. Emplace JS passed 6,671 of these and failed 407.
+All 835 matched early-error probes and all 76 matched positive syntax
+probes passed.
+The reference check left 757 attempted cases pending because a run did
 not complete, the tests recorded no assertions, or the results differed.
 [Node.js VM documentation](https://nodejs.org/download/release/v24.0.0/docs/api/vm.html)
 
