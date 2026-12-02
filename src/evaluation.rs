@@ -8303,6 +8303,20 @@ fn invoke<C>(
 					schedule_named_read(heap, job, resume, receiver, name)?;
 					return Ok(work);
 				}
+				Step::ReadSymbol(receiver, index) => {
+					request_array_like(
+						heap,
+						job,
+						frame,
+						state,
+						Op::RegExpValue,
+						crate::apply_arguments::Request::Symbol {
+							receiver,
+							index,
+						},
+					)?;
+					return Ok(work);
+				}
 				Step::Call {
 					method,
 					receiver,

@@ -257,3 +257,61 @@ fn regexp_metadata_and_escape_preserve_string_and_callback_order() {
 	}
 	panic!("RegExp metadata evaluation did not finish");
 }
+
+#[test]
+fn regexp_constructor_resumes_symbol_match_and_pattern_accessors() {
+	let source = r#"
+		let events = '';
+		const fake = {
+			get [Symbol.match]() { events += 'match;'; return 1; },
+			get constructor() { events += 'constructor;'; return RegExp; },
+			get source() {
+				events += 'source;';
+				return {toString() { events += 'pattern;'; return 'a+'; }};
+			},
+			get flags() {
+				events += 'flags;';
+				return {toString() { events += 'convert-flags;'; return 'i'; }};
+			},
+		};
+		if (RegExp(fake) !== fake || events !== 'match;constructor;') throw 1;
+		events = '';
+		const recreated = new RegExp(fake);
+		if (!recreated.test('AA') || events !== 'match;source;flags;pattern;convert-flags;') throw 2;
+		events = '';
+		const explicit = RegExp(fake, 'g');
+		if (!explicit.global || explicit.ignoreCase || events !== 'match;source;pattern;') throw 3;
+		const actual = /a/i;
+		actual[Symbol.match] = false;
+		Object.defineProperty(actual, 'constructor', { get() { throw 4; } });
+		Object.defineProperty(actual, 'source', { get() { throw 5; } });
+		const cloned = RegExp(actual);
+		if (cloned === actual || cloned.source !== 'a' || !cloned.ignoreCase) throw 6;
+		const sentinel = {};
+		try { new RegExp({ get [Symbol.match]() { throw sentinel; } }); throw 7; }
+		catch (error) { if (error !== sentinel) throw error; }
+		throw 42;
+	"#;
+	let mut memory = vec![0; 192 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1200 {
+		let status = interpreter.step(13);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter =
+			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("RegExp constructors did not finish");
+}

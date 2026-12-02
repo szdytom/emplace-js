@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 215 |
+| 8 | 4 | Format version, currently 216 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -214,7 +214,7 @@ All payload integers are unsigned unless otherwise specified.
 | 180 | RegExp repetition | Outer repetition, repetition instruction | 32-bit iteration count and start index at 4 and 8 |
 | 181 | RegExp capture event | Previous event | Event kind at 0, 32-bit group number or first group to clear at 4, and 32-bit input position or exclusive group bound at 8 |
 | 182 | RegExp result construction | Result array, optional indices array, capture event cursor, optional text writer, input chunk | Phase at 0, source offset at 1, and 32-bit capture number, capture start and end, and input cursor index at 4, 8, 12, and 16 |
-| 183 | RegExp native operation | Pattern or receiver operand, argument or converted input or source cursor, compiler or matcher or text writer, pattern text or callable or result builder, optional construction prototype | Phase and built-in at 0 and 1, flag variant or next flag at 2, source offset and escape state at 3 and 4, accumulated flag bits or Boolean result at 5, 32-bit converted last index at 8 |
+| 183 | RegExp native operation | Pattern or receiver operand, argument or converted input or source cursor, compiler or matcher or text writer, pattern operand or text or callable or result builder, optional construction prototype | Phase and built-in at 0 and 1, flag variant or next flag at 2, source offset and escape state at 3 and 4, accumulated flag bits or Boolean result at 5, construction flag at 6, 32-bit converted last index at 8 |
 | 184 | RegExp instance | Ready program, own `lastIndex` property | |
 | 185 | String construction from character codes | Next argument, text output writer | Code-point conversion flag at 0 |
 
@@ -724,6 +724,9 @@ alternative can restore the capture history at its own position.
 Result construction scans capture events and copies input in separate
 steps. The native operation retains these records across calls to
 guest property accessors and primitive conversions.
+The constructor retains its original pattern across `Symbol.match`,
+constructor, source, and flags lookups and converts the resulting values
+in order.
 `RegExp.escape` retains a code point cursor and output writer.
 `RegExp.prototype.toString` retains the converted pattern while it
 obtains and converts the flags, then copies both strings into its output.

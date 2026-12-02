@@ -12,6 +12,7 @@ const VARIANT: usize = 2;
 const OFFSET: usize = 3;
 const ESCAPED: usize = 4;
 const FLAGS_READ: usize = 5;
+const CONSTRUCTING: usize = 6;
 const START: usize = 8;
 
 const SAME_CONSTRUCTOR: u8 = 0;
@@ -39,11 +40,16 @@ const READ_FLAGS: u8 = 21;
 const CONVERT_FLAGS: u8 = 22;
 const STRINGIFY_PATTERN: u8 = 23;
 const STRINGIFY_FLAGS: u8 = 24;
+const READ_MATCH: u8 = 25;
+const READ_PATTERN_OBJECT: u8 = 26;
+const READ_FLAGS_OBJECT: u8 = 27;
+const CONVERT_PATTERN_OBJECT: u8 = 28;
 
 pub(crate) enum Step {
 	Pending,
 	Convert(Instruction, Record),
 	Read(Record, &'static str),
+	ReadSymbol(Record, usize),
 	Call {
 		method: Record,
 		receiver: Record,
@@ -88,13 +94,11 @@ pub(crate) fn start(
 			state.edges[FIRST] = arguments;
 			state.edges[SECOND] = operand(heap, arguments).edges[0];
 			state.edges[PROTOTYPE] = prototype;
-			if !constructing
-				&& backing(heap, operand(heap, arguments)).is_some()
-				&& undefined(operand(heap, state.edges[SECOND]))
-			{
-				SAME_CONSTRUCTOR
-			} else {
+			state.data[CONSTRUCTING] = u8::from(constructing);
+			if crate::coercion::is_primitive(operand(heap, arguments)) {
 				PATTERN_TEXT
+			} else {
+				READ_MATCH
 			}
 		}
 		Builtin::RegExpExec | Builtin::RegExpTest => INPUT_TEXT,
@@ -154,7 +158,20 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 	let test = builtin == Builtin::RegExpTest;
 	let instance = backing(heap, first);
 	let result = match state.data[MODE] {
+		READ_MATCH => Step::ReadSymbol(first, crate::symbol::MATCH),
 		SAME_CONSTRUCTOR => Step::Read(first, "constructor"),
+		READ_PATTERN_OBJECT => Step::Read(first, "source"),
+		READ_FLAGS_OBJECT => Step::Read(first, "flags"),
+		CONVERT_PATTERN_OBJECT => {
+			let pattern = operand(heap, state.edges[EXTRA]);
+			if undefined(pattern) {
+				state.edges[EXTRA] = text::ascii(heap, "")?;
+				state.data[MODE] = FLAGS_TEXT;
+				Step::Pending
+			} else {
+				Step::Convert(Instruction::ToString, pattern)
+			}
+		}
 		RETURN_INPUT => Step::Done(first),
 		RETURN_BOOLEAN => {
 			Step::Done(scalar(Value::Boolean(state.data[FLAGS_READ] != 0)))
@@ -434,17 +451,51 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) {
 	let mut state = heap.read(id);
 	let value = heap.read(slot);
 	state.data[MODE] = match state.data[MODE] {
+		READ_MATCH => {
+			let pattern = operand(heap, state.edges[FIRST]);
+			let internal = backing(heap, pattern).is_some();
+			let is_regexp = if undefined(value) {
+				internal
+			} else {
+				crate::evaluation::truthy(heap, &value)
+			};
+			if is_regexp
+				&& state.data[CONSTRUCTING] == 0
+				&& undefined(operand(heap, state.edges[SECOND]))
+			{
+				SAME_CONSTRUCTOR
+			} else if is_regexp && !internal {
+				READ_PATTERN_OBJECT
+			} else {
+				PATTERN_TEXT
+			}
+		}
 		SAME_CONSTRUCTOR => {
 			let constructor = object::find_builtin(heap, Builtin::RegExp, 0);
 			if value.data[0] == intrinsic::BUILTIN_FUNCTION
 				&& value.edges[1] == constructor
 			{
 				RETURN_INPUT
+			} else if backing(heap, operand(heap, state.edges[FIRST])).is_none()
+			{
+				READ_PATTERN_OBJECT
 			} else {
 				PATTERN_TEXT
 			}
 		}
-		PATTERN_TEXT => {
+		READ_PATTERN_OBJECT => {
+			state.edges[EXTRA] = slot;
+			if undefined(operand(heap, state.edges[SECOND])) {
+				READ_FLAGS_OBJECT
+			} else {
+				CONVERT_PATTERN_OBJECT
+			}
+		}
+		READ_FLAGS_OBJECT => {
+			state.edges[SECOND] = slot;
+			CONVERT_PATTERN_OBJECT
+		}
+		PATTERN_TEXT | CONVERT_PATTERN_OBJECT => {
 			state.edges[EXTRA] = value.edges[1];
 			FLAGS_TEXT
 		}
@@ -521,6 +572,7 @@ pub(super) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 	};
 	if !optional(heap, state.edges[FIRST], Kind::Operand)
 		|| state.data[ESCAPED] > 1
+		|| state.data[CONSTRUCTING] > u8::from(builtin == Builtin::RegExp)
 		|| (state.edges[PROTOTYPE] != Id::NONE
 			&& (builtin != Builtin::RegExp
 				|| !object::property_owner(heap, state.edges[PROTOTYPE])))
@@ -529,11 +581,18 @@ pub(super) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 	}
 	let [first, second, cursor, extra, _] = state.edges;
 	match state.data[MODE] {
-		SAME_CONSTRUCTOR | PATTERN_TEXT | RETURN_INPUT => {
+		READ_MATCH | SAME_CONSTRUCTOR | READ_PATTERN_OBJECT | PATTERN_TEXT
+		| RETURN_INPUT => {
 			builtin == Builtin::RegExp
 				&& optional(heap, second, Kind::Operand)
 				&& cursor == Id::NONE
 				&& extra == Id::NONE
+		}
+		READ_FLAGS_OBJECT | CONVERT_PATTERN_OBJECT => {
+			builtin == Builtin::RegExp
+				&& optional(heap, second, Kind::Operand)
+				&& is(heap, extra, Kind::Operand)
+				&& cursor == Id::NONE
 		}
 		FLAGS_TEXT | COMPILE => {
 			builtin == Builtin::RegExp
