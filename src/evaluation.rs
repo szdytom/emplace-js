@@ -6766,6 +6766,65 @@ fn invoke<C>(
 				}
 			}
 		}
+		Outcome::StartArraySort {
+			receiver,
+			comparator,
+			copy,
+		} => {
+			let state =
+				crate::array_sort::start(heap, receiver, comparator, copy)?;
+			native::set_builtin_cursor(heap, frame, state);
+			return Ok(work);
+		}
+		Outcome::StepArraySort(state) => {
+			use crate::array_sort::{self, Step};
+			let mut resume = Record::new(Kind::Instruction);
+			resume.data[0] = Op::ArraySortValue as u8;
+			resume.edges[1] = frame;
+			resume.edges[2] = state;
+			match array_sort::step(heap, state)? {
+				Step::Request(request) => {
+					request_array_like(
+						heap,
+						job,
+						frame,
+						state,
+						Op::ArraySortValue,
+						request,
+					)?;
+					return Ok(work);
+				}
+				Step::Convert(op, value) => {
+					request_conversion(heap, job, resume, op, value)?;
+					return Ok(work);
+				}
+				Step::Compare {
+					function,
+					arguments,
+				} => {
+					call_with_arguments(
+						heap,
+						job,
+						resume,
+						function,
+						Record::new(Kind::Operand),
+						&arguments,
+					)?;
+					return Ok(work);
+				}
+				Step::Pending => return Ok(work),
+				Step::Range => raise_runtime(heap, job, RANGE),
+				Step::Done(value) => {
+					job.edges[STACK] = native::push_operand(
+						heap,
+						frame,
+						job.edges[STACK],
+						value,
+					);
+					job.edges[ACTIVE] = instruction.edges[0];
+				}
+			}
+		}
 		Outcome::StepArrayConcat(cursor) => {
 			use crate::array_concat::{self, Step};
 			match array_concat::step(heap, cursor)? {
@@ -9899,6 +9958,14 @@ fn execute(
 		}
 		Op::ArrayReorderValue => {
 			job.edges[STACK] = crate::array_reorder::receive(
+				heap,
+				instruction.edges[2],
+				job.edges[STACK],
+			);
+			job.edges[NATIVE] = instruction.edges[1];
+		}
+		Op::ArraySortValue => {
+			job.edges[STACK] = crate::array_sort::receive(
 				heap,
 				instruction.edges[2],
 				job.edges[STACK],

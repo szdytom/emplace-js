@@ -14,6 +14,7 @@ mod array_mutation;
 mod array_output;
 mod array_pop;
 mod array_reorder;
+mod array_sort;
 mod array_traversal;
 mod async_generator;
 mod bigint;
@@ -307,7 +308,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 226;
+const VERSION: u32 = 227;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -672,6 +673,9 @@ impl<'mem> Interpreter<'mem> {
 					Kind::ArrayBuild => array_build::valid(&heap, record),
 					Kind::ArrayMutation => array_mutation::valid(&heap, record),
 					Kind::ArrayReorder => array_reorder::valid(&heap, record),
+					Kind::ArraySort | Kind::ArrayMerge => {
+						array_sort::valid(&heap, record)
+					}
 					Kind::BigInt
 					| Kind::BigIntLimbs
 					| Kind::BigIntParse

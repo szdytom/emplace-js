@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 226 |
+| 8 | 4 | Format version, currently 227 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -218,6 +218,8 @@ All payload integers are unsigned unless otherwise specified.
 | 184 | RegExp instance | Ready program, own `lastIndex` property | |
 | 185 | String construction from character codes | Next argument, text output writer | Code-point conversion flag at 0 |
 | 186 | Array reversal, copy, splice, or shift | Receiver operand, arguments or output array or removed value, pending length or element or lower value, upper value or insertion count cursor, replacement operand or remaining inserted values | Built-in and phase at 0 and 1, splice applied flag at 2. The 64-bit captured length, current index or insertion count, replacement or splice start index, and deletion count or final length are at 4, 12, 20, and 28. |
+| 187 | Array sort | Receiver operand, comparator, item list or merge cursor, pending conversion input or left text, item list tail or right text or comparison cursor or output array | Phase and copy flag at 0 and 1, 64-bit captured length and index at 8 and 16, 32-bit collected item count at 24 |
+| 188 | Array merge | Unprocessed items, left run, right run or split cursor, merged list head and tail | Phase at 0. The 32-bit total count, run width, unprocessed count, left count, right count, and remaining split count are at 4 through 24. |
 
 ## Evaluation state
 

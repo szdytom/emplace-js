@@ -591,6 +591,12 @@ pub(crate) enum Outcome {
 		arguments: Id,
 	},
 	StepArrayReorder(Id),
+	StartArraySort {
+		receiver: Record,
+		comparator: Id,
+		copy: bool,
+	},
+	StepArraySort(Id),
 	StartCollection {
 		flavor: crate::collection::Flavor,
 		input: Id,
@@ -2673,6 +2679,29 @@ pub(crate) fn step<C>(
 						receiver,
 						arguments: frame.edges[ARGUMENTS],
 						prepared_copy: frame.data[BUILTIN_DIRECT] != 0,
+					},
+					1,
+				);
+			}
+			builtin @ (Builtin::ArraySort | Builtin::ArrayToSorted) => {
+				let cursor = frame.edges[NAME_CURSOR];
+				if cursor != Id::NONE {
+					return (Outcome::StepArraySort(cursor), 1);
+				}
+				let comparator = frame.edges[ARGUMENTS];
+				let receiver = heap
+					.get(frame.edges[GLOBAL])
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				if !crate::array_sort::valid_comparator(heap, comparator)
+					|| object::is_nullish(receiver)
+				{
+					return (Outcome::NotCallable, 1);
+				}
+				return (
+					Outcome::StartArraySort {
+						receiver,
+						comparator,
+						copy: builtin == Builtin::ArrayToSorted,
 					},
 					1,
 				);
@@ -5035,6 +5064,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					}
 					INVOKE_BUILTIN if builtin.is_some_and(crate::array_reorder::supports) => {
 						optional(record.edges[NAME_CURSOR], Kind::ArrayReorder)
+					}
+					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::ArraySort | Builtin::ArrayToSorted)) => {
+						optional(record.edges[NAME_CURSOR], Kind::ArraySort)
 					}
 					INVOKE_BUILTIN
 						if builtin.is_some_and(Builtin::array_traversal) =>

@@ -233,6 +233,55 @@ fn array_shifts_resume_gets_writes_deletions_and_length_changes() {
 }
 
 #[test]
+fn array_sort_resumes_stable_comparisons_and_preserves_hole_semantics() {
+	let source = r#"
+		const numbers = [10, 2, 1, 11];
+		if (numbers.sort() !== numbers || numbers.join(',') !== '1,10,11,2') throw 1;
+		if (['\ue000', '𠮷', 'alpha', 'alphabet'].sort().join('|') !== 'alpha|alphabet|𠮷|\ue000') throw 2;
+		const sparse = [3, , undefined, 1, , 2];
+		const compare = function (a, b) {
+			if (this !== undefined || a === undefined || b === undefined) throw 3;
+			return { valueOf() { return a - b; } };
+		};
+		const copied = sparse.toSorted(compare);
+		if (copied.length !== 6 || copied[0] !== 1 || copied[2] !== 3 ||
+		    copied[3] !== undefined || !Object.hasOwn(copied, 5) || 1 in sparse) throw 4;
+		sparse.sort(compare);
+		if (sparse.length !== 6 || sparse[0] !== 1 || sparse[2] !== 3 ||
+		    sparse[3] !== undefined || !Object.hasOwn(sparse, 3) || 4 in sparse || 5 in sparse) throw 5;
+		const entries = [
+			{k: 2, id: 'a'}, {k: 1, id: 'b'}, {k: 2, id: 'c'}, {k: 1, id: 'd'},
+			{k: 2, id: 'e'}, {k: 1, id: 'f'}, {k: 2, id: 'g'},
+		];
+		const stable = entries.toSorted((a, b) => a.k === b.k ? NaN : a.k - b.k);
+		if (stable.map(x => x.id).join('') !== 'bdfaceg' ||
+		    entries[0].id !== 'a') throw 6;
+		let events = '';
+		const receiver = {
+			get length() { events += 'length;'; return 3; },
+			get 0() { events += 'get0;'; return 42; },
+			set 0(v) { if (v !== 40) throw 7; events += 'set0;'; },
+			get 2() { events += 'get2;'; return 40; },
+		};
+		if (Array.prototype.sort.call(receiver, (a, b) => {
+			events += 'compare;';
+			return a - b;
+		}) !== receiver || events !== 'length;get0;get2;compare;set0;' ||
+		    receiver[1] !== 42 || 2 in receiver) throw 8;
+		const original = [2, 1];
+		const marker = {};
+		try { original.sort(() => { throw marker; }); throw 9; }
+		catch (error) { if (error !== marker || original[0] !== 2) throw error; }
+		try { Array.prototype.toSorted.call({length: 4294967296, get 0() { throw 10; }}); throw 11; }
+		catch (error) { if (!(error instanceof RangeError)) throw error; }
+		try { Array.prototype.sort.call({get length() { throw 12; }}, 3); throw 13; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		throw 42;
+	"#;
+	check_traversal_snapshots(source, "array stable sort");
+}
+
+#[test]
 fn array_at_uses_captured_length_and_reads_one_live_property() {
 	let source = r#"
 		const at = Array.prototype.at;

@@ -212,6 +212,8 @@ pub(crate) enum Kind {
 	RegExpInstance = 184,
 	StringCodeUnits = 185,
 	ArrayReorder = 186,
+	ArraySort = 187,
+	ArrayMerge = 188,
 }
 
 impl Kind {
@@ -403,6 +405,8 @@ impl Kind {
 			184 => Self::RegExpInstance,
 			185 => Self::StringCodeUnits,
 			186 => Self::ArrayReorder,
+			187 => Self::ArraySort,
+			188 => Self::ArrayMerge,
 			_ => return None,
 		})
 	}
