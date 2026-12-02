@@ -323,10 +323,11 @@ pub(crate) enum Op {
 	ToBigInt,
 	RegExpValue,
 	RegExpLiteral,
+	StringCodeUnitValue,
 }
 
 impl Op {
-	const ALL: [Self; 196] = [
+	const ALL: [Self; 197] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -523,6 +524,7 @@ impl Op {
 		Self::ToBigInt,
 		Self::RegExpValue,
 		Self::RegExpLiteral,
+		Self::StringCodeUnitValue,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -7035,6 +7037,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::RegExpValue) => {
 						is(record.edges[2], Kind::RegExpOperation)
 					}
+					Some(Op::StringCodeUnitValue) => {
+						is(record.edges[2], Kind::StringCodeUnits)
+					}
 					Some(Op::BufferMaximumValue) => {
 						record.edges[1] == record.edges[2]
 					}
@@ -7326,6 +7331,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							| Op::StringAssemblyValue
 							| Op::DataViewValue
 							| Op::RegExpValue
+							| Op::StringCodeUnitValue
 							| Op::BufferMaximumValue
 							| Op::BufferSliceValue
 							| Op::ArrayConcatValue

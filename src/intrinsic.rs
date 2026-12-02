@@ -256,6 +256,8 @@ pub(crate) enum Builtin {
 	RegExpSource,
 	RegExpEscape,
 	RegExpToString,
+	StringFromCharCode,
+	StringFromCodePoint,
 }
 
 impl Builtin {
@@ -488,6 +490,8 @@ impl Builtin {
 			225 => Self::RegExpSource,
 			226 => Self::RegExpEscape,
 			227 => Self::RegExpToString,
+			228 => Self::StringFromCharCode,
+			229 => Self::StringFromCodePoint,
 			_ => return None,
 		})
 	}
@@ -741,6 +745,8 @@ impl Builtin {
 			Self::RegExpSource => ("get source", 0.0),
 			Self::RegExpEscape => ("escape", 1.0),
 			Self::RegExpToString => ("toString", 0.0),
+			Self::StringFromCharCode => ("fromCharCode", 1.0),
+			Self::StringFromCodePoint => ("fromCodePoint", 1.0),
 			Self::NumberValueOf => ("valueOf", 0.0),
 			Self::NumberToString => ("toString", 1.0),
 			Self::NumberToLocaleString => ("toLocaleString", 0.0),
@@ -1201,7 +1207,12 @@ fn property_method(
 		&& object.data[1] == Builtin::String as u8
 	{
 		let (name, length) = read_name(heap, instruction);
-		return (&name[..length] == b"raw").then_some(Builtin::StringRaw);
+		return match &name[..length] {
+			b"raw" => Some(Builtin::StringRaw),
+			b"fromCharCode" => Some(Builtin::StringFromCharCode),
+			b"fromCodePoint" => Some(Builtin::StringFromCodePoint),
+			_ => None,
+		};
 	}
 	if is_symbol_constructor(object) {
 		let (name, length) = read_name(heap, instruction);

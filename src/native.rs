@@ -647,6 +647,11 @@ pub(crate) enum Outcome {
 	StepStringAssembly(Id),
 	StartStringRaw(Id),
 	StepStringRaw(Id),
+	StartStringCodeUnits {
+		arguments: Id,
+		code_points: bool,
+	},
+	StepStringCodeUnits(Id),
 	StepStringify(Id),
 	StartPropertyDefinition {
 		arguments: Id,
@@ -1491,6 +1496,19 @@ pub(crate) fn step<C>(
 					},
 					1,
 				);
+			}
+			builtin @ (Builtin::StringFromCharCode
+			| Builtin::StringFromCodePoint) => {
+				let cursor = frame.edges[NAME_CURSOR];
+				let outcome = if cursor == Id::NONE {
+					Outcome::StartStringCodeUnits {
+						arguments: frame.edges[ARGUMENTS],
+						code_points: builtin == Builtin::StringFromCodePoint,
+					}
+				} else {
+					Outcome::StepStringCodeUnits(cursor)
+				};
+				return (outcome, 1);
 			}
 			method @ (Builtin::StringAt
 			| Builtin::StringCharAt
@@ -5007,6 +5025,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						if matches!(builtin, Some(Builtin::StringRaw)) =>
 					{
 						optional(record.edges[NAME_CURSOR], Kind::StringRaw)
+					}
+					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::StringFromCharCode | Builtin::StringFromCodePoint)) => {
+						optional(record.edges[NAME_CURSOR], Kind::StringCodeUnits)
 					}
 					INVOKE_BUILTIN
 						if matches!(

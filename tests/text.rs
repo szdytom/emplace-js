@@ -966,3 +966,47 @@ fn uri_conversion_keeps_the_committed_output_after_memory_growth() {
 		StepStatus::Failed(ScriptError::Thrown(Value::Boolean(true)))
 	);
 }
+#[test]
+fn string_code_construction_resumes_numeric_arguments_in_order() {
+	let source = r#"
+		let trace = '';
+		const arg = (value, label) => ({ valueOf() { trace += label; return value; } });
+		const chars = String.fromCharCode(arg(0x10041, 'a'), arg(-1, 'b'), 0xd83d, 0xde00, -0);
+		if (chars !== 'A\uffff😀\0' || trace !== 'ab' ||
+		    String.fromCharCode(Infinity, NaN, 65.9) !== '\0\0A') throw 1;
+		const points = String.fromCodePoint(arg('65', 'c'), arg(0x1f600, 'd'), 0xd800, 0x10ffff);
+		if (points !== 'A😀\ud800\u{10ffff}' || String.fromCodePoint() !== '' ||
+		    String.fromCharCode() !== '' || trace !== 'abcd') throw 2;
+		const bounds = [-1, NaN, Infinity, 1.01, 0x110000];
+		for (const invalid of bounds) {
+			try { String.fromCodePoint(invalid, arg(42, 'unexpected')); throw 3; }
+			catch (error) { if (!(error instanceof RangeError) || trace !== 'abcd') throw error; }
+		}
+		try { String.fromCodePoint(0n); throw 4; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		if (String.fromCharCode.name !== 'fromCharCode' || String.fromCodePoint.length !== 1) throw 5;
+		throw 42;
+	"#;
+	let mut memory = vec![0; 160 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1200 {
+		let status = interpreter.step(13);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter =
+			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("string code construction did not finish");
+}

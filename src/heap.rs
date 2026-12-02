@@ -210,6 +210,7 @@ pub(crate) enum Kind {
 	RegExpResult = 182,
 	RegExpOperation = 183,
 	RegExpInstance = 184,
+	StringCodeUnits = 185,
 }
 
 impl Kind {
@@ -399,6 +400,7 @@ impl Kind {
 			182 => Self::RegExpResult,
 			183 => Self::RegExpOperation,
 			184 => Self::RegExpInstance,
+			185 => Self::StringCodeUnits,
 			_ => return None,
 		})
 	}

@@ -66,6 +66,7 @@ mod property_keys;
 mod reaction;
 mod regexp;
 mod string_assembly;
+mod string_code_units;
 mod string_index;
 mod string_raw;
 mod string_search;
@@ -304,7 +305,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 214;
+const VERSION: u32 = 215;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -839,6 +840,9 @@ impl<'mem> Interpreter<'mem> {
 						collection_input::valid(&heap, record)
 					}
 					Kind::StringRaw => string_raw::valid(&heap, record),
+					Kind::StringCodeUnits => {
+						string_code_units::valid(&heap, record)
+					}
 					Kind::StringAssembly => {
 						string_assembly::valid(&heap, record)
 					}

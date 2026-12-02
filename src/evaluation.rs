@@ -7112,6 +7112,37 @@ fn invoke<C>(
 				Step::TypeError => raise_runtime(heap, job, TYPE),
 			}
 		}
+		Outcome::StartStringCodeUnits {
+			arguments,
+			code_points,
+		} => {
+			let cursor =
+				crate::string_code_units::start(heap, arguments, code_points)?;
+			native::set_builtin_cursor(heap, frame, cursor);
+			return Ok(work);
+		}
+		Outcome::StepStringCodeUnits(cursor) => {
+			use crate::string_code_units::Step;
+			match crate::string_code_units::step(heap, heap.read(cursor)) {
+				Step::Convert(value) => {
+					let mut resume = Record::new(Kind::Instruction);
+					resume.data[0] = Op::StringCodeUnitValue as u8;
+					resume.edges[1] = frame;
+					resume.edges[2] = cursor;
+					request_conversion(heap, job, resume, Op::Positive, value)?;
+					return Ok(work);
+				}
+				Step::Done(value) => {
+					job.edges[STACK] = native::push_operand(
+						heap,
+						frame,
+						job.edges[STACK],
+						value,
+					);
+					job.edges[ACTIVE] = instruction.edges[0];
+				}
+			}
+		}
 		Outcome::StepArrayTraversal(cursor) => {
 			use crate::array_traversal::{self, Step};
 			match array_traversal::step(heap, cursor)? {
@@ -9794,6 +9825,19 @@ fn execute(
 			let top = job.edges[STACK];
 			crate::regexp::receive(heap, instruction.edges[2], top);
 			job.edges[STACK] = heap.read(top).edges[0];
+			job.edges[NATIVE] = instruction.edges[1];
+		}
+		Op::StringCodeUnitValue => {
+			let value = heap.read(job.edges[STACK]);
+			if !crate::string_code_units::receive(
+				heap,
+				instruction.edges[2],
+				value,
+			)? {
+				raise_runtime(heap, job, RANGE);
+				return Ok(());
+			}
+			job.edges[STACK] = value.edges[0];
 			job.edges[NATIVE] = instruction.edges[1];
 		}
 		Op::BufferMaximumValue => {
