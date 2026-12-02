@@ -172,6 +172,26 @@ const ADDITIONAL_HELPERS: &[HarnessHelper] = &[
 		file: "wellKnownIntrinsicObjects.js",
 		bindings: &["WellKnownIntrinsicObjects", "getWellKnownIntrinsicObject"],
 	},
+	HarnessHelper {
+		option: "sm-non262",
+		file: "sm/non262.js",
+		bindings: &[
+			"assertEq",
+			"reportCompare",
+			"assertThrownErrorContains",
+			"assertThrowsInstanceOfWithMessageCheck",
+		],
+	},
+	HarnessHelper {
+		option: "sm-shell",
+		file: "sm/non262-shell.js",
+		bindings: &[],
+	},
+	HarnessHelper {
+		option: "sm-json",
+		file: "sm/non262-JSON-shell.js",
+		bindings: &["testJSON", "testJSONSyntaxError"],
+	},
 ];
 const DETACH_HOST: &str = r#"
 	const detachApply = Reflect.apply;
@@ -293,7 +313,7 @@ struct Includes {
 	typed_arrays: bool,
 	byte_conversions: bool,
 	nans: bool,
-	additional: u16,
+	additional: u32,
 }
 
 impl Includes {

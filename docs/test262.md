@@ -106,6 +106,10 @@ also loads the proxy trap, deep equality, and intrinsic lookup helpers.
 The global lookup helper uses `globalThis`, and the intrinsic lookup helper
 adds a strict directive to its generated function bodies.
 [Pinned Test262 harness](https://github.com/tc39/test262/tree/6a73fa8f114611269ce4442e8f19a31239cb3827/harness)
+The runner also loads the SpiderMonkey assertion, iterator, and JSON
+helpers for cases that request them. The diagnostics distinguish cases
+that need unavailable SpiderMonkey host hooks.
+[Pinned SpiderMonkey helpers](https://github.com/tc39/test262/tree/6a73fa8f114611269ce4442e8f19a31239cb3827/harness/sm)
 The resizable buffer helper gets a strict directive in its generated
 subclass factory so it can construct the same typed-array subclasses
 through the strict-only dynamic function API.
@@ -143,7 +147,7 @@ interpreter and inventory runner commit `5189ad3`.
 | Synchronous runtime negatives | 6 | 0 |
 | Total run | 679 | 0 |
 
-The other five module candidates are awaiting more harness support. The
+That run left five module candidates pending for harness support. The
 manifest records each result and the expected and observed outcome.
 [Individual module failures](test262-module-failures.tsv)
 

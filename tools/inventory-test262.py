@@ -53,6 +53,7 @@ RAW_DO_NOT_EVALUATE = re.compile(
 )
 ASSERTION_PROPERTIES = re.compile(r"\bassert\s*\.\s*([A-Za-z_$][\w$]*)")
 ADDITIONAL_HARNESS = re.compile(r"\$262\b|\$DONOTEVALUATE\b|\bprint\b")
+SPIDERMONKEY_HOST_HOOKS = re.compile(r"\b(?:newGlobal|createNewGlobal|createIsHTMLDDA|assertDeepEq)\b")
 DETACH_HOOK = re.compile(r"\$262\s*\.\s*detachArrayBuffer\b")
 CREATE_REALM_HOOK = re.compile(r"\$262\s*\.\s*createRealm\s*\(")
 ASYNC_DONE = re.compile(r"\$DONE\b")
@@ -81,6 +82,9 @@ HARNESS_OPTIONS = {
     "proxyTrapsHelper.js": "proxy-traps-helper",
     "deepEqual.js": "deep-equal",
     "wellKnownIntrinsicObjects.js": "intrinsic-objects",
+    "sm/non262.js": "sm-non262",
+    "sm/non262-shell.js": "sm-shell",
+    "sm/non262-JSON-shell.js": "sm-json",
 }
 RUNTIME_ERROR_TYPES = {"RangeError", "ReferenceError", "TypeError"}
 RESOURCE_LIMITS = {"work-limit", "memory-exhausted"}
@@ -181,6 +185,10 @@ def check_source(engine, file, content, metadata, harness_directory, exhaustive=
     runtime_negative = (phase == "runtime" and "async" not in flags
                         and negative.get("type") in RUNTIME_ERROR_TYPES)
     source = FRONTMATTER.sub("", content, count=1)
+    unsupported_host = ADDITIONAL_HARNESS.search(DETACH_HOOK.sub("", source)) or (
+        "sm/non262.js" in includes
+        and (SPIDERMONKEY_HOST_HOOKS.search(source) or "async" in flags)
+    )
     detach = "detachArrayBuffer.js" in includes or bool(DETACH_HOOK.search(source))
     async_completion = bool(ASYNC_DONE.search(source) or
                             "asyncHelpers.js" in includes and ASYNC_TEST.search(source))
@@ -194,7 +202,7 @@ def check_source(engine, file, content, metadata, harness_directory, exhaustive=
     elif phase in {"parse", "resolution"}:
         return {"result": "unrun", "reason": "missing-early-error-sentinel"}
     elif ("raw" not in flags and (not negative or runtime_negative) and includes <= HARNESS_OPTIONS.keys()
-          and not ADDITIONAL_HARNESS.search(DETACH_HOOK.sub("", source))
+          and not unsupported_host
           and ("async" in flags) == async_completion
           and set(ASSERTION_PROPERTIES.findall(source)) <= assertion_methods):
         expected = f"runtime:{negative['type']}" if runtime_negative else "complete"
@@ -243,6 +251,7 @@ def check_script_reference(node, file, source, metadata, harness_directory):
     elif (negative
             or not set(includes) <= HARNESS_OPTIONS.keys()
             or "detachArrayBuffer.js" in includes
+            or "sm/non262.js" in includes and SPIDERMONKEY_HOST_HOOKS.search(source)
             or ADDITIONAL_HARNESS.search(source)):
         return None
     else:
