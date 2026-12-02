@@ -890,8 +890,11 @@ pub(crate) fn step<C>(
 				intrinsic::BUILTIN_FUNCTION => {
 					let method = function.data[1];
 					if frame.data[CONSTRUCT] != 0
-						&& !intrinsic::constructable(heap, function)
-					{
+						&& (!intrinsic::constructable(heap, function)
+							|| matches!(
+								Builtin::decode(method),
+								Some(Builtin::BigInt | Builtin::Symbol)
+							)) {
 						return (Outcome::NotCallable, 1);
 					}
 					if matches!(

@@ -1295,6 +1295,8 @@ pub(crate) fn constructable(heap: &Heap<'_>, value: Record) -> bool {
 					| Builtin::Iterator
 					| Builtin::Object
 					| Builtin::Number
+					| Builtin::BigInt
+					| Builtin::Symbol
 					| Builtin::String
 					| Builtin::ErrorConstructor
 			)

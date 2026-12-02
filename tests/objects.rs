@@ -867,6 +867,19 @@ fn reflect_construct_resumes_arguments_and_preserves_new_target() {
 		const sentinel = {};
 		try { Reflect.construct(Target, {get length() { throw sentinel; }}); throw 9; }
 		catch (error) { if (error !== sentinel) throw error; }
+		for (const intrinsic of [BigInt, Symbol]) {
+			const result = Reflect.construct(Target, [40, 2], intrinsic);
+			if (result.target !== intrinsic || Object.getPrototypeOf(result) !== intrinsic.prototype) throw 10;
+			let argRead = false;
+			let converted = false;
+			const input = {valueOf() { converted = true; return 7; }};
+			try {
+				Reflect.construct(intrinsic, {length: 1, get 0() { argRead = true; return input; }});
+				throw 11;
+			} catch (error) {
+				if (!(error instanceof TypeError) || !argRead || converted) throw error;
+			}
+		}
 		throw value.answer;
 	"#;
 	let mut memory = vec![0; 256 * 1024];

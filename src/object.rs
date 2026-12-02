@@ -1155,6 +1155,7 @@ pub(crate) fn constructor_prototype(
 			Some(Builtin::Object) => object_prototype(heap)?,
 			Some(Builtin::Array) => array_prototype(heap)?,
 			Some(Builtin::String) => string_prototype(heap)?,
+			Some(Builtin::Symbol) => crate::symbol::prototype(heap)?,
 			Some(Builtin::DataView) => data_view_prototype(heap)?,
 			_ => Id::NONE,
 		}
