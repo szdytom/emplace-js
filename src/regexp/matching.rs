@@ -129,16 +129,12 @@ fn canonical(point: u32, flags: u8) -> u32 {
 	if flags & IGNORE_CASE == 0 {
 		return point;
 	}
+	if flags & UNICODE_MODE != 0 {
+		return unicode::simple_fold(point);
+	}
 	let Some(character) = char::from_u32(point) else {
 		return point;
 	};
-	if flags & UNICODE_MODE != 0 {
-		return match character {
-			'ſ' => u32::from(b's'),
-			'ς' => u32::from('σ'),
-			_ => only_case(character.to_lowercase(), point),
-		};
-	}
 	let uppercase = only_case(character.to_uppercase(), point);
 	if uppercase < 128 && point >= 128 {
 		point
@@ -165,22 +161,22 @@ fn in_range(point: u32, first: u32, last: u32, flags: u8) -> bool {
 	if flags & IGNORE_CASE == 0 {
 		return false;
 	}
+	if flags & UNICODE_MODE != 0 {
+		return unicode::in_case_group(point, |member| range.contains(&member));
+	}
 	let folded = canonical(point, flags);
 	if first == last {
 		return canonical(first, flags) == folded;
 	}
 	range.contains(&folded)
 		|| char::from_u32(folded).is_some_and(|ch| {
-			let alternate = if flags & UNICODE_MODE != 0 {
-				only_case(ch.to_uppercase(), folded)
-			} else {
-				only_case(ch.to_lowercase(), folded)
-			};
+			let alternate = only_case(ch.to_lowercase(), folded);
 			range.contains(&alternate) && canonical(alternate, flags) == folded
 		})
 }
 
 fn range_matches(range: Record, point: u32, flags: u8) -> bool {
+	let negated = range.data[NEGATED] != 0;
 	let matched = match range.data[0] {
 		value if value == CharacterKind::Literal as u8 => {
 			in_range(point, range.word(ARGUMENT), range.word(LIMIT), flags)
@@ -192,9 +188,17 @@ fn range_matches(range: Record, point: u32, flags: u8) -> bool {
 		value if value == CharacterKind::Space as u8 => {
 			escape::whitespace(point)
 		}
+		value if value == CharacterKind::Property as u8 => {
+			return unicode::matches(
+				range.word(ARGUMENT),
+				point,
+				flags,
+				negated,
+			);
+		}
 		_ => unreachable!(),
 	};
-	matched != (range.data[NEGATED] != 0)
+	matched != negated
 }
 
 fn class_step(

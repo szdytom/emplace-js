@@ -1,6 +1,54 @@
 use emplace_js::{Interpreter, ScriptError, StepStatus, Value};
 
 #[test]
+fn regexp_unicode_properties_and_simple_case_folds_survive_snapshots() {
+	let mut memory = vec![0; 512 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter
+		.start_module(
+			r#"
+			if (!/^\p{ASCII}+$/u.test('hello') || /\p{ASCII}/u.test('é') ||
+			    !/^[\P{ASCII}]+$/u.test('é😀')) throw 1;
+			if (!/^\p{General_Category=Letter}+$/u.test('áБあ') ||
+			    !/^\p{gc=Surrogate}$/u.test('\uD800') ||
+			    /\p{Assigned}/u.test('\u0378')) throw 2;
+			if (/\p{Script=Hiragana}/u.test('ー') ||
+			    !/\p{Script_Extensions=Hira}/u.test('ー') ||
+			    !/\p{scx=Kana}/u.test('ー') ||
+			    !/\p{sc=Zzzz}/u.test('\u0378') ||
+			    /\p{sc=Hrkt}/u.test('あ')) throw 3;
+			if (!/\p{Lu}/iu.test('a') || !/\P{Lowercase_Letter}/iu.test('a') ||
+			    /\P{Lowercase_Letter}/iv.test('a') ||
+			    !/\p{ASCII}/iv.test('K') || !/\P{ASCII}/iu.test('K') ||
+			    /\P{ASCII}/iv.test('K') || !/^[σ-τ]$/iu.test('ς')) throw 4;
+			if (!new RegExp('^\\p{ExtPict}$', 'u').test('😀') ||
+			    !/\p{WSpace}/u.test('\u2002') || !/\p{Join_C}/u.test('\u200D')) throw 5;
+			for (const pattern of ['\\p{ascii}', '\\p{IsGreek}', '\\p{sc=greek}',
+					'\\p{Alphabetic=Yes}', '\\p{gc=Uppercase Letter}', '[a-\\p{Lu}]']) {
+				try { new RegExp(pattern, 'u'); throw 6; }
+				catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+			}
+			throw 42;
+			"#,
+		)
+		.unwrap();
+	for _ in 0..1500 {
+		let status = interpreter.step(23);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		interpreter = Interpreter::restore(&mut memory, &snapshot).unwrap();
+	}
+	panic!("RegExp property matching did not finish");
+}
+
+#[test]
 fn regexp_match_all_iterator_preserves_species_and_abrupt_completion() {
 	let mut memory = vec![0; 512 * 1024];
 	let mut destination = vec![0; memory.len()];

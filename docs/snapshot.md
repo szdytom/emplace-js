@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 256 |
+| 8 | 4 | Format version, currently 257 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -208,7 +208,7 @@ All payload integers are unsigned unless otherwise specified.
 | 174 | RegExp compilation | Program, current source chunk, innermost group, optional character class instruction or name compiler or saved scan start or duplicate-name check, unvalidated backreference list | Phase at 0, source chunk offset at 1, digit seen flag at 2, and 32-bit quantifier limits at 4 and 8. Decimal escapes and named-reference resolution retain a capture number at 4. Byte 3 selects named-reference parsing. A scan for named groups records its start offset at 12 and its character class flag at 13. Byte 14 records completion of duplicate-name validation. |
 | 175 | RegExp compilation group | Parent group, open alternative, shared join, current instruction tail, optional latest atom | Effective `i`, `m`, and `s` flags at 0, alternation flag at 1, 32-bit capture count before the latest atom at 4 and before the disjunction body at 8 |
 | 176 | RegExp instruction | Next instruction, optional alternate instruction or class range list or lookahead end, preceding unvalidated backreference, unresolved reference name or disjunction join, preceding alternative separator | Operation at 0, negated or lazy flag at 1, effective `i`, `m`, and `s` flags at 2, 32-bit character, capture number, or repetition minimum at 4. A repetition also records its maximum at 8 and the capture interval to clear at 12 and 16. A separator records the capture counts before the disjunction and at the separator at 4 and 8. The join records the final capture number at 20. |
-| 177 | RegExp class range | Next range | Character kind at 0, negation at 1, 32-bit inclusive range endpoints at 4 and 8 |
+| 177 | RegExp class range | Next range | Character kind at 0, negation at 1, 32-bit inclusive range endpoints at 4 and 8, or a Unicode 16.0.0 property table index at 4 |
 | 178 | RegExp match | Program, input text, candidate start chunk, active match position, first saved alternative | Phase at 0, candidate chunk offset at 1, 32-bit candidate index, previous input point, and requested start index at 4, 8, and 12 |
 | 179 | RegExp match position | Instruction, input chunk, capture history, containing repetition or assertion, optional class range or backreference scan cursor or next saved alternative | Input offset at 0, scan state at 1, assertion fallback flag at 3, 32-bit code unit index and previous input point at 4 and 8. Backreference scans retain the capture end or the remaining code unit count at 12, and their text cursor offset at 2. |
 | 180 | RegExp repetition | Containing repetition or assertion, repetition instruction | 32-bit iteration count and start index at 4 and 8 |

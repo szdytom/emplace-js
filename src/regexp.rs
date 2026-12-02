@@ -8,6 +8,7 @@ pub(crate) mod replace;
 mod result;
 mod search;
 mod symbol_match;
+mod unicode;
 
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::intrinsic::{self, Builtin};
@@ -413,10 +414,17 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				}
 		}
 		Kind::RegExpRange => {
-			record.data[0] <= CharacterKind::Space as u8
+			let valid_range = if record.data[0] == CharacterKind::Property as u8
+			{
+				unicode::valid_property(record.word(ARGUMENT))
+					&& record.word(LIMIT) == 0
+			} else {
+				record.data[0] <= CharacterKind::Space as u8
+					&& record.word(ARGUMENT) <= record.word(LIMIT)
+					&& record.word(LIMIT) <= 0x10ffff
+			};
+			valid_range
 				&& record.data[NEGATED] <= 1
-				&& record.word(ARGUMENT) <= record.word(LIMIT)
-				&& record.word(LIMIT) <= 0x10ffff
 				&& optional(heap, record.edges[0], Kind::RegExpRange)
 				&& record.edges[1..].iter().all(|&edge| edge == Id::NONE)
 		}
@@ -535,6 +543,7 @@ enum CharacterKind {
 	Digit,
 	Word,
 	Space,
+	Property,
 }
 
 #[derive(Clone, Copy)]
@@ -559,7 +568,9 @@ impl Character {
 		range.data[0] = self.kind as u8;
 		range.data[NEGATED] = u8::from(self.negated);
 		range.set_word(ARGUMENT, self.value);
-		range.set_word(LIMIT, end);
+		if matches!(self.kind, CharacterKind::Literal) {
+			range.set_word(LIMIT, end);
+		}
 		range
 	}
 }

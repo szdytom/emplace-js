@@ -317,6 +317,39 @@ pub(super) fn unicode_escape(
 	Some((first, next))
 }
 
+fn unicode_property(
+	heap: &Heap<'_>,
+	position: Position,
+	negated: bool,
+) -> Option<(Character, Position)> {
+	let (b'{', mut cursor) = position.ascii(heap)? else {
+		return None;
+	};
+	// All supported property expressions fit in this buffer.
+	let mut name = [0; 64];
+	for length in 0..=name.len() {
+		let (byte, next) = cursor.ascii(heap)?;
+		if byte == b'}' {
+			let value =
+				unicode::property(core::str::from_utf8(&name[..length]).ok()?)?;
+			return Some((
+				Character {
+					kind: CharacterKind::Property,
+					negated,
+					value,
+				},
+				next,
+			));
+		}
+		if !(byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'=')) {
+			return None;
+		}
+		*name.get_mut(length)? = byte;
+		cursor = next;
+	}
+	None
+}
+
 fn escape(
 	heap: &Heap<'_>,
 	position: Position,
@@ -326,6 +359,9 @@ fn escape(
 	let unicode = flags & UNICODE_MODE != 0;
 	let (symbol, next) = position.read(heap, unicode)?;
 	let byte = u8::try_from(symbol).ok().filter(u8::is_ascii);
+	if unicode && matches!(byte, Some(b'p' | b'P')) {
+		return unicode_property(heap, next, byte == Some(b'P'));
+	}
 	let class_kind = match byte {
 		Some(b'd' | b'D') => Some(CharacterKind::Digit),
 		Some(b'w' | b'W') => Some(CharacterKind::Word),
