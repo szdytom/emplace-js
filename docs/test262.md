@@ -148,7 +148,7 @@ The inventory tool accepts `--jobs N` to run separate cases concurrently
 and writes the manifest in path order.
 
 The standard and extended diagnostic covers all 684 module candidates
-using interpreter and inventory runner commit `b33e668`.
+using interpreter and inventory runner commit `d6cdfc8`.
 
 | Check | Passed | Failed |
 | --- | ---: | ---: |
@@ -201,25 +201,26 @@ and whitespace. The runner executes the original source. Reviewing
 whether conversion to a Module preserves each test's original behavior
 remains part of validating the release denominator.
 
-This diagnostic covered 37,836 Script candidates using the same
+This diagnostic covered 37,817 Script candidates using the same
 interpreter and runner commits as the module checks.
 
 | Script probe outcome | Cases |
 | --- | ---: |
-| Passed | 35,627 |
-| Failed | 1,753 |
-| Unrun pending Script context review | 446 |
-| Unrun pending runtime harness support | 10 |
+| Passed | 35,719 |
+| Failed | 1,714 |
+| Unrun pending Script context review | 379 |
+| Unrun pending runtime harness support | 5 |
 
-The pass count includes 4,011 early-error probes and 34 passes on the
+The pass count includes 4,030 early-error probes and 34 passes on the
 extended resource limits. The manifest retains the harness and
 expected and actual outcomes for each case. [Individual
 Script probe failures](test262-script-probe-failures.tsv)
+[Individual unverified cases](test262-unverified.tsv)
 
-Compared with `523dc91`, the Script diagnostic recovered 75 failures
-and retained all 35,552 prior passes. The recovered cases include a
-constructor Proxy revoked during `newTarget.prototype` lookup. All 684
-module checks and the set of admitted probes were preserved.
+Compared with `b33e668`, the Script diagnostic recovered 73 failures
+and retained all 35,627 prior passes. Scope review added 19 passing
+dynamic import parse negatives and 34 failing global descriptor probes.
+The 19 new exclusions were all previously unverified.
 
 The extended work limit was reached by 431 generated RegExp code-point
 property probes. In total, 530 distinct cases reached an extended
@@ -260,12 +261,12 @@ For generated positive dynamic import syntax tests, the current driver
 checks that both reference parsers accept the source. The Emplace JS
 probe then runs the original source through Module entry.
 The run above used Node.js v24.22.2 with `--jobs 8`. Assertion matching
-admitted 7,084 probes. Emplace JS passed 6,721 of these and failed 363.
+admitted 7,118 probes. Emplace JS passed 6,734 of these and failed 384.
 Failure-branch coverage admitted 296 additional cases. Emplace JS passed
 269 of these and failed 27.
-All 835 matched early-error probes and all 76 matched positive syntax
+All 854 matched early-error probes and all 76 matched positive syntax
 probes passed.
-The reference check left 415 attempted cases pending because a run did
+The reference check left 348 attempted cases pending because a run did
 not complete, the tests recorded no assertions, or the results differed.
 [Node.js VM documentation](https://nodejs.org/download/release/v24.0.0/docs/api/vm.html)
 
