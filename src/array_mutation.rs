@@ -78,19 +78,42 @@ fn finish_bounds(heap: &mut Heap<'_>, id: Id, mut state: Record, end: u64) {
 		end.saturating_sub(from).min(length - to)
 	};
 	let reverse = !filling(state) && from < to && to < from + count;
+	set_range(&mut state, from, to, count, reverse);
+	heap.write(id, state);
+}
+
+fn set_range(
+	state: &mut Record,
+	from: u64,
+	to: u64,
+	count: u64,
+	reverse: bool,
+) {
 	state.data[REVERSE] = u8::from(reverse);
-	if reverse {
-		state.set_number(SOURCE, from + count - 1);
-		state.set_number(TARGET, to + count - 1);
-	}
+	let end = if reverse { count.saturating_sub(1) } else { 0 };
+	state.set_number(SOURCE, from + end);
+	state.set_number(TARGET, to + end);
 	state.set_number(LENGTH_OR_COUNT, count);
 	state.data[PHASE] = if count == 0 {
 		DONE
-	} else if filling(state) {
+	} else if filling(*state) {
 		SET
 	} else {
 		PRESENT
 	};
+}
+
+pub(crate) fn prepare_copy(heap: &mut Heap<'_>, id: Id) {
+	let mut state = heap.read(id);
+	let [from, to, count, reverse] = [0, 1, 2, 3]
+		.map(|index| Value::decode(&argument(heap, state, index)).unwrap());
+	set_range(
+		&mut state,
+		from.numeric() as u64,
+		to.numeric() as u64,
+		count.numeric() as u64,
+		reverse == Value::Boolean(true),
+	);
 	heap.write(id, state);
 }
 

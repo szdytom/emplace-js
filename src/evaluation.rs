@@ -2381,6 +2381,35 @@ fn request_array_like(
 	schedule_array_like_request(heap, job, resume, request)
 }
 
+fn request_prepared_array_call(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	frame: Id,
+	state: Id,
+	builtin: intrinsic::Builtin,
+	receiver: Record,
+	values: &[Value],
+) -> Result<(), MemoryError> {
+	let mut resume = Record::new(Kind::Instruction);
+	resume.data[0] = Op::ArrayReorderValue as u8;
+	resume.edges[1] = frame;
+	resume.edges[2] = state;
+	let mut method = intrinsic::callable_value(builtin);
+	method.data[3] = 1;
+	let mut arguments = [Record::new(Kind::Operand); 4];
+	for (&value, argument) in values.iter().zip(&mut arguments) {
+		value.encode(argument);
+	}
+	call_with_arguments(
+		heap,
+		job,
+		resume,
+		method,
+		receiver,
+		&arguments[..values.len()],
+	)
+}
+
 fn schedule_array_like_request(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
@@ -6574,10 +6603,14 @@ fn invoke<C>(
 			receiver,
 			arguments,
 			typed,
+			prepared_slice,
 		} => {
 			let cursor = crate::array_traversal::start(
 				heap, method, receiver, arguments, typed,
 			)?;
+			if prepared_slice {
+				crate::array_traversal::prepare_slice(heap, cursor);
+			}
 			native::set_builtin_cursor(heap, frame, cursor);
 			return Ok(work);
 		}
@@ -6616,10 +6649,14 @@ fn invoke<C>(
 			method,
 			receiver,
 			arguments,
+			prepared_copy,
 		} => {
 			let state = crate::array_mutation::start(
 				heap, method, receiver, arguments,
 			)?;
+			if prepared_copy {
+				crate::array_mutation::prepare_copy(heap, state);
+			}
 			native::set_builtin_cursor(heap, frame, state);
 			return Ok(work);
 		}
@@ -6670,6 +6707,48 @@ fn invoke<C>(
 						state,
 						Op::ArrayReorderValue,
 						request,
+					)?;
+					return Ok(work);
+				}
+				Step::CollectRemoved {
+					receiver,
+					start,
+					end,
+				} => {
+					request_prepared_array_call(
+						heap,
+						job,
+						frame,
+						state,
+						intrinsic::Builtin::ArraySlice,
+						receiver,
+						&[
+							Value::Number(start as f64),
+							Value::Number(end as f64),
+						],
+					)?;
+					return Ok(work);
+				}
+				Step::MoveTail {
+					receiver,
+					from,
+					to,
+					count,
+					reverse,
+				} => {
+					request_prepared_array_call(
+						heap,
+						job,
+						frame,
+						state,
+						intrinsic::Builtin::ArrayCopyWithin,
+						receiver,
+						&[
+							Value::Number(from as f64),
+							Value::Number(to as f64),
+							Value::Number(count as f64),
+							Value::Boolean(reverse),
+						],
 					)?;
 					return Ok(work);
 				}

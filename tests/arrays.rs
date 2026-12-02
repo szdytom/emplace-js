@@ -135,6 +135,67 @@ fn array_to_spliced_copies_live_elements_and_resumes_at_insertions() {
 }
 
 #[test]
+fn array_splice_resumes_species_copy_and_mutation_in_separate_steps() {
+	let source = r#"
+		const array = [0, , 2, 3, , 5];
+		const removed = array.splice(1, 2, 11, 12, 13);
+		if (removed.length !== 2 || 0 in removed || removed[1] !== 2 ||
+		    array.length !== 7 || array[1] !== 11 || array[3] !== 13 ||
+		    array[4] !== 3 || 5 in array || array[6] !== 5) throw 1;
+		const shorter = array.splice(-5, 4, 42);
+		if (shorter.length !== 4 || shorter[0] !== 12 || shorter[2] !== 3 ||
+		    3 in shorter || array.length !== 4 || array[2] !== 42 ||
+		    array[3] !== 5 || 4 in array) throw 2;
+		if (array.splice().length !== 0 || array.length !== 4 ||
+		    array.splice(2, undefined).length !== 0 ||
+		    array.splice(2).join(',') !== '42,5' || array.length !== 2) throw 3;
+		let trace = '';
+		let length = 4;
+		const source = {
+			get length() { trace += 'length;'; return length; },
+			set length(n) { trace += 'setLength;'; length = n; },
+			get 1() { trace += 'get1;'; return 41; },
+			set 1(x) { if (x !== 43) throw 4; trace += 'set1;'; },
+			get 2() { trace += 'get2;'; return 42; },
+			get 3() { trace += 'get3;'; return 43; },
+		};
+		const fromObject = Array.prototype.splice.call(source, 1, 2);
+		if (trace !== 'length;get1;get2;get3;set1;setLength;' ||
+		    fromObject.join(',') !== '41,42' || length !== 2 || 3 in source || 2 in source) throw 5;
+		trace = '';
+		const backwards = { length: 3,
+			get 0() { trace += '0'; return 40; }, set 0(v) { if (v !== 'a') throw 6; },
+			get 1() { trace += '1'; return 41; }, set 1(v) { if (v !== 'b') throw 7; },
+			get 2() { trace += '2'; return 42; }, set 2(v) { if (v !== 'c') throw 8; },
+		};
+		Array.prototype.splice.call(backwards, 0, 0, 'a', 'b', 'c', 'd');
+		if (trace !== '210' || backwards.length !== 7 || backwards[3] !== 'd' ||
+		    backwards[4] !== 40 || backwards[6] !== 42) throw 9;
+		trace = '';
+		const speciesArray = [20, 21, 22];
+		Object.defineProperty(speciesArray, 'constructor', { get() {
+			trace += 'constructor;';
+			return { get [Symbol.species]() {
+				trace += 'species;';
+				return function Custom(len) {
+					if (len !== 2) throw 10;
+					trace += 'construct;';
+					this.saved = true;
+				};
+			} };
+		} });
+		const custom = speciesArray.splice(1, 2);
+		if (trace !== 'constructor;species;construct;' || !custom.saved ||
+		    custom.length !== 2 || custom[0] !== 21 || custom[1] !== 22 ||
+		    Array.isArray(custom) || speciesArray.length !== 1) throw 11;
+		try { Array.prototype.splice.call({length: 9007199254740991}, 0, 0, 1); throw 12; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		throw 42;
+	"#;
+	check_traversal_snapshots(source, "array splice mutation");
+}
+
+#[test]
 fn array_at_uses_captured_length_and_reads_one_live_property() {
 	let source = r#"
 		const at = Array.prototype.at;

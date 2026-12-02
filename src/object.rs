@@ -588,6 +588,7 @@ pub(crate) fn array_prototype(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 		("toReversed", Builtin::ArrayToReversed),
 		("with", Builtin::ArrayWith),
 		("toSpliced", Builtin::ArrayToSpliced),
+		("splice", Builtin::ArraySplice),
 		("join", Builtin::ArrayJoin),
 		("toString", Builtin::ArrayToString),
 		("pop", Builtin::ArrayPop),

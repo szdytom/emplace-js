@@ -564,6 +564,7 @@ pub(crate) enum Outcome {
 		receiver: Record,
 		arguments: Id,
 		typed: bool,
+		prepared_slice: bool,
 	},
 	StepArrayTraversal(Id),
 	StartArrayConcat {
@@ -581,6 +582,7 @@ pub(crate) enum Outcome {
 		method: crate::array_mutation::Method,
 		receiver: Record,
 		arguments: Id,
+		prepared_copy: bool,
 	},
 	StepArrayMutation(Id),
 	StartArrayReorder {
@@ -923,6 +925,8 @@ pub(crate) fn step<C>(
 								| Builtin::DateSetter
 								| Builtin::RegExpFlag
 								| Builtin::RegExpExec
+								| Builtin::ArraySlice
+								| Builtin::ArrayCopyWithin
 								| Builtin::IteratorConsumer
 								| Builtin::IteratorCreateHelper
 								| Builtin::DataViewMethod
@@ -2624,7 +2628,8 @@ pub(crate) fn step<C>(
 			builtin @ (Builtin::ArrayReverse
 			| Builtin::ArrayToReversed
 			| Builtin::ArrayWith
-			| Builtin::ArrayToSpliced) => {
+			| Builtin::ArrayToSpliced
+			| Builtin::ArraySplice) => {
 				let cursor = frame.edges[NAME_CURSOR];
 				if cursor != Id::NONE {
 					return (Outcome::StepArrayReorder(cursor), 1);
@@ -2665,6 +2670,7 @@ pub(crate) fn step<C>(
 						method,
 						receiver,
 						arguments: frame.edges[ARGUMENTS],
+						prepared_copy: frame.data[BUILTIN_DIRECT] != 0,
 					},
 					1,
 				);
@@ -2713,6 +2719,8 @@ pub(crate) fn step<C>(
 						receiver,
 						arguments: frame.edges[ARGUMENTS],
 						typed,
+						prepared_slice: method == Builtin::ArraySlice
+							&& frame.data[BUILTIN_DIRECT] != 0,
 					},
 					1,
 				);

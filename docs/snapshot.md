@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 224 |
+| 8 | 4 | Format version, currently 225 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -217,7 +217,7 @@ All payload integers are unsigned unless otherwise specified.
 | 183 | RegExp native operation | Pattern or receiver operand, argument or converted input or source cursor, compiler or matcher or text writer, pattern operand or text or callable or result builder, optional construction prototype. Search retains the receiver, argument or converted text or current index, previous index or converted string receiver, method or result, and optional equality cursor. Symbol match retains its receiver, input, temporary operand or string cursor, and optional output array. | Phase and built-in at 0 and 1, flag or call variant or next flag at 2, source offset and escape state at 3 and 4, accumulated flag bits or Boolean result at 5, construction flag at 6, and 64-bit converted last index at 8. Symbol match uses byte 2 for flags found and byte 3 for its flag string offset. |
 | 184 | RegExp instance | Ready program, own `lastIndex` property | |
 | 185 | String construction from character codes | Next argument, text output writer | Code-point conversion flag at 0 |
-| 186 | Array reversal or copy with changes | Receiver operand, arguments or output array, pending length or element or lower value, upper value or insertion count cursor, replacement operand or remaining inserted values | Built-in and phase at 0 and 1, splice applied flag at 2. The 64-bit captured length, current index or insertion count, replacement or splice start index, and splice deletion count are at 4, 12, 20, and 28. |
+| 186 | Array reversal, copy, or splice | Receiver operand, arguments or output array or removed elements operand, pending length or element or lower value, upper value or insertion count cursor, replacement operand or remaining inserted values | Built-in and phase at 0 and 1, splice applied flag at 2. The 64-bit captured length, current index or insertion count, replacement or splice start index, and splice deletion count or final length are at 4, 12, 20, and 28. |
 
 ## Evaluation state
 

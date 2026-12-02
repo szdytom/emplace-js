@@ -174,6 +174,19 @@ pub(crate) fn start(
 	heap.allocate(state)
 }
 
+pub(crate) fn prepare_slice(heap: &mut Heap<'_>, id: Id) {
+	let mut state = heap.read(id);
+	let start = heap.read(state.edges[ARGUMENTS]);
+	let end = heap.read(start.edges[0]);
+	state.set_number(VISITED, Value::decode(&start).unwrap().numeric() as u64);
+	finish_slice(
+		heap,
+		&mut state,
+		Value::decode(&end).unwrap().numeric() as u64,
+	);
+	heap.write(id, state);
+}
+
 pub(crate) enum Step {
 	Pending,
 	Request(Request),
