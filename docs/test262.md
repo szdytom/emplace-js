@@ -19,13 +19,14 @@ python3 tools/inventory-test262.py test262-checkout --manifest /tmp/emplace-test
 | Disposition | Files | Meaning |
 | --- | ---: | --- |
 | Module candidates | 684 | Declared module tests remaining after the explicit exclusions |
-| Script candidates | 38,045 | Tests whose behavior needs review before adapting to strict module entry |
+| Script candidates | 37,883 | Tests whose behavior needs review before adapting to strict module entry |
 | Annex B | 1,162 | Dedicated directories or metadata for deferred legacy web features |
 | ECMA-402 | 1,584 | Dedicated directory or explicit internationalization metadata |
 | Shared memory | 603 | SharedArrayBuffer or Atomics directory or feature metadata |
 | Beyond ES2025 | 5,349 | Later feature metadata or an identified ES2026 behavior change |
 | Requires non-strict code | 3,047 | The suite marks these tests `noStrict` |
 | Requires Script entry | 21 | Generated dynamic import cases that use duplicate top-level var and function declarations, plus two cases that use `await` as a label |
+| Requires multiple realms | 162 | Realm tests that call the `$262.createRealm()` host hook |
 | Harness self-tests | 116 | Tests of the Test262 harness rather than language conformance |
 | Fixtures | 231 | Dependency files marked `_FIXTURE` by the suite |
 | Total | 50,842 | JavaScript files in the pinned corpus |
@@ -34,6 +35,13 @@ The tool assigns each file one disposition in the order defined by its
 classifier. It writes the path, flags, and features for each file to the
 optional manifest. Published feature years inform the edition filter.
 [TC39 finished proposals](https://github.com/tc39/proposals/blob/main/finished-proposals.md)
+
+The realm cases compare values, constructors, prototypes, errors, or
+evaluation environments from distinct realms in one JavaScript program.
+Each Emplace JS interpreter has its own realm, and object handles cannot
+cross interpreter boundaries. The harness cannot use a second interpreter
+to preserve those observations.
+[Pinned Test262 host requirements](https://github.com/tc39/test262/blob/6a73fa8f114611269ce4442e8f19a31239cb3827/INTERPRETING.md)
 
 The ES2026 exclusion covers 24 tests for primitive arguments to
 `String.prototype.match`, `matchAll`, `replace`, `replaceAll`, `search`,
@@ -173,7 +181,8 @@ whether conversion to a Module preserves each test's original behavior
 remains part of validating the release denominator.
 
 This diagnostic covered 38,045 Script candidates using the same
-interpreter and runner commits as the module checks.
+interpreter and runner commits as the module checks. Its pending cases
+include the 162 realm cases that the current inventory excludes.
 
 | Script probe outcome | Cases |
 | --- | ---: |

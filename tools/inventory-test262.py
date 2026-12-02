@@ -54,6 +54,7 @@ RAW_DO_NOT_EVALUATE = re.compile(
 ASSERTION_PROPERTIES = re.compile(r"\bassert\s*\.\s*([A-Za-z_$][\w$]*)")
 ADDITIONAL_HARNESS = re.compile(r"\$262\b|\$DONOTEVALUATE\b|\bprint\b")
 DETACH_HOOK = re.compile(r"\$262\s*\.\s*detachArrayBuffer\b")
+CREATE_REALM_HOOK = re.compile(r"\$262\s*\.\s*createRealm\s*\(")
 ASYNC_DONE = re.compile(r"\$DONE\b")
 ASYNC_TEST = re.compile(r"\basyncTest\s*\(")
 BASIC_ASSERTIONS = {"_formatIdentityFreeValue", "_isSameValue", "_toString", "sameValue", "notSameValue", "throws"}
@@ -122,7 +123,7 @@ REFERENCE_DYNAMIC_IMPORT = re.compile(r"\bimport\s*\(")
 DYNAMIC_IMPORT_VALID_DIR = ("language", "expressions", "dynamic-import", "syntax", "valid")
 
 
-def disposition(path, metadata):
+def disposition(path, metadata, source):
     features = set(metadata.get("features", []))
     flags = set(metadata.get("flags", []))
     group = path.parts[0]
@@ -146,6 +147,8 @@ def disposition(path, metadata):
             or path.parts[:3] == ("language", "statements", "labeled")
             and path.name in {"value-await-non-module.js", "value-await-non-module-escaped.js"}):
         return "excluded:requires-script-entry"
+    if "realm" in path.name.lower() and CREATE_REALM_HOOK.search(source):
+        return "excluded:requires-multiple-realms"
     if group == "harness":
         return "excluded:harness-self-test"
     if "module" in flags:
@@ -293,7 +296,7 @@ def inspect_file(file, root, args, harness_directory):
     if match is None:
         raise ValueError(f"missing frontmatter in {path}")
     metadata = yaml.safe_load(match[1])
-    status = disposition(path, metadata)
+    status = disposition(path, metadata, content[match.end():])
     entry.update(disposition=status, flags=metadata.get("flags", []),
                  features=metadata.get("features", []))
     if args.engine and status == "candidate:module":
