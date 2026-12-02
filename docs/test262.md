@@ -140,24 +140,24 @@ timeout. The manifest records the second attempt as `extended_actual`.
 The inventory tool accepts `--jobs N` to run separate cases concurrently
 and writes the manifest in path order.
 
-The standard and extended diagnostic covers 679 module checks using
-interpreter and inventory runner commit `5189ad3`.
+The standard and extended diagnostic covers all 684 module candidates
+using interpreter and inventory runner commit `523dc91`.
 
 | Check | Passed | Failed |
 | --- | ---: | ---: |
 | Parse and resolution negatives with the sentinel | 232 | 0 |
-| Synchronous positives with basic assertions | 348 | 0 |
+| Synchronous positives with basic assertions | 354 | 0 |
 | Synchronous positives with the property helper | 3 | 0 |
 | Synchronous positives with the global lookup helper | 19 | 0 |
 | Asynchronous positives with basic assertions | 67 | 0 |
 | Asynchronous positives with array comparison | 2 | 0 |
 | Asynchronous positives with the global lookup helper | 1 | 0 |
+| Synchronous positives with the SpiderMonkey helpers | 3 | 0 |
 | Synchronous raw positives | 1 | 0 |
-| Synchronous runtime negatives | 6 | 0 |
-| Total run | 679 | 0 |
+| Synchronous runtime negatives | 8 | 0 |
+| Total run | 684 | 0 |
 
-That run left five module candidates pending for harness support. The
-manifest records each result and the expected and observed outcome.
+The manifest records each result and the expected and observed outcome.
 [Individual module failures](test262-module-failures.tsv)
 
 The driver reports a resolution failure for an early-error probe that
@@ -194,28 +194,30 @@ and whitespace. The runner executes the original source. Reviewing
 whether conversion to a Module preserves each test's original behavior
 remains part of validating the release denominator.
 
-This diagnostic covered 37,883 Script candidates using the same
+This diagnostic covered 37,836 Script candidates using the same
 interpreter and runner commits as the module checks.
 
 | Script probe outcome | Cases |
 | --- | ---: |
-| Passed | 35,461 |
-| Failed | 1,895 |
-| Unrun pending Script context review | 499 |
-| Unrun pending runtime harness support | 28 |
+| Passed | 35,552 |
+| Failed | 1,828 |
+| Unrun pending Script context review | 446 |
+| Unrun pending runtime harness support | 10 |
 
 The pass count includes 4,011 early-error probes and 34 passes on the
 extended resource limits. The manifest retains the harness and
 expected and actual outcomes for each case. [Individual
 Script probe failures](test262-script-probe-failures.tsv)
 
-The Script diagnostic recovered 200 failures from commit `bfe0494` and
-retained all 35,261 prior passes. The module diagnostic recovered its
-one prior failure and retained its 678 passes. The corpus inventory and
-the set of admitted checks stayed the same.
+Compared with `5189ad3`, the Script diagnostic recovered 72 failures
+and passed 20 previously unrun cases. Four previously unrun cases
+failed, and one prior pass regressed when construction used a Proxy
+revoked during `newTarget.prototype` lookup. The module diagnostic
+passed all five previously unrun cases and retained its 679 passes.
 
 The extended work limit was reached by 431 generated RegExp code-point
-property probes. In total, 530 cases reached an extended resource limit.
+property probes. In total, 531 distinct cases reached an extended
+resource limit.
 
 Use `--script-reference-node "$(command -v node)"` with the probe command
 to run additional Script candidates when their assertions survive Module
@@ -244,13 +246,13 @@ error.
 For generated positive dynamic import syntax tests, the current driver
 checks that both reference parsers accept the source. The Emplace JS
 probe then runs the original source through Module entry.
-The run above used Node.js v24.22.2 with `--jobs 10`. Assertion matching
-admitted 7,078 probes. Emplace JS passed 6,692 of these and failed 386.
+The run above used Node.js v24.22.2 with `--jobs 8`. Assertion matching
+admitted 7,084 probes. Emplace JS passed 6,707 of these and failed 377.
 Failure-branch coverage admitted 296 additional cases. Emplace JS passed
 269 of these and failed 27.
 All 835 matched early-error probes and all 76 matched positive syntax
 probes passed.
-The reference check left 461 attempted cases pending because a run did
+The reference check left 415 attempted cases pending because a run did
 not complete, the tests recorded no assertions, or the results differed.
 [Node.js VM documentation](https://nodejs.org/download/release/v24.0.0/docs/api/vm.html)
 
