@@ -365,10 +365,11 @@ pub(crate) enum Op {
 	ProxySet,
 	ProxyDefine,
 	ProxyKeys,
+	ForInProxyResult,
 }
 
 impl Op {
-	const ALL: [Self; 238] = [
+	const ALL: [Self; 239] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -607,6 +608,7 @@ impl Op {
 		Self::ProxySet,
 		Self::ProxyDefine,
 		Self::ProxyKeys,
+		Self::ForInProxyResult,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -7810,6 +7812,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					)
 				) {
 					is(record.edges[1], Kind::Native)
+				} else if record.data[0] == Op::ForInProxyResult as u8 {
+					crate::for_in::Read::decode(record.data[1]).is_some()
+						&& heap.get(record.edges[1]).is_some_and(|entry| {
+							entry.kind == Kind::Iteration
+								&& entry.data[crate::for_in::MODE] == 1
+						})
 				} else if record.data[0] == Op::ProxyPrototypeWalk as u8 {
 					crate::object::from_id(heap, record.edges[1]).is_some()
 				} else if record.data[0] == Op::ProxyPropertyTest as u8 {

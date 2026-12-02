@@ -224,7 +224,9 @@ pub(crate) fn next(
 				index,
 			});
 		}
-		iteration::Step::Uninitialized => unreachable!(),
+		iteration::Step::Uninitialized | iteration::Step::Proxy(_) => {
+			unreachable!()
+		}
 	};
 	iterator_result(heap, next).map(Step::Done)
 }

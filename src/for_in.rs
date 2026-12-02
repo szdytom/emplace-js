@@ -17,6 +17,56 @@ const COLLECT: u8 = 0;
 const SKIP_VISITED: u8 = 1;
 const VISIT: u8 = 2;
 
+pub(crate) enum Request {
+	Keys(Record),
+	Descriptor(Record, Record),
+	Prototype(Record),
+}
+
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub(crate) enum Read {
+	Keys,
+	Descriptor,
+	Prototype,
+}
+
+impl Read {
+	pub(crate) fn decode(value: u8) -> Option<Self> {
+		[Self::Keys, Self::Descriptor, Self::Prototype]
+			.get(usize::from(value))
+			.copied()
+	}
+}
+
+pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id, read: Read) {
+	let mut state = heap.read(id);
+	let mut value = heap.read(slot);
+	match read {
+		Read::Keys => {
+			state.edges[KEYS] = array::first_item(heap.read(value.edges[1]));
+			state.data[PHASE] = SKIP_VISITED;
+		}
+		Read::Descriptor => {
+			value.edges[0] = Id::NONE;
+			heap.write(slot, value);
+			state.edges[LOOKUP] = slot;
+		}
+		Read::Prototype => {
+			state.data[PHASE] = COLLECT;
+			if object::is_nullish(value) {
+				state.edges[OWNER..].fill(Id::NONE);
+			} else {
+				value.edges[0] = Id::NONE;
+				intrinsic::detach_receiver(&mut value);
+				heap.write(slot, value);
+				state.edges[OWNER] = slot;
+			}
+		}
+	}
+	heap.write(id, state);
+}
+
 pub(crate) fn start(
 	heap: &mut Heap<'_>,
 	source: Id,
@@ -47,8 +97,12 @@ pub(crate) fn step(
 	let Some(owner) = heap.get(state.edges[OWNER]) else {
 		return Ok(Step::Done);
 	};
+	let proxy = owner.data[0] == intrinsic::PROXY;
 	let keys = state.edges[KEYS];
 	if state.data[PHASE] == COLLECT {
+		if proxy {
+			return Ok(Step::Proxy(Request::Keys(owner)));
+		}
 		if keys == Id::NONE {
 			state.edges[KEYS] = property_keys::start_any(
 				heap,
@@ -70,6 +124,9 @@ pub(crate) fn step(
 		return Ok(Step::Pending);
 	}
 	let Some(item) = heap.get(keys) else {
+		if proxy {
+			return Ok(Step::Proxy(Request::Prototype(owner)));
+		}
 		let parent = match object::operand_prototype(heap, owner, true)? {
 			Some(parent) => parent,
 			None => object::object_prototype(heap)?,
@@ -101,28 +158,48 @@ pub(crate) fn step(
 		heap.write(id, state);
 		return Ok(Step::Pending);
 	}
-	let enumerable =
-		match has_property(heap, owner, key, &mut cursor, true, false)? {
-			PropertyPresence::Pending => {
-				state.edges[LOOKUP] = cursor;
-				heap.write(id, state);
-				return Ok(Step::Pending);
-			}
-			PropertyPresence::Uninitialized => return Ok(Step::Uninitialized),
-			PropertyPresence::Absent => false,
-			PropertyPresence::Present(_, flags) => {
-				let enumerable = flags & object::ENUMERABLE != 0;
-				heap.require(1 + u32::from(enumerable))?;
-				object::set_property(
-					heap,
-					visited,
-					Id::NONE,
-					name,
-					Record::new(Kind::Operand),
-				)?;
-				enumerable
-			}
+	let presence = if proxy {
+		let Some(descriptor) = heap.get(cursor) else {
+			return Ok(Step::Proxy(Request::Descriptor(owner, key)));
 		};
+		use crate::proxy::descriptor as property;
+		if property::undefined(descriptor) {
+			PropertyPresence::Absent
+		} else {
+			PropertyPresence::Present(
+				descriptor,
+				object::ENUMERABLE
+					* u8::from(property::descriptor_flag(
+						heap,
+						descriptor,
+						b"enumerable",
+					)),
+			)
+		}
+	} else {
+		has_property(heap, owner, key, &mut cursor, true, false)?
+	};
+	let enumerable = match presence {
+		PropertyPresence::Pending => {
+			state.edges[LOOKUP] = cursor;
+			heap.write(id, state);
+			return Ok(Step::Pending);
+		}
+		PropertyPresence::Uninitialized => return Ok(Step::Uninitialized),
+		PropertyPresence::Absent => false,
+		PropertyPresence::Present(_, flags) => {
+			let enumerable = flags & object::ENUMERABLE != 0;
+			heap.require(1 + u32::from(enumerable))?;
+			object::set_property(
+				heap,
+				visited,
+				Id::NONE,
+				name,
+				Record::new(Kind::Operand),
+			)?;
+			enumerable
+		}
+	};
 	state.edges[KEYS] = next;
 	state.edges[LOOKUP] = Id::NONE;
 	state.data[PHASE] = SKIP_VISITED;
@@ -169,7 +246,9 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 							&& (lookup == Id::NONE
 								|| crate::evaluation::valid_property_cursor(
 									heap, lookup,
-								))
+								)
+								|| heap.read(owner).data[0] == intrinsic::PROXY
+									&& is(lookup, Kind::Operand))
 					}
 					_ => false,
 				}

@@ -118,6 +118,7 @@ pub(crate) enum Step {
 	Done,
 	Value(Id),
 	ReadGetter { getter: Record, receiver: Record },
+	Proxy(crate::for_in::Request),
 	Uninitialized,
 }
 

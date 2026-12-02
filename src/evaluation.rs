@@ -13976,9 +13976,55 @@ fn execute(
 					crate::iteration::Step::Value(value) => {
 						job.edges[STACK] = value
 					}
+					crate::iteration::Step::Proxy(request) => {
+						use crate::for_in::{Read, Request};
+						use intrinsic::Builtin;
+						let empty = Record::new(Kind::Operand);
+						let (read, method, args) = match request {
+							Request::Keys(owner) => (
+								Read::Keys,
+								Builtin::ObjectGetOwnPropertyNames,
+								[owner, empty],
+							),
+							Request::Descriptor(owner, key) => (
+								Read::Descriptor,
+								Builtin::ReflectGetOwnPropertyDescriptor,
+								[owner, key],
+							),
+							Request::Prototype(owner) => (
+								Read::Prototype,
+								Builtin::ReflectGetPrototypeOf,
+								[owner, empty],
+							),
+						};
+						let count =
+							1 + usize::from(matches!(read, Read::Descriptor));
+						let mut resume = Record::new(Kind::Instruction);
+						resume.data[0] = Op::ForInProxyResult as u8;
+						resume.data[1] = read as u8;
+						resume.edges[0] = job.edges[ACTIVE];
+						resume.edges[1] = iterator;
+						request_proxy_builtin(
+							heap,
+							job,
+							resume,
+							top,
+							method,
+							&args[..count],
+						)?;
+						return Ok(());
+					}
 					crate::iteration::Step::ReadGetter { .. } => unreachable!(),
 				}
 			}
+		}
+		Op::ForInProxyResult => {
+			let slot = job.edges[STACK];
+			let rest = heap.read(slot).edges[0];
+			let read =
+				crate::for_in::Read::decode(instruction.data[1]).unwrap();
+			crate::for_in::receive(heap, instruction.edges[1], slot, read);
+			job.edges[STACK] = rest;
 		}
 		Op::TakeBindingRest => {
 			let top = job.edges[STACK];

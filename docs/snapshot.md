@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 279 |
+| 8 | 4 | Format version, currently 280 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -387,6 +387,8 @@ requested prototype while a Proxy trap returns the next object in the
 chain.
 Proxy membership and deletion continuations retain the target and property
 key until the trap and any descriptor and extensibility checks finish.
+`for...in` retains the current object and visited names across Proxy
+own-key, descriptor, and prototype calls.
 Payload byte 1 marks a `Construct` instruction that passes its caller's
 construction target to `super()`. `BindSuperReceiver` initializes the
 derived constructor's receiver after the superclass returns. The constructor,

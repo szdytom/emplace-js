@@ -3531,6 +3531,57 @@ fn proxy_own_keys_resume_array_like_reads_validation_and_filtering() {
 }
 
 #[test]
+fn for_in_resumes_proxy_own_keys_and_walks_proxy_prototypes() {
+	let mut memory = vec![0; 256 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(r#"
+		const check = (ok, stage) => { if (!ok) throw stage; };
+		const symbol = Symbol();
+		const seen = [];
+		const target = { first: 1, [symbol]: 2 };
+		Object.defineProperty(target, 'hidden', { value: 4 });
+		const parentTarget = { first: 0, hidden: 1, gone: 2, last: 3 };
+		const parent = new Proxy(parentTarget, {
+			ownKeys(object) { seen.push('parent keys'); return Reflect.ownKeys(object); },
+			getOwnPropertyDescriptor(object, key) {
+				seen.push('parent ' + key);
+				return Reflect.getOwnPropertyDescriptor(object, key);
+			}
+		});
+		const proxy = new Proxy(target, {
+			ownKeys() {
+				seen.push('keys');
+				return ['first', 'hidden', 'gone', symbol];
+			},
+			getOwnPropertyDescriptor(object, key) {
+				seen.push('own ' + key);
+				return Reflect.getOwnPropertyDescriptor(object, key);
+			},
+			getPrototypeOf() { seen.push('get proto'); return parent; }
+		});
+		const collected = [];
+		for (const key in proxy) collected.push(key);
+		check(collected.join(',') === 'first,gone,last', 1);
+		check(seen.includes('keys') && seen.includes('own first') && seen.includes('get proto') && seen.includes('parent keys') && seen.includes('parent gone'), 2);
+		throw 42;
+	"#).unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for _ in 0..2400 {
+		let status = interpreter.step(23);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &image).unwrap();
+	}
+	panic!("Proxy for-in iteration did not finish");
+}
+
+#[test]
 fn sealing_and_freezing_update_own_descriptors_across_snapshots() {
 	let mut memory = [0; 96 * 1024];
 	let mut destination = [0; 96 * 1024];
