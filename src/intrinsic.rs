@@ -292,6 +292,7 @@ pub(crate) enum Builtin {
 	StringReplace,
 	StringReplaceAll,
 	RegExpReplace,
+	RegExpSplit,
 }
 
 impl Builtin {
@@ -558,6 +559,7 @@ impl Builtin {
 			259 => Self::StringReplace,
 			260 => Self::StringReplaceAll,
 			261 => Self::RegExpReplace,
+			262 => Self::RegExpSplit,
 			_ => return None,
 		})
 	}
@@ -652,6 +654,7 @@ impl Builtin {
 				| Self::RegExpMatch
 				| Self::StringMatchRegExp
 				| Self::RegExpReplace
+				| Self::RegExpSplit
 				| Self::NumberValueOf
 				| Self::BooleanToString
 				| Self::BooleanValueOf
@@ -975,6 +978,7 @@ impl Builtin {
 			Self::StringReplace => ("replace", 2.0),
 			Self::StringReplaceAll => ("replaceAll", 2.0),
 			Self::RegExpReplace => ("[Symbol.replace]", 2.0),
+			Self::RegExpSplit => ("[Symbol.split]", 2.0),
 			Self::StringTrim => ("trim", 0.0),
 			Self::StringTrimStart => ("trimStart", 0.0),
 			Self::StringTrimEnd => ("trimEnd", 0.0),

@@ -1,6 +1,86 @@
 use emplace_js::{Interpreter, ScriptError, StepStatus, Value};
 
 #[test]
+fn regexp_split_resumes_species_exec_and_capture_reads_across_snapshots() {
+	let mut memory = vec![0; 512 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(r#"
+		const method = RegExp.prototype[Symbol.split];
+		const separators = /,(-)?/g;
+		separators.lastIndex = 2;
+		const fields = 'a,-b,c'.split(separators);
+		if (separators.lastIndex !== 2 || fields.length !== 5 || fields[3] !== undefined ||
+		    fields.join(':') !== 'a:-:b::c' || ''.split(/./).length !== 1 ||
+		    ''.split(/(?:)/).length !== 0 || '😀x'.split(/(?:)/u).join('|') !== '😀|x' ||
+		    '😀x'.split(/(?:)/).join('|') !== '\uD83D|\uDE00|x') throw 1;
+
+		let events = '';
+		let position;
+		const group = {};
+		const splitter = {
+			set lastIndex(value) { events += 'i' + value; position = value; },
+			get lastIndex() { events += 'r'; return position; },
+			get exec() {
+				events += 'e';
+				return function (source) {
+					if (source !== 'a,b' || this !== splitter) throw 2;
+					events += 'x' + position;
+					if (position !== 1) return null;
+					position = 2;
+					return {
+						get length() { events += 'L'; return 2; },
+						get 0() { throw 3; },
+						get 1() { events += 'k'; return group; }
+					};
+				};
+			}
+		};
+		const receiver = {
+			get constructor() {
+				events += 'c';
+				return {
+					get [Symbol.species]() {
+						events += 'p';
+						return function (original, flags) {
+							if (original !== receiver || flags !== 'uy' || !new.target) throw 4;
+							events += 'n';
+							return splitter;
+						};
+					}
+				};
+			},
+			get flags() { events += 'f'; return {toString() { events += 'v'; return 'u'; }}; }
+		};
+		const output = method.call(receiver, {toString() { events += 's'; return 'a,b'; }},
+		    {valueOf() { events += 'l'; return 3; }});
+		if (output.length !== 3 || output[0] !== 'a' || output[1] !== group ||
+		    output[2] !== 'b' || events !== 'scpfvnli0ex0i1ex1rLki2ex2') throw 5;
+		const capped = 'a,b'.split(/(,)/, 2);
+		if (capped.length !== 2 || capped[0] !== 'a' || capped[1] !== ',') throw 6;
+		throw 42;
+	"#).unwrap();
+	for boundary in 0..1600 {
+		let status = interpreter.step(23);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("RegExp splitting did not finish");
+}
+
+#[test]
 fn duplicate_regexp_names_share_properties_only_across_disjoint_alternatives() {
 	let mut memory = vec![0; 320 * 1024];
 	let mut destination = vec![0; memory.len()];

@@ -775,6 +775,11 @@ pub(crate) enum Outcome {
 		arguments: Id,
 	},
 	StepRegExpReplace(Id),
+	StartRegExpSplit {
+		receiver: Id,
+		arguments: Id,
+	},
+	StepRegExpSplit(Id),
 	StartStringRaw(Id),
 	StepStringRaw(Id),
 	StartStringCodeUnits {
@@ -3548,6 +3553,24 @@ pub(crate) fn step<C>(
 				};
 				return (outcome, 1);
 			}
+			Builtin::RegExpSplit => {
+				let receiver = frame.edges[GLOBAL];
+				let cursor = frame.edges[NAME_CURSOR];
+				let outcome = if cursor != Id::NONE {
+					Outcome::StepRegExpSplit(cursor)
+				} else if heap
+					.get(receiver)
+					.is_none_or(crate::coercion::is_primitive)
+				{
+					Outcome::NotCallable
+				} else {
+					Outcome::StartRegExpSplit {
+						receiver,
+						arguments: frame.edges[ARGUMENTS],
+					}
+				};
+				return (outcome, 1);
+			}
 			builtin @ (Builtin::RegExp
 			| Builtin::RegExpExec
 			| Builtin::RegExpTest
@@ -5195,6 +5218,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					}
 					INVOKE_BUILTIN if builtin == Some(Builtin::RegExpReplace) => {
 						optional(record.edges[NAME_CURSOR], Kind::RegExpReplace)
+					}
+					INVOKE_BUILTIN if builtin == Some(Builtin::RegExpSplit) => {
+						optional(record.edges[NAME_CURSOR], Kind::RegExpSplit)
 					}
 					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::DatePrimitive | Builtin::DateToJson)) => {
 						optional(record.edges[NAME_CURSOR], Kind::Coercion)

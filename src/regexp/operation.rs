@@ -67,7 +67,7 @@ pub(super) fn operand(heap: &Heap<'_>, id: Id) -> Record {
 	heap.get(id).unwrap_or_else(|| Record::new(Kind::Operand))
 }
 
-fn undefined(value: Record) -> bool {
+pub(super) fn undefined(value: Record) -> bool {
 	value.data[0] == intrinsic::PRIMITIVE
 		&& Value::decode(&value) == Some(Value::Undefined)
 }

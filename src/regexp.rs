@@ -1,4 +1,5 @@
 mod compile;
+pub(crate) mod derived;
 mod escape;
 mod matching;
 mod names;
@@ -94,11 +95,12 @@ pub(crate) fn constructor(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 	let parent = object::object_prototype(heap)?;
 	heap.require(
 		object::builtin_slots(heap)
-			+ 65
+			+ 66
 			+ crate::symbol::well_known_slots(heap, crate::symbol::SPECIES)
 			+ crate::symbol::well_known_slots(heap, crate::symbol::SEARCH)
 			+ crate::symbol::well_known_slots(heap, crate::symbol::MATCH)
-			+ crate::symbol::well_known_slots(heap, crate::symbol::REPLACE),
+			+ crate::symbol::well_known_slots(heap, crate::symbol::REPLACE)
+			+ crate::symbol::well_known_slots(heap, crate::symbol::SPLIT),
 	)?;
 	let prototype = object::with_prototype(heap, parent)?;
 	let constructor = object::allocate_builtin(
@@ -147,6 +149,7 @@ pub(crate) fn constructor(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 		(crate::symbol::SEARCH, Builtin::RegExpSearch),
 		(crate::symbol::MATCH, Builtin::RegExpMatch),
 		(crate::symbol::REPLACE, Builtin::RegExpReplace),
+		(crate::symbol::SPLIT, Builtin::RegExpSplit),
 	] {
 		let id = crate::symbol::well_known(heap, index)?;
 		object::set_data_property(

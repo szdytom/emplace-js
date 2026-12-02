@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 240 |
+| 8 | 4 | Format version, currently 241 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -233,6 +233,9 @@ All payload integers are unsigned unless otherwise specified.
 | 199 | RegExp name compilation | Name text builder, candidate capture, optional comparison cursor | Digit seen and braced escape flags at 0 and 1, 32-bit escaped code point at 4 |
 | 200 | RegExp duplicate-name validation | Named capture, earlier capture with the same name, optional separator cursor | |
 | 201 | RegExp duplicate-name result update | Named capture, result group property cursor, optional indices group property cursor | 32-bit property count remaining at 4 |
+| 202 | RegExp species construction | Receiver operand, source operand or text, optional constructor operand, converted flag text, pending operand or flag scan cursor or text writer or constructed matcher operand | Phase at 0, sticky flag required at 1, observed flags at 2 and flag string offset at 3 |
+| 203 | RegExp split | Species construction, limit operand or split cursor, output array, pending match result, pending property operand | Phase and final piece flag at 0 and 1, 32-bit output limit at 4, 64-bit capture count and next index at 8 and 16, 32-bit match end at 24 |
+| 204 | RegExp split cursor | Source piece cursor, search cursor, optional output piece writer | Piece and search offsets at 0 and 1, 32-bit piece and search indices at 4 and 8 |
 
 ## Evaluation state
 
@@ -775,6 +778,9 @@ advancing the input position after an empty match.
 RegExp replacement collects match objects before reading their captures,
 calling the replacement function, or expanding substitution templates.
 The renderer retains its input and output cursors across those calls.
+RegExp splitting retains the derived matcher across species construction,
+sticky matching, and guest property reads. Separate source cursors track
+the next search position and the piece currently being copied.
 
 ## Weak references
 
