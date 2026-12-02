@@ -24,6 +24,7 @@ mod boolean;
 mod bound;
 mod buffer;
 mod buffer_slice;
+mod builtin_namespace;
 mod bulk_definitions;
 mod class;
 mod coercion;
@@ -311,7 +312,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 250;
+const VERSION: u32 = 251;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -629,6 +630,9 @@ impl<'mem> Interpreter<'mem> {
 					}
 					Kind::RealmExtras => {
 						object::valid_realm_extras(&heap, record)
+					}
+					Kind::BuiltinRegistry => {
+						object::valid_builtin_registry(&heap, record)
 					}
 					Kind::BuiltinObject => object::valid_builtin(&heap, record),
 					Kind::PropertyKeys => property_keys::valid(&heap, record),

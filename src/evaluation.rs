@@ -3077,6 +3077,20 @@ fn object_property(
 	let frame = job.edges[NATIVE];
 	let read = matches!(op, Op::GetProperty | Op::GetIndex);
 	let assignment = matches!(op, Op::SetProperty | Op::SetIndex);
+	if read
+		&& let Some(mut value) = crate::builtin_namespace::read_initial_property(
+			heap,
+			target.edges[1],
+			key,
+		) {
+		attach_receiver(heap, &mut value, receiver)?;
+		let mut value = intrinsic::materialize(heap, value)?;
+		value.edges[0] = target.edges[0];
+		heap.write(job.edges[STACK], value);
+		job.edges[ACTIVE] = instruction.edges[0];
+		job.edges[NATIVE] = Id::NONE;
+		return Ok(());
+	}
 	if target.data[0] == intrinsic::TYPED_ARRAY
 		&& key
 			.name()

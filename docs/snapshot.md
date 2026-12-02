@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 250 |
+| 8 | 4 | Format version, currently 251 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -35,7 +35,7 @@ All payload integers are unsigned unless otherwise specified.
 | 1 | Root | Snapshot registration list, entry evaluation, native names, module graph, pending host completions | Two 64-bit xoroshiro128++ state words at 0 and 8, 64-bit host completion counter at 16 |
 | 2 | Host handle | Object | 64-bit handle serial |
 | 3 | Snapshot registration | Object, next registration | 64-bit snapshot key |
-| 4 | Object | First own property, optional boxed string, symbol or BigInt, explicit prototype, optional iterator cursor, generator context or async generator state, optional Date backing, DataView backing, keyed collection backing, collection iterator cursor, wrapped iterator protocol, or helper state | Null prototype flag at 0, boxed value type at 1 (4 for BigInt), arguments object flag at 2, iterator mode at 3 (5 for a generator, 6 for an async generator), iterator callback running at 4, optional scalar value at 7, non-extensible flag at 31 |
+| 4 | Object | First own property, optional boxed string, symbol or BigInt, explicit prototype, optional iterator cursor, generator context or async generator state, optional Date backing, DataView backing, keyed collection backing, collection iterator cursor, wrapped iterator protocol, or helper state | Null prototype flag at 0, boxed value type at 1 (4 for BigInt), arguments object flag at 2, iterator mode at 3 (5 for a generator, 6 for an async generator), iterator callback running at 4, optional scalar value at 7, pending namespace properties at 30 (Math 1, JSON 2, Reflect 3), non-extensible flag at 31 |
 | 5 | Weak edge | Target (weak) | |
 | 6 | Source | Next source chunk | Byte count at 0, UTF-8 bytes from 1 |
 | 7 | Lexer | Input cursor, first token, last token, token start cursor, first significant decimal digit cursor or identifier text builder | Lexer state. Identifier modes retain a builder when an escaped name or a raw astral code point needs normalization. Byte 35 marks a private identifier in progress. RegExp literal modes 22 through 26 scan the body, character class, escapes, and flags. While scanning flags the last reference and byte 16 locate the flag span, with the body byte length at 12. |
@@ -134,7 +134,7 @@ All payload integers are unsigned unless otherwise specified.
 | 100 | Parameter access | Current argument operand, optional array under construction for a rest pattern | Remaining positional offset at 0 |
 | 101 | Array length change | Array, optional original length operand | Conversion or application phase at 0, requested attribute flags at 1, converted 32-bit length at 4 |
 | 102 | Array traversal | Receiver operand, optional argument list, optional pending length, constructor, or element operand, optional reduction accumulator, string comparison, or array output, optional own array item cursor | Built-in at 0, phase at 1, typed-array flag at 2, 64-bit offset from the start of traversal at 8, captured length at 16, observed array revision at 24. The built-in selects the direction of traversal. For `slice`, traversal starts at the converted start bound and the captured length is replaced by the clamped end after conversion. |
-| 103 | Additional realm intrinsics | Optional `Array.prototype`, optional `Promise.prototype`, optional `DataView.prototype`, optional `ArrayBuffer.prototype`, optional builtin object list | |
+| 103 | Additional realm intrinsics | Optional `Array.prototype`, optional `Promise.prototype`, optional `DataView.prototype`, optional `ArrayBuffer.prototype`, optional builtin registry | |
 | 104 | Class metadata | Instance prototype operand, optional superclass constructor or null operand, pending static elements, instance fields, optional instance private method table | Explicit derived constructor flag at 0 |
 | 105 | Lexical receiver | Optional receiver operand, optional original construction target as a function record or constructor operand, optional class whose derived constructor owns the binding, optional home object | |
 | 106 | Super property reference | Previous stack slot, method home object pending a computed key or resolved prototype, optional actual receiver operand, original key operand for a computed compound assignment | Lookup phase at 0, with base lookup (0) and own receiver lookup (1) |
@@ -247,8 +247,14 @@ All payload integers are unsigned unless otherwise specified.
 | 213 | Promise combinator element | Optional settlement group and result array item | Already called flag at 0 |
 | 214 | Weak collection branch | Two children, optional parent, unused edge, collection | Distinguishing key bit at 0. A detached node has no references. |
 | 215 | Weak collection entry | Weak object or symbol identity, optional conditional WeakMap value operand, optional parent, unused edge, collection | A detached entry has no references. |
+| 216 | Builtin registry | Optional builtin function list, optional Math, JSON, and Reflect objects | |
 
 ## Evaluation state
+
+The realm retains one ordinary object for each of Math, JSON, and
+Reflect. Default property reads can use the intrinsic definitions
+until reflection or a write materializes the object's own properties.
+Subsequent changes use the ordinary object snapshot records.
 
 Error construction retains the newly allocated object through message
 conversion and cause lookup. AggregateError then consumes its iterable

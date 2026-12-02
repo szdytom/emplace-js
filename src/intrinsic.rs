@@ -21,9 +21,6 @@ pub(crate) const ERROR_OBJECT: u8 = 15;
 pub(crate) const SYMBOL: u8 = 16;
 pub(crate) const BIGINT: u8 = 17;
 
-const MATH: u8 = 1;
-const JSON: u8 = 4;
-const REFLECT: u8 = 5;
 const BUILTIN_LOW: usize = 1;
 const BUILTIN_HIGH: usize = 4;
 
@@ -908,6 +905,19 @@ impl Builtin {
 			Self::BigIntAsIntN => ("asIntN", 2.0),
 			Self::BigIntAsUintN => ("asUintN", 2.0),
 			Self::ReflectConstruct => ("construct", 2.0),
+			Self::ReflectApply => ("apply", 3.0),
+			Self::ReflectDefineProperty => ("defineProperty", 3.0),
+			Self::ReflectDeleteProperty => ("deleteProperty", 2.0),
+			Self::ReflectGetOwnPropertyDescriptor => {
+				("getOwnPropertyDescriptor", 2.0)
+			}
+			Self::ReflectGetPrototypeOf => ("getPrototypeOf", 1.0),
+			Self::ReflectHas => ("has", 2.0),
+			Self::ReflectIsExtensible => ("isExtensible", 1.0),
+			Self::ReflectPreventExtensions => ("preventExtensions", 1.0),
+			Self::ReflectSetPrototypeOf => ("setPrototypeOf", 2.0),
+			Self::JsonParse => ("parse", 2.0),
+			Self::JsonStringify => ("stringify", 3.0),
 			Self::RegExp => ("RegExp", 2.0),
 			Self::RegExpExec => ("exec", 1.0),
 			Self::RegExpTest => ("test", 1.0),
@@ -1120,23 +1130,24 @@ pub(crate) fn read_name(
 }
 
 pub(crate) fn global(heap: &Heap<'_>, instruction: Record) -> Option<Record> {
+	use crate::builtin_namespace::Namespace;
 	let mut operand = Record::new(crate::heap::Kind::Operand);
 	let (name, length) = read_name(heap, instruction);
 	match &name[..length] {
 		b"Math" => {
 			operand.data[0] = NAMESPACE;
-			operand.data[1] = MATH;
+			operand.data[1] = Namespace::Math as u8;
 		}
 		b"Date" => return Some(callable_value(Builtin::Date)),
 		b"Iterator" => return Some(callable_value(Builtin::Iterator)),
 		b"Promise" => return Some(promise_constructor()),
 		b"JSON" => {
 			operand.data[0] = NAMESPACE;
-			operand.data[1] = JSON;
+			operand.data[1] = Namespace::Json as u8;
 		}
 		b"Reflect" => {
 			operand.data[0] = NAMESPACE;
-			operand.data[1] = REFLECT;
+			operand.data[1] = Namespace::Reflect as u8;
 		}
 		b"eval" => {
 			operand = callable_value(Builtin::Eval);
@@ -1215,6 +1226,13 @@ pub(crate) fn materialize(
 	heap: &mut Heap<'_>,
 	value: Record,
 ) -> Result<Record, MemoryError> {
+	if value.data[0] == NAMESPACE {
+		let namespace =
+			crate::builtin_namespace::Namespace::decode(value.data[1]).unwrap();
+		let mut object = namespace.materialize(heap)?;
+		object.edges[0] = value.edges[0];
+		return Ok(object);
+	}
 	if value.data[0] != BUILTIN_FUNCTION || value.edges[1] != Id::NONE {
 		return Ok(value);
 	}
@@ -1374,16 +1392,6 @@ pub(crate) fn property(
 			return Ok(object::from_id(heap, id));
 		}
 	}
-	if is_math(owner) {
-		if let Some(value) = math::constant(name) {
-			return Ok(Some(number_operand(value)));
-		}
-		if let Some(method) = math::lookup(name) {
-			let mut operand = callable_value(Builtin::MathNumeric);
-			operand.data[3] = method;
-			return Ok(Some(operand));
-		}
-	}
 	Ok(property_method(heap, owner, instruction).map(callable_value))
 }
 
@@ -1395,19 +1403,11 @@ pub(crate) fn is_promise_constructor(value: Record) -> bool {
 	Builtin::from_operand(value) == Some(Builtin::PromiseConstructor)
 }
 
-fn is_math(owner: Record) -> bool {
-	owner.data[0] == NAMESPACE && owner.data[1] == MATH
-}
-
 pub(crate) fn is_fixed_constant(
 	heap: &Heap<'_>,
 	owner: Record,
 	instruction: Record,
 ) -> bool {
-	if is_math(owner) {
-		let (name, length) = read_name(heap, instruction);
-		return math::constant(&name[..length]).is_some();
-	}
 	if is_symbol_constructor(owner) {
 		let (name, length) = read_name(heap, instruction);
 		return name[..length] == *b"prototype"
@@ -1496,34 +1496,7 @@ fn property_method(
 			_ => None,
 		};
 	}
-	if object.data[0] != NAMESPACE {
-		return None;
-	}
-	let (name, length) = read_name(heap, instruction);
-	match (object.data[1], &name[..length]) {
-		(MATH, b"random") => Some(Builtin::Random),
-		(MATH, b"max") => Some(Builtin::Max),
-		(MATH, b"min") => Some(Builtin::Min),
-		(MATH, b"hypot") => Some(Builtin::Hypot),
-		(JSON, b"parse") => Some(Builtin::JsonParse),
-		(JSON, b"stringify") => Some(Builtin::JsonStringify),
-		(REFLECT, b"getPrototypeOf") => Some(Builtin::ReflectGetPrototypeOf),
-		(REFLECT, b"setPrototypeOf") => Some(Builtin::ReflectSetPrototypeOf),
-		(REFLECT, b"has") => Some(Builtin::ReflectHas),
-		(REFLECT, b"defineProperty") => Some(Builtin::ReflectDefineProperty),
-		(REFLECT, b"preventExtensions") => {
-			Some(Builtin::ReflectPreventExtensions)
-		}
-		(REFLECT, b"isExtensible") => Some(Builtin::ReflectIsExtensible),
-		(REFLECT, b"deleteProperty") => Some(Builtin::ReflectDeleteProperty),
-		(REFLECT, b"ownKeys") => Some(Builtin::ReflectOwnKeys),
-		(REFLECT, b"apply") => Some(Builtin::ReflectApply),
-		(REFLECT, b"construct") => Some(Builtin::ReflectConstruct),
-		(REFLECT, b"getOwnPropertyDescriptor") => {
-			Some(Builtin::ReflectGetOwnPropertyDescriptor)
-		}
-		_ => None,
-	}
+	None
 }
 
 pub(crate) fn callable(value: Record) -> bool {
@@ -1608,9 +1581,6 @@ pub(crate) fn object_tag(heap: &Heap<'_>, value: Record) -> &'static str {
 		WEAK_REFERENCE => "[object WeakRef]",
 		REGISTRY => "[object FinalizationRegistry]",
 		MODULE_NAMESPACE => "[object Module]",
-		NAMESPACE if value.data[1] == MATH => "[object Math]",
-		NAMESPACE if value.data[1] == JSON => "[object JSON]",
-		NAMESPACE if value.data[1] == REFLECT => "[object Reflect]",
 		_ if callable(value) => "[object Function]",
 		_ => "[object Object]",
 	}
@@ -1834,7 +1804,8 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 		&& match operand.data[0] {
 			PRIMITIVE | NATIVE_FUNCTION => true,
 			NAMESPACE => {
-				matches!(operand.data[1], MATH | JSON | REFLECT)
+				crate::builtin_namespace::Namespace::decode(operand.data[1])
+					.is_some()
 			}
 			BUILTIN_FUNCTION => match Builtin::from_operand(operand) {
 				Some(

@@ -7,6 +7,63 @@ use emplace_js::{
 };
 
 #[test]
+fn builtin_namespaces_keep_identity_and_property_changes_across_snapshots() {
+	let mut memory = vec![0; 384 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(r#"
+		const random = Math.random;
+		const parse = JSON.parse;
+		const objects = [Math, JSON, Reflect];
+		const names = ['Math', 'JSON', 'Reflect'];
+		for (let i = 0; i < objects.length; i++) {
+			const namespace = objects[i];
+			const tag = Object.getOwnPropertyDescriptor(namespace, Symbol.toStringTag);
+			if (namespace !== globalThis[names[i]] || Object.getPrototypeOf(namespace) !== Object.prototype ||
+			    tag.value !== names[i] || tag.enumerable || tag.writable || !tag.configurable ||
+			    Object.keys(namespace).length !== 0) throw 1;
+		}
+		const pi = Object.getOwnPropertyDescriptor(Math, 'PI');
+		const abs = Object.getOwnPropertyDescriptor(Math, 'abs');
+		if (pi.value < 3 || pi.writable || pi.enumerable || pi.configurable ||
+		    abs.value.name !== 'abs' || abs.value.length !== 1 ||
+		    !abs.writable || abs.enumerable || !abs.configurable ||
+		    Reflect.apply.name !== 'apply' || Reflect.apply.length !== 3 ||
+		    JSON.stringify.name !== 'stringify' || JSON.stringify.length !== 3 ||
+		    random !== Math.random || parse !== JSON.parse) throw 2;
+		Math.abs = n => n + 22;
+		const key = new WeakMap([[Math, 20]]);
+		delete JSON.parse;
+		if ('parse' in JSON || parse('20') !== 20 ||
+		    Object.prototype.toString.call(Math) !== '[object Math]') throw 3;
+		let calls = 0;
+		Object.defineProperty(Reflect, 'ownKeys', {get() { calls++; return () => Math.abs(key.get(Math)); }});
+		if (Reflect.ownKeys({}) !== 42 || calls !== 1) throw 4;
+		delete Reflect[Symbol.toStringTag];
+		if (Object.prototype.toString.call(Reflect) !== '[object Object]') throw 5;
+		throw 42;
+	"#).unwrap();
+	for boundary in 0..1000 {
+		let status = interpreter.step(31);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter =
+			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}");
+			});
+	}
+	panic!("namespace operations did not finish");
+}
+
+#[test]
 fn error_initialization_resumes_cause_lookup_and_aggregate_iteration() {
 	let mut memory = vec![0; 448 * 1024];
 	let mut destination = vec![0; memory.len()];

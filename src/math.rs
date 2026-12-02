@@ -10,7 +10,7 @@ pub(crate) enum Operation {
 
 use Operation::{Binary, Unary};
 
-const METHODS: &[(&str, Operation)] = &[
+pub(crate) const METHODS: &[(&str, Operation)] = &[
 	("abs", Unary(f64::abs)),
 	("acos", Unary(libm::acos)),
 	("acosh", Unary(libm::acosh)),
@@ -48,30 +48,20 @@ const METHODS: &[(&str, Operation)] = &[
 	("trunc", Unary(libm::trunc)),
 ];
 
-pub(crate) fn lookup(name: &[u8]) -> Option<u8> {
-	METHODS
-		.iter()
-		.position(|(word, _)| word.as_bytes() == name)
-		.map(|id| id as u8)
-}
-
 pub(crate) fn method(id: u8) -> Option<(&'static str, Operation)> {
 	METHODS.get(usize::from(id)).copied()
 }
 
-pub(crate) fn constant(name: &[u8]) -> Option<f64> {
-	Some(match name {
-		b"E" => consts::E,
-		b"LN10" => consts::LN_10,
-		b"LN2" => consts::LN_2,
-		b"LOG10E" => consts::LOG10_E,
-		b"LOG2E" => consts::LOG2_E,
-		b"PI" => consts::PI,
-		b"SQRT1_2" => consts::FRAC_1_SQRT_2,
-		b"SQRT2" => consts::SQRT_2,
-		_ => return None,
-	})
-}
+pub(crate) const CONSTANTS: &[(&str, f64)] = &[
+	("E", consts::E),
+	("LN10", consts::LN_10),
+	("LN2", consts::LN_2),
+	("LOG10E", consts::LOG10_E),
+	("LOG2E", consts::LOG2_E),
+	("PI", consts::PI),
+	("SQRT1_2", consts::FRAC_1_SQRT_2),
+	("SQRT2", consts::SQRT_2),
+];
 
 #[derive(Clone, Copy)]
 pub(crate) enum Aggregate {

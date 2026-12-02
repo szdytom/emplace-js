@@ -38,7 +38,8 @@ const ARRAY_PROTOTYPE: usize = 0;
 const PROMISE_PROTOTYPE: usize = 1;
 const DATA_VIEW_PROTOTYPE: usize = 2;
 const ARRAY_BUFFER_PROTOTYPE: usize = 3;
-const BUILTIN_OBJECTS: usize = 4;
+const BUILTIN_REGISTRY: usize = 4;
+const BUILTIN_OBJECTS: usize = 0;
 const BUILTIN_NEXT: usize = 1;
 const BUILTIN_INSTANCE: usize = 3;
 const BUILTIN_CODE: usize = 4;
@@ -1117,7 +1118,7 @@ pub(crate) fn find_builtin(
 	builtin: intrinsic::Builtin,
 	variant: u8,
 ) -> Id {
-	let mut next = extra_intrinsic(heap, BUILTIN_OBJECTS);
+	let mut next = builtin_registry_entry(heap, BUILTIN_OBJECTS);
 	while let Some(record) = heap.get(next) {
 		if builtin_code(record) == Some(builtin)
 			&& record.data[BUILTIN_VARIANT] == variant
@@ -1131,6 +1132,30 @@ pub(crate) fn find_builtin(
 
 pub(crate) fn builtin_slots(heap: &Heap<'_>) -> u32 {
 	1 + u32::from(realm_extras(heap) == Id::NONE)
+		+ u32::from(extra_intrinsic(heap, BUILTIN_REGISTRY) == Id::NONE)
+}
+
+pub(crate) fn builtin_registry_entry(heap: &Heap<'_>, index: usize) -> Id {
+	heap.get(extra_intrinsic(heap, BUILTIN_REGISTRY))
+		.map_or(Id::NONE, |registry| registry.edges[index])
+}
+
+pub(crate) fn set_builtin_registry_entry(
+	heap: &mut Heap<'_>,
+	index: usize,
+	value: Id,
+) -> Result<(), MemoryError> {
+	let id = extra_intrinsic(heap, BUILTIN_REGISTRY);
+	if let Some(mut record) = heap.get(id) {
+		record.edges[index] = value;
+		heap.write(id, record);
+		return Ok(());
+	}
+	heap.require(1 + u32::from(realm_extras(heap) == Id::NONE))?;
+	let mut record = Record::new(Kind::BuiltinRegistry);
+	record.edges[index] = value;
+	let id = heap.allocate(record)?;
+	set_extra_intrinsic(heap, BUILTIN_REGISTRY, id)
 }
 
 pub(crate) fn allocate_builtin(
@@ -1189,9 +1214,9 @@ pub(crate) fn publish_builtin(
 	id: Id,
 ) -> Result<(), MemoryError> {
 	let mut record = heap.read(id);
-	record.edges[BUILTIN_NEXT] = extra_intrinsic(heap, BUILTIN_OBJECTS);
+	record.edges[BUILTIN_NEXT] = builtin_registry_entry(heap, BUILTIN_OBJECTS);
 	heap.write(id, record);
-	set_extra_intrinsic(heap, BUILTIN_OBJECTS, id)
+	set_builtin_registry_entry(heap, BUILTIN_OBJECTS, id)
 }
 
 pub(crate) fn builtin_method(
@@ -1688,7 +1713,23 @@ pub(crate) fn valid_realm_extras(heap: &Heap<'_>, extras: Record) -> bool {
 				|| heap.get(id).is_some_and(|value| value.kind == Kind::Object)
 		})
 		&& extras.edges.iter().any(|&id| id != Id::NONE)
-		&& valid_builtin_list(heap, extras.edges[BUILTIN_OBJECTS])
+		&& (extras.edges[BUILTIN_REGISTRY] == Id::NONE
+			|| heap
+				.get(extras.edges[BUILTIN_REGISTRY])
+				.is_some_and(|entry| entry.kind == Kind::BuiltinRegistry))
+}
+
+pub(crate) fn valid_builtin_registry(
+	heap: &Heap<'_>,
+	registry: Record,
+) -> bool {
+	registry.edges.iter().any(|&id| id != Id::NONE)
+		&& registry.edges[4] == Id::NONE
+		&& registry.edges[1..4].iter().all(|&id| {
+			id == Id::NONE
+				|| heap.get(id).is_some_and(|entry| entry.kind == Kind::Object)
+		})
+		&& valid_builtin_list(heap, registry.edges[BUILTIN_OBJECTS])
 }
 
 fn valid_constructor_variant(record: Record) -> bool {
@@ -2005,6 +2046,7 @@ pub(crate) fn prepare_search(
 	object: Id,
 	inherit: bool,
 ) -> Result<Id, MemoryError> {
+	crate::builtin_namespace::populate(heap, object)?;
 	let mut search = Record::new(Kind::PropertySearch);
 	let record = heap.read(object);
 	search.edges[CANDIDATE] = first_property(record);
@@ -2125,6 +2167,7 @@ fn search_prototype(
 		return Ok(Search::Missing);
 	};
 	let parent = prototype(heap, owner)?;
+	crate::builtin_namespace::populate(heap, parent)?;
 	let Some(record) = heap.get(parent) else {
 		return Ok(Search::Missing);
 	};
@@ -2355,6 +2398,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	match record.kind {
 		Kind::Object => {
 			record.data[NULL_PROTOTYPE] <= 1
+				&& crate::builtin_namespace::valid(record)
 				&& crate::iterator_object::valid_object(heap, record)
 				&& (record.data[ARGUMENTS] == 0
 					|| is_arguments(record) && record.data[BOXED] == 0)

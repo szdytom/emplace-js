@@ -139,6 +139,9 @@ fn materialize_target(
 	let Some(value) = heap.get(target) else {
 		return Ok(false);
 	};
+	if value.data[0] == intrinsic::ORDINARY_OBJECT {
+		crate::builtin_namespace::populate(heap, value.edges[1])?;
+	}
 	let resolved = intrinsic::materialize_method_owner(heap, value)?;
 	if resolved.edges[1] == value.edges[1] {
 		return Ok(false);
