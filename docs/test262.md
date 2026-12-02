@@ -95,18 +95,18 @@ logical work units per case. The Python runner imposes a ten-second
 timeout.
 
 The diagnostic covers 658 module checks using interpreter commit
-`c735588` and inventory runner commit `01105a3`.
+`76b9f67` and inventory runner commit `01105a3`.
 
 | Check | Passed | Failed |
 | --- | ---: | ---: |
 | Parse and resolution negatives with the sentinel | 224 | 7 |
 | Synchronous positives with basic assertions | 339 | 9 |
 | Synchronous positives with the property helper | 3 | 0 |
-| Asynchronous positives with basic assertions | 65 | 2 |
+| Asynchronous positives with basic assertions | 66 | 1 |
 | Asynchronous positives with array comparison | 2 | 0 |
 | Synchronous raw positives | 1 | 0 |
 | Synchronous runtime negatives | 6 | 0 |
-| Total run | 640 | 18 |
+| Total run | 641 | 17 |
 
 The other 26 module candidates are awaiting more harness support or
 lack the early-error sentinel. The manifest records each result and the
@@ -128,8 +128,8 @@ the module checks.
 
 | Expression probes | Cases |
 | --- | ---: |
-| Passed | 736 |
-| Failed | 113 |
+| Passed | 847 |
+| Failed | 2 |
 | Awaiting Script context review | 33 |
 | Total selected | 882 |
 
@@ -151,8 +151,8 @@ interpreter and runner commits as the module checks.
 
 | Script probe outcome | Cases |
 | --- | ---: |
-| Passed | 27,964 |
-| Failed | 4,581 |
+| Passed | 28,583 |
+| Failed | 3,962 |
 | Unrun pending Script context review | 4,600 |
 | Unrun pending runtime harness support | 901 |
 | Unrun without the early-error sentinel | 20 |
@@ -170,7 +170,7 @@ then repeats both runs and compares the observed assertion traces.
 Matching nonempty traces allow the original source to run against Emplace
 JS. The manifest records the reference outcome for each attempted case.
 The run above used Node.js v24.22.2 and admitted 4,284 additional probes.
-Emplace JS passed 3,721 of these and failed 563. The reference check
+Emplace JS passed 3,777 of these and failed 507. The reference check
 left 682 attempted cases pending because one run did not complete,
 the tests recorded no assertions, or their assertion traces differed.
 [Node.js VM documentation](https://nodejs.org/download/release/v24.0.0/docs/api/vm.html)

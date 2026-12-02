@@ -16,4 +16,3 @@ language/module-code/instn-resolve-err-syntax-2.js	early-error	resolution:Syntax
 language/module-code/instn-resolve-order-depth.js	early-error	resolution:SyntaxError	dependency-parse:SyntaxError
 language/module-code/instn-resolve-order-src.js	early-error	resolution:SyntaxError	dependency-parse:SyntaxError
 language/module-code/namespace/internals/set.js	assertions	complete	runtime:TypeError
-language/module-code/top-level-await/new-await-parens.js	assertions-async	complete	runtime:ReferenceError
