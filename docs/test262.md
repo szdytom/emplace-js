@@ -104,18 +104,18 @@ The inventory tool accepts `--jobs N` to run separate cases concurrently
 and writes the manifest in path order.
 
 The diagnostic covers 658 module checks using interpreter commit
-`9bc195a` and inventory runner commit `951d84b`.
+`e580400` and inventory runner commit `ee1cc38`.
 
 | Check | Passed | Failed |
 | --- | ---: | ---: |
 | Parse and resolution negatives with the sentinel | 224 | 7 |
-| Synchronous positives with basic assertions | 339 | 9 |
+| Synchronous positives with basic assertions | 341 | 7 |
 | Synchronous positives with the property helper | 3 | 0 |
 | Asynchronous positives with basic assertions | 66 | 1 |
 | Asynchronous positives with array comparison | 2 | 0 |
 | Synchronous raw positives | 1 | 0 |
 | Synchronous runtime negatives | 6 | 0 |
-| Total run | 641 | 17 |
+| Total run | 643 | 15 |
 
 The other 26 module candidates are awaiting more harness support or
 lack the early-error sentinel. The manifest records each result and the
@@ -160,9 +160,9 @@ interpreter and runner commits as the module checks.
 
 | Script probe outcome | Cases |
 | --- | ---: |
-| Passed | 34,296 |
-| Failed | 1,700 |
-| Unrun pending Script context review | 1,286 |
+| Passed | 34,585 |
+| Failed | 1,694 |
+| Unrun pending Script context review | 1,003 |
 | Unrun pending runtime harness support | 764 |
 | Unrun without the early-error sentinel | 20 |
 
@@ -189,9 +189,9 @@ driver compares the parser diagnostics without evaluating the source.
 It probes the Module conversion when both parsers report the same syntax
 error.
 The run above used Node.js v24.22.2 with `--jobs 8`. Assertion matching
-admitted 6,763 probes. Emplace JS passed 6,371 of these and failed 392.
+admitted 7,046 probes. Emplace JS passed 6,600 of these and failed 446.
 Syntax matching admitted 835 probes, with 817 passes and 18 failures.
-The reference check left 734 attempted cases pending because a run did
+The reference check left 852 attempted cases pending because a run did
 not complete, the tests recorded no assertions, or the results differed.
 [Node.js VM documentation](https://nodejs.org/download/release/v24.0.0/docs/api/vm.html)
 

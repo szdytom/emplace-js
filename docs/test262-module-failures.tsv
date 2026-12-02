@@ -4,7 +4,6 @@ language/expressions/dynamic-import/catch/nested-block-labeled-eval-script-code-
 language/import/import-attributes/json-invalid.js	early-error	resolution:SyntaxError	dependency-parse:SyntaxError
 language/module-code/eval-export-dflt-cls-anon-semi.js	assertions	complete	parse:SyntaxError
 language/module-code/eval-export-dflt-cls-named-semi.js	assertions	complete	parse:SyntaxError
-language/module-code/export-expname-binding-index.js	assertions	complete	runtime:TypeError
 language/module-code/instn-named-bndng-dflt-fun-anon.js	assertions	complete	runtime:throw
 language/module-code/instn-named-bndng-dflt-fun-named.js	assertions	complete	runtime:throw
 language/module-code/instn-named-bndng-dflt-gen-anon.js	assertions	complete	runtime:throw
@@ -15,4 +14,3 @@ language/module-code/instn-resolve-err-syntax-1.js	early-error	resolution:Syntax
 language/module-code/instn-resolve-err-syntax-2.js	early-error	resolution:SyntaxError	dependency-parse:SyntaxError
 language/module-code/instn-resolve-order-depth.js	early-error	resolution:SyntaxError	dependency-parse:SyntaxError
 language/module-code/instn-resolve-order-src.js	early-error	resolution:SyntaxError	dependency-parse:SyntaxError
-language/module-code/namespace/internals/set.js	assertions	complete	runtime:TypeError
