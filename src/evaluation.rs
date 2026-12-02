@@ -1253,11 +1253,7 @@ fn advance<C>(
 			let op = Op::decode(instruction.data[0]).unwrap();
 			if matches!(
 				op,
-				Op::Call
-					| Op::Construct
-					| Op::ResolveName
-					| Op::SetName
-					| Op::UpdateName
+				Op::Call | Op::Construct | Op::ResolveName | Op::SetName
 			) {
 				return invoke(heap, job, task, graph, host, instruction, op);
 			}
@@ -1343,6 +1339,10 @@ fn advance<C>(
 			}
 			if matches!(op, Op::GetIndex | Op::SetIndex | Op::DefineIndex) {
 				index_property(heap, job, instruction, op)?;
+				return Ok(1);
+			}
+			if op == Op::UpdateValue {
+				prepare_update(heap, job, instruction)?;
 				return Ok(1);
 			}
 			if op == Op::InstanceOf {
@@ -1484,7 +1484,9 @@ fn advance<C>(
 
 fn numeric_operator(op: Op) -> Option<bool> {
 	match op {
-		Op::Positive | Op::Negative | Op::BitNot => Some(true),
+		Op::Positive | Op::Negative | Op::BitNot | Op::UpdateValue => {
+			Some(true)
+		}
 		Op::Subtract
 		| Op::Multiply
 		| Op::Divide
@@ -1762,6 +1764,62 @@ fn coerce_numeric_text(
 		job.edges[NATIVE] = Id::NONE;
 	}
 	Ok(true)
+}
+
+fn prepare_update(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	instruction: Record,
+) -> Result<(), MemoryError> {
+	if coerce_operator_operands(heap, job, Op::UpdateValue)?
+		|| coerce_numeric_text(heap, job, Op::UpdateValue)?
+	{
+		return Ok(());
+	}
+	let top = job.edges[STACK];
+	let input = heap.read(top);
+	let bigint = input.data[0] == intrinsic::BIGINT;
+	let postfix = instruction.data[compiler::UPDATE_POSTFIX] != 0;
+	heap.require(u32::from(postfix) + 3 * u32::from(bigint))?;
+	let mut old = if bigint {
+		crate::bigint::operand(input.edges[1])
+	} else {
+		let mut value = Record::new(Kind::Operand);
+		Value::Number(Value::decode(&input).unwrap().numeric())
+			.encode(&mut value);
+		value
+	};
+	old.edges[0] = input.edges[0];
+	heap.write(top, old);
+	if postfix {
+		let mut bottom = top;
+		for _ in 0..instruction.data[compiler::UPDATE_REFERENCE_SLOTS] {
+			bottom = heap.read(bottom).edges[0];
+		}
+		let mut reference = heap.read(bottom);
+		old.edges[0] = reference.edges[0];
+		reference.edges[0] = heap.allocate(old)?;
+		heap.write(bottom, reference);
+	}
+	let arithmetic = instruction.edges[0];
+	if bigint {
+		let mut unit =
+			crate::bigint::operand(crate::bigint::from_bits(heap, 1, false)?);
+		unit.edges[0] = top;
+		job.edges[STACK] = heap.allocate(unit)?;
+		job.edges[ACTIVE] = arithmetic;
+	} else {
+		let arithmetic = heap.read(arithmetic);
+		let old = Value::decode(&old).unwrap().numeric();
+		let result = if arithmetic.data[0] == Op::Subtract as u8 {
+			old - 1.0
+		} else {
+			old + 1.0
+		};
+		write_scalar(heap, top, heap.read(top).edges[0], Value::Number(result));
+		job.edges[ACTIVE] = arithmetic.edges[0];
+	}
+	Ok(())
 }
 
 fn begin_import_phase(heap: &Heap<'_>, job: &mut Record, phase: u8) {
@@ -8234,7 +8292,7 @@ fn invoke<C>(
 			}
 		}
 		Outcome::Binding(binding) => {
-			if matches!(op, Op::SetName | Op::UpdateName) {
+			if op == Op::SetName {
 				let cell = heap.read(binding);
 				let definition = heap.read(cell.edges[lexical::DEFINITION]);
 				if definition.data[0] & lexical::IMPORTED != 0 {
@@ -8245,26 +8303,10 @@ fn invoke<C>(
 				} else if definition.data[0] & lexical::CONSTANT != 0 {
 					raise_runtime(heap, job, TYPE);
 				} else {
-					let value = if op == Op::UpdateName {
-						let mode = instruction.data[compiler::UPDATE_MODE];
-						let old = Value::decode(&cell).unwrap().numeric();
-						let (updated, result) = update_number(old, mode);
-						job.edges[STACK] = native::push_result(
-							heap,
-							frame,
-							job.edges[STACK],
-							Value::Number(result),
-						);
-						let mut operand = Record::new(Kind::Operand);
-						Value::Number(updated).encode(&mut operand);
-						operand
-					} else {
-						let id = job.edges[STACK];
-						let mut value = heap.read(id);
-						intrinsic::detach_receiver(&mut value);
-						heap.write(id, value);
-						value
-					};
+					let id = job.edges[STACK];
+					let mut value = heap.read(id);
+					intrinsic::detach_receiver(&mut value);
+					heap.write(id, value);
 					lexical::store(heap, binding, cell, value);
 					job.edges[ACTIVE] = instruction.edges[0];
 				}
@@ -8294,7 +8336,7 @@ fn invoke<C>(
 				}
 			}
 		}
-		Outcome::Resolved(_) if matches!(op, Op::SetName | Op::UpdateName) => {
+		Outcome::Resolved(_) if op == Op::SetName => {
 			raise_runtime(heap, job, TYPE)
 		}
 		Outcome::Resolved(operand) => {
@@ -8432,25 +8474,9 @@ fn global_property(
 			raise_runtime(heap, job, TYPE);
 			return Ok(true);
 		}
-		let assigned = if op == Op::UpdateName {
-			let old = Value::decode(&value.unwrap()).unwrap().numeric();
-			let mode = instruction.data[compiler::UPDATE_MODE];
-			let (updated, result) = update_number(old, mode);
-			job.edges[STACK] = native::push_result(
-				heap,
-				frame,
-				job.edges[STACK],
-				Value::Number(result),
-			);
-			let mut operand = Record::new(Kind::Operand);
-			Value::Number(updated).encode(&mut operand);
-			operand
-		} else {
-			let mut operand = heap.read(job.edges[STACK]);
-			intrinsic::detach_receiver(&mut operand);
-			heap.write(job.edges[STACK], operand);
-			operand
-		};
+		let mut assigned = heap.read(job.edges[STACK]);
+		intrinsic::detach_receiver(&mut assigned);
+		heap.write(job.edges[STACK], assigned);
 		object::set_property(heap, owner, property, name, assigned)?;
 	} else {
 		raise_runtime(heap, job, TYPE);
@@ -8458,20 +8484,6 @@ fn global_property(
 	}
 	job.edges[ACTIVE] = instruction.edges[0];
 	Ok(true)
-}
-
-fn update_number(old: f64, mode: u8) -> (f64, f64) {
-	let updated = if mode & compiler::UPDATE_DECREMENT == 0 {
-		old + 1.0
-	} else {
-		old - 1.0
-	};
-	let result = if mode & compiler::UPDATE_PREFIX == 0 {
-		old
-	} else {
-		updated
-	};
-	(updated, result)
 }
 
 pub(crate) fn current_scope(heap: &Heap<'_>, job: &Record) -> Id {
@@ -11260,8 +11272,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 									Op::Call
 									| Op::Construct
 									| Op::ResolveName
-									| Op::SetName
-									| Op::UpdateName,
+									| Op::SetName,
 								) => is(record.edges[NATIVE], Kind::Native),
 								Some(
 									Op::OpenScope

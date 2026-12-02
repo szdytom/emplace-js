@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 210 |
+| 8 | 4 | Format version, currently 211 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -513,8 +513,11 @@ The name resolution, assignment, and property lookup opcodes store a chunk offse
 byte 1, a 32-bit name length at byte 16 and a 32-bit source position at
 byte 24. Name resolution uses byte 2 to distinguish a bare identifier
 inside `typeof`, where an unresolvable reference yields undefined.
-An identifier update uses bit 0 of byte 2 for prefix form and bit 1
-for decrement.
+A numeric update stores the reference slot count at byte 1 and the
+postfix flag at byte 2. It converts the original value, then updates a
+Number directly or pushes a unit for the next BigInt arithmetic
+instruction. A postfix update keeps the converted original underneath
+the reference until the write completes.
 Parameter bindings hold their argument values during scope setup. The
 bind-parameter instruction initializes a binding identified by its
 declaration in the second reference. The third reference, when present,

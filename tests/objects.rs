@@ -1134,6 +1134,110 @@ fn direct_eval_inherits_private_bindings_across_snapshots() {
 }
 
 #[test]
+fn updates_preserve_numeric_values_and_targets_across_snapshots() {
+	let source = r#"
+		let negativeZero = -0;
+		if (!Object.is(negativeZero++, -0) || negativeZero !== 1) throw 1;
+		let text = '43';
+		if (--text !== 42 || text !== 42) throw 2;
+		let large = 18446744073709551615n;
+		if ((large)++ !== 18446744073709551615n ||
+		    large !== 18446744073709551616n || --(large) !== 18446744073709551615n) throw 3;
+		let trace = '', stored;
+		const receiver = {
+			get value() {
+				trace += 'get;';
+				return {
+					[Symbol.toPrimitive](hint) { trace += hint + ';'; return 41n; }
+				};
+			},
+			set value(next) { trace += 'set;'; stored = next; },
+		};
+		const key = { toString() { trace += 'key;'; return 'value'; } };
+		function getReceiver() { trace += 'receiver;'; return receiver; }
+		if (getReceiver()[key]++ !== 41n || stored !== 42n ||
+		    trace !== 'receiver;key;get;number;key;set;') throw 4;
+		class Base {
+			get value() { return this.saved; }
+			set value(next) { this.saved = next; }
+		}
+		class Child extends Base {
+			#value = 41n;
+			read() {
+				this.saved = 43;
+				if (super['value']-- !== 43 || this.saved !== 42) throw 5;
+				return ++this.#value;
+			}
+		}
+		const child = new Child();
+		if (child.read() !== 42n) throw 6;
+		const numbers = new BigInt64Array([41n]);
+		if (numbers[0]++ !== 41n || numbers[0] !== 42n) throw 7;
+		let reads = 0, writes = 0;
+		Object.defineProperty(globalThis, 'updateTarget', {
+			get() { reads++; return 41n; },
+			set(value) { writes++; if (value !== 42n) throw 8; },
+		});
+		if (++updateTarget !== 42n || reads !== 1 || writes !== 1) throw 9;
+		let conversions = 0;
+		const frozen = { valueOf() { conversions++; return 1; } };
+		try { frozen++; throw 10; }
+		catch (error) { if (!(error instanceof TypeError) || conversions !== 1) throw error; }
+		let invalid = Symbol();
+		try { --invalid; throw 11; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		throw text;
+	"#;
+	let mut memory = vec![0; 256 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1500 {
+		let status = interpreter.step(23);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter =
+			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("update evaluation did not finish");
+}
+
+#[test]
+fn updates_require_valid_assignment_targets() {
+	for source in [
+		"++1;",
+		"1--;",
+		"++(eval);",
+		"arguments++;",
+		"const value = {}; ++value?.x;",
+		"const value = {}; value?.x++;",
+		"const value = {}; ++(1, value.x);",
+		"let value = 0; value++++;",
+		"let value = 0; ++value++;",
+		"let value = 0; value++.toString();",
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		let result = drive(&mut interpreter);
+		assert!(
+			matches!(result, StepStatus::Failed(ScriptError::Syntax { .. })),
+			"{source}: {result:?}"
+		);
+	}
+}
+
+#[test]
 fn private_names_require_a_unique_visible_declaration() {
 	for source in [
 		"class C { #x; static #x; }",
