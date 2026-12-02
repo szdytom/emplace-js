@@ -1218,6 +1218,10 @@ pub(crate) fn constructor_prototype(
 			Some(Builtin::String) => string_prototype(heap)?,
 			Some(Builtin::Symbol) => crate::symbol::prototype(heap)?,
 			Some(Builtin::DataView) => data_view_prototype(heap)?,
+			Some(Builtin::ErrorConstructor) => crate::error::prototype(
+				heap,
+				crate::error::Class::decode(target.data[3]).unwrap(),
+			)?,
 			_ => Id::NONE,
 		}
 	};
@@ -1297,6 +1301,13 @@ pub(crate) fn prototype(
 	heap: &mut Heap<'_>,
 	object: Record,
 ) -> Result<Id, MemoryError> {
+	if object.kind == Kind::ErrorObject {
+		return if let Some(parent) = crate::error::prototype_override(object) {
+			Ok(parent)
+		} else {
+			crate::error::prototype(heap, crate::error::class(object))
+		};
+	}
 	if object.kind == Kind::Function
 		&& let Some(parent) = class_parent(heap, object)
 	{
@@ -1395,6 +1406,9 @@ pub(crate) fn operand_prototype(
 }
 
 pub(crate) fn known_prototype(heap: &Heap<'_>, object: Record) -> Id {
+	if object.kind == Kind::ErrorObject {
+		return crate::error::known_prototype(heap, object);
+	}
 	if object.kind == Kind::Function
 		&& let Some(parent) = class_parent(heap, object)
 	{
@@ -1500,6 +1514,8 @@ pub(crate) fn set_prototype(heap: &mut Heap<'_>, id: Id, parent: Id) {
 		crate::buffer::set_prototype(&mut owner, parent);
 	} else if owner.kind == Kind::TypedArray {
 		crate::buffer::set_view_prototype(&mut owner, parent);
+	} else if owner.kind == Kind::ErrorObject {
+		crate::error::set_prototype(&mut owner, parent);
 	} else {
 		owner.data[NULL_PROTOTYPE] = u8::from(parent == Id::NONE);
 		owner.edges[PROTOTYPE] = parent;
@@ -1523,6 +1539,9 @@ pub(crate) fn has_prototype(
 	}
 	if object.kind == Kind::TypedArray {
 		return crate::buffer::view_prototype(object) == parent;
+	}
+	if object.kind == Kind::ErrorObject && parent == Id::NONE {
+		return crate::error::prototype_override(object) == Some(Id::NONE);
 	}
 	if parent == Id::NONE {
 		object.data[NULL_PROTOTYPE] != 0
@@ -1601,6 +1620,9 @@ fn valid_constructor_variant(record: Record) -> bool {
 	use crate::intrinsic::Builtin;
 	let variant = record.data[BUILTIN_VARIANT];
 	match builtin_code(record) {
+		Some(Builtin::ErrorConstructor) => {
+			crate::error::Class::decode(variant).is_some()
+		}
 		Some(Builtin::TypedArray) => {
 			crate::buffer::Element::decode(variant).is_some()
 		}
@@ -1772,6 +1794,7 @@ pub(crate) fn stores_properties(value: Record) -> bool {
 			| intrinsic::PROMISE
 			| intrinsic::ARRAY_BUFFER
 			| intrinsic::TYPED_ARRAY
+			| intrinsic::ERROR_OBJECT
 	) || intrinsic::is_bound(value)
 		|| backed_builtin(value)
 }
@@ -1785,6 +1808,7 @@ fn property_slot(record: &Record) -> Option<usize> {
 		Kind::Promise => Some(crate::promise::PROPERTIES),
 		Kind::ArrayBuffer => Some(crate::buffer::PROPERTIES),
 		Kind::TypedArray => Some(crate::buffer::VIEW_PROPERTIES),
+		Kind::ErrorObject => Some(crate::error::PROPERTIES),
 		_ => None,
 	}
 }

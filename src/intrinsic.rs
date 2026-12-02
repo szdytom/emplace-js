@@ -296,6 +296,7 @@ pub(crate) enum Builtin {
 	RegExpMatchAll,
 	RegExpIteratorNext,
 	StringMatchAll,
+	ErrorToString,
 }
 
 impl Builtin {
@@ -566,6 +567,7 @@ impl Builtin {
 			263 => Self::RegExpMatchAll,
 			264 => Self::RegExpIteratorNext,
 			265 => Self::StringMatchAll,
+			266 => Self::ErrorToString,
 			_ => return None,
 		})
 	}
@@ -664,6 +666,7 @@ impl Builtin {
 				| Self::RegExpMatchAll
 				| Self::RegExpIteratorNext
 				| Self::StringMatchAll
+				| Self::ErrorToString
 				| Self::NumberValueOf
 				| Self::BooleanToString
 				| Self::BooleanValueOf
@@ -991,6 +994,7 @@ impl Builtin {
 			Self::RegExpMatchAll => ("[Symbol.matchAll]", 1.0),
 			Self::RegExpIteratorNext => ("next", 0.0),
 			Self::StringMatchAll => ("matchAll", 1.0),
+			Self::ErrorToString => ("toString", 0.0),
 			Self::StringTrim => ("trim", 0.0),
 			Self::StringTrimStart => ("trimStart", 0.0),
 			Self::StringTrimEnd => ("trimEnd", 0.0),
@@ -1180,6 +1184,10 @@ pub(crate) fn materialize(
 		Some(Builtin::Boolean) => crate::boolean::constructor(heap)?,
 		Some(Builtin::BigInt) => crate::bigint::constructor(heap)?,
 		Some(Builtin::RegExp) => crate::regexp::constructor(heap)?,
+		Some(Builtin::ErrorConstructor) => error::constructor(
+			heap,
+			error::Class::decode(value.data[3]).unwrap(),
+		)?,
 		Some(Builtin::Map) => crate::collection::constructor(
 			heap,
 			crate::collection::Flavor::Map,
@@ -1587,7 +1595,9 @@ pub(crate) fn builtin_instance(
 	}
 	Some(match Builtin::from_operand(constructor)? {
 		Builtin::Object
-			if !matches_tag(ORDINARY_OBJECT) && !matches_tag(PROMISE) =>
+			if !matches_tag(ORDINARY_OBJECT)
+				&& !matches_tag(PROMISE)
+				&& !matches_tag(ERROR_OBJECT) =>
 		{
 			!matches_tag(MODULE_NAMESPACE)
 		}
@@ -1599,14 +1609,6 @@ pub(crate) fn builtin_instance(
 					|| heap.read(instance.edges[1]).data
 						[crate::lexical::FUNCTION_INTRINSIC]
 						== 0)
-		}
-		Builtin::ErrorConstructor => {
-			matches_tag(ERROR_OBJECT) && {
-				let expected =
-					error::Class::decode(constructor.data[3]).unwrap();
-				expected == error::Class::Error
-					|| error::class(heap.read(instance.edges[1])) == expected
-			}
 		}
 		_ => return None,
 	})

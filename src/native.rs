@@ -782,6 +782,8 @@ pub(crate) enum Outcome {
 	},
 	EnterRegExpIterator(Id),
 	StepRegExpDerived(Id),
+	StartErrorString(Id),
+	StepErrorString(Id),
 	StartStringRaw(Id),
 	StepStringRaw(Id),
 	StartStringCodeUnits {
@@ -1240,6 +1242,21 @@ pub(crate) fn step<C>(
 		}
 		INVOKE_BUILTIN => match frame_builtin(frame).unwrap() {
 			Builtin::ThrowTypeError => return (Outcome::NotCallable, 1),
+			Builtin::ErrorToString => {
+				let receiver = frame.edges[GLOBAL];
+				let cursor = frame.edges[NAME_CURSOR];
+				let outcome = if cursor != Id::NONE {
+					Outcome::StepErrorString(cursor)
+				} else if heap
+					.get(receiver)
+					.is_none_or(crate::coercion::is_primitive)
+				{
+					Outcome::NotCallable
+				} else {
+					Outcome::StartErrorString(receiver)
+				};
+				return (outcome, 1);
+			}
 			Builtin::ErrorConstructor => {
 				let class =
 					crate::error::Class::decode(frame.data[BUILTIN_DIRECT])
@@ -4401,6 +4418,7 @@ fn set_prototype_step(
 		intrinsic::ORDINARY_OBJECT
 		| intrinsic::ARRAY
 		| intrinsic::PROMISE
+		| intrinsic::ERROR_OBJECT
 		| intrinsic::ARRAY_BUFFER => {}
 		_ => return Outcome::NotCallable,
 	}
@@ -5254,6 +5272,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					}
 					INVOKE_BUILTIN if builtin == Some(Builtin::StringMatchAll) => {
 						optional(record.edges[NAME_CURSOR], Kind::StringMatchAll)
+					}
+					INVOKE_BUILTIN if builtin == Some(Builtin::ErrorToString) => {
+						optional(record.edges[NAME_CURSOR], Kind::ErrorString)
 					}
 					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::DatePrimitive | Builtin::DateToJson)) => {
 						optional(record.edges[NAME_CURSOR], Kind::Coercion)

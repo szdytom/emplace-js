@@ -5053,6 +5053,13 @@ fn instance_of(
 			== Some(intrinsic::Builtin::ArrayBuffer)
 		{
 			object::array_buffer_prototype(heap)?
+		} else if intrinsic::Builtin::from_operand(right)
+			== Some(intrinsic::Builtin::ErrorConstructor)
+		{
+			error::prototype(
+				heap,
+				error::Class::decode(right.data[3]).unwrap(),
+			)?
 		} else if intrinsic::is_promise_constructor(right) {
 			object::promise_prototype(heap)?
 		} else if right.data[0] == intrinsic::SCRIPT_FUNCTION
@@ -8373,6 +8380,46 @@ fn invoke<C>(
 			);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
+		Outcome::StartErrorString(receiver) => {
+			let state = error::string::start(heap, receiver)?;
+			native::set_builtin_cursor(heap, frame, state);
+			return Ok(work);
+		}
+		Outcome::StepErrorString(state) => {
+			use error::string::{self, Step};
+			match string::step(heap, state)? {
+				Step::Pending => return Ok(work),
+				Step::Read(request) => {
+					request_array_like(
+						heap,
+						job,
+						frame,
+						state,
+						Op::ErrorStringValue,
+						request,
+					)?;
+					return Ok(work);
+				}
+				Step::Convert(value) => {
+					let mut resume = Record::new(Kind::Instruction);
+					resume.data[0] = Op::ErrorStringValue as u8;
+					resume.edges[1] = frame;
+					resume.edges[2] = state;
+					request_conversion(heap, job, resume, Op::ToString, value)?;
+					return Ok(work);
+				}
+				Step::Done(value) => {
+					job.edges[STACK] = native::push_operand(
+						heap,
+						frame,
+						job.edges[STACK],
+						value,
+					);
+					job.edges[ACTIVE] = instruction.edges[0];
+				}
+				Step::Range => raise_runtime(heap, job, RANGE),
+			}
+		}
 		Outcome::ErrorObject {
 			class,
 			message,
@@ -10518,6 +10565,14 @@ fn execute(
 			);
 			job.edges[NATIVE] = instruction.edges[1];
 		}
+		Op::ErrorStringValue => {
+			job.edges[STACK] = error::string::receive(
+				heap,
+				instruction.edges[2],
+				job.edges[STACK],
+			);
+			job.edges[NATIVE] = instruction.edges[1];
+		}
 		Op::StringUnicodeValue => {
 			let result = heap.read(job.edges[STACK]);
 			crate::string_unicode::receive(
@@ -11631,44 +11686,6 @@ fn execute(
 			if let Some(method) = caller {
 				property = intrinsic::call_reference(heap, operand, method)?;
 				property.edges[0] = operand.edges[0];
-			} else if operand.data[0] == intrinsic::ERROR_OBJECT {
-				let error = heap.read(operand.edges[1]);
-				let class = error::class(error);
-				if named(heap, instruction, b"name") {
-					property = text::operand(text::ascii(heap, class.name())?);
-				} else if named(heap, instruction, b"message") {
-					let message = if error.edges[0] == Id::NONE {
-						text::ascii(heap, "")?
-					} else {
-						error.edges[0]
-					};
-					property = text::operand(message);
-				} else if named(heap, instruction, b"constructor") {
-					property = class.constructor();
-				} else if class == error::Class::Aggregate
-					&& named(heap, instruction, b"errors")
-				{
-					property =
-						object::from_id(heap, error.edges[error::ERRORS])
-							.unwrap();
-				}
-				property.edges[0] = operand.edges[0];
-			} else if intrinsic::Builtin::from_operand(operand)
-				== Some(intrinsic::Builtin::ErrorConstructor)
-			{
-				if named(heap, instruction, b"name") {
-					let class = error::Class::decode(operand.data[3]).unwrap();
-					property = text::operand(text::ascii(heap, class.name())?);
-					property.edges[0] = operand.edges[0];
-				} else if named(heap, instruction, b"length") {
-					let arity =
-						if operand.data[3] == error::Class::Aggregate as u8 {
-							2.0
-						} else {
-							1.0
-						};
-					Value::Number(arity).encode(&mut property);
-				}
 			} else if operand.data[0] == intrinsic::REGISTRY {
 				let (name, length) = intrinsic::read_name(heap, instruction);
 				let method = match &name[..length] {

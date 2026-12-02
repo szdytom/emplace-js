@@ -6,6 +6,65 @@ use emplace_js::{
 	ScriptError, SnapshotKey, StepStatus, Value,
 };
 
+#[test]
+fn errors_expose_mutable_properties_and_resume_string_coercions() {
+	let mut memory = vec![0; 320 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(r#"
+		const error = new TypeError('broken');
+		if (Object.getPrototypeOf(TypeError) !== Error ||
+		    Object.getPrototypeOf(TypeError.prototype) !== Error.prototype ||
+		    Object.getPrototypeOf(error) !== TypeError.prototype ||
+		    !(error instanceof Error) || error.constructor !== TypeError ||
+		    Error.prototype.name !== 'Error' || TypeError.prototype.message !== '' ||
+		    Object.prototype.toString.call(TypeError.prototype) !== '[object Object]') throw 1;
+		const descriptor = Object.getOwnPropertyDescriptor(error, 'message');
+		if (!descriptor || descriptor.value !== 'broken' || !descriptor.writable ||
+		    descriptor.enumerable || !descriptor.configurable) throw 2;
+		if (String(error) !== 'TypeError: broken') throw 3;
+		error.name = 'changed';
+		delete error.message;
+		if (error.toString() !== 'changed' || Object.hasOwn(error, 'message')) throw 4;
+		Object.setPrototypeOf(error, null);
+		if (Object.getPrototypeOf(error) !== null || error instanceof TypeError ||
+		    Object.prototype.toString.call(error) !== '[object Error]') throw 5;
+
+		let events = '';
+		const source = {
+			get name() { events += 'n'; return {toString() { events += 'N'; return '猫'; }}; },
+			get message() { events += 'm'; return {toString() { events += 'M'; return '😀'; }}; }
+		};
+		const format = Error.prototype.toString;
+		if (format.call(source) !== '猫: 😀' || events !== 'nNmM' ||
+		    format.call({name: '', message: 5}) !== '5' || format.call({}) !== 'Error') throw 6;
+		try { unknownErrorFixture; throw 7; }
+		catch (runtime) {
+			if (Object.getPrototypeOf(runtime) !== ReferenceError.prototype ||
+			    runtime.toString() !== 'ReferenceError') throw 8;
+		}
+		throw 42;
+	"#).unwrap();
+	for boundary in 0..1600 {
+		let status = interpreter.step(23);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("error stringification did not finish");
+}
+
 fn drive(interpreter: &mut Interpreter<'_>) -> StepStatus {
 	for _ in 0..20_000 {
 		match interpreter.step(1) {
