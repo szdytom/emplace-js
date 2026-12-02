@@ -104,7 +104,7 @@ The inventory tool accepts `--jobs N` to run separate cases concurrently
 and writes the manifest in path order.
 
 The diagnostic covers 658 module checks using interpreter commit
-`ced25f6` and inventory runner commit `3972de2`.
+`d39084b` and inventory runner commit `f88499d`.
 
 | Check | Passed | Failed |
 | --- | ---: | ---: |
@@ -160,9 +160,9 @@ interpreter and runner commits as the module checks.
 
 | Script probe outcome | Cases |
 | --- | ---: |
-| Passed | 30,549 |
-| Failed | 2,181 |
-| Unrun pending Script context review | 4,552 |
+| Passed | 33,085 |
+| Failed | 2,076 |
+| Unrun pending Script context review | 2,121 |
 | Unrun pending runtime harness support | 764 |
 | Unrun without the early-error sentinel | 20 |
 
@@ -181,10 +181,9 @@ Asynchronous cases must also signal successful completion exactly once
 through the pinned completion handler in every reference run.
 Matching nonempty traces allow the original source to run against Emplace
 JS. The manifest records the reference outcome for each attempted case.
-The run above used the synchronous reference checks in Node.js v24.22.2
-with `--jobs 8` and admitted 4,332 additional probes. Emplace JS passed
-3,918 of these and failed 414.
-The reference check left 682 attempted cases pending because one run did not complete,
+The run above used Node.js v24.22.2 with `--jobs 8` and admitted 6,763
+additional probes. Emplace JS passed 6,287 of these and failed 476.
+The reference check left 704 attempted cases pending because one run did not complete,
 the tests recorded no assertions, or their assertion traces differed.
 [Node.js VM documentation](https://nodejs.org/download/release/v24.0.0/docs/api/vm.html)
 
