@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 251 |
+| 8 | 4 | Format version, currently 252 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -255,6 +255,9 @@ The realm retains one ordinary object for each of Math, JSON, and
 Reflect. Default property reads can use the intrinsic definitions
 until reflection or a write materializes the object's own properties.
 Subsequent changes use the ordinary object snapshot records.
+`Reflect.get` retains the target, property key and explicit receiver in
+the native argument chain. It uses the ordinary property search cursor
+and passes the original receiver when invoking an accessor.
 
 Error construction retains the newly allocated object through message
 conversion and cause lookup. AggregateError then consumes its iterable

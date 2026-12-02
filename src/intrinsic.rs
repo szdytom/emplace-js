@@ -298,6 +298,7 @@ pub(crate) enum Builtin {
 	PromiseElementReject,
 	WeakMap,
 	WeakSet,
+	ReflectGet,
 }
 
 impl Builtin {
@@ -588,6 +589,7 @@ impl Builtin {
 			269 => Self::PromiseElementReject,
 			270 => Self::WeakMap,
 			271 => Self::WeakSet,
+			272 => Self::ReflectGet,
 			_ => return None,
 		})
 	}
@@ -908,6 +910,7 @@ impl Builtin {
 			Self::ReflectApply => ("apply", 3.0),
 			Self::ReflectDefineProperty => ("defineProperty", 3.0),
 			Self::ReflectDeleteProperty => ("deleteProperty", 2.0),
+			Self::ReflectGet => ("get", 2.0),
 			Self::ReflectGetOwnPropertyDescriptor => {
 				("getOwnPropertyDescriptor", 2.0)
 			}

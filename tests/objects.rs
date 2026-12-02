@@ -7,6 +7,63 @@ use emplace_js::{
 };
 
 #[test]
+fn reflect_get_resumes_property_key_coercion_and_preserves_the_receiver() {
+	let mut memory = vec![0; 256 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(r#"
+		const symbol = Symbol();
+		let log = '';
+		const key = { [Symbol.toPrimitive](hint) {
+			if (hint !== 'string') throw 1;
+			log += 'key';
+			return symbol;
+		}};
+		const proto = {
+			get [symbol]() { log += '/get'; return this.value; },
+			get receiver() { return this; },
+			get method() { return function () { return this; }; },
+			set writeOnly(value) {},
+		};
+		const target = Object.create(proto);
+		const receiver = { value: 42 };
+		const result = Reflect.get(target, key, receiver);
+		if (log !== 'key/get' || result !== 42 ||
+		    Reflect.get(target, 'receiver') !== target ||
+		    Reflect.get(target, 'receiver', undefined) !== undefined ||
+		    Reflect.get(target, 'receiver', 4) !== 4 ||
+		    Reflect.get(target, 'method')() !== undefined ||
+		    Reflect.get(target, 'writeOnly') !== undefined) throw 2;
+		try { Reflect.get(null, key); throw 3; }
+		catch (error) { if (!(error instanceof TypeError) || log !== 'key/get') throw error; }
+		if (Reflect.get({ undefined: 4 }) !== 4 ||
+		    Reflect.get(new Uint8Array([5]), 0, {}) !== 5 ||
+		    Reflect.get(new Uint8Array([5]), '-0') !== undefined ||
+		    Reflect.get(Object('x'), '0') !== 'x' ||
+		    Reflect.get(Object, 'call') !== Function.prototype.call) throw 4;
+		throw result;
+	"#).unwrap();
+	for boundary in 0..1000 {
+		let status = interpreter.step(29);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter =
+			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}");
+			});
+	}
+	panic!("reflective property read did not finish");
+}
+
+#[test]
 fn builtin_namespaces_keep_identity_and_property_changes_across_snapshots() {
 	let mut memory = vec![0; 384 * 1024];
 	let mut destination = vec![0; memory.len()];

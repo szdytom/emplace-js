@@ -21,6 +21,7 @@ const REFLECT_METHODS: &[(&str, Builtin)] = &[
 	("construct", Builtin::ReflectConstruct),
 	("defineProperty", Builtin::ReflectDefineProperty),
 	("deleteProperty", Builtin::ReflectDeleteProperty),
+	("get", Builtin::ReflectGet),
 	(
 		"getOwnPropertyDescriptor",
 		Builtin::ReflectGetOwnPropertyDescriptor,

@@ -610,6 +610,12 @@ pub(crate) enum Outcome {
 		box_primitives: bool,
 		enumerable: bool,
 	},
+	ReflectGet {
+		target: Id,
+		key: Id,
+		receiver: Id,
+		cursor: Id,
+	},
 	StartPropertyKeys {
 		input: Record,
 		mode: property_keys::Mode,
@@ -2136,6 +2142,31 @@ pub(crate) fn step<C>(
 							property,
 							Builtin::PropertyIsEnumerable
 						),
+					},
+					1,
+				);
+			}
+			Builtin::ReflectGet => {
+				let target = frame.edges[ARGUMENTS];
+				let argument =
+					heap.get(target).map_or(Id::NONE, |value| value.edges[0]);
+				let receiver =
+					heap.get(argument).map_or(Id::NONE, |value| value.edges[0]);
+				let key = if frame.edges[GLOBAL_CURSOR] == Id::NONE {
+					argument
+				} else {
+					frame.edges[GLOBAL_CURSOR]
+				};
+				return (
+					Outcome::ReflectGet {
+						target,
+						key,
+						receiver: if receiver == Id::NONE {
+							target
+						} else {
+							receiver
+						},
+						cursor: frame.edges[NAME_CURSOR],
 					},
 					1,
 				);
@@ -5084,6 +5115,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						Some(
 							Builtin::ObjectHasOwn
 								| Builtin::ReflectHas
+								| Builtin::ReflectGet
 								| Builtin::ObjectGetOwnPropertyDescriptor
 								| Builtin::ReflectGetOwnPropertyDescriptor
 								| Builtin::ReflectDeleteProperty
@@ -5635,6 +5667,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							Some(
 								Builtin::ObjectGetOwnPropertyDescriptor
 									| Builtin::ReflectGetOwnPropertyDescriptor
+									| Builtin::ReflectGet
 							)
 						) =>
 					{
