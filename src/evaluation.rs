@@ -3555,6 +3555,329 @@ fn proxy_define_step(
 	Ok(())
 }
 
+fn start_proxy_keys(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	next: Id,
+	proxy: Record,
+	mode: crate::property_keys::Mode,
+) -> Result<(), MemoryError> {
+	let Some((target, handler)) = crate::proxy::parts(heap, proxy) else {
+		raise_runtime(heap, job, TYPE);
+		return Ok(());
+	};
+	heap.require(7)?;
+	let mut resume = Record::new(Kind::Instruction);
+	resume.data[0] = Op::ProxyKeys as u8;
+	resume.edges[0] = next;
+	resume.edges[2] = crate::proxy::keys::start(heap, proxy, target, mode)?;
+	let resume = heap.allocate(resume)?;
+	schedule_named_read(heap, job, resume, handler, "ownKeys")
+}
+
+fn advance_proxy_keys(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	mut resume: Record,
+	rest: Id,
+	phase: crate::proxy::keys::Phase,
+) -> Result<(), MemoryError> {
+	resume.data[1] = phase as u8;
+	let resume = heap.allocate(resume)?;
+	job.edges[STACK] = rest;
+	job.edges[ACTIVE] = resume;
+	Ok(())
+}
+
+fn return_proxy_keys(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	instruction: Record,
+	rest: Id,
+) -> Result<(), MemoryError> {
+	let mut result = crate::proxy::keys::result(heap, instruction.edges[2]);
+	result.edges[0] = rest;
+	job.edges[STACK] = heap.allocate(result)?;
+	job.edges[ACTIVE] = instruction.edges[0];
+	Ok(())
+}
+
+fn filter_proxy_keys(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	instruction: Record,
+	rest: Id,
+) -> Result<(), MemoryError> {
+	use crate::proxy::keys;
+	let state = instruction.edges[2];
+	if matches!(keys::mode(heap, state), crate::property_keys::Mode::All) {
+		return return_proxy_keys(heap, job, instruction, rest);
+	}
+	heap.require(2)?;
+	keys::begin_filter(heap, state)?;
+	advance_proxy_keys(heap, job, instruction, rest, keys::Phase::Filter)
+}
+
+fn compare_proxy_keys(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	mut resume: Record,
+	phase: crate::proxy::keys::Phase,
+) -> Result<(), MemoryError> {
+	use crate::proxy::keys::{self, Phase};
+	let state = resume.edges[2];
+	let slot = job.edges[STACK];
+	let duplicate = phase == Phase::Duplicate;
+	let Some((key, probe)) = keys::comparison(heap, state) else {
+		if !duplicate {
+			return filter_proxy_keys(heap, job, resume, slot);
+		}
+		let target = keys::target(heap, state);
+		resume.data[1] = Phase::Extensible as u8;
+		return request_proxy_builtin(
+			heap,
+			job,
+			resume,
+			slot,
+			intrinsic::Builtin::ReflectIsExtensible,
+			&[target],
+		);
+	};
+	if !matches!(key.data[0], intrinsic::TEXT | intrinsic::SYMBOL) {
+		raise_runtime(heap, job, TYPE);
+		return Ok(());
+	}
+	let Some(probe) = probe else {
+		if duplicate {
+			keys::move_item(heap, state);
+		} else {
+			raise_runtime(heap, job, TYPE);
+		}
+		return Ok(());
+	};
+	if equal(&key, &probe) {
+		if duplicate {
+			raise_runtime(heap, job, TYPE);
+		} else {
+			keys::move_item(heap, state);
+		}
+	} else if key.data[0] == intrinsic::TEXT && probe.data[0] == intrinsic::TEXT
+	{
+		resume.data[1] = if duplicate {
+			Phase::DuplicateResult
+		} else {
+			Phase::MatchKey
+		} as u8;
+		request_proxy_builtin(
+			heap,
+			job,
+			resume,
+			slot,
+			intrinsic::Builtin::ObjectIs,
+			&[key, probe],
+		)?;
+	} else {
+		keys::move_scan(heap, state);
+	}
+	Ok(())
+}
+
+fn proxy_keys_step(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	instruction: Record,
+) -> Result<(), MemoryError> {
+	use crate::property_keys::Mode;
+	use crate::proxy::descriptor;
+	use crate::proxy::keys::{self, Phase};
+	let state = instruction.edges[2];
+	let mut resume = instruction;
+	let phase = Phase::decode(instruction.data[1]).unwrap();
+	let slot = job.edges[STACK];
+	match phase {
+		Phase::Duplicate | Phase::MatchKeys => {
+			return compare_proxy_keys(heap, job, resume, phase);
+		}
+		Phase::TargetDescriptors => {
+			if let Some(key) = keys::current_key(heap, state) {
+				let target = keys::target(heap, state);
+				resume.data[1] = Phase::TargetDescriptor as u8;
+				return request_proxy_builtin(
+					heap,
+					job,
+					resume,
+					slot,
+					intrinsic::Builtin::ReflectGetOwnPropertyDescriptor,
+					&[target, key],
+				);
+			}
+			heap.require(1)?;
+			if keys::prepare_matches(heap, state) {
+				return advance_proxy_keys(
+					heap,
+					job,
+					resume,
+					slot,
+					Phase::MatchKeys,
+				);
+			}
+			raise_runtime(heap, job, TYPE);
+			return Ok(());
+		}
+		Phase::Filter => {
+			let Some(key) = keys::current_key(heap, state) else {
+				return return_proxy_keys(heap, job, instruction, slot);
+			};
+			let symbol = key.data[0] == intrinsic::SYMBOL;
+			let mode = keys::mode(heap, state);
+			if !symbol && matches!(mode, Mode::Enumerable) {
+				let proxy = keys::input(heap, state);
+				resume.data[1] = Phase::FilterDescriptor as u8;
+				return request_proxy_builtin(
+					heap,
+					job,
+					resume,
+					slot,
+					intrinsic::Builtin::ReflectGetOwnPropertyDescriptor,
+					&[proxy, key],
+				);
+			}
+			let keep = match mode {
+				Mode::Names => !symbol,
+				Mode::Symbols => symbol,
+				Mode::Enumerable => false,
+				Mode::All => unreachable!(),
+			};
+			return keys::filter_key(heap, state, keep);
+		}
+		_ => {}
+	}
+	let value = heap.read(slot);
+	let rest = value.edges[0];
+	match phase {
+		Phase::Trap if object::is_nullish(value) => {
+			let target = keys::target(heap, state);
+			resume.data[1] = Phase::Forwarded as u8;
+			request_proxy_builtin(
+				heap,
+				job,
+				resume,
+				rest,
+				intrinsic::Builtin::ReflectOwnKeys,
+				&[target],
+			)?;
+		}
+		Phase::Trap => {
+			let mut target = keys::target(heap, state);
+			heap.require(3)?;
+			resume.data[1] = Phase::TrapResult as u8;
+			let resume = heap.allocate(resume)?;
+			target.edges[0] = slot;
+			let stack = heap.allocate(target)?;
+			install_accessor_call(heap, job, stack, resume, 1)?;
+		}
+		Phase::TrapResult => {
+			if crate::coercion::is_primitive(value) {
+				raise_runtime(heap, job, TYPE);
+				return Ok(());
+			}
+			resume.data[1] = Phase::List as u8;
+			request_proxy_builtin(
+				heap,
+				job,
+				resume,
+				rest,
+				intrinsic::Builtin::ReflectApply,
+				&[
+					intrinsic::callable_value(intrinsic::Builtin::ArrayOf),
+					Record::new(Kind::Operand),
+					value,
+				],
+			)?;
+		}
+		Phase::List => {
+			heap.require(1)?;
+			keys::begin_list(heap, state, value.edges[1]);
+			advance_proxy_keys(heap, job, resume, rest, Phase::Duplicate)?;
+		}
+		Phase::DuplicateResult | Phase::MatchKey => {
+			let equal = truthy(heap, &value);
+			if equal && phase == Phase::DuplicateResult {
+				raise_runtime(heap, job, TYPE);
+				return Ok(());
+			}
+			heap.require(1)?;
+			if equal {
+				keys::move_item(heap, state);
+			} else {
+				keys::move_scan(heap, state);
+			}
+			let next = if phase == Phase::DuplicateResult {
+				Phase::Duplicate
+			} else {
+				Phase::MatchKeys
+			};
+			advance_proxy_keys(heap, job, resume, rest, next)?;
+		}
+		Phase::Extensible => {
+			heap.require(5)?;
+			let target = keys::target(heap, state);
+			let extensible = truthy(heap, &value);
+			keys::set_extensible(heap, state, extensible);
+			resume.data[1] = Phase::TargetKeys as u8;
+			request_proxy_builtin(
+				heap,
+				job,
+				resume,
+				rest,
+				intrinsic::Builtin::ReflectOwnKeys,
+				&[target],
+			)?;
+		}
+		Phase::TargetKeys => {
+			heap.require(2)?;
+			keys::begin_target_keys(heap, state, value.edges[1])?;
+			advance_proxy_keys(
+				heap,
+				job,
+				resume,
+				rest,
+				Phase::TargetDescriptors,
+			)?;
+		}
+		Phase::TargetDescriptor => {
+			heap.require(2)?;
+			let nonconfigurable = !descriptor::undefined(value)
+				&& !descriptor::descriptor_flag(heap, value, b"configurable");
+			keys::record_required(heap, state, nonconfigurable)?;
+			advance_proxy_keys(
+				heap,
+				job,
+				resume,
+				rest,
+				Phase::TargetDescriptors,
+			)?;
+		}
+		Phase::Forwarded => {
+			heap.require(2)?;
+			keys::begin_list(heap, state, value.edges[1]);
+			filter_proxy_keys(heap, job, resume, rest)?;
+		}
+		Phase::FilterDescriptor => {
+			heap.require(2)?;
+			let enumerable =
+				descriptor::descriptor_flag(heap, value, b"enumerable");
+			keys::filter_key(heap, state, enumerable)?;
+			advance_proxy_keys(heap, job, resume, rest, Phase::Filter)?;
+		}
+		Phase::Duplicate
+		| Phase::MatchKeys
+		| Phase::TargetDescriptors
+		| Phase::Filter => unreachable!(),
+	}
+	Ok(())
+}
+
 fn finish_proxy_prototype(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
@@ -7437,6 +7760,10 @@ fn invoke<C>(
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
 		Outcome::StartPropertyKeys { input, mode } => {
+			if input.data[0] == intrinsic::PROXY {
+				start_proxy_keys(heap, job, instruction.edges[0], input, mode)?;
+				return Ok(work);
+			}
 			let cursor = crate::property_keys::start_any(heap, input, mode)?;
 			native::set_builtin_cursor(heap, frame, cursor);
 			return Ok(work);
@@ -13042,6 +13369,7 @@ fn execute(
 			return Ok(());
 		}
 		Op::ProxySet => return proxy_set_step(heap, job, instruction),
+		Op::ProxyKeys => return proxy_keys_step(heap, job, instruction),
 		Op::ProxyDefine => return proxy_define_step(heap, job, instruction),
 		Op::ProxyDescriptor => {
 			return proxy_descriptor_step(heap, job, instruction);

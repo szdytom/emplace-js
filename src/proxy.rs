@@ -237,6 +237,7 @@ pub(crate) mod call;
 pub(crate) mod define;
 pub(crate) mod descriptor;
 pub(crate) mod get;
+pub(crate) mod keys;
 pub(crate) mod property;
 pub(crate) mod prototype;
 pub(crate) mod set;

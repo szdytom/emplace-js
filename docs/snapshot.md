@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 278 |
+| 8 | 4 | Format version, currently 279 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -266,6 +266,8 @@ All payload integers are unsigned unless otherwise specified.
 | 232 | Proxy descriptor fields | Trap result, optional value, optional getter, optional setter | Field position, attributes, and presence flags at 0 through 2 |
 | 233 | Proxy property write | Target, key, value, receiver | Assignment flag at 0 |
 | 234 | Proxy property definition | Original object, key, descriptor fields, optional Proxy target, optional target descriptor | Reflect flag at 0 |
+| 235 | Proxy own keys | Original Proxy, target, optional trap result array, optional target keys or filtered result, cursor | Enumeration mode at 0, target extensibility at 1 |
+| 236 | Proxy own-key cursor | Optional current item, comparison item, and required key list | |
 
 ## Evaluation state
 

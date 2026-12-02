@@ -3466,6 +3466,71 @@ fn transparent_proxy_writes_define_on_the_receiver_and_resume_descriptor_reads()
 }
 
 #[test]
+fn proxy_own_keys_resume_array_like_reads_validation_and_filtering() {
+	let mut memory = vec![0; 512 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(r#"
+		const check = (ok, stage) => { if (!ok) throw stage; };
+		const symbol = Symbol();
+		const target = { omitted: 1 };
+		Object.defineProperty(target, 'fixed', { value: 2 });
+		let order = '';
+		const handler = {
+			ownKeys(object) {
+				check(this === handler && object === target, 1);
+				order += 't';
+				return {
+					get length() { order += 'l'; return 3; },
+					get 0() { order += '0'; return symbol; },
+					get 1() { order += '1'; return 'added'; },
+					get 2() { order += '2'; return 'fixed'; }
+				};
+			},
+			getOwnPropertyDescriptor(object, key) {
+				if (key === 'added') return { value: 5, configurable: true, enumerable: true };
+				return Reflect.getOwnPropertyDescriptor(object, key);
+			}
+		};
+		const proxy = new Proxy(new Proxy(target, handler), { ownKeys: null });
+		const keys = Reflect.ownKeys(proxy);
+		check(keys.length === 3 && keys[0] === symbol && keys[1] === 'added' && keys[2] === 'fixed', 2);
+		check(order === 'tl012', 3);
+		check(Object.getOwnPropertyNames(proxy).join(',') === 'added,fixed', 4);
+		check(Object.getOwnPropertySymbols(proxy)[0] === symbol, 5);
+		check(Object.keys(proxy).join(',') === 'added', 6);
+		Object.preventExtensions(target);
+		try { Reflect.ownKeys(proxy); throw 7; }
+		catch (error) { check(error instanceof TypeError, 8); }
+		const duplicate = new Proxy({}, { ownKeys() { return ['iced', 'ic' + 'ed']; } });
+		try { Reflect.ownKeys(duplicate); throw 9; }
+		catch (error) { check(error instanceof TypeError, 10); }
+		const missing = new Proxy(target, { ownKeys() { return ['unrelated', 'omitted']; } });
+		try { Reflect.ownKeys(missing); throw 11; }
+		catch (error) { check(error instanceof TypeError, 12); }
+		const invalid = new Proxy({}, { ownKeys() { return {length: 1, 0: 7}; } });
+		try { Reflect.ownKeys(invalid); throw 13; }
+		catch (error) { check(error instanceof TypeError, 14); }
+		const empty = new Proxy({}, { ownKeys() { return {}; } });
+		check(Reflect.ownKeys(empty).length === 0, 15);
+		throw 42;
+	"#).unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for _ in 0..3200 {
+		let status = interpreter.step(31);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &image).unwrap();
+	}
+	panic!("Proxy own-key enumeration did not finish");
+}
+
+#[test]
 fn sealing_and_freezing_update_own_descriptors_across_snapshots() {
 	let mut memory = [0; 96 * 1024];
 	let mut destination = [0; 96 * 1024];
