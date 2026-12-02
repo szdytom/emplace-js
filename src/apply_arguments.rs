@@ -136,6 +136,7 @@ pub(crate) enum Request {
 		index: u64,
 	},
 	Number(Record),
+	BigInt(Record),
 }
 
 pub(crate) fn advance(
@@ -295,10 +296,9 @@ fn read(heap: &mut Heap<'_>, list: &mut Record) -> Result<Read, MemoryError> {
 						return Ok(Read::Element(Record::new(Kind::Operand)));
 					}
 					list.edges[CURSOR] = access;
-				} else if let Some(number) = buffer::access(heap, cursor, None)
+				} else if let Some(value) =
+					buffer::access_element(heap, cursor, None)?
 				{
-					let mut value = Record::new(Kind::Operand);
-					number.encode(&mut value);
 					list.edges[CURSOR] = Id::NONE;
 					return Ok(Read::Element(value));
 				}

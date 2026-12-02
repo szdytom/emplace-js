@@ -750,6 +750,10 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
 		CONSTRUCT_OUTPUT
 			if state.data[TYPED] != 0
 				&& (!crate::typed_array::in_bounds_receiver(heap, value)
+					|| !crate::typed_array::same_content_type(
+						heap.read(heap.read(state.edges[SOURCE]).edges[1]),
+						heap.read(value.edges[1]),
+					)
 					|| u64::from(crate::buffer::element_count(
 						heap,
 						heap.read(value.edges[1]),

@@ -63,9 +63,6 @@ fn check_range(state: &mut Record, length: u64) -> bool {
 	if offset > available || length > available - offset {
 		state.data[0] = RANGE_ERROR;
 		false
-	} else if length == 0 {
-		finish(state);
-		false
 	} else {
 		state.set_word(COUNT, length as u32);
 		true
@@ -91,7 +88,11 @@ fn check_target(
 			state,
 			u64::from(buffer::element_count(heap, source)),
 		) {
-			if source.edges[0] == target.edges[0] {
+			if !crate::typed_array::same_content_type(source, target) {
+				state.data[0] = TYPE_ERROR;
+			} else if state.word(COUNT) == 0 {
+				finish(state);
+			} else if source.edges[0] == target.edges[0] {
 				state.data[0] = CLONE;
 			} else {
 				begin_copy(heap, state, source, target);
@@ -289,7 +290,11 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
 				&mut state,
 				to_length(Value::decode(&value).unwrap().numeric()),
 			) {
-				state.data[0] = ELEMENT;
+				if state.word(COUNT) == 0 {
+					finish(&mut state);
+				} else {
+					state.data[0] = ELEMENT;
+				}
 			}
 		}
 		WRITE => {

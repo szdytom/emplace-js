@@ -1953,7 +1953,10 @@ fn index_property(
 				&& matches!(Value::decode(&index), Some(Value::Number(_)))
 			|| linking::Name::from_text(heap, index)
 				.is_some_and(|name| text::canonical_numeric_name(heap, name)));
-	if typed_numeric && write && value.data[0] != intrinsic::PRIMITIVE {
+	if typed_numeric
+		&& write
+		&& !typed_element_ready(heap, base.edges[1], value)
+	{
 		return convert_typed_index_value(
 			heap,
 			job,
@@ -2018,27 +2021,25 @@ fn index_property(
 		}
 	}
 	let frame = job.edges[NATIVE];
-	let result = if base.data[0] != intrinsic::TYPED_ARRAY {
+	let mut result = if base.data[0] != intrinsic::TYPED_ARRAY {
 		if write {
 			raise_runtime(heap, job, TYPE);
 			return Ok(());
 		}
-		Value::Undefined
+		Record::new(Kind::Operand)
 	} else if frame == Id::NONE {
 		let access = buffer::start_access(heap, base.edges[1], index)?;
 		if access != Id::NONE {
 			job.edges[NATIVE] = access;
 			return Ok(());
 		}
-		Value::Undefined
-	} else if let Some(result) = buffer::access(
-		heap,
-		frame,
-		write.then(|| Value::decode(&value).unwrap().numeric()),
-	) {
-		result
+		Record::new(Kind::Operand)
 	} else {
-		return Ok(());
+		let bits = write.then(|| buffer::converted_bits(heap, value));
+		let Some(result) = buffer::access_element(heap, frame, bits)? else {
+			return Ok(());
+		};
+		result
 	};
 
 	if write {
@@ -2046,7 +2047,8 @@ fn index_property(
 		value.edges[0] = base.edges[0];
 		heap.write(top, value);
 	} else {
-		write_scalar(heap, top, base.edges[0], result);
+		result.edges[0] = base.edges[0];
+		heap.write(top, result);
 	}
 	job.edges[ACTIVE] = instruction.edges[0];
 	job.edges[NATIVE] = Id::NONE;
@@ -2073,7 +2075,26 @@ fn convert_typed_index_value(
 	resume.data[1] = u8::from(computed);
 	resume.edges[1] = view;
 	resume.set_word(16, index.unwrap_or(u32::MAX));
-	request_conversion(heap, job, resume, Op::Positive, value)
+	let op = typed_element_conversion(buffer::element_type(heap.read(view)));
+	request_conversion(heap, job, resume, op, value)
+}
+
+fn typed_element_ready(heap: &Heap<'_>, view: Id, value: Record) -> bool {
+	let element = buffer::element_type(heap.read(view));
+	value.data[0]
+		== if element.uses_bigint() {
+			intrinsic::BIGINT
+		} else {
+			intrinsic::PRIMITIVE
+		}
+}
+
+fn typed_element_conversion(element: buffer::Element) -> Op {
+	if element.uses_bigint() {
+		Op::ToBigInt
+	} else {
+		Op::Positive
+	}
 }
 
 fn typed_index_value(
@@ -2094,8 +2115,8 @@ fn typed_index_value(
 				return Ok(());
 			}
 		} else {
-			let number = Value::decode(&converted).unwrap().numeric();
-			if buffer::access(heap, cursor, Some(number)).is_none() {
+			let bits = buffer::converted_bits(heap, converted);
+			if buffer::access_element(heap, cursor, Some(bits))?.is_none() {
 				return Ok(());
 			}
 		}
@@ -2162,14 +2183,21 @@ fn request_property_number(
 	value: Record,
 ) -> Result<(), MemoryError> {
 	let mut resume = Record::new(Kind::Instruction);
-	resume.data[0] = if heap.read(state).kind == Kind::PropertyDefinition {
-		Op::TypedArrayDefinitionValue
-	} else {
-		Op::ArrayLengthValue
-	} as u8;
+	let (receive, convert) =
+		if heap.read(state).kind == Kind::PropertyDefinition {
+			(
+				Op::TypedArrayDefinitionValue,
+				typed_element_conversion(
+					crate::property_definition::element_type(heap, state),
+				),
+			)
+		} else {
+			(Op::ArrayLengthValue, Op::Positive)
+		};
+	resume.data[0] = receive as u8;
 	resume.edges[1] = resume_native;
 	resume.edges[2] = state;
-	request_conversion(heap, job, resume, Op::Positive, value)
+	request_conversion(heap, job, resume, convert, value)
 }
 
 fn request_conversion(
@@ -2357,6 +2385,7 @@ fn schedule_array_like_request(
 			(receiver, Op::HasProperty, Some(index_key(index)))
 		}
 		Request::Number(value) => (value, Op::Positive, None),
+		Request::BigInt(value) => (value, Op::ToBigInt, None),
 	};
 	read.data[0] = op as u8;
 	let next = heap.allocate(read)?;
@@ -2905,7 +2934,7 @@ fn object_property(
 			write_scalar(heap, id, target.edges[0], Value::Undefined);
 		} else {
 			let mut value = heap.read(id);
-			if value.data[0] != intrinsic::PRIMITIVE {
+			if !typed_element_ready(heap, target.edges[1], value) {
 				return convert_typed_index_value(
 					heap,
 					job,
@@ -4543,13 +4572,13 @@ pub(crate) fn has_property(
 			*cursor = buffer::start_access(heap, target, key)?;
 			return Ok(Pending);
 		}
-		return Ok(if let Some(number) = buffer::access(heap, *cursor, None) {
-			let mut value = empty;
-			number.encode(&mut value);
-			Present(value, object::DATA_ATTRIBUTES)
-		} else {
-			Pending
-		});
+		return Ok(
+			if let Some(value) = buffer::access_element(heap, *cursor, None)? {
+				Present(value, object::DATA_ATTRIBUTES)
+			} else {
+				Pending
+			},
+		);
 	}
 	if owner.data[0] == intrinsic::TYPED_ARRAY
 		&& name.is_some_and(|name| text::canonical_numeric_name(heap, name))
@@ -9234,11 +9263,10 @@ fn execute(
 		}
 		Op::TypedArrayDefinitionValue => {
 			let value = heap.read(job.edges[STACK]);
-			let number = Value::decode(&value).unwrap().numeric();
-			crate::property_definition::receive_number(
+			crate::property_definition::receive_element(
 				heap,
 				instruction.edges[2],
-				number,
+				value,
 			);
 			job.edges[STACK] = value.edges[0];
 			job.edges[NATIVE] = instruction.edges[1];

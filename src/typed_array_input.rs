@@ -134,11 +134,21 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 		COLLECT => Step::Collect(state.edges[INPUT]),
 		GET_LENGTH => Step::Request(Request::Length(source)),
 		CONVERT_LENGTH | CONVERT_ELEMENT => {
-			Step::Request(Request::Number(heap.read(state.edges[VALUE])))
+			let value = heap.read(state.edges[VALUE]);
+			Step::Request(
+				if state.data[0] == CONVERT_ELEMENT && element.uses_bigint() {
+					Request::BigInt(value)
+				} else {
+					Request::Number(value)
+				},
+			)
 		}
 		MEASURE_VIEW => {
 			let view = heap.read(source.edges[1]);
-			if !buffer::view_in_bounds(heap, view) {
+			if !buffer::view_in_bounds(heap, view)
+				|| buffer::element_type(view).uses_bigint()
+					!= element.uses_bigint()
+			{
 				return Ok(Step::TypeError);
 			}
 			save_length(
@@ -184,7 +194,7 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 				heap,
 				&mut to,
 				element,
-				f64::from_bits(state.number(NUMBER)),
+				state.number(NUMBER),
 			);
 			state.edges[PROTOTYPE_OR_PAGE] = to.page;
 			state.data[TO_OFFSET] = to.offset;
@@ -286,10 +296,7 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
 			state.data[0] = CONVERT_ELEMENT;
 		}
 		CONVERT_ELEMENT => {
-			state.set_number(
-				NUMBER,
-				Value::decode(&value).unwrap().numeric().to_bits(),
-			);
+			state.set_number(NUMBER, buffer::converted_bits(heap, value));
 			state.edges[VALUE] = Id::NONE;
 			state.data[0] = WRITE;
 		}

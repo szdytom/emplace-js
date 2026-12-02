@@ -56,10 +56,12 @@ pub(crate) enum Element {
 	F32,
 	F64,
 	F16,
+	BigI64,
+	BigU64,
 }
 
 impl Element {
-	const NAMES: [&str; 10] = [
+	const NAMES: [&str; 12] = [
 		"Uint8Array",
 		"Uint8ClampedArray",
 		"Int8Array",
@@ -70,6 +72,8 @@ impl Element {
 		"Float32Array",
 		"Float64Array",
 		"Float16Array",
+		"BigInt64Array",
+		"BigUint64Array",
 	];
 
 	pub(crate) fn decode(id: u8) -> Option<Self> {
@@ -84,6 +88,8 @@ impl Element {
 			8 => Self::F32,
 			9 => Self::F64,
 			10 => Self::F16,
+			11 => Self::BigI64,
+			12 => Self::BigU64,
 			_ => return None,
 		})
 	}
@@ -104,7 +110,7 @@ impl Element {
 			Self::U8 | Self::U8Clamped | Self::I8 => 1,
 			Self::U16 | Self::I16 | Self::F16 => 2,
 			Self::U32 | Self::I32 | Self::F32 => 4,
-			Self::F64 => 8,
+			Self::F64 | Self::BigI64 | Self::BigU64 => 8,
 		}
 	}
 
@@ -131,6 +137,7 @@ impl Element {
 			Self::F16 => {
 				from_half(u16::from_le_bytes(bytes.try_into().unwrap()))
 			}
+			Self::BigI64 | Self::BigU64 => unreachable!(),
 		}
 	}
 
@@ -152,6 +159,27 @@ impl Element {
 			Self::F32 => bytes.copy_from_slice(&(value as f32).to_le_bytes()),
 			Self::F64 => bytes.copy_from_slice(&value.to_le_bytes()),
 			Self::F16 => bytes.copy_from_slice(&to_half(value).to_le_bytes()),
+			Self::BigI64 | Self::BigU64 => unreachable!(),
+		}
+	}
+
+	pub(crate) fn uses_bigint(self) -> bool {
+		matches!(self, Self::BigI64 | Self::BigU64)
+	}
+
+	fn read_bits(self, bytes: &[u8]) -> u64 {
+		if self.uses_bigint() {
+			u64::from_le_bytes(bytes.try_into().unwrap())
+		} else {
+			self.read(bytes).to_bits()
+		}
+	}
+
+	fn write_bits(self, bytes: &mut [u8], bits: u64) {
+		if self.uses_bigint() {
+			bytes.copy_from_slice(&bits.to_le_bytes());
+		} else {
+			self.write(bytes, f64::from_bits(bits));
 		}
 	}
 }
@@ -674,13 +702,13 @@ pub(crate) fn copy_span_backward(
 	count
 }
 
-pub(crate) fn read_page_element(
+fn read_page_element(
 	heap: &Heap<'_>,
 	position: &mut PagePosition,
 	element: Element,
-) -> f64 {
+) -> u64 {
 	let page = heap.read(position.page);
-	let value = element.read(&page.data[position.range(element.bytes())]);
+	let value = element.read_bits(&page.data[position.range(element.bytes())]);
 	position.advance(element.bytes(), page.edges[0]);
 	value
 }
@@ -689,10 +717,10 @@ pub(crate) fn write_page_element(
 	heap: &mut Heap<'_>,
 	position: &mut PagePosition,
 	element: Element,
-	number: f64,
+	bits: u64,
 ) {
 	let mut page = heap.read(position.page);
-	element.write(&mut page.data[position.range(element.bytes())], number);
+	element.write_bits(&mut page.data[position.range(element.bytes())], bits);
 	heap.write(position.page, page);
 	position.advance(element.bytes(), page.edges[0]);
 }
@@ -705,11 +733,11 @@ pub(crate) fn copy_elements(
 	target: Element,
 	count: u32,
 ) -> u32 {
-	if source == target {
+	if source == target || source.uses_bigint() && target.uses_bigint() {
 		copy_span(heap, from, to, count * source.bytes()) / source.bytes()
 	} else {
-		let number = read_page_element(heap, from, source);
-		write_page_element(heap, to, target, number);
+		let bits = read_page_element(heap, from, source);
+		write_page_element(heap, to, target, bits);
 		1
 	}
 }
@@ -718,7 +746,7 @@ pub(crate) fn fill_page(
 	heap: &mut Heap<'_>,
 	position: &mut PagePosition,
 	element: Element,
-	number: f64,
+	bits: u64,
 	count: u32,
 ) -> u32 {
 	let width = element.bytes();
@@ -726,7 +754,7 @@ pub(crate) fn fill_page(
 	let length = count * width;
 	let mut encoded = [0; 8];
 	let encoded = &mut encoded[..width as usize];
-	element.write(encoded, number);
+	element.write_bits(encoded, bits);
 	let mut page = heap.read(position.page);
 	for destination in
 		page.data[position.range(length)].chunks_exact_mut(width as usize)
@@ -862,8 +890,9 @@ pub(crate) fn access(
 	id: Id,
 	write: Option<f64>,
 ) -> Option<Value> {
-	let element =
-		Element::decode(heap.read(id).data[ELEMENT]).unwrap_or(Element::F64);
+	let element = Element::decode(heap.read(id).data[ELEMENT])
+		.filter(|element| !element.uses_bigint())
+		.unwrap_or(Element::F64);
 	let width = element.bytes() as usize;
 	let write = write.map(|number| {
 		let mut bytes = [0; 8];
@@ -876,6 +905,41 @@ pub(crate) fn access(
 	} else {
 		Value::Number(element.read(&bits[..width]))
 	})
+}
+
+pub(crate) fn converted_bits(heap: &Heap<'_>, value: Record) -> u64 {
+	if value.data[0] == intrinsic::BIGINT {
+		crate::bigint::to_bits(heap, heap.read(value.edges[1]))
+	} else {
+		Value::decode(&value).unwrap().numeric().to_bits()
+	}
+}
+
+pub(crate) fn access_element(
+	heap: &mut Heap<'_>,
+	id: Id,
+	write: Option<u64>,
+) -> Result<Option<Record>, MemoryError> {
+	let mode = Element::decode(heap.read(id).data[ELEMENT]);
+	if let Some(element) = mode.filter(|element| element.uses_bigint()) {
+		let Some(bytes) = access_bytes(heap, id, write.map(u64::to_le_bytes))
+		else {
+			return Ok(None);
+		};
+		if write.is_some() {
+			return Ok(Some(Record::new(Kind::Operand)));
+		}
+		let bits = u64::from_le_bytes(bytes);
+		let value =
+			crate::bigint::from_bits(heap, bits, element == Element::BigI64)?;
+		Ok(Some(crate::bigint::operand(value)))
+	} else {
+		Ok(access(heap, id, write.map(f64::from_bits)).map(|value| {
+			let mut result = Record::new(Kind::Operand);
+			value.encode(&mut result);
+			result
+		}))
+	}
 }
 
 fn access_width(kind: u8) -> Option<u32> {

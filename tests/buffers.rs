@@ -1713,6 +1713,76 @@ fn data_view_bigints_keep_all_bits_through_coercion_and_snapshot() {
 }
 
 #[test]
+fn bigint_typed_arrays_preserve_content_type_and_wrapping_across_snapshots() {
+	let source = r#"
+		let conversions = 0;
+		const signed = new BigInt64Array([0x8000000000000000n, '18446744073709551615', true, 0n]);
+		const unsigned = new BigUint64Array(signed.buffer);
+		if (BigInt64Array.BYTES_PER_ELEMENT !== 8 || BigUint64Array.BYTES_PER_ELEMENT !== 8 ||
+		    signed[0] !== -0x8000000000000000n || unsigned[0] !== 0x8000000000000000n ||
+		    signed[1] !== -1n || unsigned[1] !== 0xffffffffffffffffn ||
+		    signed[2] !== 1n || unsigned[3] !== 0n ||
+		    Object.prototype.toString.call(signed) !== '[object BigInt64Array]') throw 1;
+		const converted = { valueOf() { conversions++; return '-18446744073709551618'; } };
+		if ((unsigned[2] = converted) !== converted ||
+		    Object.getOwnPropertyDescriptor(signed, '2').value !== -2n || conversions !== 1) throw 2;
+		Object.defineProperty(unsigned, '3', {value: '18446744073709551658'});
+		if (signed[3] !== 42n || !signed.includes(-2n) || signed.includes(-2)) throw 3;
+		const copy = new BigUint64Array(signed);
+		copy.set(signed.subarray(1, 3), 0);
+		copy.set({length: 1, 0: '5'}, 2);
+		copy.fill(converted, 3);
+		const slice = copy.slice(0, 3);
+		if (slice.buffer === copy.buffer || slice.length !== 3 ||
+		    slice[0] !== 0xffffffffffffffffn || slice[1] !== 0xfffffffffffffffen ||
+		    slice[2] !== 5n || copy[3] !== 0xfffffffffffffffen || conversions !== 2) throw 4;
+		const mapped = signed.map(value => value + 1n);
+		if (mapped.join() !== '-9223372036854775807,0,-1,43' ||
+		    Array.from(mapped.values())[2] !== -1n || mapped.filter(value => value > 0n)[0] !== 43n) throw 5;
+		for (const action of [
+		    () => new BigUint64Array([1]),
+		    () => new Uint8Array(signed),
+		    () => signed.set(new Uint8Array(0)),
+		    () => signed.set([1]),
+		    () => signed.fill(1),
+		    () => { signed[0] = 1; },
+		    () => { signed[100] = 1; },
+		    () => signed.map(value => Number(value)),
+		]) {
+			try { action(); throw 6; }
+			catch (error) { if (!(error instanceof TypeError)) throw error; }
+		}
+		const flipped = new BigInt64Array(2);
+		flipped.constructor = {[Symbol.species]: Uint8Array};
+		try { flipped.slice(); throw 7; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		throw Number(signed[3]);
+	"#;
+	let mut bytes = vec![0; 384 * 1024];
+	let mut destination = vec![0; bytes.len()];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1400 {
+		let status = interpreter.step(43);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut bytes, &mut destination);
+		interpreter =
+			Interpreter::restore(&mut bytes, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("BigInt typed arrays did not finish");
+}
+
+#[test]
 fn subclasses_keep_data_view_state_and_the_new_target_prototype() {
 	let mut bytes = [0; 96 * 1024];
 	let mut destination = [0; 96 * 1024];

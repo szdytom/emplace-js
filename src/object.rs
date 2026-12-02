@@ -1489,7 +1489,13 @@ fn builtin_index(record: Record) -> Option<u8> {
 	let variant = record.data[BUILTIN_VARIANT];
 	match intrinsic::Builtin::decode(record.data[BUILTIN_CODE])? {
 		intrinsic::Builtin::TypedArray => {
-			crate::buffer::Element::decode(variant).map(|_| variant)
+			crate::buffer::Element::decode(variant).map(|element| {
+				if element.uses_bigint() {
+					variant + 11
+				} else {
+					variant
+				}
+			})
 		}
 		intrinsic::Builtin::TypedArrayIntrinsic if variant == 0 => Some(0),
 		intrinsic::Builtin::ArrayBuffer if variant == 0 => Some(11),

@@ -290,6 +290,10 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
 			let slice = state.data[SLICE] != 0;
 			let result = value.edges[1];
 			if !typed_array::in_bounds_receiver(heap, value)
+				|| !typed_array::same_content_type(
+					heap.read(state.edges[VIEW]),
+					heap.read(result),
+				)
 				|| slice
 					&& buffer::element_count(heap, heap.read(result))
 						< state.word(COUNT)

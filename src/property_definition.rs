@@ -360,9 +360,13 @@ fn check_typed_index(
 	Step::Pending
 }
 
-pub(crate) fn receive_number(heap: &mut Heap<'_>, id: Id, value: f64) {
+pub(crate) fn element_type(heap: &Heap<'_>, id: Id) -> buffer::Element {
+	buffer::element_type(heap.read(heap.read(id).edges[TARGET]))
+}
+
+pub(crate) fn receive_element(heap: &mut Heap<'_>, id: Id, value: Record) {
 	let mut state = heap.read(id);
-	state.set_number(NUMERIC_VALUE, value.to_bits());
+	state.set_number(NUMERIC_VALUE, buffer::converted_bits(heap, value));
 	state.data[0] = TYPED_WRITE;
 	heap.write(id, state);
 }
@@ -383,12 +387,14 @@ fn write_typed_index(
 			Step::Pending
 		});
 	}
-	let value = f64::from_bits(state.number(NUMERIC_VALUE));
-	Ok(if buffer::access(heap, cursor, Some(value)).is_some() {
-		Step::Done(true)
-	} else {
-		Step::Pending
-	})
+	let value = state.number(NUMERIC_VALUE);
+	Ok(
+		if buffer::access_element(heap, cursor, Some(value))?.is_some() {
+			Step::Done(true)
+		} else {
+			Step::Pending
+		},
+	)
 }
 
 fn check_string_property(

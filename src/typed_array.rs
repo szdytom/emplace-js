@@ -41,6 +41,11 @@ pub(crate) fn in_bounds_receiver(heap: &Heap<'_>, value: Record) -> bool {
 		&& buffer::view_in_bounds(heap, heap.read(value.edges[1]))
 }
 
+pub(crate) fn same_content_type(source: Record, target: Record) -> bool {
+	buffer::element_type(source).uses_bigint()
+		== buffer::element_type(target).uses_bigint()
+}
+
 pub(crate) fn constructor(
 	heap: &mut Heap<'_>,
 	element: Option<Element>,

@@ -46,10 +46,20 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Step {
 	let mut state = heap.read(id);
 	let view = state.edges[VIEW];
 	let outcome = match state.data[0] {
-		VALUE | START_INDEX | END_INDEX => Step::Request(Request::Number(
-			heap.get(state.edges[ARGUMENTS])
-				.unwrap_or_else(|| Record::new(Kind::Operand)),
-		)),
+		VALUE | START_INDEX | END_INDEX => {
+			let value = heap
+				.get(state.edges[ARGUMENTS])
+				.unwrap_or_else(|| Record::new(Kind::Operand));
+			Step::Request(
+				if state.data[0] == VALUE
+					&& buffer::element_type(heap.read(view)).uses_bigint()
+				{
+					Request::BigInt(value)
+				} else {
+					Request::Number(value)
+				},
+			)
+		}
 		CHECK => {
 			let record = heap.read(view);
 			if !buffer::view_in_bounds(heap, record) {
@@ -87,7 +97,7 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Step {
 				page: state.edges[CURSOR],
 				offset: state.data[PAGE_OFFSET],
 			};
-			let number = f64::from_bits(state.number(NUMBER));
+			let number = state.number(NUMBER);
 			let remaining = state.word(REMAINING);
 			let count = buffer::fill_page(
 				heap,
@@ -135,7 +145,7 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
 		argument.map_or(Id::NONE, |argument| argument.edges[0]);
 	match state.data[0] {
 		VALUE => {
-			state.set_number(NUMBER, number.to_bits());
+			state.set_number(NUMBER, buffer::converted_bits(heap, value));
 			state.data[0] = START_INDEX;
 		}
 		START_INDEX => {

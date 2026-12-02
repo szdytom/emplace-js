@@ -239,11 +239,10 @@ pub(crate) fn step(
 				heap.write(id, entry);
 				return Ok(Step::Pending);
 			}
-			let Some(number) = buffer::access(heap, lookup, None) else {
+			let Some(value) = buffer::access_element(heap, lookup, None)?
+			else {
 				return Ok(Step::Pending);
 			};
-			let mut value = Record::new(Kind::Operand);
-			number.encode(&mut value);
 			(1, value)
 		}
 		Kind::Text => {
