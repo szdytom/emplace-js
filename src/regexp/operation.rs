@@ -313,7 +313,7 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 						let output = if test {
 							Id::NONE
 						} else {
-							result::start(heap, second, flags, start, end)?
+							result::start(heap, second, program, start, end)?
 						};
 						if update && !write_index(heap, first, instance, end) {
 							Step::Type
@@ -335,14 +335,8 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 				unreachable!()
 			};
 			let program = heap.read(instance.unwrap().edges[INSTANCE_PROGRAM]);
-			result::step(
-				heap,
-				state.edges[EXTRA],
-				second,
-				captures,
-				program.word(CAPTURE_COUNT),
-			)?
-			.map_or(Step::Pending, Step::Done)
+			result::step(heap, state.edges[EXTRA], second, captures, program)?
+				.map_or(Step::Pending, Step::Done)
 		}
 		FLAG | SOURCE => {
 			let constructor = object::find_builtin(heap, Builtin::RegExp, 0);

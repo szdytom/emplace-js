@@ -223,6 +223,8 @@ pub(crate) enum Kind {
 	RegExpReplaceRender = 195,
 	RegExpReplaceMatch = 196,
 	RegExpReplaceTemplate = 197,
+	RegExpName = 198,
+	RegExpNameCompile = 199,
 }
 
 impl Kind {
@@ -425,6 +427,8 @@ impl Kind {
 			195 => Self::RegExpReplaceRender,
 			196 => Self::RegExpReplaceMatch,
 			197 => Self::RegExpReplaceTemplate,
+			198 => Self::RegExpName,
+			199 => Self::RegExpNameCompile,
 			_ => return None,
 		})
 	}

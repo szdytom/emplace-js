@@ -9,8 +9,11 @@ const REFERENCES: usize = 4;
 const MODE: usize = 0;
 const OFFSET: usize = 1;
 const DIGITS: usize = 2;
+const NAMED_SYNTAX: usize = 3;
 const MINIMUM: usize = 4;
 const MAXIMUM: usize = 8;
+const SAVED_OFFSET: usize = 12;
+const SCAN_CLASS: usize = 13;
 
 const FLAG_LIST: u8 = 0;
 const PATTERN_BODY: u8 = 1;
@@ -18,6 +21,14 @@ const CHARACTER_CLASS: u8 = 2;
 const QUANTIFIER_MIN: u8 = 3;
 const QUANTIFIER_MAX: u8 = 4;
 const DECIMAL_ESCAPE: u8 = 5;
+const CAPTURE_IDENTIFIER: u8 = 6;
+const REFERENCE_IDENTIFIER: u8 = 7;
+const CHECK_CAPTURE_NAME: u8 = 8;
+const RESOLVE_NAME: u8 = 9;
+const SCAN_NAMED_SYNTAX: u8 = 10;
+const UNKNOWN_NAMES: u8 = 0;
+const IDENTITY_ESCAPE: u8 = 1;
+const NAMED_ESCAPE: u8 = 2;
 
 const PARENT: usize = 0;
 const CHOICE: usize = 1;
@@ -255,7 +266,7 @@ fn escaped_point(
 	None
 }
 
-fn unicode_escape(
+pub(super) fn unicode_escape(
 	heap: &Heap<'_>,
 	position: Position,
 	unicode: bool,
@@ -422,6 +433,9 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 	if state.data[MODE] == FLAG_LIST {
 		if position.chunk == Id::NONE {
 			state.data[MODE] = PATTERN_BODY;
+			if unicode {
+				state.data[NAMED_SYNTAX] = NAMED_ESCAPE;
+			}
 			state.edges[INPUT] = heap.read(program.edges[PATTERN]).edges[0];
 			let group_id = state.edges[GROUP];
 			let mut group = heap.read(group_id);
@@ -446,6 +460,10 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 		}
 	} else if state.data[MODE] == DECIMAL_ESCAPE {
 		decimal_escape(heap, &mut state, program, position)?;
+	} else if state.data[MODE] >= CAPTURE_IDENTIFIER {
+		if !named_step(heap, &mut state, program, position)? {
+			return Ok(Step::Invalid);
+		}
 	} else if state.data[MODE] != PATTERN_BODY {
 		if !quantifier_step(heap, &mut state, program, position)? {
 			return Ok(Step::Invalid);
@@ -467,12 +485,17 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			return Ok(Step::Done(program_id));
 		}
 		let mut node = heap.read(reference);
-		if node.word(ARGUMENT) > program.word(CAPTURE_COUNT) {
+		if node.edges[REFERENCE_NAME] != Id::NONE {
+			state.edges[CLASS_NODE] =
+				names::start_lookup(heap, program.edges[NAMES])?;
+			state.data[MODE] = RESOLVE_NAME;
+		} else if node.word(ARGUMENT) > program.word(CAPTURE_COUNT) {
 			return Ok(Step::Invalid);
+		} else {
+			state.edges[REFERENCES] = node.edges[PREVIOUS_REFERENCE];
+			node.edges[PREVIOUS_REFERENCE] = Id::NONE;
+			heap.write(reference, node);
 		}
-		state.edges[REFERENCES] = node.edges[PREVIOUS_REFERENCE];
-		node.edges[PREVIOUS_REFERENCE] = Id::NONE;
-		heap.write(reference, node);
 	}
 	heap.write(id, state);
 	Ok(Step::Pending)
@@ -495,16 +518,41 @@ pub(super) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						Op::Backreference,
 					))
 				&& record.data[DIGITS] <= 1
-				&& record.data[MODE] <= DECIMAL_ESCAPE
+				&& record.data[NAMED_SYNTAX] <= NAMED_ESCAPE
 				&& (record.data[MODE] != DECIMAL_ESCAPE
 					|| record.word(MINIMUM) != 0)
-				&& if record.data[MODE] == CHARACTER_CLASS {
-					heap.get(record.edges[CLASS_NODE]).is_some_and(|node| {
-						node.kind == Kind::RegExpInstruction
-							&& node.data[0] == Op::Class as u8
-					})
-				} else {
-					record.edges[CLASS_NODE] == Id::NONE
+				&& match record.data[MODE] {
+					CHARACTER_CLASS => instruction_is(
+						heap,
+						record.edges[CLASS_NODE],
+						Op::Class,
+					),
+					CAPTURE_IDENTIFIER..=CHECK_CAPTURE_NAME => {
+						names::has_parser(heap, record.edges[CLASS_NODE])
+					}
+					RESOLVE_NAME => {
+						is(
+							heap,
+							record.edges[CLASS_NODE],
+							Kind::RegExpNameCompile,
+						) && heap.get(record.edges[REFERENCES]).is_some_and(
+							|node| node.edges[REFERENCE_NAME] != Id::NONE,
+						)
+					}
+					SCAN_NAMED_SYNTAX => {
+						record.data[NAMED_SYNTAX] == UNKNOWN_NAMES
+							&& record.data[SCAN_CLASS] <= 1
+							&& is(heap, record.edges[CLASS_NODE], Kind::Source)
+							&& syntax::valid_cursor(
+								heap,
+								record.edges[CLASS_NODE],
+								record.data[SAVED_OFFSET],
+							)
+					}
+					FLAG_LIST..=DECIMAL_ESCAPE => {
+						record.edges[CLASS_NODE] == Id::NONE
+					}
+					_ => false,
 				}
 		}
 		Kind::RegExpGroup => {
@@ -625,6 +673,123 @@ fn modifiers(
 	None
 }
 
+fn named_marker(heap: &Heap<'_>, position: Position) -> Option<Position> {
+	let (b'?', next) = position.ascii(heap)? else {
+		return None;
+	};
+	let (b'<', after) = next.ascii(heap)? else {
+		return None;
+	};
+	(!matches!(after.ascii(heap), Some((b'=' | b'!', _)))).then_some(after)
+}
+
+fn resume_named_scan(state: &mut Record, syntax: u8) {
+	let saved = Position {
+		chunk: state.edges[CLASS_NODE],
+		offset: state.data[SAVED_OFFSET],
+	};
+	seek(state, saved);
+	state.data[NAMED_SYNTAX] = syntax;
+	state.data[MODE] = PATTERN_BODY;
+	state.edges[CLASS_NODE] = Id::NONE;
+}
+
+fn scan_named_syntax(heap: &Heap<'_>, state: &mut Record, position: Position) {
+	let Some((point, mut next)) = position.read(heap, false) else {
+		resume_named_scan(state, IDENTITY_ESCAPE);
+		return;
+	};
+	match u8::try_from(point).ok() {
+		Some(b'\\') => {
+			if let Some((_, after)) = next.read(heap, false) {
+				next = after;
+			}
+		}
+		Some(b'[') => state.data[SCAN_CLASS] = 1,
+		Some(b']') => state.data[SCAN_CLASS] = 0,
+		Some(b'(')
+			if state.data[SCAN_CLASS] == 0
+				&& named_marker(heap, next).is_some() =>
+		{
+			resume_named_scan(state, NAMED_ESCAPE);
+			return;
+		}
+		_ => {}
+	}
+	seek(state, next);
+}
+
+fn named_step(
+	heap: &mut Heap<'_>,
+	state: &mut Record,
+	mut program: Record,
+	position: Position,
+) -> Result<bool, MemoryError> {
+	let cursor = state.edges[CLASS_NODE];
+	match state.data[MODE] {
+		CAPTURE_IDENTIFIER | REFERENCE_IDENTIFIER => {
+			match names::parse(heap, cursor, position)? {
+				names::Parse::Pending(next) => seek(state, next),
+				names::Parse::Invalid => return Ok(false),
+				names::Parse::Done { name, after } => {
+					if state.data[MODE] == CAPTURE_IDENTIFIER {
+						names::prepare_lookup(
+							heap,
+							cursor,
+							program.edges[NAMES],
+						);
+						state.data[MODE] = CHECK_CAPTURE_NAME;
+					} else {
+						let mut node = Op::Backreference.instruction();
+						node.edges[REFERENCE_NAME] = name;
+						node.edges[PREVIOUS_REFERENCE] =
+							state.edges[REFERENCES];
+						state.edges[REFERENCES] =
+							atom(heap, *state, program, node, true)?;
+						state.edges[CLASS_NODE] = Id::NONE;
+						state.data[MODE] = PATTERN_BODY;
+					}
+					seek(state, after);
+				}
+			}
+		}
+		CHECK_CAPTURE_NAME => {
+			let name = names::name(heap, cursor);
+			match names::lookup(heap, cursor, name)? {
+				names::Lookup::Pending => {}
+				names::Lookup::Found(_) => return Ok(false),
+				names::Lookup::Missing => {
+					heap.require(6)?;
+					names::append(heap, &mut program, name)?;
+					open_group(heap, state, program, GroupKind::Capture)?;
+					state.edges[CLASS_NODE] = Id::NONE;
+					state.data[MODE] = PATTERN_BODY;
+				}
+			}
+		}
+		RESOLVE_NAME => {
+			let reference = state.edges[REFERENCES];
+			let mut node = heap.read(reference);
+			match names::lookup(heap, cursor, node.edges[REFERENCE_NAME])? {
+				names::Lookup::Pending => {}
+				names::Lookup::Missing => return Ok(false),
+				names::Lookup::Found(name) => {
+					state.edges[REFERENCES] = node.edges[PREVIOUS_REFERENCE];
+					node.edges[PREVIOUS_REFERENCE] = Id::NONE;
+					node.edges[REFERENCE_NAME] = Id::NONE;
+					node.set_word(ARGUMENT, name.word(names::NUMBER));
+					heap.write(reference, node);
+					state.edges[CLASS_NODE] = Id::NONE;
+					state.data[MODE] = PATTERN_BODY;
+				}
+			}
+		}
+		SCAN_NAMED_SYNTAX => scan_named_syntax(heap, state, position),
+		_ => unreachable!(),
+	}
+	Ok(true)
+}
+
 fn pattern_step(
 	heap: &mut Heap<'_>,
 	state: &mut Record,
@@ -636,6 +801,13 @@ fn pattern_step(
 	match u8::try_from(point).ok() {
 		Some(b'|') => choice(heap, state.edges[GROUP])?,
 		Some(b'(') => {
+			if let Some(name) = named_marker(heap, next) {
+				state.edges[CLASS_NODE] = names::start_parse(heap)?;
+				state.data[MODE] = CAPTURE_IDENTIFIER;
+				state.data[NAMED_SYNTAX] = NAMED_ESCAPE;
+				seek(state, name);
+				return Ok(true);
+			}
 			let kind = if let Some((b'?', prefix)) = next.ascii(heap) {
 				let Some((marker, body)) = prefix.ascii(heap) else {
 					return Ok(false);
@@ -719,6 +891,31 @@ fn pattern_step(
 			state.data[MODE] = DECIMAL_ESCAPE;
 			state.set_word(MINIMUM, u32::from(digit - b'0'));
 			next = after;
+		}
+		Some(b'\\') if let Some((b'k', after)) = next.ascii(heap) => {
+			match state.data[NAMED_SYNTAX] {
+				NAMED_ESCAPE => {
+					let Some((b'<', name)) = after.ascii(heap) else {
+						return Ok(false);
+					};
+					state.edges[CLASS_NODE] = names::start_parse(heap)?;
+					state.data[MODE] = REFERENCE_IDENTIFIER;
+					next = name;
+				}
+				UNKNOWN_NAMES => {
+					state.edges[CLASS_NODE] = state.edges[INPUT];
+					state.data[SAVED_OFFSET] = state.data[OFFSET];
+					state.data[SCAN_CLASS] = 0;
+					state.data[MODE] = SCAN_NAMED_SYNTAX;
+					next = after;
+				}
+				_ => {
+					let mut node = Op::Character.instruction();
+					node.set_word(ARGUMENT, u32::from(b'k'));
+					atom(heap, *state, program, node, true)?;
+					next = after;
+				}
+			}
 		}
 		Some(b']' | b'}') if unicode => return Ok(false),
 		byte => {

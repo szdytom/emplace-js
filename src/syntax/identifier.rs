@@ -60,7 +60,7 @@ fn character(heap: &Heap<'_>, state: &Record) -> Option<(char, u32)> {
 	Some((char::from_u32(point)?, width))
 }
 
-fn accepts(character: char, first: bool) -> bool {
+pub(crate) fn accepts(character: char, first: bool) -> bool {
 	matches!(character, '$' | '_')
 		|| if first {
 			unicode_id_start::is_id_start(character)

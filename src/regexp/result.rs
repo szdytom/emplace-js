@@ -15,24 +15,29 @@ const INDEX: usize = 16;
 const FIND_END: u8 = 0;
 const FIND_START: u8 = 1;
 const COPY: u8 = 2;
+const NAMED: u8 = 3;
 
 pub(super) fn start(
 	heap: &mut Heap<'_>,
 	input: Id,
-	flags: u8,
+	program: Record,
 	start: u32,
 	end: u32,
 ) -> Result<Id, MemoryError> {
-	let indices = flags & INDICES != 0;
-	heap.require(if indices { 13 } else { 8 })?;
+	let indices = program.data[PROGRAM_FLAGS] & INDICES != 0;
+	let named = program.edges[NAMES] != Id::NONE;
+	heap.require(
+		(if indices { 13 } else { 8 })
+			+ u32::from(named) * (1 + u32::from(indices)),
+	)?;
 	let output = array::allocate(heap, 0)?;
-	let undefined = Record::new(Kind::Operand);
-	let mut index = undefined;
+	let mut index = Record::new(Kind::Operand);
 	Value::Number(f64::from(start)).encode(&mut index);
+	let groups = groups_value(heap, named)?;
 	for (key, value) in [
 		("index", index),
 		("input", text::operand(input)),
-		("groups", undefined),
+		("groups", groups),
 	] {
 		object::add_intrinsic_property(
 			heap,
@@ -46,11 +51,12 @@ pub(super) fn start(
 	state.edges[ARRAY] = output;
 	if indices {
 		let indices = array::allocate(heap, 0)?;
+		let groups = groups_value(heap, named)?;
 		object::add_intrinsic_property(
 			heap,
 			indices,
 			"groups",
-			undefined,
+			groups,
 			object::DATA_ATTRIBUTES,
 		)?;
 		object::add_intrinsic_property(
@@ -64,6 +70,75 @@ pub(super) fn start(
 	}
 	prepare_copy(heap, &mut state, input, start, end);
 	heap.allocate(state)
+}
+
+fn groups_value(
+	heap: &mut Heap<'_>,
+	named: bool,
+) -> Result<Record, MemoryError> {
+	Ok(if named {
+		object::ordinary(object::with_prototype(heap, Id::NONE)?)
+	} else {
+		Record::new(Kind::Operand)
+	})
+}
+
+fn groups_object(heap: &Heap<'_>, array: Id) -> Option<Id> {
+	let mut property = object::first_property(heap.read(array));
+	for _ in 0..4 {
+		let slot = heap.get(property)?;
+		if object::property_key(slot).matches(heap, b"groups") {
+			let value = object::operand(slot);
+			return (value.data[0] == intrinsic::ORDINARY_OBJECT)
+				.then_some(value.edges[1]);
+		}
+		property = object::next_property(slot);
+	}
+	None
+}
+
+fn named_step(
+	heap: &mut Heap<'_>,
+	state: &mut Record,
+) -> Result<(), MemoryError> {
+	let entry = heap.read(state.edges[EVENT]);
+	let (next, index, capture) =
+		array::indexed_item(heap.read(state.edges[WRITER]));
+	let found = index == entry.word(names::NUMBER);
+	let indices = heap.get(state.edges[CHUNK]).map(array::indexed_item);
+	if found {
+		let key = crate::linking::Name::from_text(
+			heap,
+			text::operand(entry.edges[names::NAME_TEXT]),
+		)
+		.unwrap();
+		let groups = groups_object(heap, state.edges[ARRAY]).unwrap();
+		heap.require(1 + u32::from(indices.is_some()))?;
+		object::set_data_property(
+			heap,
+			groups,
+			Id::NONE,
+			key,
+			capture,
+			object::DATA_ATTRIBUTES,
+		)?;
+		if let Some((_, _, pair)) = indices {
+			let groups =
+				groups_object(heap, state.edges[INDICES_ARRAY]).unwrap();
+			object::set_data_property(
+				heap,
+				groups,
+				Id::NONE,
+				key,
+				pair,
+				object::DATA_ATTRIBUTES,
+			)?;
+		}
+		state.edges[EVENT] = entry.edges[names::NEXT_NAME];
+	}
+	state.edges[WRITER] = next;
+	state.edges[CHUNK] = indices.map_or(Id::NONE, |(next, _, _)| next);
+	Ok(())
 }
 
 fn prepare_copy(
@@ -120,14 +195,27 @@ pub(super) fn step(
 	id: Id,
 	input: Id,
 	captures: Id,
-	count: u32,
+	program: Record,
 ) -> Result<Option<Record>, MemoryError> {
 	let mut state = heap.read(id);
 	let group = state.word(GROUP);
-	if group > count {
-		return Ok(object::from_id(heap, state.edges[ARRAY]));
-	}
-	if state.data[MODE] == COPY {
+	if state.data[MODE] == NAMED {
+		if state.edges[EVENT] == Id::NONE {
+			return Ok(object::from_id(heap, state.edges[ARRAY]));
+		}
+		named_step(heap, &mut state)?;
+	} else if group > program.word(CAPTURE_COUNT) {
+		let names = program.edges[NAMES];
+		if names == Id::NONE {
+			return Ok(object::from_id(heap, state.edges[ARRAY]));
+		}
+		state.data[MODE] = NAMED;
+		state.edges[EVENT] = names;
+		state.edges[WRITER] = array::first_item(heap.read(state.edges[ARRAY]));
+		state.edges[CHUNK] = heap
+			.get(state.edges[INDICES_ARRAY])
+			.map_or(Id::NONE, array::first_item);
+	} else if state.data[MODE] == COPY {
 		let writer = state.edges[WRITER];
 		let position = state.word(INDEX);
 		if writer == Id::NONE {
@@ -186,7 +274,8 @@ pub(super) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	};
 	is(heap, record.edges[ARRAY], Kind::Array)
 		&& optional(heap, record.edges[INDICES_ARRAY], Kind::Array)
-		&& optional(heap, record.edges[EVENT], Kind::RegExpCapture)
+		&& (record.data[MODE] == NAMED
+			|| optional(heap, record.edges[EVENT], Kind::RegExpCapture))
 		&& match record.data[MODE] {
 			COPY => {
 				position.valid(heap)
@@ -200,6 +289,21 @@ pub(super) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				record.edges[WRITER] == Id::NONE
 					&& record.edges[CHUNK] == Id::NONE
 					&& record.data[OFFSET] == 0
+			}
+			NAMED => {
+				let output = groups_object(heap, record.edges[ARRAY]);
+				let indices = record.edges[INDICES_ARRAY];
+				let item = heap.get(record.edges[WRITER]);
+				optional(heap, record.edges[EVENT], Kind::RegExpName)
+					&& output.is_some_and(|id| is(heap, id, Kind::Object))
+					&& (indices == Id::NONE
+						|| groups_object(heap, indices)
+							.is_some_and(|id| is(heap, id, Kind::Object)))
+					&& optional(heap, record.edges[WRITER], Kind::ArrayItem)
+					&& optional(heap, record.edges[CHUNK], Kind::ArrayItem)
+					&& (record.edges[EVENT] == Id::NONE || item.is_some())
+					&& (record.edges[CHUNK] != Id::NONE)
+						== (indices != Id::NONE && item.is_some())
 			}
 			_ => false,
 		}

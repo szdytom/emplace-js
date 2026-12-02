@@ -2,6 +2,7 @@ use crate::MemoryError;
 use crate::heap::{DATA_BYTES, Heap, Id, Kind, Record};
 
 mod identifier;
+pub(crate) use identifier::accepts as accepts_identifier_character;
 mod regexp;
 
 use identifier::{COPY_PREFIX, ESCAPE_BRACED, SCAN as IDENTIFIER};

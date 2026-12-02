@@ -1,6 +1,51 @@
 use emplace_js::{Interpreter, ScriptError, StepStatus, Value};
 
 #[test]
+fn regexp_named_captures_and_forward_references_survive_snapshots() {
+	let mut memory = vec![0; 320 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(r#"
+		const match = /\k<\u0041>(?<A>😀)(?<\u{000001D49C}>x)?(?<__proto__>y)\k<A>/du.exec('0😀y😀');
+		if (!match || match[0] !== '😀y😀' || match.index !== 1 ||
+		    match.groups.A !== '😀' || match.groups.𝒜 !== undefined ||
+		    match.groups.__proto__ !== 'y' || Object.getPrototypeOf(match.groups) !== null ||
+		    Object.getPrototypeOf(match.indices.groups) !== null ||
+		    Object.keys(match.groups).join(',') !== 'A,𝒜,__proto__') throw 1;
+		if (match.indices.groups.A !== match.indices[1] ||
+		    match.indices.groups.A[0] !== 1 || match.indices.groups.A[1] !== 3 ||
+		    match.indices.groups.𝒜 !== undefined ||
+		    match.indices.groups.__proto__ !== match.indices[3]) throw 2;
+		if ('abby'.replace(/(?<first>a)(?<second>b+)/, '$<second>-$<first>') !== 'bb-ay' ||
+		    !/\k<a>(?<a>b)/.test('b') ||
+		    !/\k<literal>/.test('k<literal>')) throw 3;
+		for (const source of ['(?<x>a)(?<x>b)', '\\k<missing>(?<present>.)', '(?<\\u{110000}>.)']) {
+			try { new RegExp(source); throw 4; }
+			catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+		}
+		throw 42;
+	"#).unwrap();
+	for boundary in 0..1400 {
+		let status = interpreter.step(19);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("named captures did not finish");
+}
+
+#[test]
 fn regexp_replacement_preserves_captures_and_callback_order_across_snapshots() {
 	let mut memory = vec![0; 512 * 1024];
 	let mut destination = vec![0; memory.len()];

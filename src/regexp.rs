@@ -1,6 +1,7 @@
 mod compile;
 mod escape;
 mod matching;
+mod names;
 mod operation;
 pub(crate) mod replace;
 mod result;
@@ -30,6 +31,8 @@ const FLAGS: &[u8] = b"dgimsuvy";
 
 const PATTERN: usize = 0;
 const ENTRY: usize = 1;
+const NAMES: usize = 2;
+const LAST_NAME: usize = 3;
 const PROGRAM_FLAGS: usize = 0;
 const PROGRAM_READY: usize = 1;
 const CAPTURE_COUNT: usize = 4;
@@ -37,6 +40,7 @@ const CAPTURE_COUNT: usize = 4;
 const NEXT: usize = 0;
 const ALTERNATE: usize = 1;
 const PREVIOUS_REFERENCE: usize = 2;
+const REFERENCE_NAME: usize = 3;
 const ARGUMENT: usize = 4;
 const LIMIT: usize = 8;
 const FIRST_CAPTURE: usize = 12;
@@ -289,7 +293,13 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		Kind::RegExpProgram => {
 			is(heap, record.edges[PATTERN], Kind::Text)
 				&& is(heap, record.edges[ENTRY], Kind::RegExpInstruction)
-				&& record.edges[2..].iter().all(|&edge| edge == Id::NONE)
+				&& optional(heap, record.edges[NAMES], Kind::RegExpName)
+				&& if record.edges[NAMES] == Id::NONE {
+					record.edges[LAST_NAME] == Id::NONE
+				} else {
+					is(heap, record.edges[LAST_NAME], Kind::RegExpName)
+				}
+				&& record.edges[4] == Id::NONE
 				&& record.data[PROGRAM_FLAGS] & UNICODE_MODE != UNICODE_MODE
 				&& record.data[PROGRAM_READY] <= 1
 				&& record.word(CAPTURE_COUNT) < heap.end()
@@ -303,7 +313,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			let Some(op) = Op::decode(record.data[0]) else {
 				return false;
 			};
-			record.edges[3..].iter().all(|&edge| edge == Id::NONE)
+			record.edges[4] == Id::NONE
+				&& (record.edges[REFERENCE_NAME] == Id::NONE
+					|| op == Op::Backreference
+						&& is(heap, record.edges[REFERENCE_NAME], Kind::Text))
 				&& optional(heap, record.edges[NEXT], Kind::RegExpInstruction)
 				&& (record.edges[PREVIOUS_REFERENCE] == Id::NONE
 					|| op == Op::Backreference
@@ -343,7 +356,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						}) && record.edges[ALTERNATE] == Id::NONE
 					}
 					Op::Backreference => {
-						record.word(ARGUMENT) != 0
+						(record.word(ARGUMENT) != 0)
+							!= (record.edges[REFERENCE_NAME] != Id::NONE)
 							&& record.edges[ALTERNATE] == Id::NONE
 					}
 					Op::LookAhead => {
@@ -372,6 +386,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		| Kind::RegExpCapture => matching::valid(heap, record),
 		Kind::RegExpOperation => operation::valid(heap, record),
 		Kind::RegExpResult => result::valid(heap, record),
+		Kind::RegExpName | Kind::RegExpNameCompile => {
+			names::valid(heap, record)
+		}
 		_ => false,
 	}
 }
