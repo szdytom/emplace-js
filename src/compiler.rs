@@ -901,10 +901,19 @@ pub(crate) fn start_eval(
 	tokens: Id,
 	owner: Id,
 	context: u8,
+	scope: Id,
 ) -> Result<Id, MemoryError> {
+	heap.require(4 + u32::from(scope != Id::NONE))?;
 	let id = start_mode(heap, tokens, owner, Mode::Eval)?;
 	let mut compiler = heap.read(id);
 	compiler.data[FUNCTION_CONTEXT] = context;
+	if scope != Id::NONE {
+		private_names::inherit_eval_scope(
+			heap,
+			compiler.edges[CONTEXT],
+			scope,
+		)?;
+	}
 	heap.write(id, compiler);
 	Ok(id)
 }

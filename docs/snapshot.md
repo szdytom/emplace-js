@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 209 |
+| 8 | 4 | Format version, currently 210 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -201,9 +201,9 @@ All payload integers are unsigned unless otherwise specified.
 | 167 | BigInt bitwise operation | Left and right limb cursors, result magnitude | Operation, sign and carry flags, and phase at 0 through 2, 32-bit limb index at 4 and operand limb lengths at 8 and 12. |
 | 168 | BigInt shift | Input limb cursor and result magnitude | Phase, direction, and sub-limb shift at 0 through 2, and 32-bit whole limbs remaining, limb index, input limb length, and carry at 4, 8, 12, and 16. |
 | 169 | BigInt width conversion | Input or result limb cursor and result magnitude | Phase, signed and negative flags, carry, and final limb width at 0 through 4, and 32-bit limb index, result width in limbs, and input limb length at 8, 12, and 16. |
-| 170 | Private name compilation | Active class context, first pending name check, class currently being searched, candidate declaration, optional text comparison | Check started flag at 0 |
-| 171 | Private name context | Enclosing class context, class body scope instruction, class outer scope instruction | |
-| 172 | Private name check | Next check, private name token, starting class context or preceding declaration, optional declaration being checked for duplicates | |
+| 170 | Private name compilation | Active class or inherited eval context, first pending name check, current class or eval scope, candidate declaration or binding, optional text comparison | Check started flag at 0 |
+| 171 | Private name context | Enclosing class context or eval environment, class body scope instruction, class outer scope instruction | |
+| 172 | Private name check | Next check, private name token, starting class context, eval environment, or preceding declaration, optional declaration being checked for duplicates | |
 
 ## Evaluation state
 
@@ -688,8 +688,10 @@ The compiler retains references to class body scopes while checking
 private names. It visits one declaration or advances a text comparison
 at a time. Class body scope setup creates a fresh internal key for
 each private name every time the class evaluates. Paired accessors share
-one binding. Closures capture those bindings. Static private methods
-are installed on the constructor before static fields and blocks run.
+one binding. Closures capture those bindings. Direct eval checks private
+names in its calling environment after checking declarations in any
+nested classes. Static private methods are installed on the constructor
+before static fields and blocks run.
 For an instance, construction installs the saved methods and accessors
 before proceeding to the fields. Private elements use internal keys
 in the receiver's own property list. Property enumeration and integrity

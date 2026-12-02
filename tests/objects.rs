@@ -1074,6 +1074,66 @@ fn private_methods_and_accessors_initialize_before_fields_across_snapshots() {
 }
 
 #[test]
+fn direct_eval_inherits_private_bindings_across_snapshots() {
+	let source = r#"
+		class Outer {
+			#value = 38;
+			#method() { return 4; }
+			factory() {
+				let adjustment = 4;
+				if (!eval('#value in this')) throw 1;
+				const read = eval('() => this.#value + adjustment');
+				if (read() !== 42 || eval('this.#method()') !== 4) throw 2;
+				const inner = eval(`class Inside {
+					read(object) { return object.#value; }
+					make() {
+						return class Nested {
+							#value = 6;
+							read() { return eval('this.#value'); }
+						};
+					}
+				}; new Inside()`);
+				const Nested = inner.make();
+				if (inner.read(this) !== 38 || new Nested().read() !== 6) throw 3;
+				for (const run of [
+					() => eval('this.#missing'),
+					() => (0, eval)('"use strict"; this.#value'),
+					() => Function('"use strict"; return this.#value'),
+				]) {
+					try { run(); throw 4; }
+					catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+				}
+				return read;
+			}
+		}
+		const read = new Outer().factory();
+		throw read();
+	"#;
+	let mut memory = vec![0; 256 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1500 {
+		let status = interpreter.step(17);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter =
+			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("private direct eval did not finish");
+}
+
+#[test]
 fn private_names_require_a_unique_visible_declaration() {
 	for source in [
 		"class C { #x; static #x; }",

@@ -19,6 +19,19 @@ const NAME: usize = 1;
 const START: usize = 2;
 const DEFINITION: usize = 3;
 
+pub(super) fn inherit_eval_scope(
+	heap: &mut Heap<'_>,
+	context: Id,
+	scope: Id,
+) -> Result<(), MemoryError> {
+	let mut state = Record::new(Kind::PrivateCompile);
+	state.edges[CONTEXT_CURRENT] = scope;
+	let mut compiler = heap.read(context);
+	compiler.edges[STATE] = heap.allocate(state)?;
+	heap.write(context, compiler);
+	Ok(())
+}
+
 impl Compiler<'_, '_> {
 	pub(super) fn enter_private_scope(&mut self) -> Result<(), MemoryError> {
 		let compiler_context = self.state.edges[CONTEXT];
@@ -148,7 +161,12 @@ pub(super) enum Check {
 
 fn move_to_table(heap: &Heap<'_>, state: &mut Record, table: Id) {
 	state.edges[SCAN_CONTEXT] = table;
-	state.edges[CANDIDATE] = heap.read(heap.read(table).edges[SCOPE]).edges[1];
+	let entry = heap.read(table);
+	state.edges[CANDIDATE] = if entry.kind == Kind::Environment {
+		entry.edges[lexical::BINDINGS]
+	} else {
+		heap.read(entry.edges[SCOPE]).edges[1]
+	};
 }
 
 fn next_check(state: &mut Record, check: Record) {
@@ -200,13 +218,20 @@ pub(super) fn validate_step(
 			state.edges[CANDIDATE] = previous.edges[0];
 			state.edges[COMPARISON] = Id::NONE;
 		}
-	} else if let Some(definition) = heap.get(candidate) {
+	} else if let Some(entry) = heap.get(candidate) {
+		let definition = if entry.kind == Kind::Binding {
+			heap.read(entry.edges[lexical::DEFINITION])
+		} else {
+			entry
+		};
 		let wanted = Name::from_token(token);
 		let name = Name::from_declaration(definition);
-		if wanted.length == name.length {
+		if definition.data[lexical::PRIVATE_NAME] != 0
+			&& wanted.length == name.length
+		{
 			state.edges[COMPARISON] = text::compare_names(heap, wanted, name)?;
 		} else {
-			state.edges[CANDIDATE] = definition.edges[0];
+			state.edges[CANDIDATE] = entry.edges[0];
 		}
 	} else if declaration {
 		next_check(&mut state, check);
@@ -224,6 +249,9 @@ pub(super) fn validate_step(
 pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	let is = |id, kind| heap.get(id).is_some_and(|entry| entry.kind == kind);
 	let optional = |id, kind| id == Id::NONE || is(id, kind);
+	let context =
+		|id| is(id, Kind::PrivateContext) || is(id, Kind::Environment);
+	let optional_context = |id| id == Id::NONE || context(id);
 	let scope = |id| {
 		heap.get(id).is_some_and(|entry| {
 			entry.kind == Kind::Instruction
@@ -232,10 +260,17 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	};
 	match record.kind {
 		Kind::PrivateCompile => {
-			optional(record.edges[CONTEXT_CURRENT], Kind::PrivateContext)
+			optional_context(record.edges[CONTEXT_CURRENT])
 				&& optional(record.edges[CHECKS], Kind::PrivateCheck)
-				&& optional(record.edges[SCAN_CONTEXT], Kind::PrivateContext)
-				&& optional(record.edges[CANDIDATE], Kind::Declaration)
+				&& optional_context(record.edges[SCAN_CONTEXT])
+				&& optional(
+					record.edges[CANDIDATE],
+					if is(record.edges[SCAN_CONTEXT], Kind::Environment) {
+						Kind::Binding
+					} else {
+						Kind::Declaration
+					},
+				)
 				&& optional(record.edges[COMPARISON], Kind::TextCompare)
 				&& (record.edges[COMPARISON] == Id::NONE
 					|| record.edges[CANDIDATE] != Id::NONE)
@@ -254,7 +289,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				}
 		}
 		Kind::PrivateContext => {
-			optional(record.edges[PARENT], Kind::PrivateContext)
+			optional_context(record.edges[PARENT])
 				&& scope(record.edges[SCOPE])
 				&& scope(record.edges[OUTER_SCOPE])
 				&& record.edges[3..].iter().all(|&edge| edge == Id::NONE)
@@ -266,7 +301,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						&& token.data[0] == syntax::Token::PrivateName as u8
 				})
 				&& if record.edges[DEFINITION] == Id::NONE {
-					is(record.edges[START], Kind::PrivateContext)
+					context(record.edges[START])
 				} else {
 					is(record.edges[DEFINITION], Kind::Declaration)
 						&& is(record.edges[START], Kind::Declaration)

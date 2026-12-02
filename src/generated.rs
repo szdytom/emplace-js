@@ -228,6 +228,7 @@ fn compile(
 			tokens,
 			state.edges[OWNER],
 			state.data[EVAL_CONTEXT],
+			state.edges[SCOPE],
 		)?
 	} else {
 		compiler::start_mode(heap, tokens, state.edges[OWNER], mode.compiler())?
