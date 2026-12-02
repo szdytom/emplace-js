@@ -329,12 +329,33 @@ fn a_snapshot_inside_a_reentrant_call_preserves_returns_and_throws() {
 
 		let mut snapshot = vec![0; interpreter.snapshot_size()];
 		interpreter.capture(&mut snapshot).unwrap();
+		let mut interpreter = std::thread::scope(|scope| {
+			scope
+				.spawn(move || {
+					let mut interpreter = interpreter;
+					for _ in 0..4096 {
+						if interpreter.collect_step()
+							== emplace_js::Collection::Complete
+						{
+							return interpreter;
+						}
+					}
+					panic!("background collection did not finish");
+				})
+				.join()
+				.unwrap()
+		});
+		let expected =
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(answer)));
+		assert_eq!(
+			interpreter.step_with(1000, &mut context, &bindings),
+			expected
+		);
+		assert_eq!(context.get(), 3);
+		context.set(2);
 		let mut restored =
 			Interpreter::restore(&mut restored_memory, &snapshot).unwrap();
-		assert_eq!(
-			restored.step_with(1000, &mut context, &bindings),
-			StepStatus::Failed(ScriptError::Thrown(Value::Number(answer)))
-		);
+		assert_eq!(restored.step_with(1000, &mut context, &bindings), expected);
 		assert_eq!(context.get(), 3);
 	}
 }
