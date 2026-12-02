@@ -45,6 +45,7 @@ HARNESS_OPTIONS = {
     "detachArrayBuffer.js": "detach-buffer",
     "testTypedArray.js": "typed-arrays",
     "testBigIntTypedArray.js": "bigint-typed-arrays",
+    "isConstructor.js": "is-constructor",
     "byteConversionValues.js": "byte-conversions",
     "nans.js": "nans",
     "decimalToHexString.js": "hex-strings",

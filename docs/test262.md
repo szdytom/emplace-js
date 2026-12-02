@@ -74,9 +74,10 @@ constructors, byte conversion cases, and NaN samples when requested.
 [BigInt typed-array helper](https://github.com/tc39/test262/blob/6a73fa8f114611269ce4442e8f19a31239cb3827/harness/testBigIntTypedArray.js),
 [byte conversion values](https://github.com/tc39/test262/blob/6a73fa8f114611269ce4442e8f19a31239cb3827/harness/byteConversionValues.js),
 [NaN samples](https://github.com/tc39/test262/blob/6a73fa8f114611269ce4442e8f19a31239cb3827/harness/nans.js)
-Cases requesting decimal-to-hex formatting, promise comparisons, iterator
-comparisons, relative-date assertions, date constants, or the tail-call
-iteration limit use the corresponding helpers from the pinned suite.
+Cases requesting constructor checks, decimal-to-hex formatting, promise
+comparisons, iterator comparisons, relative-date assertions, date constants,
+or the tail-call iteration limit use the corresponding helpers from the
+pinned suite.
 [Pinned Test262 harness](https://github.com/tc39/test262/tree/6a73fa8f114611269ce4442e8f19a31239cb3827/harness)
 The runner also checks synchronous runtime negatives for `RangeError`,
 `ReferenceError`, and `TypeError`. It compares the uncaught error class

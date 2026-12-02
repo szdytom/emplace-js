@@ -53,6 +53,11 @@ const ADDITIONAL_HELPERS: &[HarnessHelper] = &[
 		bindings: &["TypedArray", "testWithBigIntTypedArrayConstructors"],
 	},
 	HarnessHelper {
+		option: "is-constructor",
+		file: "isConstructor.js",
+		bindings: &["isConstructor"],
+	},
+	HarnessHelper {
 		option: "hex-strings",
 		file: "decimalToHexString.js",
 		bindings: &["decimalToHexString", "decimalToPercentHexString"],
