@@ -6675,6 +6675,7 @@ fn invoke<C>(
 				}
 				Step::Pending => return Ok(work),
 				Step::Range => raise_runtime(heap, job, RANGE),
+				Step::Type => raise_runtime(heap, job, TYPE),
 				Step::Done(value) => {
 					job.edges[STACK] = native::push_operand(
 						heap,

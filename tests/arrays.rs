@@ -91,6 +91,50 @@ fn array_reversal_and_copy_keep_property_order_and_holes_across_snapshots() {
 }
 
 #[test]
+fn array_to_spliced_copies_live_elements_and_resumes_at_insertions() {
+	let source = r#"
+		const copy = Array.prototype.toSpliced;
+		const sparse = [, 1, , 3];
+		const unchanged = sparse.toSpliced();
+		if (unchanged === sparse || unchanged.length !== 4 ||
+		    !Object.hasOwn(unchanged, 0) || !Object.hasOwn(unchanged, 2) ||
+		    unchanged[0] !== undefined || 0 in sparse || 2 in sparse) throw 1;
+		const omitted = sparse.toSpliced(1);
+		const explicit = sparse.toSpliced(1, undefined, 42);
+		if (omitted.length !== 1 || !Object.hasOwn(omitted, 0) ||
+		    explicit.length !== 5 || explicit[1] !== 42 || explicit[2] !== 1 ||
+		    explicit[3] !== undefined || explicit[4] !== 3) throw 2;
+		let trace = '';
+		const marker = {};
+		const receiver = {
+			get length() { trace += 'length;'; return {valueOf() { trace += 'size;'; return 4; }}; },
+			get 0() { trace += 'get0;'; return 40; },
+			get 1() { throw 3; },
+			get 2() { throw 4; },
+			get 3() { trace += 'get3;'; return 43; },
+			get constructor() { throw 5; },
+		};
+		const start = { valueOf() { trace += 'start;'; return -3.1; } };
+		const count = { valueOf() { trace += 'count;'; return 2.8; } };
+		const result = copy.call(receiver, start, count, 41, marker);
+		if (trace !== 'length;size;start;count;get0;get3;' ||
+		    result.length !== 4 || result[0] !== 40 || result[1] !== 41 ||
+		    result[2] !== marker || result[3] !== 43) throw 6;
+		if ([40].toSpliced(Infinity, 1, 41, 42).join(',') !== '40,41,42' ||
+		    [40, 41].toSpliced(-Infinity, 1, 42).join(',') !== '42,41') throw 7;
+		const huge = { length: 9007199254740991, 9007199254740990: 42 };
+		const reduced = copy.call(huge, 0, 9007199254740990);
+		if (reduced.length !== 1 || reduced[0] !== 42) throw 8;
+		try { copy.call(huge, 0, 0, true); throw 9; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		try { copy.call({ length: 4294967296 }); throw 10; }
+		catch (error) { if (!(error instanceof RangeError)) throw error; }
+		throw 42;
+	"#;
+	check_traversal_snapshots(source, "array splice copy");
+}
+
+#[test]
 fn array_at_uses_captured_length_and_reads_one_live_property() {
 	let source = r#"
 		const at = Array.prototype.at;

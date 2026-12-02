@@ -10,9 +10,11 @@ const UPPER: usize = 3;
 const REPLACEMENT: usize = 4;
 const METHOD: usize = 0;
 const PHASE: usize = 1;
-const LENGTH: usize = 8;
-const INDEX: usize = 16;
-const REPLACEMENT_INDEX: usize = 24;
+const SPLICE_APPLIED: usize = 2;
+const LENGTH: usize = 4;
+const INDEX: usize = 12;
+const CHANGE_INDEX: usize = 20;
+const SKIP: usize = 28;
 
 const GET_LENGTH: u8 = 0;
 const CONVERT_LENGTH: u8 = 1;
@@ -27,18 +29,25 @@ const BUILD_OUTPUT: u8 = 9;
 const COPY_ELEMENT: u8 = 10;
 const APPEND_ELEMENT: u8 = 11;
 const INVALID_INDEX: u8 = 12;
+const CONVERT_START: u8 = 13;
+const CONVERT_SKIP: u8 = 14;
+const COUNT_INSERTIONS: u8 = 15;
 
 pub(crate) enum Step {
 	Pending,
 	Request(Request),
 	Done(Record),
 	Range,
+	Type,
 }
 
 pub(crate) fn supports(builtin: Builtin) -> bool {
 	matches!(
 		builtin,
-		Builtin::ArrayReverse | Builtin::ArrayToReversed | Builtin::ArrayWith
+		Builtin::ArrayReverse
+			| Builtin::ArrayToReversed
+			| Builtin::ArrayWith
+			| Builtin::ArrayToSpliced
 	)
 }
 
@@ -58,10 +67,14 @@ pub(crate) fn start(
 	let mut state = Record::new(Kind::ArrayReorder);
 	state.data[METHOD] = method as u8;
 	state.edges[RECEIVER] = heap.allocate(receiver)?;
-	if method == Builtin::ArrayWith {
+	if uses_arguments(method) {
 		state.edges[ARGUMENTS_OR_OUTPUT] = arguments;
 	}
 	heap.allocate(state)
+}
+
+fn uses_arguments(method: Builtin) -> bool {
+	matches!(method, Builtin::ArrayWith | Builtin::ArrayToSpliced)
 }
 
 fn operand(heap: &Heap<'_>, id: Id) -> Record {
@@ -91,6 +104,7 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 	let index = state.number(INDEX);
 	let output = state.edges[ARGUMENTS_OR_OUTPUT];
 	let phase = state.data[PHASE];
+	let method = Builtin::decode(state.data[METHOD]).unwrap();
 	let request = match phase {
 		GET_LENGTH => Request::Length(receiver),
 		CONVERT_LENGTH => Request::Number(heap.read(state.edges[LOWER])),
@@ -120,13 +134,32 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			length - index - 1,
 			state.edges[LOWER],
 		),
-		CONVERT_INDEX => Request::Number(operand(heap, output)),
-		BUILD_OUTPUT => {
-			if length > u64::from(u32::MAX) {
-				return Ok(Step::Range);
+		CONVERT_INDEX | CONVERT_START => Request::Number(operand(heap, output)),
+		CONVERT_SKIP => Request::Number(heap.read(heap.read(output).edges[0])),
+		COUNT_INSERTIONS => {
+			if let Some(item) = heap.get(state.edges[UPPER]) {
+				state.edges[UPPER] = item.edges[0];
+				state.set_number(INDEX, index + 1);
+				heap.write(id, state);
+				return Ok(Step::Pending);
 			}
-			state.edges[ARGUMENTS_OR_OUTPUT] = array::allocate(heap, 0)?;
-			state.data[PHASE] = COPY_ELEMENT;
+			let size = length - state.number(SKIP) + index;
+			state.set_number(INDEX, 0);
+			return build_output(heap, id, state, size);
+		}
+		BUILD_OUTPUT => return build_output(heap, id, state, length),
+		COPY_ELEMENT
+			if method == Builtin::ArrayToSpliced
+				&& state.data[SPLICE_APPLIED] == 0
+				&& index == state.number(CHANGE_INDEX) =>
+		{
+			if let Some(item) = heap.get(state.edges[REPLACEMENT]) {
+				array::append(heap, output, Some(item))?;
+				state.edges[REPLACEMENT] = item.edges[0];
+			} else {
+				state.set_number(INDEX, index + state.number(SKIP));
+				state.data[SPLICE_APPLIED] = 1;
+			}
 			heap.write(id, state);
 			return Ok(Step::Pending);
 		}
@@ -134,18 +167,18 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			return Ok(Step::Done(object::from_id(heap, output).unwrap()));
 		}
 		COPY_ELEMENT
-			if state.data[METHOD] == Builtin::ArrayWith as u8
-				&& index == state.number(REPLACEMENT_INDEX) =>
+			if method == Builtin::ArrayWith
+				&& index == state.number(CHANGE_INDEX) =>
 		{
 			append_element(heap, id, state, state.edges[REPLACEMENT])?;
 			return Ok(Step::Pending);
 		}
 		COPY_ELEMENT => Request::Element {
 			receiver,
-			index: if state.data[METHOD] == Builtin::ArrayWith as u8 {
-				index
-			} else {
+			index: if method == Builtin::ArrayToReversed {
 				length - index - 1
+			} else {
+				index
 			},
 		},
 		APPEND_ELEMENT => {
@@ -156,6 +189,24 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 		_ => unreachable!(),
 	};
 	Ok(Step::Request(request))
+}
+
+fn build_output(
+	heap: &mut Heap<'_>,
+	id: Id,
+	mut state: Record,
+	size: u64,
+) -> Result<Step, MemoryError> {
+	if size > crate::array_output::MAX_LENGTH {
+		return Ok(Step::Type);
+	}
+	if size > u64::from(u32::MAX) {
+		return Ok(Step::Range);
+	}
+	state.edges[ARGUMENTS_OR_OUTPUT] = array::allocate(heap, 0)?;
+	state.data[PHASE] = COPY_ELEMENT;
+	heap.write(id, state);
+	Ok(Step::Pending)
 }
 
 fn next_pair(state: &mut Record) -> u8 {
@@ -181,6 +232,16 @@ fn append_element(
 	state.data[PHASE] = COPY_ELEMENT;
 	heap.write(id, state);
 	Ok(())
+}
+
+fn splice_bounds(heap: &Heap<'_>, state: &mut Record, skip: u64) -> u8 {
+	let first = operand(heap, state.edges[ARGUMENTS_OR_OUTPUT]);
+	let second = operand(heap, first.edges[0]);
+	state.edges[ARGUMENTS_OR_OUTPUT] = Id::NONE;
+	state.edges[REPLACEMENT] = second.edges[0];
+	state.edges[UPPER] = second.edges[0];
+	state.set_number(SKIP, skip);
+	COUNT_INSERTIONS
 }
 
 pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
@@ -213,6 +274,7 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
 			match method {
 				Builtin::ArrayReverse => HAS_LOWER,
 				Builtin::ArrayWith => CONVERT_INDEX,
+				Builtin::ArrayToSpliced => CONVERT_START,
 				_ => BUILD_OUTPUT,
 			}
 		}
@@ -239,12 +301,36 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
 				relative
 			};
 			if (0.0..length as f64).contains(&index) {
-				state.set_number(REPLACEMENT_INDEX, index as u64);
+				state.set_number(CHANGE_INDEX, index as u64);
 				state.edges[REPLACEMENT] = args.edges[0];
 				BUILD_OUTPUT
 			} else {
 				INVALID_INDEX
 			}
+		}
+		CONVERT_START => {
+			let args = state.edges[ARGUMENTS_OR_OUTPUT];
+			let start = coercion::relative_index_wide(
+				Value::decode(&value).unwrap().numeric(),
+				length,
+			);
+			state.set_number(CHANGE_INDEX, start);
+			if args == Id::NONE {
+				splice_bounds(heap, &mut state, 0)
+			} else if heap.read(args).edges[0] == Id::NONE {
+				splice_bounds(heap, &mut state, length - start)
+			} else {
+				CONVERT_SKIP
+			}
+		}
+		CONVERT_SKIP => {
+			let count = coercion::integer_or_infinity(
+				Value::decode(&value).unwrap().numeric(),
+			);
+			let skip = count
+				.clamp(0.0, (length - state.number(CHANGE_INDEX)) as f64)
+				as u64;
+			splice_bounds(heap, &mut state, skip)
 		}
 		_ => unreachable!(),
 	};
@@ -261,17 +347,27 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 	let phase = state.data[PHASE];
 	let length = state.number(LENGTH);
 	let index = state.number(INDEX);
+	let splicing = method == Builtin::ArrayToSpliced;
 	let [receiver, output, lower, upper, replacement] = state.edges;
 	let is = |id, kind| heap.get(id).is_some_and(|record| record.kind == kind);
 	let optional = |id| id == Id::NONE || is(id, Kind::Operand);
 	heap.get(receiver).is_some_and(|receiver| {
 		receiver.kind == Kind::Operand && !coercion::is_primitive(receiver)
 	}) && length <= crate::array_output::MAX_LENGTH
+		&& state.data[SPLICE_APPLIED] <= 1
+		&& (state.data[SPLICE_APPLIED] == 0
+			|| splicing && matches!(phase, COPY_ELEMENT | APPEND_ELEMENT))
+		&& state.number(CHANGE_INDEX) <= length
+		&& (if splicing {
+			state.number(SKIP) <= length - state.number(CHANGE_INDEX)
+		} else {
+			state.number(SKIP) == 0
+		})
 		&& match phase {
 			GET_LENGTH | CONVERT_LENGTH => {
 				index == 0
 					&& length == 0
-					&& (method == Builtin::ArrayWith && optional(output)
+					&& (uses_arguments(method) && optional(output)
 						|| output == Id::NONE)
 					&& if phase == GET_LENGTH {
 						lower == Id::NONE
@@ -292,6 +388,22 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 					&& optional(output)
 					&& lower == Id::NONE
 			}
+			CONVERT_START | CONVERT_SKIP => {
+				splicing
+					&& optional(output)
+					&& lower == Id::NONE
+					&& index == 0
+					&& (phase == CONVERT_START
+						|| heap
+							.get(output)
+							.is_some_and(|arg| is(arg.edges[0], Kind::Operand)))
+			}
+			COUNT_INSERTIONS => {
+				splicing
+					&& output == Id::NONE
+					&& lower == Id::NONE
+					&& index <= u64::from(heap.end())
+			}
 			BUILD_OUTPUT | INVALID_INDEX => {
 				method != Builtin::ArrayReverse
 					&& output == Id::NONE
@@ -299,7 +411,7 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 			}
 			COPY_ELEMENT | APPEND_ELEMENT => {
 				method != Builtin::ArrayReverse
-					&& length <= u64::from(u32::MAX)
+					&& (splicing || length <= u64::from(u32::MAX))
 					&& index <= length
 					&& is(output, Kind::Array)
 					&& (phase == COPY_ELEMENT && lower == Id::NONE
@@ -309,8 +421,9 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 			}
 			_ => false,
 		}
-		&& (matches!(phase, WRITE_LOWER | WRITE_UPPER) && optional(upper)
+		&& (matches!(phase, WRITE_LOWER | WRITE_UPPER | COUNT_INSERTIONS)
+			&& optional(upper)
 			|| upper == Id::NONE)
-		&& (method == Builtin::ArrayWith && optional(replacement)
+		&& (uses_arguments(method) && optional(replacement)
 			|| replacement == Id::NONE)
 }
