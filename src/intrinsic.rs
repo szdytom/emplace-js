@@ -20,6 +20,7 @@ pub(crate) const SPREAD_ARGUMENT: usize = 6;
 pub(crate) const ERROR_OBJECT: u8 = 15;
 pub(crate) const SYMBOL: u8 = 16;
 pub(crate) const BIGINT: u8 = 17;
+pub(crate) const PROXY: u8 = 18;
 
 const BUILTIN_LOW: usize = 1;
 const BUILTIN_HIGH: usize = 4;
@@ -305,6 +306,9 @@ pub(crate) enum Builtin {
 	PromiseFinallyRejected,
 	PromiseFinallyValue,
 	PromiseFinallyThrow,
+	Proxy,
+	ProxyRevocable,
+	ProxyRevoke,
 }
 
 impl Builtin {
@@ -321,6 +325,7 @@ impl Builtin {
 			Self::PromiseFinallyValue | Self::PromiseFinallyThrow => {
 				Kind::Operand
 			}
+			Self::ProxyRevoke => Kind::ProxyRevoker,
 			Self::PromiseElementResolve | Self::PromiseElementReject => {
 				Kind::PromiseCombinatorElement
 			}
@@ -608,6 +613,9 @@ impl Builtin {
 			276 => Self::PromiseFinallyRejected,
 			277 => Self::PromiseFinallyValue,
 			278 => Self::PromiseFinallyThrow,
+			279 => Self::Proxy,
+			280 => Self::ProxyRevocable,
+			281 => Self::ProxyRevoke,
 			_ => return None,
 		})
 	}
@@ -640,6 +648,7 @@ impl Builtin {
 				| Self::RegExp
 				| Self::ErrorConstructor
 				| Self::PromiseConstructor
+				| Self::Proxy
 		)
 	}
 
@@ -1014,6 +1023,9 @@ impl Builtin {
 				("", 1.0)
 			}
 			Self::PromiseFinallyValue | Self::PromiseFinallyThrow => ("", 0.0),
+			Self::Proxy => ("Proxy", 2.0),
+			Self::ProxyRevocable => ("revocable", 2.0),
+			Self::ProxyRevoke => ("", 0.0),
 			Self::PromiseElementResolve
 			| Self::PromiseElementReject
 			| Self::PromiseResolveFunction
@@ -1168,6 +1180,7 @@ pub(crate) fn global(heap: &Heap<'_>, instruction: Record) -> Option<Record> {
 		b"Date" => return Some(callable_value(Builtin::Date)),
 		b"Iterator" => return Some(callable_value(Builtin::Iterator)),
 		b"Promise" => return Some(promise_constructor()),
+		b"Proxy" => return Some(callable_value(Builtin::Proxy)),
 		b"JSON" => {
 			operand.data[0] = NAMESPACE;
 			operand.data[1] = Namespace::Json as u8;
@@ -1270,6 +1283,7 @@ pub(crate) fn materialize(
 			crate::typed_array::constructor(heap, Some(element))?
 		}
 		Some(Builtin::ArrayBuffer) => object::array_buffer_constructor(heap)?,
+		Some(Builtin::Proxy) => crate::proxy::constructor(heap)?,
 		Some(Builtin::Date) => crate::date::constructor(heap)?,
 		Some(Builtin::Iterator) => {
 			crate::iterator_constructor::constructor(heap)?
@@ -1451,7 +1465,7 @@ pub(crate) fn is_symbol_constructor(owner: Record) -> bool {
 	Builtin::from_operand(owner) == Some(Builtin::Symbol)
 }
 
-fn number_operand(number: f64) -> Record {
+pub(crate) fn number_operand(number: f64) -> Record {
 	let mut operand = Record::new(crate::heap::Kind::Operand);
 	Value::Number(number).encode(&mut operand);
 	operand
@@ -1530,7 +1544,7 @@ pub(crate) fn callable(value: Record) -> bool {
 	matches!(
 		value.data[0],
 		SCRIPT_FUNCTION | NATIVE_FUNCTION | BUILTIN_FUNCTION
-	)
+	) || crate::proxy::callable(value)
 }
 
 pub(crate) fn is_bound(value: Record) -> bool {
@@ -1539,6 +1553,7 @@ pub(crate) fn is_bound(value: Record) -> bool {
 
 pub(crate) fn constructable(heap: &Heap<'_>, value: Record) -> bool {
 	match value.data[0] {
+		PROXY => crate::proxy::constructable(value),
 		SCRIPT_FUNCTION => {
 			crate::lexical::is_constructor(heap.read(value.edges[1]))
 		}
@@ -1574,6 +1589,7 @@ pub(crate) fn constructable(heap: &Heap<'_>, value: Record) -> bool {
 					| Builtin::String
 					| Builtin::ErrorConstructor
 					| Builtin::PromiseConstructor
+					| Builtin::Proxy
 			)
 		),
 		_ => false,
@@ -1646,6 +1662,7 @@ pub(crate) fn builtin_instance(
 
 pub(crate) fn detach_receiver(value: &mut Record) {
 	if value.data[0] == SCRIPT_FUNCTION
+		|| value.data[0] == PROXY
 		|| explicit_call(*value).is_some()
 		|| uses_object_receiver(*value)
 		|| uses_array_receiver(*value)
@@ -1787,6 +1804,9 @@ pub(crate) fn math_argument_chunk(
 }
 
 pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
+	if operand.data[0] == PROXY {
+		return crate::proxy::valid_operand(heap, operand);
+	}
 	let backed = object::backed_builtin(operand);
 	if backed && !object::valid_builtin_operand(heap, operand) {
 		return false;

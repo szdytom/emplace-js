@@ -342,10 +342,13 @@ pub(crate) enum Op {
 	PromiseSpeciesValue,
 	PromiseFinallyCallbackResult,
 	PromiseFinallyResolved,
+	ProxyExtensibilityTrap,
+	ProxyExtensibilityResult,
+	ProxyExtensibilityInvariant,
 }
 
 impl Op {
-	const ALL: [Self; 215] = [
+	const ALL: [Self; 218] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -561,6 +564,9 @@ impl Op {
 		Self::PromiseSpeciesValue,
 		Self::PromiseFinallyCallbackResult,
 		Self::PromiseFinallyResolved,
+		Self::ProxyExtensibilityTrap,
+		Self::ProxyExtensibilityResult,
+		Self::ProxyExtensibilityInvariant,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -7268,6 +7274,20 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						is(record.edges[2], Kind::PromiseSpecies)
 					}
 					Some(
+						op @ (Op::ProxyExtensibilityTrap
+						| Op::ProxyExtensibilityResult
+						| Op::ProxyExtensibilityInvariant),
+					) => {
+						crate::proxy::Extensibility::decode(record.data[1])
+							.is_some()
+							&& record.data[2] <= 1
+							&& if op == Op::ProxyExtensibilityInvariant {
+								record.edges[2] == Id::NONE
+							} else {
+								is(record.edges[2], Kind::Operand)
+							}
+					}
+					Some(
 						Op::PromiseInvokeThen
 						| Op::PromiseFinallyCallbackResult
 						| Op::PromiseFinallyResolved,
@@ -7684,6 +7704,18 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						|| record.edges[1] == record.edges[2]
 				} else if record.data[0] == Op::PromiseInvokeThen as u8 {
 					is(record.edges[1], Kind::Operand)
+				} else if matches!(
+					Op::decode(record.data[0]),
+					Some(
+						Op::ProxyExtensibilityTrap
+							| Op::ProxyExtensibilityResult
+							| Op::ProxyExtensibilityInvariant
+					)
+				) {
+					heap.get(record.edges[1]).is_some_and(|input| {
+						input.kind == Kind::Operand
+							&& input.data[0] == crate::intrinsic::PROXY
+					})
 				} else if record.data[0]
 					== Op::PromiseFinallyCallbackResult as u8
 				{

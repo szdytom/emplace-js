@@ -251,6 +251,8 @@ pub(crate) enum Kind {
 	RegExpSetUnit = 223,
 	RegExpSetCandidate = 224,
 	RegExpSetEndpoint = 225,
+	Proxy = 226,
+	ProxyRevoker = 227,
 }
 
 impl Kind {
@@ -481,6 +483,8 @@ impl Kind {
 			223 => Self::RegExpSetUnit,
 			224 => Self::RegExpSetCandidate,
 			225 => Self::RegExpSetEndpoint,
+			226 => Self::Proxy,
+			227 => Self::ProxyRevoker,
 			_ => return None,
 		})
 	}

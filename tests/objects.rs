@@ -2763,6 +2763,76 @@ fn non_extensible_objects_reject_new_properties_and_prototype_changes() {
 }
 
 #[test]
+fn proxy_extensibility_and_revocation_survive_snapshots() {
+	let mut memory = vec![0; 256 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(r#"
+		if (Proxy.name !== 'Proxy' || Proxy.length !== 2 ||
+		    Object.getPrototypeOf(Proxy) !== Function.prototype ||
+		    Object.hasOwn(Proxy, 'prototype') ||
+		    typeof new Proxy(() => 0, {}) !== 'function') throw 1;
+		let effects = '';
+		const target = {};
+		const handler = {
+			get isExtensible() {
+				effects += 'g';
+				return function (value) {
+					if (this !== handler || value !== target) throw 2;
+					effects += 'q';
+					return Reflect.isExtensible(value);
+				};
+			},
+			preventExtensions(value) {
+				if (this !== handler || value !== target) throw 3;
+				effects += 'p';
+				return Reflect.preventExtensions(value);
+			}
+		};
+		const proxy = new Proxy(target, handler);
+		const outer = new Proxy(proxy, { isExtensible: null });
+		if (!Reflect.isExtensible(outer) || Object.preventExtensions(outer) !== outer ||
+		    Object.isExtensible(proxy) || Object.isExtensible(target) || effects !== 'gqpgq') throw 4;
+		const refused = new Proxy({}, {preventExtensions() { return 0; }});
+		if (Reflect.preventExtensions(refused)) throw 5;
+		const invalid = new Proxy({}, { isExtensible() { return false; },
+			preventExtensions() { return {}; } });
+		for (const action of [() => Object.preventExtensions(refused),
+			() => Reflect.isExtensible(invalid), () => Reflect.preventExtensions(invalid),
+			() => new Proxy(null, {}), () => Proxy({}, {}), () => new Proxy({}, 1)]) {
+			try { action(); throw 6; }
+			catch (error) { if (!(error instanceof TypeError)) throw error; }
+		}
+		const revocable = Proxy.revocable(target, {
+			get isExtensible() {
+				revocable.revoke();
+				return () => false;
+			}
+		});
+		if (Object.keys(revocable).join(',') !== 'proxy,revoke' ||
+		    revocable.revoke.length !== 0 || revocable.revoke.name !== '' ||
+		    Reflect.isExtensible(revocable.proxy)) throw 7;
+		revocable.revoke();
+		try { Reflect.preventExtensions(revocable.proxy); } catch (error) {
+			if (error instanceof TypeError) throw 42;
+		}
+	"#).unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for _ in 0..2000 {
+		let status = interpreter.step(23);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &image).unwrap();
+	}
+	panic!("Proxy extensibility test did not finish");
+}
+
+#[test]
 fn sealing_and_freezing_update_own_descriptors_across_snapshots() {
 	let mut memory = [0; 96 * 1024];
 	let mut destination = [0; 96 * 1024];

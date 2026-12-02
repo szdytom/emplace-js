@@ -2758,6 +2758,24 @@ fn invoke_promise_then(
 	schedule_named_read(heap, job, resume, receiver, "then")
 }
 
+fn finish_proxy_extensibility(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	instruction: Record,
+	method: crate::proxy::Extensibility,
+	success: bool,
+) {
+	let original = heap.read(instruction.edges[1]);
+	if let Some(mut result) = method.result(original, success) {
+		let slot = job.edges[STACK];
+		result.edges[0] = heap.read(slot).edges[0];
+		heap.write(slot, result);
+		job.edges[ACTIVE] = instruction.edges[0];
+	} else {
+		raise_runtime(heap, job, TYPE);
+	}
+}
+
 fn guard_array_iterator(
 	heap: &mut Heap<'_>,
 	stack: Id,
@@ -9104,6 +9122,34 @@ fn invoke<C>(
 			)?;
 			return Ok(work);
 		}
+		Outcome::CreateProxy {
+			target,
+			handler,
+			revocable,
+		} => {
+			let value = crate::proxy::create(heap, target, handler, revocable)?;
+			job.edges[STACK] =
+				native::push_operand(heap, frame, job.edges[STACK], value);
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
+		Outcome::StartProxyExtensibility { input, method } => {
+			let Some((target, handler)) =
+				crate::proxy::parts(heap, heap.read(input))
+			else {
+				raise_runtime(heap, job, TYPE);
+				return Ok(work);
+			};
+			heap.require(4)?;
+			let mut resume = Record::new(Kind::Instruction);
+			resume.data[0] = Op::ProxyExtensibilityTrap as u8;
+			resume.data[1] = method as u8;
+			resume.edges[0] = instruction.edges[0];
+			resume.edges[1] = input;
+			resume.edges[2] = target;
+			let resume = heap.allocate(resume)?;
+			schedule_named_read(heap, job, resume, handler, method.name())?;
+			return Ok(work);
+		}
 		Outcome::StartCombinator {
 			constructor,
 			input,
@@ -11727,6 +11773,89 @@ fn execute(
 			invoke_promise_then(heap, job, next, promise, thunk, None)?;
 			return Ok(());
 		}
+		Op::ProxyExtensibilityTrap => {
+			let trap = heap.read(job.edges[STACK]);
+			let mut target = heap.read(instruction.edges[2]);
+			let mut resume = instruction;
+			resume.data[0] = Op::ProxyExtensibilityResult as u8;
+			if object::is_nullish(trap) {
+				heap.require(5)?;
+				let method =
+					crate::proxy::Extensibility::decode(instruction.data[1])
+						.unwrap();
+				resume.data[2] = 1;
+				job.edges[STACK] = trap.edges[0];
+				call_with_arguments_to(
+					heap,
+					job,
+					resume,
+					intrinsic::callable_value(method.reflect()),
+					Record::new(Kind::Operand),
+					&[target],
+				)?;
+			} else {
+				heap.require(3)?;
+				let resume = heap.allocate(resume)?;
+				target.edges[0] = job.edges[STACK];
+				let stack = heap.allocate(target)?;
+				install_accessor_call(heap, job, stack, resume, 1)?;
+			}
+			return Ok(());
+		}
+		Op::ProxyExtensibilityResult => {
+			let method =
+				crate::proxy::Extensibility::decode(instruction.data[1])
+					.unwrap();
+			let result = heap.read(job.edges[STACK]);
+			let success = truthy(heap, &result);
+			if instruction.data[2] != 0 || !method.checking() && !success {
+				finish_proxy_extensibility(
+					heap,
+					job,
+					instruction,
+					method,
+					success,
+				);
+			} else {
+				heap.require(5)?;
+				let target = heap.read(instruction.edges[2]);
+				let mut resume = instruction;
+				resume.data[0] = Op::ProxyExtensibilityInvariant as u8;
+				resume.data[2] = u8::from(method.checking() && success);
+				resume.edges[2] = Id::NONE;
+				job.edges[STACK] = result.edges[0];
+				call_with_arguments_to(
+					heap,
+					job,
+					resume,
+					intrinsic::callable_value(
+						intrinsic::Builtin::ReflectIsExtensible,
+					),
+					Record::new(Kind::Operand),
+					&[target],
+				)?;
+			}
+			return Ok(());
+		}
+		Op::ProxyExtensibilityInvariant => {
+			let method =
+				crate::proxy::Extensibility::decode(instruction.data[1])
+					.unwrap();
+			let actual = truthy(heap, &heap.read(job.edges[STACK]));
+			let expected = instruction.data[2] != 0;
+			if actual == expected {
+				finish_proxy_extensibility(
+					heap,
+					job,
+					instruction,
+					method,
+					!method.checking() || expected,
+				);
+			} else {
+				raise_runtime(heap, job, TYPE);
+			}
+			return Ok(());
+		}
 		Op::FinishAsyncThenable => {
 			stop(job, COMPLETE);
 			job.edges[STACK] = instruction.edges[2];
@@ -12882,6 +13011,7 @@ pub(crate) fn equal(left: &Record, right: &Record) -> bool {
 		| intrinsic::ARRAY
 		| intrinsic::ERROR_OBJECT
 		| intrinsic::BIGINT
+		| intrinsic::PROXY
 		| intrinsic::SYMBOL => left.edges[1] == right.edges[1],
 		_ => unreachable!(),
 	}

@@ -904,6 +904,15 @@ pub(crate) enum Outcome {
 		callback: Record,
 	},
 	PromiseExecutor(Record),
+	CreateProxy {
+		target: Record,
+		handler: Record,
+		revocable: bool,
+	},
+	StartProxyExtensibility {
+		input: Id,
+		method: crate::proxy::Extensibility,
+	},
 	StartCombinator {
 		constructor: Id,
 		input: Id,
@@ -1260,6 +1269,35 @@ pub(crate) fn step<C>(
 		}
 		INVOKE_BUILTIN => match frame_builtin(frame).unwrap() {
 			Builtin::ThrowTypeError => return (Outcome::NotCallable, 1),
+			builtin @ (Builtin::Proxy | Builtin::ProxyRevocable) => {
+				let revocable = builtin == Builtin::ProxyRevocable;
+				let pair =
+					heap.get(frame.edges[ARGUMENTS]).and_then(|target| {
+						heap.get(target.edges[0])
+							.map(|handler| (target, handler))
+					});
+				return (
+					match pair {
+						Some((target, handler))
+							if (revocable || frame.data[CONSTRUCT] != 0)
+								&& !crate::coercion::is_primitive(target)
+								&& !crate::coercion::is_primitive(handler) =>
+						{
+							Outcome::CreateProxy {
+								target,
+								handler,
+								revocable,
+							}
+						}
+						_ => Outcome::NotCallable,
+					},
+					1,
+				);
+			}
+			Builtin::ProxyRevoke => {
+				crate::proxy::revoke(heap, frame.edges[GLOBAL]);
+				return (Outcome::Return(Value::Undefined), 1);
+			}
 			Builtin::ErrorToString => {
 				let receiver = frame.edges[GLOBAL];
 				let cursor = frame.edges[NAME_CURSOR];
@@ -2111,6 +2149,17 @@ pub(crate) fn step<C>(
 				let input = heap
 					.get(frame.edges[ARGUMENTS])
 					.unwrap_or_else(|| Record::new(Kind::Operand));
+				if input.data[0] == intrinsic::PROXY {
+					return (
+						Outcome::StartProxyExtensibility {
+							input: frame.edges[ARGUMENTS],
+							method: crate::proxy::Extensibility::from_builtin(
+								operation,
+							),
+						},
+						1,
+					);
+				}
 				return (extensibility(heap, operation, input), 1);
 			}
 			operation @ (Builtin::ObjectSeal

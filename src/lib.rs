@@ -68,6 +68,7 @@ mod own_values;
 mod promise;
 mod property_definition;
 mod property_keys;
+mod proxy;
 mod reaction;
 mod regexp;
 mod string_assembly;
@@ -312,7 +313,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 268;
+const VERSION: u32 = 269;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -924,6 +925,9 @@ impl<'mem> Interpreter<'mem> {
 					}
 					Kind::PromiseFinallyContext => {
 						promise::finally::valid(&heap, record)
+					}
+					Kind::Proxy | Kind::ProxyRevoker => {
+						proxy::valid(&heap, record)
 					}
 					Kind::Registry
 					| Kind::Registration

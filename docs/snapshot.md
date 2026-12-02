@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 268 |
+| 8 | 4 | Format version, currently 269 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -257,6 +257,8 @@ All payload integers are unsigned unless otherwise specified.
 | 223 | RegExp Unicode set string unit | Optional next code point | 32-bit code point at 4 |
 | 224 | RegExp Unicode set candidate | Candidate endpoint, optional set match frame, optional control frame saved while backtracking | Input scan, membership test, or match phase at 0 |
 | 225 | RegExp Unicode set endpoint | Previous endpoint, input chunk | Input chunk offset at 0, 32-bit code point count at 4, consumed UTF-16 code unit count at 8, last code point at 12, and optional Unicode property trie node at 16 |
+| 226 | Proxy | Target and handler operands, both absent after revocation | Callable and constructable flags at 0 |
+| 227 | Proxy revoker | Optional proxy retained until revocation | |
 
 ## Evaluation state
 

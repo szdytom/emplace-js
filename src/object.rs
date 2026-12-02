@@ -1828,6 +1828,7 @@ fn valid_constructor_variant(record: Record) -> bool {
 			| Builtin::BigInt
 			| Builtin::RegExp
 			| Builtin::PromiseConstructor
+			| Builtin::Proxy
 			| Builtin::Boolean,
 		) => variant == 0,
 		_ => false,
@@ -1896,6 +1897,8 @@ pub(crate) fn valid_builtin(heap: &Heap<'_>, record: Record) -> bool {
 					instance.kind == Kind::Function
 						&& instance.data[lexical::FUNCTION_INTRINSIC] == 1
 				})
+		} else if builtin_code(record) == Some(intrinsic::Builtin::Proxy) {
+			record.edges[BUILTIN_INSTANCE] == Id::NONE
 		} else if constructor {
 			kind(record.edges[BUILTIN_INSTANCE], Kind::Object)
 		} else {
@@ -1939,6 +1942,9 @@ pub(crate) fn valid_builtin_operand(heap: &Heap<'_>, operand: Record) -> bool {
 pub(crate) fn from_id(heap: &Heap<'_>, object: Id) -> Option<Record> {
 	let backing = heap.get(object)?;
 	let tag = match backing.kind {
+		Kind::Proxy => {
+			return Some(crate::proxy::operand(object, backing.data[0]));
+		}
 		Kind::BoundFunction => return Some(crate::bound::operand(object)),
 		Kind::BuiltinObject => {
 			let mut operand = intrinsic::callable_value(builtin_code(backing)?);
@@ -1973,6 +1979,7 @@ pub(crate) fn operand_id(operand: Record) -> Option<Id> {
 		}
 		intrinsic::ORDINARY_OBJECT
 		| intrinsic::SCRIPT_FUNCTION
+		| intrinsic::PROXY
 		| intrinsic::PROMISE
 		| intrinsic::MODULE_NAMESPACE
 		| intrinsic::WEAK_REFERENCE
