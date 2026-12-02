@@ -112,6 +112,7 @@ LEADING_SCRIPT_TRIVIA = re.compile(
 )
 REFERENCE_DRIVER = Path(__file__).with_name("reference-script-profile.mjs")
 REFERENCE_DYNAMIC_IMPORT = re.compile(r"\bimport\s*\(")
+DYNAMIC_IMPORT_VALID_DIR = ("language", "expressions", "dynamic-import", "syntax", "valid")
 
 
 def disposition(path, metadata):
@@ -133,6 +134,9 @@ def disposition(path, metadata):
         return "excluded:beyond-es2025"
     if "noStrict" in flags:
         return "excluded:requires-non-strict"
+    if (path.parts[:5] == DYNAMIC_IMPORT_VALID_DIR
+            and path.name.endswith("-script-code-valid.js")):
+        return "excluded:requires-script-entry"
     if group == "harness":
         return "excluded:harness-self-test"
     if "module" in flags:
@@ -213,10 +217,14 @@ def check_script_reference(node, file, source, metadata, harness_directory):
     negative = metadata.get("negative", {})
     parse_negative = (negative.get("phase") == "parse" and negative.get("type") == "SyntaxError"
                       and DO_NOT_EVALUATE.search(source))
+    parse_positive = (file.parts[-6:-1] == DYNAMIC_IMPORT_VALID_DIR
+                      and flags == {"generated"} and not includes and not negative)
     if "raw" in flags:
         return None
     if parse_negative:
         options = ["--parse-negative"]
+    elif parse_positive:
+        options = ["--parse-positive"]
     elif (negative
             or not set(includes) <= HARNESS_OPTIONS.keys()
             or "detachArrayBuffer.js" in includes
@@ -251,7 +259,8 @@ def check_script_probe(engine, file, content, metadata, harness_directory, refer
         reference = (check_script_reference(reference_node, file, source, metadata, harness_directory)
                      if reference_node else None)
         if reference and (reference.get("assertions") == "match"
-                          or reference.get("syntax") == "match"):
+                          or reference.get("syntax") == "match"
+                          or reference.get("syntax_positive") == "match"):
             check = check_source(engine, file, content, metadata, harness_directory, exhaustive)
         else:
             check = {"result": "unrun", "reason": "requires-script-context-review"}
@@ -371,7 +380,9 @@ def main():
                 probe = entry.get("script_probe", entry.get("expression_probe", {}))
                 if (reference := probe.get("script_reference")) is not None:
                     syntax = reference.get("syntax")
+                    positive_syntax = reference.get("syntax_positive")
                     reference_checks[reference.get("assertions") or (f"syntax:{syntax}" if syntax else None)
+                                     or (f"syntax-positive:{positive_syntax}" if positive_syntax else None)
                                      or reference.get("result")
                                      or "reference-did-not-complete"] += 1
                 if manifest:

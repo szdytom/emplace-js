@@ -19,12 +19,13 @@ python3 tools/inventory-test262.py test262-checkout --manifest /tmp/emplace-test
 | Disposition | Files | Meaning |
 | --- | ---: | --- |
 | Module candidates | 684 | Declared module tests remaining after the explicit exclusions |
-| Script candidates | 38,066 | Tests whose behavior needs review before adapting to strict module entry |
+| Script candidates | 38,047 | Tests whose behavior needs review before adapting to strict module entry |
 | Annex B | 1,162 | Dedicated directories or metadata for deferred legacy web features |
 | ECMA-402 | 1,584 | Dedicated directory or explicit internationalization metadata |
 | Shared memory | 603 | SharedArrayBuffer or Atomics directory or feature metadata |
 | Beyond ES2025 | 5,349 | Later feature metadata or an identified ES2026 behavior change |
 | Requires non-strict code | 3,047 | The suite marks these tests `noStrict` |
+| Requires Script entry | 19 | Generated dynamic import cases that depend on duplicate top-level var and function declarations allowed in Scripts |
 | Harness self-tests | 116 | Tests of the Test262 harness rather than language conformance |
 | Fixtures | 231 | Dependency files marked `_FIXTURE` by the suite |
 | Total | 50,842 | JavaScript files in the pinned corpus |
@@ -198,6 +199,9 @@ For parse-negative cases with the early-error sentinel, the reference
 driver compares the parser diagnostics without evaluating the source.
 It probes the Module conversion when both parsers report the same syntax
 error.
+For generated positive dynamic import syntax tests, the current driver
+checks that both reference parsers accept the source. The Emplace JS
+probe then runs the original source through Module entry.
 The run above used Node.js v24.22.2 with `--jobs 8`. Assertion matching
 admitted 7,051 probes. Emplace JS passed 6,644 of these and failed 407.
 All 835 probes admitted by syntax matching passed.

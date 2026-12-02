@@ -10,7 +10,7 @@ const includes = requested.filter(option => !option.startsWith('--'));
 const source = readFileSync(filename, 'utf8');
 const hashbang = /^#![^\n\r\u2028\u2029]*/.exec(source)?.[0].length ?? 0;
 const strictScript = source.slice(0, hashbang) + '\n"use strict";\n' + source.slice(hashbang);
-if (requested[0] === '--parse-negative') {
+if (requested[0] === '--parse-negative' || requested[0] === '--parse-positive') {
   const parse = module => {
     try {
       if (module) new SourceTextModule(source, { identifier: filename });
@@ -22,9 +22,14 @@ if (requested[0] === '--parse-negative') {
   };
   const script = parse(false);
   const module = parse(true);
-  const matched = script.name === 'SyntaxError' && module.name === 'SyntaxError'
-    && script.message === module.message;
-  const evidence = { script: script.name, module: module.name, syntax: matched ? 'match' : 'differ' };
+  const positive = requested[0] === '--parse-positive';
+  const matched = positive ? script.name === 'parsed' && module.name === 'parsed'
+    : script.name === 'SyntaxError' && module.name === 'SyntaxError' && script.message === module.message;
+  const evidence = {
+    script: script.name,
+    module: module.name,
+    [positive ? 'syntax_positive' : 'syntax']: matched ? 'match' : 'differ',
+  };
   await new Promise(resolve => process.stdout.write(`${JSON.stringify(evidence)}\n`, resolve));
   process.exit(0);
 }

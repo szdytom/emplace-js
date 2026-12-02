@@ -61,6 +61,12 @@ test('Script evidence preserves observable assertions before probing Modules', (
     deepStrictEqual(probe('var await;', '--parse-negative'), {
       script: 'parsed', module: 'SyntaxError', syntax: 'differ',
     });
+    deepStrictEqual(probe("import('',); throw 1;", '--parse-positive'), {
+      script: 'parsed', module: 'parsed', syntax_positive: 'match',
+    });
+    deepStrictEqual(probe('var f; function f() {}', '--parse-positive'), {
+      script: 'parsed', module: 'SyntaxError', syntax_positive: 'differ',
+    });
 
     writeFileSync(join(directory, 'dep.js'), "import value from './value.json' with { type: 'json' }; await 0; export const answer = value.answer;");
     writeFileSync(join(directory, 'value.json'), '{"answer":42}');
