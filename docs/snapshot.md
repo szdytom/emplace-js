@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 213 |
+| 8 | 4 | Format version, currently 214 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -723,6 +723,9 @@ alternative can restore the capture history at its own position.
 Result construction scans capture events and copies input in separate
 steps. The native operation retains these records across calls to
 guest property accessors and primitive conversions.
+`RegExp.escape` retains a code point cursor and output writer.
+`RegExp.prototype.toString` retains the converted pattern while it
+obtains and converts the flags, then copies both strings into its output.
 
 ## Weak references
 

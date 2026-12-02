@@ -1,4 +1,5 @@
 mod compile;
+mod escape;
 mod matching;
 mod operation;
 mod result;
@@ -73,7 +74,11 @@ pub(crate) fn constructor(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 	}
 	let function = object::function_prototype_intrinsic(heap)?;
 	let parent = object::object_prototype(heap)?;
-	heap.require(object::builtin_slots(heap) + 55)?;
+	heap.require(
+		object::builtin_slots(heap)
+			+ 62
+			+ crate::symbol::well_known_slots(heap, crate::symbol::SPECIES),
+	)?;
 	let prototype = object::with_prototype(heap, parent)?;
 	let constructor = object::allocate_builtin(
 		heap,
@@ -89,6 +94,14 @@ pub(crate) fn constructor(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 		"RegExp",
 		2.0,
 	)?;
+	object::add_species_getter(heap, constructor)?;
+	object::add_intrinsic_property(
+		heap,
+		constructor,
+		"escape",
+		intrinsic::callable_value(Builtin::RegExpEscape),
+		object::WRITABLE | object::CONFIGURABLE,
+	)?;
 	object::add_intrinsic_property(
 		heap,
 		prototype,
@@ -96,9 +109,11 @@ pub(crate) fn constructor(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 		object::from_id(heap, constructor).unwrap(),
 		object::WRITABLE | object::CONFIGURABLE,
 	)?;
-	for (name, builtin) in
-		[("exec", Builtin::RegExpExec), ("test", Builtin::RegExpTest)]
-	{
+	for (name, builtin) in [
+		("exec", Builtin::RegExpExec),
+		("test", Builtin::RegExpTest),
+		("toString", Builtin::RegExpToString),
+	] {
 		object::add_intrinsic_property(
 			heap,
 			prototype,

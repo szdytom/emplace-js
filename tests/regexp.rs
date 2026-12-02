@@ -192,3 +192,60 @@ fn invalid_regexp_literals_are_early_errors() {
 		);
 	}
 }
+
+#[test]
+fn regexp_metadata_and_escape_preserve_string_and_callback_order() {
+	let source = r#"
+		const string = '7.-\t \u2028\ud800😀';
+		const escaped = RegExp.escape(string);
+		if (escaped !== '\\x37\\.\\x2d\\t\\x20\\u2028\\ud800😀' ||
+		    RegExp.escape('') !== '' || RegExp.escape('你好') !== '你好' ||
+		    RegExp.escape('a') !== '\\x61' || RegExp.escape('\\/+?[]{}()|^$*') !==
+		    '\\\\\\/\\+\\?\\[\\]\\{\\}\\(\\)\\|\\^\\$\\*') throw 1;
+		if (!new RegExp(escaped, 'u').test(string) || RegExp.escape.length !== 1 ||
+		    RegExp.escape.name !== 'escape') throw 2;
+		let coerced = false;
+		try { RegExp.escape({toString() { coerced = true; return 'x'; }}); throw 3; }
+		catch (error) { if (!(error instanceof TypeError) || coerced) throw error; }
+		let events = '';
+		const receiver = {
+			get source() {
+				events += 'source;';
+				return { toString() { events += 'convert-source;'; return 'pattern'; } };
+			},
+			get flags() {
+				events += 'flags;';
+				return { toString() { events += 'convert-flags;'; return 'g'; } };
+			},
+		};
+		if (RegExp.prototype.toString.call(receiver) !== '/pattern/g' ||
+		    events !== 'source;convert-source;flags;convert-flags;' ||
+		    new RegExp('/\n', 'gi').toString() !== '/\\/\\n/gi') throw 4;
+		const descriptor = Object.getOwnPropertyDescriptor(RegExp, Symbol.species);
+		if (RegExp[Symbol.species] !== RegExp || descriptor.get.call(42) !== 42 ||
+		    descriptor.enumerable || !descriptor.configurable) throw 5;
+		throw 42;
+	"#;
+	let mut memory = vec![0; 160 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1200 {
+		let status = interpreter.step(13);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter =
+			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("RegExp metadata evaluation did not finish");
+}

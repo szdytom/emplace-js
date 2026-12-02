@@ -134,11 +134,6 @@ fn word(point: u32, flags: u8) -> bool {
 		.is_ok_and(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
-fn space(point: u32) -> bool {
-	matches!(point, 0x09..=0x0d | 0x20 | 0xa0 | 0x1680 | 0x2000..=0x200a
-		| 0x2028 | 0x2029 | 0x202f | 0x205f | 0x3000 | 0xfeff)
-}
-
 fn in_range(point: u32, first: u32, last: u32, flags: u8) -> bool {
 	let range = first..=last;
 	if range.contains(&point) {
@@ -171,7 +166,9 @@ fn range_matches(range: Record, point: u32, flags: u8) -> bool {
 			(0x30..=0x39).contains(&point)
 		}
 		value if value == CharacterKind::Word as u8 => word(point, flags),
-		value if value == CharacterKind::Space as u8 => space(point),
+		value if value == CharacterKind::Space as u8 => {
+			escape::whitespace(point)
+		}
 		_ => unreachable!(),
 	};
 	matched != (range.data[NEGATED] != 0)

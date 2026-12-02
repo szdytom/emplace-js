@@ -254,6 +254,8 @@ pub(crate) enum Builtin {
 	RegExpFlag,
 	RegExpFlags,
 	RegExpSource,
+	RegExpEscape,
+	RegExpToString,
 }
 
 impl Builtin {
@@ -484,6 +486,8 @@ impl Builtin {
 			223 => Self::RegExpFlag,
 			224 => Self::RegExpFlags,
 			225 => Self::RegExpSource,
+			226 => Self::RegExpEscape,
+			227 => Self::RegExpToString,
 			_ => return None,
 		})
 	}
@@ -513,6 +517,8 @@ impl Builtin {
 				| Self::RegExpFlag
 				| Self::RegExpFlags
 				| Self::RegExpSource
+				| Self::RegExpEscape
+				| Self::RegExpToString
 		)
 	}
 
@@ -555,6 +561,7 @@ impl Builtin {
 				| Self::RegExpFlag
 				| Self::RegExpFlags
 				| Self::RegExpSource
+				| Self::RegExpToString
 				| Self::NumberValueOf
 				| Self::NumberToString
 				| Self::NumberToLocaleString
@@ -732,6 +739,8 @@ impl Builtin {
 			Self::RegExpFlag => (crate::regexp::flag_name(method)?, 0.0),
 			Self::RegExpFlags => ("get flags", 0.0),
 			Self::RegExpSource => ("get source", 0.0),
+			Self::RegExpEscape => ("escape", 1.0),
+			Self::RegExpToString => ("toString", 0.0),
 			Self::NumberValueOf => ("valueOf", 0.0),
 			Self::NumberToString => ("toString", 1.0),
 			Self::NumberToLocaleString => ("toLocaleString", 0.0),

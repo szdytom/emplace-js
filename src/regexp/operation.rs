@@ -31,6 +31,14 @@ const SOURCE_COPY: u8 = 13;
 const RETURN_INPUT: u8 = 14;
 const RETURN_BOOLEAN: u8 = 15;
 const TYPE_ERROR: u8 = 16;
+const ESCAPE_START: u8 = 17;
+const ESCAPE_COPY: u8 = 18;
+const READ_SOURCE: u8 = 19;
+const CONVERT_SOURCE: u8 = 20;
+const READ_FLAGS: u8 = 21;
+const CONVERT_FLAGS: u8 = 22;
+const STRINGIFY_PATTERN: u8 = 23;
+const STRINGIFY_FLAGS: u8 = 24;
 
 pub(crate) enum Step {
 	Pending,
@@ -93,6 +101,12 @@ pub(crate) fn start(
 		Builtin::RegExpFlag => FLAG,
 		Builtin::RegExpFlags => FLAGS_PROPERTIES,
 		Builtin::RegExpSource => SOURCE,
+		Builtin::RegExpEscape => {
+			state.edges[FIRST] = arguments;
+			state.edges[SECOND] = Id::NONE;
+			ESCAPE_START
+		}
+		Builtin::RegExpToString => READ_SOURCE,
 		_ => unreachable!(),
 	};
 	heap.allocate(state)
@@ -321,10 +335,64 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			}
 		}
 		SOURCE_COPY => source_step(heap, &mut state)?,
+		ESCAPE_START => {
+			if first.data[0] != intrinsic::TEXT {
+				Step::Type
+			} else {
+				state.edges[SECOND] = heap.read(first.edges[1]).edges[0];
+				state.edges[CURSOR] = text::start_output(heap)?;
+				state.data[MODE] = ESCAPE_COPY;
+				Step::Pending
+			}
+		}
+		ESCAPE_COPY => {
+			let position = Position {
+				chunk: second,
+				offset: state.data[OFFSET],
+			};
+			if let Some((point, next)) = position.read(heap, true) {
+				escape::write(heap, cursor, point, state.data[ESCAPED] == 0)?;
+				state.data[ESCAPED] = 1;
+				state.edges[SECOND] = next.chunk;
+				state.data[OFFSET] = next.offset;
+				Step::Pending
+			} else {
+				Step::Done(text::output(heap, cursor))
+			}
+		}
+		READ_SOURCE if crate::coercion::is_primitive(first) => Step::Type,
+		READ_SOURCE => Step::Read(first, "source"),
+		READ_FLAGS => Step::Read(first, "flags"),
+		CONVERT_SOURCE | CONVERT_FLAGS => {
+			Step::Convert(Instruction::ToString, operand(heap, second))
+		}
+		STRINGIFY_PATTERN | STRINGIFY_FLAGS => stringify(heap, &mut state)?,
 		_ => unreachable!(),
 	};
 	heap.write(id, state);
 	Ok(result)
+}
+
+fn stringify(
+	heap: &mut Heap<'_>,
+	state: &mut Record,
+) -> Result<Step, MemoryError> {
+	let writer = state.edges[CURSOR];
+	if writer == Id::NONE {
+		heap.require(3)?;
+		let writer = text::start_output(heap)?;
+		text::write_ascii(heap, writer, b"/")?;
+		text::append_text(heap, writer, state.edges[EXTRA]);
+		state.edges[CURSOR] = writer;
+	} else if let text::Build::Done(value) = text::step(heap, writer)? {
+		if state.data[MODE] == STRINGIFY_FLAGS {
+			return Ok(Step::Done(text::operand(value)));
+		}
+		text::write_ascii(heap, writer, b"/")?;
+		text::append_text(heap, writer, state.edges[SECOND]);
+		state.data[MODE] = STRINGIFY_FLAGS;
+	}
+	Ok(Step::Pending)
 }
 
 fn source_step(
@@ -422,6 +490,23 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) {
 			}
 			state.data[VARIANT] += 1;
 			FLAGS_PROPERTIES
+		}
+		READ_SOURCE => {
+			state.edges[SECOND] = slot;
+			CONVERT_SOURCE
+		}
+		CONVERT_SOURCE => {
+			state.edges[SECOND] = Id::NONE;
+			state.edges[EXTRA] = value.edges[1];
+			READ_FLAGS
+		}
+		READ_FLAGS => {
+			state.edges[SECOND] = slot;
+			CONVERT_FLAGS
+		}
+		CONVERT_FLAGS => {
+			state.edges[SECOND] = value.edges[1];
+			STRINGIFY_PATTERN
 		}
 		_ => unreachable!(),
 	};
@@ -523,6 +608,41 @@ pub(super) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 				.valid(heap)
 				&& is(heap, cursor, Kind::TextBuilder)
 				&& extra == Id::NONE
+		}
+		ESCAPE_START => {
+			builtin == Builtin::RegExpEscape
+				&& second == Id::NONE
+				&& cursor == Id::NONE
+				&& extra == Id::NONE
+		}
+		ESCAPE_COPY => {
+			builtin == Builtin::RegExpEscape
+				&& Position {
+					chunk: second,
+					offset: state.data[OFFSET],
+				}
+				.valid(heap)
+				&& is(heap, cursor, Kind::TextBuilder)
+				&& extra == Id::NONE
+		}
+		READ_SOURCE | CONVERT_SOURCE => {
+			builtin == Builtin::RegExpToString
+				&& optional(heap, second, Kind::Operand)
+				&& extra == Id::NONE
+				&& cursor == Id::NONE
+		}
+		READ_FLAGS | CONVERT_FLAGS => {
+			builtin == Builtin::RegExpToString
+				&& optional(heap, second, Kind::Operand)
+				&& is(heap, extra, Kind::Text)
+				&& cursor == Id::NONE
+		}
+		STRINGIFY_PATTERN | STRINGIFY_FLAGS => {
+			builtin == Builtin::RegExpToString
+				&& is(heap, second, Kind::Text)
+				&& is(heap, extra, Kind::Text)
+				&& (state.data[MODE] == STRINGIFY_PATTERN && cursor == Id::NONE
+					|| is(heap, cursor, Kind::TextBuilder))
 		}
 		_ => false,
 	}
