@@ -10,6 +10,10 @@ const asynchronous = requested.includes('--async');
 const fixtures = requested.includes('--fixtures');
 const includes = requested.filter(option => !option.startsWith('--'));
 const source = readFileSync(filename, 'utf8');
+const globalProperty = requested.includes('--global-property');
+const moduleSource = globalProperty
+  ? source.replace(/^verifyProperty\(this, /m, 'verifyProperty(globalThis, ')
+  : source;
 const hashbang = /^#![^\n\r\u2028\u2029]*/.exec(source)?.[0].length ?? 0;
 const strictDirective = '\n"use strict";\n';
 const makeStrictScript = input => input.slice(0, hashbang) + strictDirective + input.slice(hashbang);
@@ -209,7 +213,7 @@ async function run(module, traced, identifier = filename) {
     const loader = fixtures ? fixtureLoader(context) : undefined;
     const importModuleDynamically = loader?.importModuleDynamically;
     if (module) {
-      const entry = new SourceTextModule(source, { context, identifier, importModuleDynamically });
+      const entry = new SourceTextModule(moduleSource, { context, identifier, importModuleDynamically });
       if (loader) {
         await loader.evaluateEntry(entry);
       } else {
@@ -273,7 +277,7 @@ if (script.result === 'complete' && module.result === 'complete') {
     evidence.assertions = 'incomplete';
   } else if (!original.assertions.length) {
     evidence.assertions = adapted.assertions.length ? 'differ' : 'none';
-    if (evidence.assertions === 'none') {
+    if (evidence.assertions === 'none' && !globalProperty) {
       const guards = [...source.matchAll(/\bthrow\s+new\s+Test262Error\s*\(/g)];
       if (asynchronous) guards.push(...source.matchAll(/\$DONE\s*\(\s*[^\s)]/g));
       if (guards.length) {

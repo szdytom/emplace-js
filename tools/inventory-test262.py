@@ -124,9 +124,15 @@ LEADING_SCRIPT_TRIVIA = re.compile(
 )
 REFERENCE_DRIVER = Path(__file__).with_name("reference-script-profile.mjs")
 REFERENCE_DYNAMIC_IMPORT = re.compile(r"\bimport\s*\(")
+GLOBAL_PROPERTY_SETUP = re.compile(r"^verifyProperty\(this, ", re.MULTILINE)
 DYNAMIC_IMPORT_VALID_DIR = ("language", "expressions", "dynamic-import", "syntax", "valid")
 DYNAMIC_IMPORT_INVALID_DIR = ("language", "expressions", "dynamic-import", "syntax", "invalid")
 DYNAMIC_IMPORT_USAGE_DIR = ("language", "expressions", "dynamic-import", "usage")
+NON_STRICT_RECEIVER_CASES = frozenset(
+    f"built-ins/Function/prototype/{method}/S15.3.4.{section}_A3_T{case}.js"
+    for method, section in (("apply", 3), ("call", 4))
+    for case in (1, 2, 3, 4, 5, 7, 9)
+)
 SCRIPT_ENTRY_CASES = frozenset(f"language/{name}" for name in (
     "expressions/await/await-BindingIdentifier-in-global.js",
     "expressions/await/await-in-function.js",
@@ -182,7 +188,7 @@ def disposition(path, metadata, source):
         return "excluded:shared-memory"
     if features & LATER_FEATURES or path.as_posix() in LATER_REGEXP_PROTOCOL_CASES:
         return "excluded:beyond-es2025"
-    if "noStrict" in flags:
+    if "noStrict" in flags or path.as_posix() in NON_STRICT_RECEIVER_CASES:
         return "excluded:requires-non-strict"
     script_import = (
         path.parts[:5] == DYNAMIC_IMPORT_VALID_DIR
@@ -215,7 +221,8 @@ def run_source(command, timeout=10):
     return completed.stdout.strip(), None
 
 
-def check_source(engine, file, content, metadata, harness_directory, exhaustive=False):
+def check_source(engine, file, content, metadata, harness_directory, exhaustive=False,
+                 global_property=False):
     flags = metadata.get("flags", ())
     negative = metadata.get("negative", {})
     includes = set(metadata.get("includes", ()))
@@ -260,6 +267,8 @@ def check_source(engine, file, content, metadata, harness_directory, exhaustive=
         for filename, option in HARNESS_OPTIONS.items():
             if filename in includes:
                 harness += f"+{option}"
+        if global_property:
+            harness += "+global-property"
     else:
         return {"result": "unrun", "reason": "requires-runtime-harness"}
 
@@ -282,7 +291,7 @@ def check_source(engine, file, content, metadata, harness_directory, exhaustive=
     return check
 
 
-def check_script_reference(node, file, source, metadata, harness_directory):
+def check_script_reference(node, file, source, metadata, harness_directory, global_property):
     flags = set(metadata.get("flags", ()))
     includes = metadata.get("includes", ())
     negative = metadata.get("negative", {})
@@ -310,6 +319,8 @@ def check_script_reference(node, file, source, metadata, harness_directory):
         return None
     else:
         options = ["--async"] if "async" in flags else []
+        if global_property:
+            options.append("--global-property")
         if "dynamic-import" in metadata.get("features", ()) or REFERENCE_DYNAMIC_IMPORT.search(source):
             options.append("--fixtures")
         options.extend(includes)
@@ -334,13 +345,21 @@ def check_script_probe(engine, file, content, metadata, harness_directory, refer
                        exhaustive=False):
     source = FRONTMATTER.sub("", content, count=1)
     if SCRIPT_CONTEXT.search(source, LEADING_SCRIPT_TRIVIA.match(source).end()):
-        reference = (check_script_reference(reference_node, file, source, metadata, harness_directory)
+        global_property = (
+            "built-ins" in file.parts[:-1]
+            and (file.name == "prop-desc.js" or file.parts[-2:] == ("Proxy", "proxy.js"))
+            and "propertyHelper.js" in metadata.get("includes", ())
+            and len(GLOBAL_PROPERTY_SETUP.findall(source)) == 1
+        )
+        reference = (check_script_reference(reference_node, file, source, metadata,
+                                            harness_directory, global_property)
                      if reference_node else None)
         if reference and (reference.get("assertions") == "match"
                           or reference.get("guard_coverage") == "match"
                           or reference.get("syntax") == "match"
                           or reference.get("syntax_positive") == "match"):
-            check = check_source(engine, file, content, metadata, harness_directory, exhaustive)
+            check = check_source(engine, file, content, metadata, harness_directory,
+                                 exhaustive, global_property)
         else:
             check = {"result": "unrun", "reason": "requires-script-context-review"}
         if reference is not None:

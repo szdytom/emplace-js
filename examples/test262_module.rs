@@ -309,6 +309,7 @@ enum Harness {
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Includes {
 	property_helper: bool,
+	global_property: bool,
 	async_helpers: bool,
 	detach_buffer: bool,
 	typed_arrays: bool,
@@ -482,7 +483,14 @@ fn drive(
 			includes,
 		)?;
 	}
-	let source = std::fs::read_to_string(entry)?;
+	let mut source = std::fs::read_to_string(entry)?;
+	if includes.global_property {
+		source = source.replacen(
+			"\nverifyProperty(this, ",
+			"\nverifyProperty(globalThis, ",
+			1,
+		);
+	}
 	interpreter
 		.start_named_module(ENTRY, &source)
 		.map_err(|error| format!("start evaluation: {error:?}"))?;
@@ -639,6 +647,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 			"detach-buffer" => &mut includes.detach_buffer,
 			"async-helpers" => &mut includes.async_helpers,
 			"property-helper" => &mut includes.property_helper,
+			"global-property" => &mut includes.global_property,
 			"typed-arrays" => &mut includes.typed_arrays,
 			"byte-conversions" => &mut includes.byte_conversions,
 			"nans" => &mut includes.nans,

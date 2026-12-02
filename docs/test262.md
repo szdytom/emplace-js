@@ -19,12 +19,12 @@ python3 tools/inventory-test262.py test262-checkout --manifest /tmp/emplace-test
 | Disposition | Files | Meaning |
 | --- | ---: | --- |
 | Module candidates | 684 | Declared module tests remaining after the explicit exclusions |
-| Script candidates | 37,831 | Tests whose behavior needs review before adapting to strict module entry |
+| Script candidates | 37,817 | Tests whose behavior needs review before adapting to strict module entry |
 | Annex B | 1,162 | Dedicated directories or metadata for deferred legacy web features |
 | ECMA-402 | 1,584 | Dedicated directory or explicit internationalization metadata |
 | Shared memory | 603 | SharedArrayBuffer or Atomics directory or feature metadata |
 | Beyond ES2025 | 5,349 | Later feature metadata or an identified ES2026 behavior change |
-| Requires non-strict code | 3,047 | The suite marks these tests `noStrict` |
+| Requires non-strict code | 3,061 | The suite marks most `noStrict`. Fourteen additional tests require non-strict receiver substitution. |
 | Requires Script entry | 73 | Dynamic import, grammar, and global declaration cases that depend on Script semantics |
 | Requires multiple realms | 162 | Realm tests that call the `$262.createRealm()` host hook |
 | Harness self-tests | 116 | Tests of the Test262 harness rather than language conformance |
@@ -44,6 +44,11 @@ review moved 47 pending candidates into this group and preserved every
 previously run case. It also identified five tests of global declaration
 instantiation. These exercise declaration collisions with existing global
 bindings or duplicate global function declarations across Script entries.
+
+The receiver substitution cases invoke generated functions through
+`Function.prototype.call` or `Function.prototype.apply`. They check that
+a null or undefined receiver is replaced by the global object in
+non-strict code. A strict function preserves the supplied receiver.
 
 The realm cases compare values, constructors, prototypes, errors, or
 evaluation environments from distinct realms in one JavaScript program.
@@ -234,6 +239,10 @@ specifier and attribute rules as the Emplace JS driver. Each reference
 run uses its own module cache and realm.
 Matching nonempty traces allow the original source to run against Emplace
 JS. The manifest records the reference outcome for each attempted case.
+The 34 built-in global descriptor checks use `globalThis` as the receiver
+of their top-level `verifyProperty` call. Their original strict Script and
+adapted Module runs produce identical assertion traces. Emplace JS runs
+the same adaptation and reports its observed outcomes.
 For positive tests that signal failure with a guarded `Test262Error` or
 `$DONE(error)`, the reference driver can compare V8's precise block
 coverage. Both runs must finish successfully, record the same execution

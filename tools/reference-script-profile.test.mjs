@@ -22,6 +22,11 @@ test('Script evidence preserves observable assertions before probing Modules', (
         print(error ? 'Test262:AsyncTestFailure' : 'Test262:AsyncTestComplete');
       }
     `);
+    writeFileSync(join(directory, 'propertyHelper.js'), `
+      function verifyProperty(object, name, descriptor) {
+        assert.sameValue(Object.getOwnPropertyDescriptor(object, name).value, descriptor.value);
+      }
+    `);
     const probe = (text, ...options) => {
       writeFileSync(source, text);
       return JSON.parse(execFileSync(process.execPath, [
@@ -34,6 +39,9 @@ test('Script evidence preserves observable assertions before probing Modules', (
     });
     deepStrictEqual(probe('assert.sameValue(this, globalThis);'), {
       script: 'complete', module: 'throw',
+    });
+    deepStrictEqual(probe("verifyProperty(this, 'Infinity', { value: Infinity });", '--global-property', 'propertyHelper.js'), {
+      script: 'complete', module: 'complete', assertions: 'match', assertion_count: 2,
     });
     equal(probe('if (this === globalThis) assert(true);').assertions, 'differ');
     equal(probe('const number = 42;').assertions, 'none');
