@@ -32,6 +32,7 @@ const CAPTURE_COUNT: usize = 4;
 
 const NEXT: usize = 0;
 const ALTERNATE: usize = 1;
+const PREVIOUS_REFERENCE: usize = 2;
 const ARGUMENT: usize = 4;
 const LIMIT: usize = 8;
 const FIRST_CAPTURE: usize = 12;
@@ -279,8 +280,14 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			let Some(op) = Op::decode(record.data[0]) else {
 				return false;
 			};
-			record.edges[2..].iter().all(|&edge| edge == Id::NONE)
+			record.edges[3..].iter().all(|&edge| edge == Id::NONE)
 				&& optional(heap, record.edges[NEXT], Kind::RegExpInstruction)
+				&& (record.edges[PREVIOUS_REFERENCE] == Id::NONE
+					|| op == Op::Backreference
+						&& is_backreference(
+							heap,
+							record.edges[PREVIOUS_REFERENCE],
+						))
 				&& record.data[NEGATED] <= 1
 				&& match op {
 					Op::Accept => {
@@ -309,6 +316,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							next.kind == Kind::RegExpInstruction
 								&& next.data[0] == Op::Repeat as u8
 						}) && record.edges[ALTERNATE] == Id::NONE
+					}
+					Op::Backreference => {
+						record.word(ARGUMENT) != 0
+							&& record.edges[ALTERNATE] == Id::NONE
 					}
 					_ => record.edges[ALTERNATE] == Id::NONE,
 				}
@@ -348,10 +359,11 @@ enum Op {
 	Repeat,
 	RepeatEnd,
 	Accept,
+	Backreference,
 }
 
 impl Op {
-	const ALL: [Self; 13] = [
+	const ALL: [Self; 14] = [
 		Self::Next,
 		Self::Choice,
 		Self::Character,
@@ -365,6 +377,7 @@ impl Op {
 		Self::Repeat,
 		Self::RepeatEnd,
 		Self::Accept,
+		Self::Backreference,
 	];
 
 	fn decode(value: u8) -> Option<Self> {
@@ -376,6 +389,13 @@ impl Op {
 		node.data[0] = self as u8;
 		node
 	}
+}
+
+fn is_backreference(heap: &Heap<'_>, id: Id) -> bool {
+	heap.get(id).is_some_and(|record| {
+		record.kind == Kind::RegExpInstruction
+			&& record.data[0] == Op::Backreference as u8
+	})
 }
 
 #[derive(Clone, Copy)]

@@ -123,7 +123,8 @@ fn regexp_rejects_invalid_patterns_and_flags_and_respects_index_writes() {
 	let source = r#"
 		for (const [pattern, flags] of [
 			['(', ''], ['[z-a]', ''], ['a{3,2}', ''], ['a**', ''],
-			['a', 'gg'], ['a', 'uv'], ['a', 'z'],
+			['a', 'gg'], ['a', 'uv'], ['a', 'z'], ['(a)\\2', 'u'],
+			['\\9999999999999999999999', 'v'], ['[\\1]', 'u'],
 		]) {
 			try { new RegExp(pattern, flags); throw 1; }
 			catch (error) { if (!(error instanceof SyntaxError)) throw error; }
@@ -154,6 +155,47 @@ fn regexp_rejects_invalid_patterns_and_flags_and_respects_index_writes() {
 		}
 	}
 	panic!("RegExp validation did not finish");
+}
+
+#[test]
+fn regexp_decimal_backreferences_resume_capture_lookup_and_comparison() {
+	let source = r#"
+		const value = 'abcdefghijklmnopqrstuvwxyz😀0123456789';
+		const repeated = /^(.*)\1$/du.exec(value + value);
+		if (repeated[1] !== value || repeated.indices[1][1] !== value.length ||
+		    repeated.indices[0][1] !== 2 * value.length) throw 1;
+		if (!/^(a|ab)\1$/.test('abab') || /^(a|ab)\1$/.test('aba')) throw 2;
+		if (!/^\1(a)$/.test('a') || !/^(a\1b)$/.test('ab') ||
+		    !/^(a)?\1b$/.test('b') || !/^(a(b)?)+\2$/.test('aba')) throw 3;
+		if (!/^(.)\1$/u.test('😀😀') || /^(.)\1$/u.test('😀😁') ||
+		    !/^(σ)\1$/iu.test('Σς') || !/^(a)\1\b/.test('aa!')) throw 4;
+		if (!/^(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)(l)\12$/.test('abcdefghijkll') ||
+		    !new RegExp('^(a)\\1{2}$').test('aaa')) throw 5;
+		if (!/^(a*)\1$/.test('') || !/^(a)\1*?$/.test('aaaa')) throw 6;
+		throw 42;
+	"#;
+	let mut memory = vec![0; 256 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..3000 {
+		let status = interpreter.step(7);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter =
+			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("RegExp backreference evaluation did not finish");
 }
 
 #[test]

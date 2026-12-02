@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 216 |
+| 8 | 4 | Format version, currently 217 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -205,14 +205,14 @@ All payload integers are unsigned unless otherwise specified.
 | 171 | Private name context | Enclosing class context or eval environment, class body scope instruction, class outer scope instruction | |
 | 172 | Private name check | Next check, private name token, starting class context, eval environment, or preceding declaration, optional declaration being checked for duplicates | |
 | 173 | RegExp program | Original pattern text, entry instruction | Flag bits in `dgimsuvy` order at 0, ready flag at 1, 32-bit capture count at 4 |
-| 174 | RegExp compilation | Program, current source chunk, innermost group, optional character class instruction | Phase at 0, source chunk offset at 1, digit seen flag at 2, and 32-bit quantifier limits at 4 and 8 |
+| 174 | RegExp compilation | Program, current source chunk, innermost group, optional character class instruction, unvalidated decimal backreference list | Phase at 0, source chunk offset at 1, digit seen flag at 2, and 32-bit quantifier limits at 4 and 8. Decimal escapes accumulate a capture number at 4. |
 | 175 | RegExp compilation group | Parent group, open alternative, shared join, current instruction tail, optional latest atom | 32-bit capture count before the latest atom at 4 |
-| 176 | RegExp instruction | Next instruction, optional alternate instruction or class range list | Operation at 0, negated or lazy flag at 1, 32-bit character, capture number, or repetition minimum at 4. A repetition also records its maximum at 8 and the capture interval to clear at 12 and 16. |
+| 176 | RegExp instruction | Next instruction, optional alternate instruction or class range list, preceding unvalidated backreference | Operation at 0, negated or lazy flag at 1, 32-bit character, capture number, or repetition minimum at 4. A repetition also records its maximum at 8 and the capture interval to clear at 12 and 16. |
 | 177 | RegExp class range | Next range | Character kind at 0, negation at 1, 32-bit inclusive range endpoints at 4 and 8 |
 | 178 | RegExp match | Program, input text, candidate start chunk, active match position, first saved alternative | Phase at 0, candidate chunk offset at 1, 32-bit candidate index, previous input point, and requested start index at 4, 8, and 12 |
-| 179 | RegExp match position | Instruction, input chunk, capture history, active iteration, optional class range or next saved alternative | Input offset at 0, class scan flag at 1, 32-bit code unit index and previous input point at 4 and 8 |
+| 179 | RegExp match position | Instruction, input chunk, capture history, active iteration, optional class range, backreference scan cursor, or next saved alternative | Input offset at 0, scan state at 1, 32-bit code unit index and previous input point at 4 and 8. Backreference scans retain the capture end or the remaining code unit count at 12, and their text cursor offset at 2. |
 | 180 | RegExp repetition | Outer repetition, repetition instruction | 32-bit iteration count and start index at 4 and 8 |
-| 181 | RegExp capture event | Previous event | Event kind at 0, 32-bit group number or first group to clear at 4, and 32-bit input position or exclusive group bound at 8 |
+| 181 | RegExp capture event | Previous event, input chunk when opening a capture | Event kind at 0, opening input offset at 1, 32-bit group number or first group to clear at 4, and 32-bit input position or exclusive group bound at 8 |
 | 182 | RegExp result construction | Result array, optional indices array, capture event cursor, optional text writer, input chunk | Phase at 0, source offset at 1, and 32-bit capture number, capture start and end, and input cursor index at 4, 8, 12, and 16 |
 | 183 | RegExp native operation | Pattern or receiver operand, argument or converted input or source cursor, compiler or matcher or text writer, pattern operand or text or callable or result builder, optional construction prototype | Phase and built-in at 0 and 1, flag variant or next flag at 2, source offset and escape state at 3 and 4, accumulated flag bits or Boolean result at 5, construction flag at 6, 32-bit converted last index at 8 |
 | 184 | RegExp instance | Ready program, own `lastIndex` property | |
@@ -721,6 +721,9 @@ RegExp compilation retains the current input position and the open
 group stack. A match retains the next instruction, input position,
 saved alternatives, repetition state, and capture history. Each
 alternative can restore the capture history at its own position.
+The compiler checks decimal backreferences after it knows the capture
+count. Matching a backreference resumes through capture events and
+compares its input against the saved capture cursor one point at a time.
 Result construction scans capture events and copies input in separate
 steps. The native operation retains these records across calls to
 guest property accessors and primitive conversions.

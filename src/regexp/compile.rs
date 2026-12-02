@@ -5,6 +5,7 @@ const PROGRAM: usize = 0;
 const INPUT: usize = 1;
 const GROUP: usize = 2;
 const CLASS_NODE: usize = 3;
+const REFERENCES: usize = 4;
 const MODE: usize = 0;
 const OFFSET: usize = 1;
 const DIGITS: usize = 2;
@@ -16,6 +17,7 @@ const PATTERN_BODY: u8 = 1;
 const CHARACTER_CLASS: u8 = 2;
 const QUANTIFIER_MIN: u8 = 3;
 const QUANTIFIER_MAX: u8 = 4;
+const DECIMAL_ESCAPE: u8 = 5;
 
 const PARENT: usize = 0;
 const CHOICE: usize = 1;
@@ -388,6 +390,8 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 		if !class_step(heap, &mut state, position, flags)? {
 			return Ok(Step::Invalid);
 		}
+	} else if state.data[MODE] == DECIMAL_ESCAPE {
+		decimal_escape(heap, &mut state, program, position)?;
 	} else if state.data[MODE] != PATTERN_BODY {
 		if !quantifier_step(heap, &mut state, program, position)? {
 			return Ok(Step::Invalid);
@@ -401,10 +405,20 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 		if group.edges[PARENT] != Id::NONE {
 			return Ok(Step::Invalid);
 		}
-		link(heap, group.edges[TAIL], group.edges[JOIN]);
-		program.data[PROGRAM_READY] = 1;
-		heap.write(program_id, program);
-		return Ok(Step::Done(program_id));
+		let reference = state.edges[REFERENCES];
+		if reference == Id::NONE {
+			link(heap, group.edges[TAIL], group.edges[JOIN]);
+			program.data[PROGRAM_READY] = 1;
+			heap.write(program_id, program);
+			return Ok(Step::Done(program_id));
+		}
+		let mut node = heap.read(reference);
+		if node.word(ARGUMENT) > program.word(CAPTURE_COUNT) {
+			return Ok(Step::Invalid);
+		}
+		state.edges[REFERENCES] = node.edges[PREVIOUS_REFERENCE];
+		node.edges[PREVIOUS_REFERENCE] = Id::NONE;
+		heap.write(reference, node);
 	}
 	heap.write(id, state);
 	Ok(Step::Pending)
@@ -420,9 +434,12 @@ pub(super) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			is(heap, record.edges[PROGRAM], Kind::RegExpProgram)
 				&& position.valid(heap)
 				&& is(heap, record.edges[GROUP], Kind::RegExpGroup)
-				&& record.edges[4] == Id::NONE
+				&& (record.edges[REFERENCES] == Id::NONE
+					|| is_backreference(heap, record.edges[REFERENCES]))
 				&& record.data[DIGITS] <= 1
-				&& record.data[MODE] <= QUANTIFIER_MAX
+				&& record.data[MODE] <= DECIMAL_ESCAPE
+				&& (record.data[MODE] != DECIMAL_ESCAPE
+					|| record.word(MINIMUM) != 0)
 				&& if record.data[MODE] == CHARACTER_CLASS {
 					heap.get(record.edges[CLASS_NODE]).is_some_and(|node| {
 						node.kind == Kind::RegExpInstruction
@@ -487,6 +504,31 @@ fn quantifier_step(
 	}
 	seek(state, next);
 	Ok(true)
+}
+
+fn decimal_escape(
+	heap: &mut Heap<'_>,
+	state: &mut Record,
+	program: Record,
+	position: Position,
+) -> Result<(), MemoryError> {
+	let number = state.word(MINIMUM);
+	if let Some((digit @ b'0'..=b'9', next)) = position.ascii(heap) {
+		state.set_word(
+			MINIMUM,
+			number
+				.saturating_mul(10)
+				.saturating_add(u32::from(digit - b'0')),
+		);
+		seek(state, next);
+	} else {
+		let mut node = Op::Backreference.instruction();
+		node.set_word(ARGUMENT, number);
+		node.edges[PREVIOUS_REFERENCE] = state.edges[REFERENCES];
+		state.edges[REFERENCES] = atom(heap, *state, program, node, true)?;
+		state.data[MODE] = PATTERN_BODY;
+	}
+	Ok(())
 }
 
 fn pattern_step(
@@ -560,6 +602,13 @@ fn pattern_step(
 			let mut node = Op::WordBoundary.instruction();
 			node.data[NEGATED] = u8::from(boundary == b'B');
 			atom(heap, *state, program, node, false)?;
+			next = after;
+		}
+		Some(b'\\')
+			if let Some((digit @ b'1'..=b'9', after)) = next.ascii(heap) =>
+		{
+			state.data[MODE] = DECIMAL_ESCAPE;
+			state.set_word(MINIMUM, u32::from(digit - b'0'));
 			next = after;
 		}
 		Some(b']' | b'}') if unicode => return Ok(false),

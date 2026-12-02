@@ -159,7 +159,7 @@ pub(super) fn step(
 				state.set_word(END, end);
 				state.data[MODE] = FIND_START;
 			}
-			CapturePart::Start(start) if state.data[MODE] == FIND_START => {
+			CapturePart::Start(start, _) if state.data[MODE] == FIND_START => {
 				let end = state.word(END);
 				prepare_copy(heap, &mut state, input, start, end);
 			}
