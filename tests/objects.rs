@@ -7,6 +7,40 @@ use emplace_js::{
 };
 
 #[test]
+fn retains_thrown_object_identity_after_snapshot_restore() {
+	let mut memory = [0; 24 * 1024];
+	let mut destination = [0; 24 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	let module = ModuleId(1);
+	interpreter
+		.start_named_module(module, "export const marker = {}; throw marker;")
+		.unwrap();
+	assert_eq!(interpreter.thrown_object(), Ok(None));
+	assert_eq!(
+		interpreter.step(10_000),
+		StepStatus::Failed(ScriptError::Thrown(Value::Undefined))
+	);
+	let mut image = vec![0; interpreter.snapshot_size()];
+	interpreter.capture(&mut image).unwrap();
+	let mut restored = Interpreter::restore(&mut destination, &image).unwrap();
+	let thrown = restored.thrown_object().unwrap().unwrap();
+	let Some(HostValue::Object(exported)) =
+		restored.module_export(module, "marker").unwrap()
+	else {
+		panic!("missing exported marker");
+	};
+	assert!(restored.same_object(thrown, exported).unwrap());
+	restored.release(thrown).unwrap();
+	restored.release(exported).unwrap();
+	restored.start_module("throw 17;").unwrap();
+	assert_eq!(
+		restored.step(10_000),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(17.0)))
+	);
+	assert_eq!(restored.thrown_object(), Ok(None));
+}
+
+#[test]
 fn reflect_set_resumes_setters_and_reports_rejected_writes() {
 	let mut memory = vec![0; 384 * 1024];
 	let mut destination = vec![0; memory.len()];

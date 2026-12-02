@@ -3,8 +3,8 @@ use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 
 use emplace_js::{
-	BindingId, Interpreter, ModuleId, NativeAction, NativeBinding, NativeFrame,
-	NativeStep, ScriptError, StepStatus, Value,
+	BindingId, HostValue, Interpreter, ModuleId, NativeAction, NativeBinding,
+	NativeFrame, NativeStep, ScriptError, StepStatus, Value,
 };
 
 const ENTRY: ModuleId = ModuleId(1);
@@ -300,6 +300,7 @@ enum Harness {
 	Bare,
 	EarlyError,
 	Assertions,
+	AssertionsTest262Error,
 	AssertionsAsync,
 	AssertionsCompareArray,
 	AssertionsAsyncCompareArray,
@@ -568,6 +569,14 @@ fn drive(
 					ScriptError::Reference { .. } => "runtime:ReferenceError",
 					ScriptError::Type => "runtime:TypeError",
 					ScriptError::Range => "runtime:RangeError",
+					ScriptError::Thrown(_)
+						if matches!(
+							harness,
+							Harness::AssertionsTest262Error
+						) =>
+					{
+						return classify_thrown_harness_error(&mut interpreter);
+					}
 					ScriptError::Thrown(_) => "runtime:throw",
 					_ => "execution-error",
 				});
@@ -576,6 +585,33 @@ fn drive(
 		}
 	}
 	Ok("work-limit")
+}
+
+fn classify_thrown_harness_error(
+	interpreter: &mut Interpreter<'_>,
+) -> Result<&'static str, Box<dyn std::error::Error>> {
+	let Some(handle) = interpreter
+		.thrown_object()
+		.map_err(|error| format!("retain thrown object: {error:?}"))?
+	else {
+		return Ok("runtime:throw");
+	};
+	interpreter
+		.define_global("$test262ThrownObject", HostValue::Object(handle))
+		.map_err(|error| format!("inspect thrown object: {error:?}"))?;
+	interpreter
+		.release(handle)
+		.map_err(|error| format!("release thrown object: {error:?}"))?;
+	interpreter
+		.start_module(
+			"if ($test262ThrownObject.constructor !== Test262Error) throw 0;",
+		)
+		.map_err(|error| format!("start error inspection: {error:?}"))?;
+	Ok(if interpreter.step(100_000) == StepStatus::Complete {
+		"runtime:Test262Error"
+	} else {
+		"runtime:throw"
+	})
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -621,6 +657,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 			Harness::EarlyError
 		}
 		("assertions", false) => Harness::Assertions,
+		("assertions-test262-error", false) => Harness::AssertionsTest262Error,
 		("assertions-async", false) => Harness::AssertionsAsync,
 		("assertions", true) => Harness::AssertionsCompareArray,
 		("assertions-async", true) => Harness::AssertionsAsyncCompareArray,
@@ -743,6 +780,17 @@ mod tests {
 			("missing;", Harness::Assertions, "runtime:ReferenceError"),
 			("null.x;", Harness::Assertions, "runtime:TypeError"),
 			("new Array(-1);", Harness::Assertions, "runtime:RangeError"),
+			(
+				"throw new Test262Error('expected');",
+				Harness::AssertionsTest262Error,
+				"runtime:Test262Error",
+			),
+			(
+				"throw new Error('different constructor');",
+				Harness::AssertionsTest262Error,
+				"runtime:throw",
+			),
+			("throw 0;", Harness::AssertionsTest262Error, "runtime:throw"),
 			(
 				"import data from './data.json' with { type: 'json' }; assert.sameValue(data.n, 42);",
 				Harness::Assertions,

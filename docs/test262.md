@@ -122,8 +122,10 @@ subclass factory so it can construct the same typed-array subclasses
 through the strict-only dynamic function API.
 [Pinned resizable buffer helper](https://github.com/tc39/test262/blob/6a73fa8f114611269ce4442e8f19a31239cb3827/harness/resizableArrayBufferUtils.js)
 The runner also checks synchronous runtime negatives for `RangeError`,
-`ReferenceError`, and `TypeError`. It compares the uncaught error class
-against the test metadata.
+`ReferenceError`, `TypeError`, and `Test262Error`. It compares the uncaught
+error class with the test metadata. For `Test262Error` it retains the
+uncaught object and compares its constructor with the pinned harness
+constructor.
 The runner supplies a simulated clock that advances one millisecond on
 each read.
 The example starts with 2 MiB of interpreter memory and up to two

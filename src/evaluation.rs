@@ -9,7 +9,8 @@ use crate::native::{self, HostTick, NativeBinding, Outcome};
 use crate::object::{self, PropertyKey};
 use crate::syntax::{self, LexStep};
 use crate::{
-	Interpreter, MemoryError, ScriptError, StartError, StepStatus, Value, error,
+	Interpreter, MemoryError, ObjectError, ObjectHandle, ScriptError,
+	StartError, StepStatus, Value, error,
 };
 use crate::{
 	array, array_length, buffer, date, export_resolution, finalizer, generated,
@@ -103,6 +104,30 @@ impl Interpreter<'_> {
 	/// compiler work begins when the host calls [`Self::step`].
 	pub fn start_module(&mut self, source: &str) -> Result<(), StartError> {
 		start(self, None, source)
+	}
+
+	/// Retains the object thrown by the current module, if any.
+	///
+	/// An unfinished evaluation, a primitive throw, or a failure without a
+	/// JavaScript object returns `Ok(None)`. Release a returned handle when the
+	/// host has finished using it.
+	pub fn thrown_object(
+		&mut self,
+	) -> Result<Option<ObjectHandle>, ObjectError> {
+		let job = self.heap.read(self.root).edges[JOB];
+		let Some(value) = self
+			.heap
+			.get(job)
+			.filter(|job| catchable(job.data[0]))
+			.and_then(|job| self.heap.get(job.edges[NATIVE]))
+			.filter(|value| value.kind == Kind::Operand)
+		else {
+			return Ok(None);
+		};
+		let value = intrinsic::materialize_method_owner(&mut self.heap, value)?;
+		object::operand_id(value)
+			.map(|id| self.retain(id))
+			.transpose()
 	}
 
 	/// Drives the current evaluation with at most the supplied logical work.

@@ -86,7 +86,7 @@ HARNESS_OPTIONS = {
     "sm/non262-shell.js": "sm-shell",
     "sm/non262-JSON-shell.js": "sm-json",
 }
-RUNTIME_ERROR_TYPES = {"RangeError", "ReferenceError", "TypeError"}
+RUNTIME_ERROR_TYPES = {"RangeError", "ReferenceError", "TypeError", "Test262Error"}
 RESOURCE_LIMITS = {"work-limit", "memory-exhausted"}
 EXPRESSION_GROUPS = frozenset({
     "addition",
@@ -245,7 +245,10 @@ def check_source(engine, file, content, metadata, harness_directory, exhaustive=
           and ("async" in flags) == async_completion
           and set(ASSERTION_PROPERTIES.findall(source)) <= assertion_methods):
         expected = f"runtime:{negative['type']}" if runtime_negative else "complete"
-        harness = "assertions-async" if "async" in flags else "assertions"
+        if runtime_negative and negative["type"] == "Test262Error":
+            harness = "assertions-test262-error"
+        else:
+            harness = "assertions-async" if "async" in flags else "assertions"
         if detach:
             includes.add("detachArrayBuffer.js")
         for filename, option in HARNESS_OPTIONS.items():
