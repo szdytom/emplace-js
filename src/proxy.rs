@@ -234,6 +234,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	}
 }
 pub(crate) mod call;
+pub(crate) mod descriptor;
 pub(crate) mod get;
 pub(crate) mod property;
 pub(crate) mod prototype;

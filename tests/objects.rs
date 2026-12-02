@@ -3231,6 +3231,82 @@ fn proxy_membership_and_deletion_resume_and_enforce_target_invariants() {
 }
 
 #[test]
+fn proxy_descriptors_observe_field_order_and_resume_nested_invariants() {
+	let mut memory = vec![0; 512 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(r#"
+		const check = (ok, stage) => { if (!ok) throw stage; };
+		const target = {};
+		Object.defineProperty(target, 'frozen', { value: 'iced' });
+		Object.preventExtensions(target);
+		let trace = '';
+		const inner = new Proxy(target, {
+			getOwnPropertyDescriptor(object, key) {
+				trace += 'target:' + key + ';';
+				return Reflect.getOwnPropertyDescriptor(object, key);
+			},
+			isExtensible(object) {
+				trace += 'extensible;';
+				return Reflect.isExtensible(object);
+			}
+		});
+		const report = new Proxy({ value: 'ic' + 'ed' }, {
+			has(object, key) {
+				trace += 'has:' + key + ';';
+				return Reflect.has(object, key);
+			},
+			get(object, key, receiver) {
+				trace += 'get:' + key + ';';
+				return Reflect.get(object, key, receiver);
+			}
+		});
+		const handler = { getOwnPropertyDescriptor(object, key) {
+			check(object === inner && this === handler, 1);
+			trace += 'report:' + key + ';';
+			return key === 'frozen' ? report : undefined;
+		}};
+		const proxy = new Proxy(inner, handler);
+		const result = Reflect.getOwnPropertyDescriptor(proxy, 'frozen');
+		check(result.value === 'iced' && result.writable === false, 2);
+		check(result.enumerable === false && result.configurable === false, 3);
+		check(Object.getPrototypeOf(result) === Object.prototype, 4);
+		check(trace === 'report:frozen;target:frozen;extensible;has:enumerable;has:configurable;' +
+			'has:value;get:value;has:writable;has:get;has:set;', 5);
+		check(Object.hasOwn(proxy, 'frozen'), 6);
+		check(Object.prototype.hasOwnProperty.call(proxy, 'frozen'), 7);
+		check(!Object.prototype.propertyIsEnumerable.call(proxy, 'frozen'), 8);
+		check(!Object.hasOwn(proxy, 'missing'), 9);
+		const brokenRead = new Proxy(inner, { get() { return false; } });
+		try { brokenRead.frozen; throw 10; }
+		catch (error) { check(error instanceof TypeError, 11); }
+		const counterfeit = new Proxy(target, { getOwnPropertyDescriptor() { return { value: 'other' }; } });
+		try { Object.getOwnPropertyDescriptor(counterfeit, 'frozen'); throw 12; }
+		catch (error) { check(error instanceof TypeError, 13); }
+		const brokenAccessor = new Proxy({}, { getOwnPropertyDescriptor() { return { get: 3, configurable: true }; } });
+		try { Object.getOwnPropertyDescriptor(brokenAccessor, 'absent'); throw 14; }
+		catch (error) { check(error instanceof TypeError, 15); }
+		const madeUp = new Proxy({}, { getOwnPropertyDescriptor() { return { value: 42, configurable: true, enumerable: true }; } });
+		check(Object.prototype.propertyIsEnumerable.call(madeUp, 'key'), 16);
+		check(Reflect.getOwnPropertyDescriptor(madeUp, 'key').value === 42, 17);
+		throw 42;
+	"#).unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for _ in 0..2600 {
+		let status = interpreter.step(31);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &image).unwrap();
+	}
+	panic!("Proxy own-property descriptor did not finish");
+}
+
+#[test]
 fn sealing_and_freezing_update_own_descriptors_across_snapshots() {
 	let mut memory = [0; 96 * 1024];
 	let mut destination = [0; 96 * 1024];

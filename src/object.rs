@@ -2429,7 +2429,7 @@ pub(crate) fn descriptor_object(
 	descriptor(heap, [(first_name, first), (second_name, second)], flags)
 }
 
-fn descriptor(
+pub(crate) fn descriptor(
 	heap: &mut Heap<'_>,
 	fields: [(&str, Record); 2],
 	flags: u8,

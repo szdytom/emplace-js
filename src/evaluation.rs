@@ -2937,6 +2937,246 @@ fn proxy_property_test(
 	)
 }
 
+fn start_proxy_descriptor(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	next: Id,
+	proxy: Record,
+	key: Record,
+	query: crate::proxy::descriptor::Query,
+) -> Result<(), MemoryError> {
+	let Some((target, handler)) = crate::proxy::parts(heap, proxy) else {
+		raise_runtime(heap, job, TYPE);
+		return Ok(());
+	};
+	heap.require(6)?;
+	let mut resume = Record::new(Kind::Instruction);
+	resume.data[0] = Op::ProxyDescriptor as u8;
+	resume.edges[0] = next;
+	resume.edges[2] =
+		crate::proxy::descriptor::start(heap, target, key, query)?;
+	let resume = heap.allocate(resume)?;
+	schedule_named_read(heap, job, resume, handler, "getOwnPropertyDescriptor")
+}
+
+fn finish_proxy_descriptor(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	instruction: Record,
+	mut value: Record,
+) {
+	let slot = job.edges[STACK];
+	value.edges[0] = heap.read(slot).edges[0];
+	heap.write(slot, value);
+	job.edges[ACTIVE] = instruction.edges[0];
+}
+
+fn request_descriptor_method(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	resume: Record,
+	rest: Id,
+	method: intrinsic::Builtin,
+	args: &[Record],
+) -> Result<(), MemoryError> {
+	heap.require(4 + args.len() as u32)?;
+	job.edges[STACK] = rest;
+	call_with_arguments_to(
+		heap,
+		job,
+		resume,
+		intrinsic::callable_value(method),
+		Record::new(Kind::Operand),
+		args,
+	)
+}
+
+fn request_descriptor_field(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	mut resume: Record,
+	rest: Id,
+	field: (&str, Record),
+	presence: bool,
+) -> Result<(), MemoryError> {
+	use crate::proxy::descriptor::Phase;
+	heap.require(8)?;
+	let (name, receiver) = field;
+	let key = text::operand(text::ascii(heap, name)?);
+	let method = if presence {
+		resume.data[1] = Phase::FieldPresence as u8;
+		intrinsic::Builtin::ReflectHas
+	} else {
+		resume.data[1] = Phase::FieldValue as u8;
+		intrinsic::Builtin::ReflectGet
+	};
+	request_descriptor_method(heap, job, resume, rest, method, &[receiver, key])
+}
+
+fn proxy_descriptor_step(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	instruction: Record,
+) -> Result<(), MemoryError> {
+	use crate::proxy::descriptor::{self, Compatibility, Phase};
+	let state = instruction.edges[2];
+	let phase = Phase::decode(instruction.data[1]).unwrap();
+	let mut resume = instruction;
+	let slot = job.edges[STACK];
+	if phase == Phase::NextField {
+		if let Some(field) = descriptor::field(heap, state) {
+			return request_descriptor_field(
+				heap, job, resume, slot, field, true,
+			);
+		}
+		match descriptor::compatibility(heap, state) {
+			Compatibility::Valid => {
+				heap.require(10)?;
+				let mut result = descriptor::complete(heap, state)?;
+				result.edges[0] = slot;
+				job.edges[STACK] = heap.allocate(result)?;
+				job.edges[ACTIVE] = instruction.edges[0];
+			}
+			Compatibility::Invalid => raise_runtime(heap, job, TYPE),
+			Compatibility::Compare(left, right) => {
+				resume.data[1] = Phase::Compare as u8;
+				request_descriptor_method(
+					heap,
+					job,
+					resume,
+					slot,
+					intrinsic::Builtin::ObjectIs,
+					&[left, right],
+				)?;
+			}
+		}
+		return Ok(());
+	}
+	let value = heap.read(slot);
+	let args = descriptor::target_key(heap, state);
+	let missing = Record::new(Kind::Operand);
+	match phase {
+		Phase::Trap if object::is_nullish(value) => {
+			resume.data[1] = Phase::Forwarded as u8;
+			request_descriptor_method(
+				heap,
+				job,
+				resume,
+				value.edges[0],
+				intrinsic::Builtin::ReflectGetOwnPropertyDescriptor,
+				&args,
+			)?;
+		}
+		Phase::Trap => {
+			heap.require(4)?;
+			resume.data[1] = Phase::Reported as u8;
+			let resume = heap.allocate(resume)?;
+			let mut stack = slot;
+			for mut argument in args {
+				argument.edges[0] = stack;
+				stack = heap.allocate(argument)?;
+			}
+			install_accessor_call(heap, job, stack, resume, 2)?;
+		}
+		Phase::Reported => {
+			if crate::coercion::is_primitive(value)
+				&& !descriptor::undefined(value)
+			{
+				raise_runtime(heap, job, TYPE);
+				return Ok(());
+			}
+			heap.require(6)?;
+			descriptor::save(heap, state, slot, true);
+			resume.data[1] = Phase::Current as u8;
+			request_descriptor_method(
+				heap,
+				job,
+				resume,
+				value.edges[0],
+				intrinsic::Builtin::ReflectGetOwnPropertyDescriptor,
+				&args,
+			)?;
+		}
+		Phase::Current => {
+			if descriptor::undefined(descriptor::reported(heap, state)) {
+				if descriptor::undefined(value) {
+					let result = descriptor::result(heap, state, missing);
+					finish_proxy_descriptor(heap, job, instruction, result);
+					return Ok(());
+				}
+				if !descriptor::descriptor_flag(heap, value, b"configurable") {
+					raise_runtime(heap, job, TYPE);
+					return Ok(());
+				}
+			}
+			heap.require(5)?;
+			descriptor::save(heap, state, slot, false);
+			resume.data[1] = Phase::Extensible as u8;
+			request_descriptor_method(
+				heap,
+				job,
+				resume,
+				value.edges[0],
+				intrinsic::Builtin::ReflectIsExtensible,
+				&args[..1],
+			)?;
+		}
+		Phase::Extensible => {
+			let extensible = truthy(heap, &value);
+			if descriptor::undefined(descriptor::reported(heap, state)) {
+				if extensible {
+					let result = descriptor::result(heap, state, missing);
+					finish_proxy_descriptor(heap, job, instruction, result);
+				} else {
+					raise_runtime(heap, job, TYPE);
+				}
+			} else {
+				heap.require(2)?;
+				descriptor::build(heap, state, extensible)?;
+				resume.data[1] = Phase::NextField as u8;
+				job.edges[STACK] = value.edges[0];
+				job.edges[ACTIVE] = heap.allocate(resume)?;
+			}
+		}
+		Phase::FieldPresence if truthy(heap, &value) => {
+			let field = descriptor::field(heap, state).unwrap();
+			request_descriptor_field(
+				heap,
+				job,
+				resume,
+				value.edges[0],
+				field,
+				false,
+			)?;
+		}
+		Phase::FieldPresence | Phase::FieldValue => {
+			heap.require(1)?;
+			let observed = (phase == Phase::FieldValue).then_some(slot);
+			if !descriptor::advance_field(heap, state, observed) {
+				raise_runtime(heap, job, TYPE);
+				return Ok(());
+			}
+			resume.data[1] = Phase::NextField as u8;
+			job.edges[STACK] = value.edges[0];
+			job.edges[ACTIVE] = heap.allocate(resume)?;
+		}
+		Phase::Compare => {
+			if truthy(heap, &value) {
+				let result = descriptor::complete(heap, state)?;
+				finish_proxy_descriptor(heap, job, instruction, result);
+			} else {
+				raise_runtime(heap, job, TYPE);
+			}
+		}
+		Phase::Forwarded => {
+			let result = descriptor::result(heap, state, value);
+			finish_proxy_descriptor(heap, job, instruction, result);
+		}
+		Phase::NextField => unreachable!(),
+	}
+	Ok(())
+}
+
 fn finish_proxy_prototype(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
@@ -6730,15 +6970,34 @@ fn invoke<C>(
 				convert_native_key(heap, job, frame, key_id, key, cursor)?;
 				return Ok(work);
 			}
-			if !own && owner.data[0] == intrinsic::PROXY {
-				start_proxy_property_test(
-					heap,
-					job,
-					instruction.edges[0],
-					owner,
-					key,
-					crate::proxy::property::Test::Has,
-				)?;
+			if owner.data[0] == intrinsic::PROXY {
+				if own {
+					use crate::proxy::descriptor::Query;
+					let query = if describe {
+						Query::Descriptor
+					} else if enumerable {
+						Query::Enumerable
+					} else {
+						Query::Own
+					};
+					start_proxy_descriptor(
+						heap,
+						job,
+						instruction.edges[0],
+						owner,
+						key,
+						query,
+					)?;
+				} else {
+					start_proxy_property_test(
+						heap,
+						job,
+						instruction.edges[0],
+						owner,
+						key,
+						crate::proxy::property::Test::Has,
+					)?;
+				}
 				return Ok(work);
 			}
 			let result = match has_property(
@@ -12334,6 +12593,9 @@ fn execute(
 				raise_runtime(heap, job, TYPE);
 			}
 			return Ok(());
+		}
+		Op::ProxyDescriptor => {
+			return proxy_descriptor_step(heap, job, instruction);
 		}
 		Op::ProxyPropertyTest => {
 			return proxy_property_test(heap, job, instruction);
