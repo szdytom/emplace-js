@@ -117,7 +117,7 @@ The inventory tool accepts `--jobs N` to run separate cases concurrently
 and writes the manifest in path order.
 
 The standard and extended diagnostic covers 679 module checks using
-interpreter and inventory runner commit `e45cbeb`.
+interpreter and inventory runner commit `45318f9`.
 
 | Check | Passed | Failed |
 | --- | ---: | ---: |
@@ -152,9 +152,8 @@ the module checks.
 
 | Expression probes | Cases |
 | --- | ---: |
-| Passed | 848 |
-| Failed | 2 |
-| Awaiting Script context review | 32 |
+| Passed | 879 |
+| Failed | 3 |
 | Total selected | 882 |
 
 The probe manifest includes individual outcomes and reasons for unrun
@@ -175,9 +174,9 @@ interpreter and runner commits as the module checks.
 
 | Script probe outcome | Cases |
 | --- | ---: |
-| Passed | 34,929 |
-| Failed | 2,131 |
-| Unrun pending Script context review | 875 |
+| Passed | 35,217 |
+| Failed | 2,139 |
+| Unrun pending Script context review | 579 |
 | Unrun pending runtime harness support | 110 |
 
 The pass count includes 4,011 early-error probes and 32 passes on the
@@ -216,10 +215,12 @@ For generated positive dynamic import syntax tests, the current driver
 checks that both reference parsers accept the source. The Emplace JS
 probe then runs the original source through Module entry.
 The run above used Node.js v24.22.2 with `--jobs 10`. Assertion matching
-admitted 7,078 probes. Emplace JS passed 6,671 of these and failed 407.
+admitted 7,078 probes. Emplace JS passed 6,677 of these and failed 401.
+Failure-branch coverage admitted 296 additional cases. Emplace JS passed
+269 of these and failed 27.
 All 835 matched early-error probes and all 76 matched positive syntax
 probes passed.
-The reference check left 757 attempted cases pending because a run did
+The reference check left 461 attempted cases pending because a run did
 not complete, the tests recorded no assertions, or the results differed.
 [Node.js VM documentation](https://nodejs.org/download/release/v24.0.0/docs/api/vm.html)
 

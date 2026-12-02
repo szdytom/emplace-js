@@ -394,7 +394,9 @@ def main():
                 if (reference := probe.get("script_reference")) is not None:
                     syntax = reference.get("syntax")
                     positive_syntax = reference.get("syntax_positive")
-                    reference_checks[reference.get("assertions") or (f"syntax:{syntax}" if syntax else None)
+                    guard_coverage = reference.get("guard_coverage")
+                    reference_checks[(f"guard-coverage:{guard_coverage}" if guard_coverage else None)
+                                     or reference.get("assertions") or (f"syntax:{syntax}" if syntax else None)
                                      or (f"syntax-positive:{positive_syntax}" if positive_syntax else None)
                                      or reference.get("result")
                                      or "reference-did-not-complete"] += 1

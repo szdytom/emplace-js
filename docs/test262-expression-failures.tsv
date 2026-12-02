@@ -1,3 +1,4 @@
 file	harness	expected	actual
 language/expressions/logical-and/tco-right.js	assertions+tail-call-limit	complete	memory-exhausted
+language/expressions/logical-not/S9.2_A6_T2.js	assertions	complete	parse:SyntaxError
 language/expressions/logical-or/tco-right.js	assertions+tail-call-limit	complete	memory-exhausted
