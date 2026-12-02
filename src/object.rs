@@ -1554,7 +1554,7 @@ fn builtin_index(record: Record) -> Option<u8> {
 		intrinsic::Builtin::Number if variant == 0 => Some(19),
 		intrinsic::Builtin::Iterator if variant == 0 => Some(20),
 		intrinsic::Builtin::BigInt if variant == 0 => Some(21),
-		intrinsic::Builtin::RegExp if variant == 0 => Some(22),
+		intrinsic::Builtin::RegExp if variant == 0 => Some(24),
 		_ => None,
 	}
 }

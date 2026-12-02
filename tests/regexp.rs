@@ -1,6 +1,47 @@
 use emplace_js::{Interpreter, ScriptError, StepStatus, Value};
 
 #[test]
+fn regexp_and_bigint_typed_arrays_share_a_snapshot_realm() {
+	let source = r#"
+		globalThis.pattern = /a/;
+		globalThis.signed = new BigInt64Array([-1n]);
+		globalThis.unsigned = new BigUint64Array([-1n]);
+	"#;
+	let mut memory = vec![0; 128 * 1024];
+	let mut restored_memory = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	let mut status = StepStatus::BudgetExhausted;
+	for _ in 0..100 {
+		status = interpreter.step(64);
+		if status != StepStatus::BudgetExhausted {
+			break;
+		}
+	}
+	assert_eq!(status, StepStatus::Complete);
+	let mut image = vec![0; interpreter.snapshot_size()];
+	interpreter.capture(&mut image).unwrap();
+	let mut interpreter =
+		Interpreter::restore(&mut restored_memory, &image).unwrap();
+	interpreter
+		.start_module(
+			"if (pattern.test('a') && signed[0] === -1n &&
+			    unsigned[0] === 18446744073709551615n) throw 42;",
+		)
+		.unwrap();
+	for _ in 0..100 {
+		status = interpreter.step(64);
+		if status != StepStatus::BudgetExhausted {
+			break;
+		}
+	}
+	assert_eq!(
+		status,
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
 fn regexp_compilation_backtracking_and_capture_results_survive_snapshots() {
 	let source = r#"
 		const pattern = new RegExp('^(a|ab)+?([0-9]{2,3})$', 'igd');
