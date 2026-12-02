@@ -3,6 +3,7 @@ mod escape;
 mod matching;
 mod operation;
 mod result;
+mod search;
 
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::intrinsic::{self, Builtin};
@@ -77,8 +78,9 @@ pub(crate) fn constructor(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 	let parent = object::object_prototype(heap)?;
 	heap.require(
 		object::builtin_slots(heap)
-			+ 62
-			+ crate::symbol::well_known_slots(heap, crate::symbol::SPECIES),
+			+ 63
+			+ crate::symbol::well_known_slots(heap, crate::symbol::SPECIES)
+			+ crate::symbol::well_known_slots(heap, crate::symbol::SEARCH),
 	)?;
 	let prototype = object::with_prototype(heap, parent)?;
 	let constructor = object::allocate_builtin(
@@ -123,6 +125,15 @@ pub(crate) fn constructor(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 			object::WRITABLE | object::CONFIGURABLE,
 		)?;
 	}
+	let search = crate::symbol::well_known(heap, crate::symbol::SEARCH)?;
+	object::set_data_property(
+		heap,
+		prototype,
+		Id::NONE,
+		object::PropertyKey::Symbol(search),
+		intrinsic::callable_value(Builtin::RegExpSearch),
+		object::WRITABLE | object::CONFIGURABLE,
+	)?;
 	for (index, name) in FLAG_NAMES.into_iter().enumerate() {
 		let mut getter = intrinsic::callable_value(Builtin::RegExpFlag);
 		getter.data[3] = index as u8;

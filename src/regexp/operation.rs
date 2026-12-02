@@ -44,12 +44,15 @@ const READ_MATCH: u8 = 25;
 const READ_PATTERN_OBJECT: u8 = 26;
 const READ_FLAGS_OBJECT: u8 = 27;
 const CONVERT_PATTERN_OBJECT: u8 = 28;
+const RETURN_EXEC: u8 = 29;
+const INTERNAL_CALL: u8 = 1;
 
 pub(crate) enum Step {
 	Pending,
 	Convert(Instruction, Record),
 	Read(Record, &'static str),
 	ReadSymbol(Record, usize),
+	Write(Record, &'static str, Record),
 	Call {
 		method: Record,
 		receiver: Record,
@@ -60,7 +63,7 @@ pub(crate) enum Step {
 	Syntax,
 }
 
-fn operand(heap: &Heap<'_>, id: Id) -> Record {
+pub(super) fn operand(heap: &Heap<'_>, id: Id) -> Record {
 	heap.get(id).unwrap_or_else(|| Record::new(Kind::Operand))
 }
 
@@ -69,10 +72,24 @@ fn undefined(value: Record) -> bool {
 		&& Value::decode(&value) == Some(Value::Undefined)
 }
 
-fn scalar(value: Value) -> Record {
+pub(super) fn scalar(value: Value) -> Record {
 	let mut operand = Record::new(Kind::Operand);
 	value.encode(&mut operand);
 	operand
+}
+
+pub(super) fn internal_call(
+	builtin: Builtin,
+	receiver: Record,
+	argument: Record,
+) -> Step {
+	let mut method = intrinsic::callable_value(builtin);
+	method.data[3] = INTERNAL_CALL;
+	Step::Call {
+		method,
+		receiver,
+		argument,
+	}
 }
 
 pub(crate) fn start(
@@ -95,11 +112,17 @@ pub(crate) fn start(
 			state.edges[SECOND] = operand(heap, arguments).edges[0];
 			state.edges[PROTOTYPE] = prototype;
 			state.data[CONSTRUCTING] = u8::from(constructing);
-			if crate::coercion::is_primitive(operand(heap, arguments)) {
+			if variant == INTERNAL_CALL
+				|| crate::coercion::is_primitive(operand(heap, arguments))
+			{
 				PATTERN_TEXT
 			} else {
 				READ_MATCH
 			}
+		}
+		Builtin::RegExpExec if variant == INTERNAL_CALL => {
+			state.edges[SECOND] = operand(heap, arguments).edges[1];
+			TEST_READ
 		}
 		Builtin::RegExpExec | Builtin::RegExpTest => INPUT_TEXT,
 		Builtin::RegExpFlag => FLAG,
@@ -111,6 +134,9 @@ pub(crate) fn start(
 			ESCAPE_START
 		}
 		Builtin::RegExpToString => READ_SOURCE,
+		Builtin::RegExpSearch | Builtin::StringSearchRegExp => {
+			super::search::entry(builtin)
+		}
 		_ => unreachable!(),
 	};
 	heap.allocate(state)
@@ -155,6 +181,9 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 	let second = state.edges[SECOND];
 	let cursor = state.edges[CURSOR];
 	let builtin = Builtin::decode(state.data[BUILTIN]).unwrap();
+	if super::search::supports(builtin) {
+		return super::search::step(heap, id, state);
+	}
 	let test = builtin == Builtin::RegExpTest;
 	let instance = backing(heap, first);
 	let result = match state.data[MODE] {
@@ -173,12 +202,15 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			}
 		}
 		RETURN_INPUT => Step::Done(first),
+		RETURN_EXEC => Step::Done(operand(heap, state.edges[EXTRA])),
 		RETURN_BOOLEAN => {
 			Step::Done(scalar(Value::Boolean(state.data[FLAGS_READ] != 0)))
 		}
 		TYPE_ERROR => Step::Type,
 		PATTERN_TEXT => {
-			if let Some(instance) = instance {
+			if let Some(instance) =
+				instance.filter(|_| state.data[VARIANT] != INTERNAL_CALL)
+			{
 				let program = instance.edges[INSTANCE_PROGRAM];
 				if undefined(operand(heap, second)) {
 					return Ok(Step::Done(create(
@@ -449,6 +481,11 @@ fn source_step(
 
 pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) {
 	let mut state = heap.read(id);
+	let builtin = Builtin::decode(state.data[BUILTIN]).unwrap();
+	if super::search::supports(builtin) {
+		super::search::receive(heap, id, state, slot);
+		return;
+	}
 	let value = heap.read(slot);
 	state.data[MODE] = match state.data[MODE] {
 		READ_MATCH => {
@@ -522,11 +559,14 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) {
 		TEST_CALL => {
 			let null = value.data[0] == intrinsic::PRIMITIVE
 				&& Value::decode(&value) == Some(Value::Null);
-			if null || !crate::coercion::is_primitive(value) {
+			if !null && crate::coercion::is_primitive(value) {
+				TYPE_ERROR
+			} else if builtin == Builtin::RegExpTest {
 				state.data[FLAGS_READ] = u8::from(!null);
 				RETURN_BOOLEAN
 			} else {
-				TYPE_ERROR
+				state.edges[EXTRA] = slot;
+				RETURN_EXEC
 			}
 		}
 		INDEX_NUMBER => {
@@ -570,6 +610,9 @@ pub(super) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 	else {
 		return false;
 	};
+	if super::search::supports(builtin) {
+		return super::search::valid(heap, state, builtin);
+	}
 	if !optional(heap, state.edges[FIRST], Kind::Operand)
 		|| state.data[ESCAPED] > 1
 		|| state.data[CONSTRUCTING] > u8::from(builtin == Builtin::RegExp)
@@ -610,8 +653,11 @@ pub(super) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 				&& cursor == Id::NONE
 				&& extra == Id::NONE
 		}
-		TEST_READ | TEST_CALL | RETURN_BOOLEAN | TYPE_ERROR => {
-			builtin == Builtin::RegExpTest
+		TEST_READ | TEST_CALL | RETURN_BOOLEAN | RETURN_EXEC | TYPE_ERROR => {
+			(builtin == Builtin::RegExpTest && state.data[MODE] != RETURN_EXEC
+				|| builtin == Builtin::RegExpExec
+					&& state.data[VARIANT] == INTERNAL_CALL
+					&& state.data[MODE] != RETURN_BOOLEAN)
 				&& is(heap, second, Kind::Text)
 				&& cursor == Id::NONE
 				&& if state.data[MODE] == TEST_READ {

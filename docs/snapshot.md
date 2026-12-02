@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 218 |
+| 8 | 4 | Format version, currently 219 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -214,7 +214,7 @@ All payload integers are unsigned unless otherwise specified.
 | 180 | RegExp repetition | Containing repetition or assertion, repetition instruction | 32-bit iteration count and start index at 4 and 8 |
 | 181 | RegExp capture event | Previous event, input chunk when opening a capture | Event kind at 0, opening input offset at 1, 32-bit group number or first group to clear at 4, and 32-bit input position or exclusive group bound at 8 |
 | 182 | RegExp result construction | Result array, optional indices array, capture event cursor, optional text writer, input chunk | Phase at 0, source offset at 1, and 32-bit capture number, capture start and end, and input cursor index at 4, 8, 12, and 16 |
-| 183 | RegExp native operation | Pattern or receiver operand, argument or converted input or source cursor, compiler or matcher or text writer, pattern operand or text or callable or result builder, optional construction prototype | Phase and built-in at 0 and 1, flag variant or next flag at 2, source offset and escape state at 3 and 4, accumulated flag bits or Boolean result at 5, construction flag at 6, 32-bit converted last index at 8 |
+| 183 | RegExp native operation | Pattern or receiver operand, argument or converted input or source cursor, compiler or matcher or text writer, pattern operand or text or callable or result builder, optional construction prototype. Search retains the receiver, argument or converted text or current index, previous index or converted string receiver, method or result, and optional equality cursor. | Phase and built-in at 0 and 1, flag or call variant or next flag at 2, source offset and escape state at 3 and 4, accumulated flag bits or Boolean result at 5, construction flag at 6, 32-bit converted last index at 8 |
 | 184 | RegExp instance | Ready program, own `lastIndex` property | |
 | 185 | String construction from character codes | Next argument, text output writer | Code-point conversion flag at 0 |
 
@@ -736,6 +736,10 @@ in order.
 `RegExp.escape` retains a code point cursor and output writer.
 `RegExp.prototype.toString` retains the converted pattern while it
 obtains and converts the flags, then copies both strings into its output.
+`RegExp.prototype[Symbol.search]` retains the match result and original
+`lastIndex` while it compares and restores the index. String search can
+suspend while looking up a supplied symbol method, creating a fallback
+expression, or invoking the method.
 
 ## Weak references
 

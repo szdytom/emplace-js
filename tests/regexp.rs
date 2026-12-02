@@ -243,6 +243,116 @@ fn regexp_lookahead_restores_input_and_preserves_the_correct_captures() {
 }
 
 #[test]
+fn regexp_search_resumes_symbol_dispatch_and_index_restoration() {
+	let source = r#"
+		const method = RegExp.prototype[Symbol.search];
+		const search = String.prototype.search;
+		const global = /b/g;
+		global.lastIndex = 100;
+		if ('abc'.search(global) !== 1 || global.lastIndex !== 100 ||
+		    'abc'.search('z') !== -1 || 'a'.search() !== 0 ||
+		    'anull'.search(null) !== 1 || method.name !== '[Symbol.search]' ||
+		    method.length !== 1) throw 1;
+		const sticky = /b/y;
+		sticky.lastIndex = 1;
+		if ('ab'.search(sticky) !== -1 || sticky.lastIndex !== 1) throw 2;
+		let events = '';
+		let index = -0;
+		const marker = {};
+		const receiver = {
+			get lastIndex() { events += 'get;'; return index; },
+			set lastIndex(v) { events += 'set;'; index = v; },
+			get exec() {
+				events += 'exec;';
+				return function (value) {
+					if (this !== receiver || value !== 'abc' || 1 / index !== Infinity) throw 3;
+					events += 'call;';
+					index = 42;
+					return { get index() { events += 'index;'; return marker; } };
+				};
+			},
+		};
+		const input = { toString() { events += 'string;'; return 'abc'; } };
+		if (method.call(receiver, input) !== marker || 1 / index !== -Infinity ||
+		    events !== 'string;get;set;exec;call;get;set;index;') throw 4;
+		let writes = 0;
+		index = 'abcdefghijklmnopqrstuvwxyz0123456789';
+		const equivalent = {
+			get lastIndex() { return index; },
+			set lastIndex(v) { writes++; index = v; },
+			exec() { index = 'abcdefghijklmnopqrstuvwxyz' + '0123456789'; return null; },
+		};
+		if (method.call(equivalent, '') !== -1 || writes !== 1) throw 5;
+		const internal = /b/;
+		internal.exec = null;
+		if (method.call(internal, 'abc') !== 1) throw 6;
+		for (const bad of [{ exec() { return 1; } }, { exec: 0 }, null]) {
+			try { method.call(bad, input); throw 7; }
+			catch (error) { if (!(error instanceof TypeError)) throw error; }
+		}
+		const fixed = /a/;
+		Object.freeze(fixed);
+		if (method.call(fixed, 'a') !== 0) throw 8;
+		events = '';
+		const custom = {
+			get [Symbol.search]() {
+				events += 'symbol;';
+				return function (value) {
+					if (this !== custom || value !== input) throw 9;
+					events += 'custom;';
+					return marker;
+				};
+			},
+		};
+		if (search.call(input, custom) !== marker || events !== 'symbol;custom;') throw 10;
+		try { search.call(null, custom); throw 11; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		if (events !== 'symbol;custom;') throw 12;
+		Number.prototype[Symbol.search] = function (value) {
+			if (this !== 7 || value !== input) throw 16;
+			return marker;
+		};
+		if (search.call(input, 7) !== marker) throw 17;
+		const pattern = {
+			[Symbol.match]: true,
+			get source() { throw 13; },
+			toString() { events += 'pattern;'; return 'b'; },
+		};
+		RegExp.prototype[Symbol.search] = function (value) {
+			events += 'created;';
+			if (this.source !== 'b' || value !== 'abc') throw 14;
+			return marker;
+		};
+		events = '';
+		if (search.call(input, pattern) !== marker ||
+		    events !== 'string;pattern;created;') throw 15;
+		throw 42;
+	"#;
+	let mut memory = vec![0; 320 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..2800 {
+		let status = interpreter.step(11);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter =
+			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("RegExp search evaluation did not finish");
+}
+
+#[test]
 fn regexp_literals_keep_lexical_context_and_resume_compilation() {
 	let source = r##"
 		const re = /['"#`{}()[\]]+/g;

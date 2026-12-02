@@ -11,6 +11,7 @@ use emplace_js::{
 const MEMORY_BYTES: usize = 160 * 1024;
 const SNAPSHOT_BYTES: usize = MEMORY_BYTES + 16;
 const TICK_LIMIT: usize = 64;
+const RESUME_TICK_LIMIT: usize = 96;
 const BRIDGE: BindingId = BindingId(1);
 const CHECKPOINT: BindingId = BindingId(2);
 const CHECKPOINT_COST: NonZeroU64 = NonZeroU64::new(2000).unwrap();
@@ -236,7 +237,7 @@ fn verify(throws: bool, snapshot: &[u8]) {
 	} else {
 		142.0 + f64::from_bits(0x3fc0_9930_b59a_ab28)
 	};
-	let result = (0..TICK_LIMIT)
+	let result = (0..RESUME_TICK_LIMIT)
 		.map(|_| interpreter.step_with(1000, &mut calls, &BINDINGS))
 		.find(|&status| status != StepStatus::BudgetExhausted);
 	assert_eq!(

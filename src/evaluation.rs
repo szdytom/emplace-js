@@ -2362,6 +2362,7 @@ fn request_array_like(
 			crate::symbol::well_known_slots(heap, index)
 		}
 		crate::apply_arguments::Request::SetLength { .. }
+		| crate::apply_arguments::Request::SetNamed { .. }
 		| crate::apply_arguments::Request::SetElement { .. } => 1,
 		_ => 0,
 	};
@@ -2393,27 +2394,27 @@ fn schedule_array_like_request(
 		Request::Length(receiver) => {
 			return schedule_named_read(heap, job, resume, receiver, "length");
 		}
-		Request::SetLength {
-			mut receiver,
-			length,
-		} => {
-			let name = linking::Name {
-				cursor: syntax::store_source(heap, "length", 0)?,
-				offset: 0,
-				length: 6,
-			};
-			read.data[0] = Op::SetProperty as u8;
-			let next = heap.allocate(name_instruction(read, name))?;
-			receiver.edges[0] = job.edges[STACK];
-			let mut value = index_key(length);
-			value.edges[0] = heap.allocate(receiver)?;
-			job.edges[STACK] = heap.allocate(value)?;
-			job.edges[ACTIVE] = next;
-			job.edges[NATIVE] = Id::NONE;
-			return Ok(());
+		Request::SetLength { receiver, length } => {
+			return schedule_named_write(
+				heap,
+				job,
+				read,
+				receiver,
+				"length",
+				index_key(length),
+			);
 		}
 		Request::Named { receiver, name } => {
 			return schedule_named_read(heap, job, resume, receiver, name);
+		}
+		Request::SetNamed {
+			receiver,
+			name,
+			value,
+		} => {
+			return schedule_named_write(
+				heap, job, read, receiver, name, value,
+			);
 		}
 		Request::Symbol { receiver, index } => {
 			let id = crate::symbol::well_known(heap, index)?;
@@ -2466,6 +2467,30 @@ fn schedule_array_like_request(
 		stack = heap.allocate(receiver)?;
 	}
 	job.edges[STACK] = stack;
+	job.edges[ACTIVE] = next;
+	job.edges[NATIVE] = Id::NONE;
+	Ok(())
+}
+
+fn schedule_named_write(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	mut write: Record,
+	mut receiver: Record,
+	name: &'static str,
+	mut value: Record,
+) -> Result<(), MemoryError> {
+	let name = linking::Name {
+		cursor: syntax::store_source(heap, name, 0)?,
+		offset: 0,
+		length: name.len() as u32,
+	};
+	write.data[0] = Op::SetProperty as u8;
+	let next = heap.allocate(name_instruction(write, name))?;
+	intrinsic::detach_receiver(&mut value);
+	receiver.edges[0] = job.edges[STACK];
+	value.edges[0] = heap.allocate(receiver)?;
+	job.edges[STACK] = heap.allocate(value)?;
 	job.edges[ACTIVE] = next;
 	job.edges[NATIVE] = Id::NONE;
 	Ok(())
@@ -8313,6 +8338,21 @@ fn invoke<C>(
 						crate::apply_arguments::Request::Symbol {
 							receiver,
 							index,
+						},
+					)?;
+					return Ok(work);
+				}
+				Step::Write(receiver, name, value) => {
+					request_array_like(
+						heap,
+						job,
+						frame,
+						state,
+						Op::RegExpValue,
+						crate::apply_arguments::Request::SetNamed {
+							receiver,
+							name,
+							value,
 						},
 					)?;
 					return Ok(work);

@@ -46,6 +46,7 @@ const BUILTIN_VARIANT: usize = 5;
 const OBJECT_PROTOTYPE_SLOTS: u32 = 14;
 const STRING_METHODS: &[(&str, intrinsic::Builtin)] = &[
 	("constructor", intrinsic::Builtin::String),
+	("search", intrinsic::Builtin::StringSearchRegExp),
 	("toString", intrinsic::Builtin::StringToString),
 	("valueOf", intrinsic::Builtin::StringValueOf),
 	("at", intrinsic::Builtin::StringAt),

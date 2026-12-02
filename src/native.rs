@@ -916,6 +916,7 @@ pub(crate) fn step<C>(
 							Builtin::DateMethod
 								| Builtin::DateSetter
 								| Builtin::RegExpFlag
+								| Builtin::RegExpExec
 								| Builtin::IteratorConsumer
 								| Builtin::IteratorCreateHelper
 								| Builtin::DataViewMethod
@@ -935,6 +936,7 @@ pub(crate) fn step<C>(
 							Builtin::TypedArray
 								| Builtin::ErrorConstructor
 								| Builtin::MathNumeric
+								| Builtin::RegExp
 						)
 					) {
 						frame.data[BUILTIN_DIRECT] = function.data[3];
@@ -3246,7 +3248,9 @@ pub(crate) fn step<C>(
 			| Builtin::RegExpFlags
 			| Builtin::RegExpSource
 			| Builtin::RegExpEscape
-			| Builtin::RegExpToString) => {
+			| Builtin::RegExpToString
+			| Builtin::RegExpSearch
+			| Builtin::StringSearchRegExp) => {
 				let cursor = frame.edges[NAME_CURSOR];
 				let outcome = if cursor == Id::NONE {
 					Outcome::StartRegExp {

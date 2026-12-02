@@ -110,6 +110,11 @@ pub(crate) enum Request {
 		receiver: Record,
 		name: &'static str,
 	},
+	SetNamed {
+		receiver: Record,
+		name: &'static str,
+		value: Record,
+	},
 	Key {
 		receiver: Record,
 		key: Record,
