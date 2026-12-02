@@ -1,157 +1,201 @@
 use crate::heap::{Heap, Id, Kind, Record};
-use crate::{MemoryError, Value, array, intrinsic, module, object, text};
+use crate::{
+	MemoryError, Value, array, coercion, intrinsic, module, own_values, text,
+};
+use core::cmp::Ordering;
 
 const REQUEST: usize = 0;
-const PROPERTY: usize = 1;
-const ITEM: usize = 2;
-const KEY: usize = 3;
+const CURSOR: usize = 1;
+const PREVIOUS: usize = 2;
+const COMPARE: usize = 3;
 
 const WITH: u8 = 0;
-const ENTRIES: u8 = 1;
+const COLLECT: u8 = 1;
+const VALIDATE: u8 = 2;
+const READY: u8 = 3;
+const INVALID: u8 = 4;
 
 pub(crate) enum Step {
 	Pending,
+	ReadGetter {
+		getter: Record,
+		receiver: Record,
+		cursor: Id,
+	},
 	Ready(Id),
 	Invalid,
-}
-
-fn is_object(operand: Record) -> bool {
-	!matches!(operand.data[0], intrinsic::PRIMITIVE | intrinsic::TEXT)
-}
-
-fn is_undefined(operand: Record) -> bool {
-	operand.data[0] == intrinsic::PRIMITIVE
-		&& Value::decode(&operand) == Some(Value::Undefined)
-}
-
-fn own_properties(heap: &Heap<'_>, operand: Record) -> Id {
-	object::operand_id(operand)
-		.map_or(Id::NONE, |id| object::first_property(heap.read(id)))
+	Uninitialized,
 }
 
 pub(crate) fn start(
 	heap: &mut Heap<'_>,
-	options: Record,
 	specifier: Record,
-	frame: &mut Id,
-) -> Result<Step, MemoryError> {
-	if !(is_object(options) || is_undefined(options))
-		|| !matches!(specifier.data[0], intrinsic::PRIMITIVE | intrinsic::TEXT)
-	{
-		return Ok(Step::Invalid);
-	}
-	heap.require(1 + 2 * u32::from(specifier.data[0] == intrinsic::PRIMITIVE))?;
+) -> Result<Id, MemoryError> {
 	let mut state = Record::new(Kind::ImportOptions);
 	state.edges[REQUEST] = text::primitive_text(heap, specifier)?.unwrap();
-	state.edges[PROPERTY] = own_properties(heap, options);
-	*frame = heap.allocate(state)?;
-	Ok(Step::Pending)
+	heap.allocate(state)
 }
 
-pub(crate) fn step(
+pub(crate) fn is_undefined(value: Record) -> bool {
+	value.data[0] == intrinsic::PRIMITIVE
+		&& Value::decode(&value) == Some(Value::Undefined)
+}
+
+pub(crate) fn receive_with(
 	heap: &mut Heap<'_>,
-	frame: Id,
-) -> Result<Step, MemoryError> {
-	let mut state = heap.read(frame);
+	id: Id,
+	value: Record,
+) -> Result<(), MemoryError> {
+	let mut state = heap.read(id);
+	state.data[0] = if is_undefined(value) {
+		READY
+	} else if coercion::is_primitive(value) {
+		INVALID
+	} else {
+		state.edges[CURSOR] =
+			own_values::start(heap, value, own_values::Mode::Entries)?;
+		COLLECT
+	};
+	heap.write(id, state);
+	Ok(())
+}
+
+pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
+	let mut state = heap.read(id);
 	let request = state.edges[REQUEST];
-	let property = heap.get(state.edges[PROPERTY]);
-	if state.data[0] == WITH {
-		let Some(property) = property else {
-			return Ok(Step::Ready(request));
-		};
-		if object::property_key(property).matches(heap, b"with") {
-			let value = object::operand(property);
-			if is_undefined(value) {
-				return Ok(Step::Ready(request));
+	let cursor = state.edges[CURSOR];
+	match state.data[0] {
+		COLLECT => match own_values::step(heap, cursor)? {
+			own_values::Step::Pending => return Ok(Step::Pending),
+			own_values::Step::ReadGetter { getter, receiver } => {
+				return Ok(Step::ReadGetter {
+					getter,
+					receiver,
+					cursor,
+				});
 			}
-			if !is_object(value)
-				|| value.data[0] == intrinsic::TYPED_ARRAY
-					&& heap.read(value.edges[1]).word(0) != 0
-			{
+			own_values::Step::Uninitialized => return Ok(Step::Uninitialized),
+			own_values::Step::Done(entries) => {
+				state.edges[REQUEST] =
+					module::prepare_attributes(heap, request)?;
+				state.edges[CURSOR] =
+					array::first_item(heap.read(entries.edges[1]));
+				state.data[0] = VALIDATE;
+			}
+		},
+		VALIDATE if cursor == Id::NONE => return Ok(Step::Ready(request)),
+		VALIDATE => {
+			let (next, key, value) = entry(heap, heap.read(cursor)).unwrap();
+			if value.data[0] != intrinsic::TEXT {
 				return Ok(Step::Invalid);
 			}
-			state.edges[REQUEST] = module::prepare_attributes(heap, request)?;
-			state.edges[PROPERTY] = own_properties(heap, value);
-			if value.data[0] == intrinsic::ARRAY {
-				state.edges[ITEM] =
-					array::first_item(heap.read(value.edges[1]));
-			}
-			state.data[0] = ENTRIES;
-		} else {
-			state.edges[PROPERTY] = object::next_property(property);
-		}
-	} else if let Some(item) = heap.get(state.edges[ITEM]) {
-		let (next, index, value) = array::indexed_item(item);
-		if value.data[0] != intrinsic::TEXT {
-			return Ok(Step::Invalid);
-		}
-		heap.require(3)?;
-		let mut index_value = Record::new(Kind::Operand);
-		Value::Number(f64::from(index)).encode(&mut index_value);
-		let key = text::primitive_text(heap, index_value)?.unwrap();
-		append(heap, request, key, value.edges[1])?;
-		state.edges[ITEM] = next;
-	} else if let Some(property) = property {
-		let Some(name) = object::property_key(property).name() else {
-			state.edges[PROPERTY] = object::next_property(property);
-			heap.write(frame, state);
-			return Ok(Step::Pending);
-		};
-		let value = object::operand(property);
-		if value.data[0] != intrinsic::TEXT {
-			return Ok(Step::Invalid);
-		}
-		if state.edges[KEY] == Id::NONE {
-			state.edges[KEY] = text::copy_name(heap, name)?;
-		} else {
-			match text::step(heap, state.edges[KEY])? {
-				text::Build::Running => return Ok(Step::Pending),
-				text::Build::Done(key) => {
-					append(heap, request, key, value.edges[1])?;
-					state.edges[KEY] = Id::NONE;
-					state.edges[PROPERTY] = object::next_property(property);
-				}
-				text::Build::Invalid => unreachable!(),
+			if insert(heap, &mut state, key.edges[1], value.edges[1])? {
+				state.edges[CURSOR] = next;
 			}
 		}
-	} else {
-		return Ok(Step::Ready(request));
+		READY => return Ok(Step::Ready(request)),
+		INVALID => return Ok(Step::Invalid),
+		_ => unreachable!(),
 	}
-	heap.write(frame, state);
+	heap.write(id, state);
 	Ok(Step::Pending)
 }
 
-fn append(
+fn insert(
 	heap: &mut Heap<'_>,
-	request: Id,
+	state: &mut Record,
 	key: Id,
 	value: Id,
-) -> Result<(), MemoryError> {
+) -> Result<bool, MemoryError> {
+	let list = state.edges[REQUEST];
+	let previous = state.edges[PREVIOUS];
+	let next = heap.get(previous).map_or_else(
+		|| heap.read(list).edges[module::FIRST_ATTRIBUTE],
+		|attribute| attribute.edges[module::NEXT_ATTRIBUTE],
+	);
+	if next != Id::NONE {
+		let compare = state.edges[COMPARE];
+		if compare == Id::NONE {
+			let right = heap.read(next).edges[module::ATTRIBUTE_KEY];
+			// Text encodes individual UTF-16 code units in byte order.
+			state.edges[COMPARE] =
+				text::compare_start(heap, heap.read(key), heap.read(right))?;
+			return Ok(false);
+		}
+		let Some(order) = text::compare_step(heap, compare) else {
+			return Ok(false);
+		};
+		if order != Ordering::Less {
+			state.edges[PREVIOUS] = next;
+			state.edges[COMPARE] = Id::NONE;
+			return Ok(false);
+		}
+	}
 	let mut attribute = Record::new(Kind::ImportAttribute);
 	attribute.edges[module::ATTRIBUTE_KEY] = key;
 	attribute.edges[module::ATTRIBUTE_VALUE] = value;
 	let attribute = heap.allocate(attribute)?;
-	module::append_attribute(heap, request, attribute);
-	Ok(())
+	module::insert_attribute_after(heap, list, previous, attribute);
+	state.edges[PREVIOUS] = Id::NONE;
+	state.edges[COMPARE] = Id::NONE;
+	Ok(true)
+}
+
+fn entry(heap: &Heap<'_>, item: Record) -> Option<(Id, Record, Record)> {
+	if item.kind != Kind::ArrayItem {
+		return None;
+	}
+	let (next, _, pair) = array::indexed_item(item);
+	let pair = heap
+		.get(pair.edges[1])
+		.filter(|pair| pair.kind == Kind::Array)?;
+	let first = heap
+		.get(array::first_item(pair))
+		.filter(|item| item.kind == Kind::ArrayItem)?;
+	let (second, 0, key) = array::indexed_item(first) else {
+		return None;
+	};
+	let second = heap
+		.get(second)
+		.filter(|item| item.kind == Kind::ArrayItem)?;
+	let (Id::NONE, 1, value) = array::indexed_item(second) else {
+		return None;
+	};
+	(key.data[0] == intrinsic::TEXT).then_some((next, key, value))
 }
 
 pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 	let is = |id, kind| heap.get(id).is_some_and(|record| record.kind == kind);
-	let optional = |id, kind| id == Id::NONE || is(id, kind);
-	optional(state.edges[PROPERTY], Kind::Property)
-		&& match state.data[0] {
-			WITH => {
-				is(state.edges[REQUEST], Kind::Text)
-					&& state.edges[ITEM] == Id::NONE
-					&& state.edges[KEY] == Id::NONE
-			}
-			ENTRIES => {
-				is(state.edges[REQUEST], Kind::ImportAttributes)
-					&& optional(state.edges[ITEM], Kind::ArrayItem)
-					&& optional(state.edges[KEY], Kind::TextBuilder)
-					&& (state.edges[KEY] == Id::NONE
-						|| is(state.edges[PROPERTY], Kind::Property))
-			}
-			_ => false,
+	let mut cursor = state.edges[CURSOR];
+	let request = state.edges[REQUEST];
+	let previous = state.edges[PREVIOUS];
+	let compare = state.edges[COMPARE];
+	if state.data[0] != VALIDATE || cursor == Id::NONE {
+		if previous != Id::NONE || compare != Id::NONE {
+			return false;
 		}
+	} else if previous != Id::NONE && !is(previous, Kind::ImportAttribute)
+		|| compare != Id::NONE && !is(compare, Kind::TextCompare)
+	{
+		return false;
+	}
+	match state.data[0] {
+		WITH | READY | INVALID => is(request, Kind::Text) && cursor == Id::NONE,
+		COLLECT => is(request, Kind::Text) && is(cursor, Kind::OwnValues),
+		VALIDATE if is(request, Kind::ImportAttributes) => {
+			for _ in 0..heap.end() {
+				if cursor == Id::NONE {
+					return true;
+				}
+				let Some((next, _, _)) =
+					heap.get(cursor).and_then(|item| entry(heap, item))
+				else {
+					return false;
+				};
+				cursor = next;
+			}
+			false
+		}
+		_ => false,
+	}
 }

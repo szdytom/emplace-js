@@ -679,6 +679,97 @@ fn invalid_dynamic_import_options_reject_the_promise_without_loading() {
 }
 
 #[test]
+fn dynamic_import_reads_inherited_options_and_own_enumerable_attributes() {
+	let mut memory = vec![0; 256 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter
+		.start_module(
+			"let order = '';
+			const reason = {};
+			const attributes = {
+				get z() { order += 'z'; delete this.removed; this.added = 3; return 'z'; },
+				get removed() { throw 2; },
+				get a() { order += 'a'; return 'a'; },
+				['\\uE000']: 'bmp',
+				['\\u{1F600}']: 'astral',
+				get [Symbol.iterator]() { throw 3; }
+			};
+			Object.setPrototypeOf(attributes, { get inherited() { throw 1; } });
+			Object.defineProperty(attributes, 'hidden', { get() { throw 4; } });
+			const options = Object.create({
+				get with() {
+					if (this !== options) throw 5;
+					order += 'with';
+					return attributes;
+				}
+			});
+			const loaded = import('./leaf.js', options);
+			if (order !== 'withza') throw 6;
+			const rejected = import('./unrequested.js', {
+				with: {
+					get first() { order += 'f'; return 1; },
+					get second() { order += 's'; throw reason; }
+				}
+			});
+			if (!(rejected instanceof Promise) || order !== 'withzafs') throw 7;
+			try { await rejected; throw 8; }
+			catch (error) { if (error !== reason) throw error; }
+			try { await import('./unrequested.js', { get with() { throw reason; } }); throw 9; }
+			catch (error) { if (error !== reason) throw error; }
+			throw (await loaded).n;",
+		)
+		.unwrap();
+	let mut request_seen = false;
+	for _ in 0..1000 {
+		match interpreter.step(19) {
+			StepStatus::BudgetExhausted => {}
+			StepStatus::WaitingForModule(request) => {
+				assert!(!request_seen);
+				request_seen = true;
+				{
+					let pending = interpreter.pending_module_load().unwrap();
+					assert!(
+						pending
+							.specifier_bytes()
+							.eq(b"./leaf.js".iter().copied())
+					);
+					let mut attributes = pending.attributes();
+					for (key, value) in [
+						("a", "a"),
+						("z", "z"),
+						("😀", "astral"),
+						("\u{e000}", "bmp"),
+					] {
+						let attribute = attributes.next().unwrap();
+						assert!(attribute.key_utf16().eq(key.encode_utf16()));
+						assert!(
+							attribute.value_utf16().eq(value.encode_utf16())
+						);
+					}
+					assert!(attributes.next().is_none());
+				}
+				interpreter
+					.provide_module(
+						request,
+						ModuleId(2),
+						"export const n = 42;",
+					)
+					.unwrap();
+			}
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))) => {
+				assert!(request_seen);
+				return;
+			}
+			status => panic!("unexpected status {status:?}"),
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		interpreter = Interpreter::restore(&mut memory, &snapshot).unwrap();
+	}
+	panic!("dynamic import did not settle");
+}
+
+#[test]
 fn unsupported_dynamic_import_attributes_reject_with_type_error() {
 	struct LoaderWithoutAttributes;
 	impl ModuleLoader for LoaderWithoutAttributes {

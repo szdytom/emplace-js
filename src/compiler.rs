@@ -337,10 +337,11 @@ pub(crate) enum Op {
 	PromiseCombinatorValue,
 	PromiseElementValue,
 	ImportSpecifierValue,
+	ImportWithValue,
 }
 
 impl Op {
-	const ALL: [Self; 210] = [
+	const ALL: [Self; 211] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -551,6 +552,7 @@ impl Op {
 		Self::PromiseCombinatorValue,
 		Self::PromiseElementValue,
 		Self::ImportSpecifierValue,
+		Self::ImportWithValue,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -6996,11 +6998,17 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						is(record.edges[2], Kind::Code)
 							&& record.data[IMPORT_OPTIONS] <= 1
 					}
-					Some(Op::ImportSpecifierValue) => {
+					Some(
+						op @ (Op::ImportSpecifierValue | Op::ImportWithValue),
+					) => {
 						heap.get(record.edges[0]).is_some_and(|next| {
 							next.kind == Kind::Instruction
 								&& next.data[0] == Op::DynamicImport as u8
-						})
+						}) && if op == Op::ImportWithValue {
+							is(record.edges[2], Kind::ImportOptions)
+						} else {
+							record.edges[2] == Id::NONE
+						}
 					}
 					Some(Op::ImportMeta) => is(record.edges[2], Kind::Code),
 					Some(Op::OpenSuperProperty) => record.data[1] <= 1,
@@ -7372,6 +7380,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				{
 					is(record.edges[1], Kind::Native)
 						|| is(record.edges[1], Kind::ClassElementState)
+				} else if record.data[0] == Op::OwnValueResult as u8 {
+					is(record.edges[1], Kind::Native)
+						|| is(record.edges[1], Kind::ImportOptions)
 				} else if matches!(
 					Op::decode(record.data[0]),
 					Some(
@@ -7427,7 +7438,6 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							| Op::TypedArrayRangeValue
 							| Op::TypedArrayCopyWithinValue
 							| Op::GeneratedArgument
-							| Op::OwnValueResult
 							| Op::ObjectTagResult
 							| Op::BulkDescriptorValue
 					)

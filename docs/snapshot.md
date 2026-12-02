@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 254 |
+| 8 | 4 | Format version, currently 255 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -98,7 +98,7 @@ All payload integers are unsigned unless otherwise specified.
 | 64 | String-to-number conversion | Input cursor, unused, unused, numeric start cursor, first significant digit | Scan mode and cursor offsets, number parsing state, optional sign at 32, conversion mode at 34, requested integer radix at 35 |
 | 65 | Module attribute list | Decoded specifier, first attribute, last attribute | |
 | 66 | Module attribute | Next attribute, decoded key, decoded value | |
-| 67 | Dynamic import options | Specifier or attribute list, current property, current array element, attribute key builder | Option lookup or attribute collection phase at 0 |
+| 67 | Dynamic import options | Specifier or attribute list, own values collection or next entry to validate, preceding sorted attribute, active text comparison | Option lookup, collection, validation, ready, or invalid phase at 0 |
 | 68 | Export resolution | Current frame, first visited pair, result binding, optional pending import, optional import name being linked | Search or result phase at 0 |
 | 69 | Export resolution frame | Parent frame, module evaluation, explicit export lookup, visit or star import cursor, name comparison or candidate binding | Frame phase at 0 |
 | 70 | Visited export pair | Next visit, frame with module and requested name | |

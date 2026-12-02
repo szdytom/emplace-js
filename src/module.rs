@@ -133,7 +133,9 @@ impl ModuleRequest<'_, '_> {
 		text::units(self.heap, specifier)
 	}
 
-	/// Iterates the decoded import attributes. Static attributes use source order.
+	/// Iterates the decoded import attributes.
+	///
+	/// Static attributes use source order. Dynamic attributes use UTF-16 key order.
 	pub fn attributes(&self) -> impl Iterator<Item = ModuleAttribute<'_, '_>> {
 		let payload = self.heap.read(self.record.edges[SPECIFIER]);
 		let mut next = if payload.kind == Kind::ImportAttributes {
@@ -720,15 +722,30 @@ pub(crate) fn prepare_attributes(
 }
 
 pub(crate) fn append_attribute(heap: &mut Heap<'_>, list: Id, attribute: Id) {
+	let last = heap.read(list).edges[LAST_ATTRIBUTE];
+	insert_attribute_after(heap, list, last, attribute);
+}
+
+pub(crate) fn insert_attribute_after(
+	heap: &mut Heap<'_>,
+	list: Id,
+	previous: Id,
+	attribute: Id,
+) {
 	let mut attributes = heap.read(list);
-	let last = attributes.edges[LAST_ATTRIBUTE];
-	if let Some(mut previous) = heap.get(last) {
-		previous.edges[NEXT_ATTRIBUTE] = attribute;
-		heap.write(last, previous);
+	let mut record = heap.read(attribute);
+	if let Some(mut before) = heap.get(previous) {
+		record.edges[NEXT_ATTRIBUTE] = before.edges[NEXT_ATTRIBUTE];
+		before.edges[NEXT_ATTRIBUTE] = attribute;
+		heap.write(previous, before);
 	} else {
+		record.edges[NEXT_ATTRIBUTE] = attributes.edges[FIRST_ATTRIBUTE];
 		attributes.edges[FIRST_ATTRIBUTE] = attribute;
 	}
-	attributes.edges[LAST_ATTRIBUTE] = attribute;
+	if record.edges[NEXT_ATTRIBUTE] == Id::NONE {
+		attributes.edges[LAST_ATTRIBUTE] = attribute;
+	}
+	heap.write(attribute, record);
 	heap.write(list, attributes);
 }
 

@@ -1675,6 +1675,37 @@ fn execute_dynamic_import(
 	instruction: Record,
 ) -> Result<(), MemoryError> {
 	let top = job.edges[STACK];
+	let state = job.edges[NATIVE];
+	if state != Id::NONE {
+		let slot = heap.read(top).edges[2];
+		let payload = match import_options::step(heap, state)? {
+			import_options::Step::Pending => return Ok(()),
+			import_options::Step::ReadGetter {
+				getter,
+				receiver,
+				cursor,
+			} => {
+				let mut resume = Record::new(Kind::Instruction);
+				resume.data[0] = Op::OwnValueResult as u8;
+				resume.edges[1] = state;
+				resume.edges[2] = cursor;
+				return call_and_resume(
+					heap, job, resume, getter, receiver, None,
+				);
+			}
+			import_options::Step::Uninitialized => {
+				raise_runtime(heap, job, REFERENCE);
+				return Ok(());
+			}
+			import_options::Step::Invalid => Id::NONE,
+			import_options::Step::Ready(payload) => payload,
+		};
+		module::finish_dynamic_import(heap, graph, instruction, slot, payload)?;
+		job.edges[STACK] = slot;
+		job.edges[ACTIVE] = instruction.edges[0];
+		job.edges[NATIVE] = Id::NONE;
+		return Ok(());
+	}
 	let has_options = instruction.data[compiler::IMPORT_OPTIONS] != 0;
 	let slot = if has_options {
 		heap.read(top).edges[0]
@@ -1684,39 +1715,51 @@ fn execute_dynamic_import(
 	let specifier = heap.read(slot);
 	if !matches!(specifier.data[0], intrinsic::PRIMITIVE | intrinsic::TEXT) {
 		heap.require(4)?;
-		let mut guard = Record::new(Kind::Handler);
-		guard.data[0] = IMPORT_REJECTION_HANDLER;
-		guard.edges[0] = top;
-		guard.edges[1] = job.edges[ACTIVE];
-		guard.edges[2] = slot;
-		job.edges[STACK] = heap.allocate(guard)?;
+		guard_import_rejection(heap, job, slot)?;
 		let mut resume = Record::new(Kind::Instruction);
 		resume.data[0] = Op::ImportSpecifierValue as u8;
 		return request_conversion(heap, job, resume, Op::ToString, specifier);
 	}
-	if !has_options {
+	let options = heap.read(top);
+	if !has_options || import_options::is_undefined(options) {
 		module::dynamic_import(heap, graph, instruction, slot)?;
+	} else if crate::coercion::is_primitive(options) {
+		module::finish_dynamic_import(
+			heap,
+			graph,
+			instruction,
+			slot,
+			Id::NONE,
+		)?;
 	} else {
-		let stage = if job.edges[NATIVE] == Id::NONE {
-			import_options::start(
-				heap,
-				heap.read(top),
-				specifier,
-				&mut job.edges[NATIVE],
-			)?
-		} else {
-			import_options::step(heap, job.edges[NATIVE])?
-		};
-		let payload = match stage {
-			import_options::Step::Pending => return Ok(()),
-			import_options::Step::Invalid => Id::NONE,
-			import_options::Step::Ready(payload) => payload,
-		};
-		module::finish_dynamic_import(heap, graph, instruction, slot, payload)?;
-		job.edges[STACK] = slot;
-		job.edges[NATIVE] = Id::NONE;
+		heap.require(
+			6 + 3 * u32::from(specifier.data[0] == intrinsic::PRIMITIVE),
+		)?;
+		let state = import_options::start(heap, specifier)?;
+		guard_import_rejection(heap, job, slot)?;
+		let mut resume = Record::new(Kind::Instruction);
+		resume.data[0] = Op::ImportWithValue as u8;
+		resume.edges[0] = job.edges[ACTIVE];
+		resume.edges[2] = state;
+		let resume = heap.allocate(resume)?;
+		return schedule_named_read(heap, job, resume, options, "with");
 	}
+	job.edges[STACK] = slot;
 	job.edges[ACTIVE] = instruction.edges[0];
+	Ok(())
+}
+
+fn guard_import_rejection(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	slot: Id,
+) -> Result<(), MemoryError> {
+	let mut guard = Record::new(Kind::Handler);
+	guard.data[0] = IMPORT_REJECTION_HANDLER;
+	guard.edges[0] = job.edges[STACK];
+	guard.edges[1] = job.edges[ACTIVE];
+	guard.edges[2] = slot;
+	job.edges[STACK] = heap.allocate(guard)?;
 	Ok(())
 }
 
@@ -11329,6 +11372,13 @@ fn execute(
 			value.edges[0] = heap.read(slot).edges[0];
 			heap.write(slot, value);
 			job.edges[STACK] = guard.edges[0];
+		}
+		Op::ImportWithValue => {
+			let value = heap.read(job.edges[STACK]);
+			let state = instruction.edges[2];
+			import_options::receive_with(heap, state, value)?;
+			job.edges[STACK] = value.edges[0];
+			job.edges[NATIVE] = state;
 		}
 		Op::OwnValueResult => {
 			let value = heap.read(job.edges[STACK]);
