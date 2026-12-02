@@ -103,8 +103,8 @@ timeout applies to each attempt.
 The inventory tool accepts `--jobs N` to run separate cases concurrently
 and writes the manifest in path order.
 
-The diagnostic covers 658 module checks using interpreter commit
-`76b9f67` and inventory runner commit `01105a3`.
+The diagnostic covers 658 module checks using interpreter and inventory
+runner commit `3972de2`.
 
 | Check | Passed | Failed |
 | --- | ---: | ---: |
@@ -160,14 +160,15 @@ interpreter and runner commits as the module checks.
 
 | Script probe outcome | Cases |
 | --- | ---: |
-| Passed | 28,583 |
-| Failed | 3,962 |
-| Unrun pending Script context review | 4,600 |
-| Unrun pending runtime harness support | 901 |
+| Passed | 29,070 |
+| Failed | 3,660 |
+| Unrun pending Script context review | 4,552 |
+| Unrun pending runtime harness support | 764 |
 | Unrun without the early-error sentinel | 20 |
 
-The pass count includes 3,156 early-error probes. The manifest retains
-the harness and expected and actual outcomes for each case. [Individual
+The pass count includes 3,156 early-error probes and 23 passes on the
+extended resource limits. The manifest retains the harness and
+expected and actual outcomes for each case. [Individual
 Script probe failures](test262-script-probe-failures.tsv)
 
 Use `--script-reference-node "$(command -v node)"` with the probe command
@@ -178,9 +179,9 @@ runs each source under strict Script and Module semantics in Node.js,
 then repeats both runs and compares the observed assertion traces.
 Matching nonempty traces allow the original source to run against Emplace
 JS. The manifest records the reference outcome for each attempted case.
-The run above used Node.js v24.22.2 and admitted 4,284 additional probes.
-Emplace JS passed 3,777 of these and failed 507. The reference check
-left 682 attempted cases pending because one run did not complete,
+The run above used Node.js v24.22.2 with `--jobs 6` and admitted 4,332
+additional probes. Emplace JS passed 3,853 of these and failed 479.
+The reference check left 682 attempted cases pending because one run did not complete,
 the tests recorded no assertions, or their assertion traces differed.
 [Node.js VM documentation](https://nodejs.org/download/release/v24.0.0/docs/api/vm.html)
 
