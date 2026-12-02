@@ -139,6 +139,8 @@ fn regexp_literals_keep_lexical_context_and_resume_compilation() {
 		const first = compute(), second = compute();
 		if (first === second || first.exec('42live').index !== 2 || second.lastIndex !== 0) throw 4;
 		if (eval('/a+/.exec("baa")[0]') !== 'aa' || (`part ${/x/.test('x')}`) !== 'part true') throw 5;
+		if (!/[a-z\(\-\/\!]/v.test('-') || !/[(]/u.test('(') ||
+		    !/[&]/v.test('&')) throw 6;
 		throw 42;
 	"##;
 	let mut memory = vec![0; 192 * 1024];
@@ -176,6 +178,12 @@ fn invalid_regexp_literals_are_early_errors() {
 		"const re = /a\nb/;",
 		"const re = /a\\\nb/;",
 		"const re = /[a/;",
+		"const re = /[(]/v;",
+		"const re = /[[-]/v;",
+		"const re = /[-]/v;",
+		"const re = /[|]/v;",
+		"const re = /[&&]/v;",
+		"const re = /[^^^]/v;",
 	] {
 		let mut memory = [0; 64 * 1024];
 		let mut interpreter = Interpreter::new(&mut memory).unwrap();

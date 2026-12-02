@@ -23,6 +23,9 @@ const JOIN: usize = 2;
 const TAIL: usize = 3;
 const LAST_ATOM: usize = 4;
 const LAST_CAPTURES: usize = 4;
+const SET_SYNTAX: &[u8] = b"()[]{}/-\\|";
+const SET_RESERVED: &[u8] = b"&-!#%,:;<=>@`~";
+const SET_RESERVED_PAIRS: &[u8] = b"&!#$%*+,.:;<=>?@^`~";
 
 pub(crate) enum Step {
 	Pending,
@@ -224,9 +227,10 @@ fn escaped_point(
 fn escape(
 	heap: &Heap<'_>,
 	position: Position,
-	unicode: bool,
+	flags: u8,
 	class: bool,
 ) -> Option<(Character, Position)> {
+	let unicode = flags & UNICODE_MODE != 0;
 	let (symbol, next) = position.read(heap, unicode)?;
 	let byte = u8::try_from(symbol).ok().filter(u8::is_ascii);
 	let class_kind = match byte {
@@ -274,7 +278,11 @@ fn escape(
 		Some(b'0'..=b'9') => return None,
 		_ if !unicode
 			|| byte.is_some_and(|byte| {
-				b"^$\\.*+?()[]{}|/".contains(&byte) || class && byte == b'-'
+				b"^$\\.*+?()[]{}|/".contains(&byte)
+					|| class
+						&& (byte == b'-'
+							|| flags & UNICODE_SETS != 0
+								&& SET_RESERVED.contains(&byte))
 			}) =>
 		{
 			(symbol, next)
@@ -287,10 +295,22 @@ fn escape(
 fn class_character(
 	heap: &Heap<'_>,
 	position: Position,
-	unicode: bool,
+	flags: u8,
 ) -> Option<(Character, Position)> {
-	match position.read(heap, unicode)? {
-		(0x5c, next) => escape(heap, next, unicode, true),
+	match position.read(heap, flags & UNICODE_MODE != 0)? {
+		(0x5c, next) => escape(heap, next, flags, true),
+		(value, next)
+			if flags & UNICODE_SETS != 0
+				&& u8::try_from(value).is_ok_and(|byte| {
+					SET_SYNTAX.contains(&byte)
+						|| SET_RESERVED_PAIRS.contains(&byte)
+							&& next
+								.ascii(heap)
+								.is_some_and(|(next, _)| next == byte)
+				}) =>
+		{
+			None
+		}
 		(value, next) => Some((Character::literal(value), next)),
 	}
 }
@@ -299,7 +319,7 @@ fn class_step(
 	heap: &mut Heap<'_>,
 	state: &mut Record,
 	position: Position,
-	unicode: bool,
+	flags: u8,
 ) -> Result<bool, MemoryError> {
 	if let Some((b']', next)) = position.ascii(heap) {
 		seek(state, next);
@@ -307,14 +327,14 @@ fn class_step(
 		state.edges[CLASS_NODE] = Id::NONE;
 		return Ok(true);
 	}
-	let Some((first, next)) = class_character(heap, position, unicode) else {
+	let Some((first, next)) = class_character(heap, position, flags) else {
 		return Ok(false);
 	};
 	let (end, after) = if let Some((b'-', end)) = next.ascii(heap)
 		&& end.chunk != Id::NONE
 		&& !matches!(end.ascii(heap), Some((b']', _)))
 	{
-		let Some((last, after)) = class_character(heap, end, unicode) else {
+		let Some((last, after)) = class_character(heap, end, flags) else {
 			return Ok(false);
 		};
 		if !matches!(
@@ -365,7 +385,7 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			return Ok(Step::Invalid);
 		}
 	} else if state.data[MODE] == CHARACTER_CLASS {
-		if !class_step(heap, &mut state, position, unicode)? {
+		if !class_step(heap, &mut state, position, flags)? {
 			return Ok(Step::Invalid);
 		}
 	} else if state.data[MODE] != PATTERN_BODY {
@@ -546,7 +566,7 @@ fn pattern_step(
 		byte => {
 			let character = if byte == Some(b'\\') {
 				let Some((character, after)) =
-					escape(heap, next, unicode, false)
+					escape(heap, next, program.data[PROGRAM_FLAGS], false)
 				else {
 					return Ok(false);
 				};
