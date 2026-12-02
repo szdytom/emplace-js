@@ -128,30 +128,28 @@ The inventory tool accepts `--jobs N` to run separate cases concurrently
 and writes the manifest in path order.
 
 The standard and extended diagnostic covers 679 module checks using
-interpreter and inventory runner commit `45318f9`.
+interpreter and inventory runner commit `bfe0494`.
 
 | Check | Passed | Failed |
 | --- | ---: | ---: |
-| Parse and resolution negatives with the sentinel | 225 | 7 |
-| Synchronous positives with basic assertions | 341 | 7 |
+| Parse and resolution negatives with the sentinel | 232 | 0 |
+| Synchronous positives with basic assertions | 347 | 1 |
 | Synchronous positives with the property helper | 3 | 0 |
-| Synchronous positives with the global lookup helper | 14 | 5 |
+| Synchronous positives with the global lookup helper | 19 | 0 |
 | Asynchronous positives with basic assertions | 67 | 0 |
 | Asynchronous positives with array comparison | 2 | 0 |
 | Asynchronous positives with the global lookup helper | 1 | 0 |
 | Synchronous raw positives | 1 | 0 |
 | Synchronous runtime negatives | 6 | 0 |
-| Total run | 660 | 19 |
+| Total run | 678 | 1 |
 
 The other five module candidates are awaiting more harness support. The
 manifest records each result and the expected and observed outcome.
 [Individual module failures](test262-module-failures.tsv)
 
-The historical run recorded invalid JavaScript and JSON fixtures as
-dependency parse failures. The current driver reports a resolution
-failure for an early-error probe that reaches module loading and then
-encounters a syntax error. The sentinel still detects unexpected entry
-evaluation.
+The driver reports a resolution failure for an early-error probe that
+reaches module loading and then encounters a syntax error in a JavaScript
+or JSON fixture. The sentinel detects unexpected entry evaluation.
 
 ## Strict expression probes
 
@@ -183,16 +181,15 @@ and whitespace. The runner executes the original source. Reviewing
 whether conversion to a Module preserves each test's original behavior
 remains part of validating the release denominator.
 
-This diagnostic covered 38,045 Script candidates using the same
-interpreter and runner commits as the module checks. Its pending cases
-include the 162 realm cases that the current inventory excludes.
+This diagnostic covered 37,883 Script candidates using the same
+interpreter and runner commits as the module checks.
 
 | Script probe outcome | Cases |
 | --- | ---: |
-| Passed | 35,217 |
-| Failed | 2,139 |
-| Unrun pending Script context review | 579 |
-| Unrun pending runtime harness support | 110 |
+| Passed | 35,261 |
+| Failed | 2,095 |
+| Unrun pending Script context review | 499 |
+| Unrun pending runtime harness support | 28 |
 
 The pass count includes 4,011 early-error probes and 32 passes on the
 extended resource limits. The manifest retains the harness and
@@ -200,7 +197,7 @@ expected and actual outcomes for each case. [Individual
 Script probe failures](test262-script-probe-failures.tsv)
 
 The extended work limit was reached by 431 generated RegExp code-point
-property probes. Exhaustive retries are pending.
+property probes. The exhaustive retries for this commit are in progress.
 
 Use `--script-reference-node "$(command -v node)"` with the probe command
 to run additional Script candidates when their assertions survive Module
@@ -230,7 +227,7 @@ For generated positive dynamic import syntax tests, the current driver
 checks that both reference parsers accept the source. The Emplace JS
 probe then runs the original source through Module entry.
 The run above used Node.js v24.22.2 with `--jobs 10`. Assertion matching
-admitted 7,078 probes. Emplace JS passed 6,677 of these and failed 401.
+admitted 7,078 probes. Emplace JS passed 6,679 of these and failed 399.
 Failure-branch coverage admitted 296 additional cases. Emplace JS passed
 269 of these and failed 27.
 All 835 matched early-error probes and all 76 matched positive syntax
@@ -238,6 +235,26 @@ probes passed.
 The reference check left 461 attempted cases pending because a run did
 not complete, the tests recorded no assertions, or the results differed.
 [Node.js VM documentation](https://nodejs.org/download/release/v24.0.0/docs/api/vm.html)
+
+## Exhaustive resource retries
+
+The earlier diagnostic at commit `e45cbeb` reached its extended budget
+in 530 distinct cases. An exhaustive retry against the same binary
+recovered 524 cases, bringing that commit to 35,453 passing Script
+probes and 1,607 failures, with 985 still pending. The 660 passing
+module checks were unchanged. Both expression probes that had reached
+the extended memory limit passed after retrying.
+
+Six cases still reached the exhaustive work limit on that commit.
+
+| Test262 path | Exhaustive outcome |
+| --- | --- |
+| `built-ins/RegExp/property-escapes/generated/General_Category_-_Control.js` | `work-limit` |
+| `built-ins/RegExp/property-escapes/generated/General_Category_-_Decimal_Number.js` | `work-limit` |
+| `built-ins/RegExp/property-escapes/generated/General_Category_-_Mark.js` | `work-limit` |
+| `built-ins/RegExp/property-escapes/generated/General_Category_-_Punctuation.js` | `work-limit` |
+| `built-ins/decodeURI/S15.1.3.1_A2.5_T1.js` | `work-limit` |
+| `built-ins/decodeURIComponent/S15.1.3.2_A2.5_T1.js` | `work-limit` |
 
 The release report is pending. Unsupported syntax can satisfy a parse
 negative. Ordinary Script adaptation and the remaining harness APIs
