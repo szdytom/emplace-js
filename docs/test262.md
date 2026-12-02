@@ -100,8 +100,11 @@ The example starts with 2 MiB of interpreter memory and up to two
 million logical work units per case. If the interpreter reports memory
 or work exhaustion, the Python runner retries once with `--extended`,
 which uses 8 MiB and up to 20 million work units. It records the first
-attempt's outcome as `initial_actual` in the manifest. A ten-second
-timeout applies to each attempt.
+attempt's outcome as `initial_actual` in the manifest. The standard and
+extended attempts each have a ten-second timeout.
+Add `--exhaustive` to retry cases that reach either resource limit again.
+This tier uses 256 MiB, up to 500 million work units, and a 120-second
+timeout. The manifest records the second attempt as `extended_actual`.
 The inventory tool accepts `--jobs N` to run separate cases concurrently
 and writes the manifest in path order.
 

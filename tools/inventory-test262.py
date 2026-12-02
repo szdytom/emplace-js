@@ -140,9 +140,9 @@ def disposition(path, metadata):
     return "candidate:script-profile-review"
 
 
-def run_source(command):
+def run_source(command, timeout=10):
     try:
-        completed = subprocess.run(command, check=False, capture_output=True, text=True, timeout=10)
+        completed = subprocess.run(command, check=False, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return "runner-timeout", None
     if completed.returncode != 0:
@@ -150,7 +150,7 @@ def run_source(command):
     return completed.stdout.strip(), None
 
 
-def check_source(engine, file, content, metadata, harness_directory):
+def check_source(engine, file, content, metadata, harness_directory, exhaustive=False):
     flags = metadata.get("flags", ())
     negative = metadata.get("negative", {})
     includes = set(metadata.get("includes", ()))
@@ -191,11 +191,17 @@ def check_source(engine, file, content, metadata, harness_directory):
     command = [engine, harness, file, harness_directory]
     initial, diagnostic = run_source(command)
     actual = initial
+    extended = None
     if initial in RESOURCE_LIMITS:
         actual, diagnostic = run_source([*command, "--extended"])
+        if exhaustive and actual in RESOURCE_LIMITS:
+            extended = actual
+            actual, diagnostic = run_source([*command, "--exhaustive"], timeout=120)
     check = {"result": "pass" if actual == expected else "fail", "expected": expected, "actual": actual, "harness": harness}
     if initial in RESOURCE_LIMITS:
         check["initial_actual"] = initial
+    if extended is not None:
+        check["extended_actual"] = extended
     if diagnostic is not None:
         check["diagnostic"] = diagnostic
     return check
@@ -238,20 +244,21 @@ def check_script_reference(node, file, source, metadata, harness_directory):
         return {"result": "runner-error"}
 
 
-def check_script_probe(engine, file, content, metadata, harness_directory, reference_node):
+def check_script_probe(engine, file, content, metadata, harness_directory, reference_node,
+                       exhaustive=False):
     source = FRONTMATTER.sub("", content, count=1)
     if SCRIPT_CONTEXT.search(source, LEADING_SCRIPT_TRIVIA.match(source).end()):
         reference = (check_script_reference(reference_node, file, source, metadata, harness_directory)
                      if reference_node else None)
         if reference and (reference.get("assertions") == "match"
                           or reference.get("syntax") == "match"):
-            check = check_source(engine, file, content, metadata, harness_directory)
+            check = check_source(engine, file, content, metadata, harness_directory, exhaustive)
         else:
             check = {"result": "unrun", "reason": "requires-script-context-review"}
         if reference is not None:
             check["script_reference"] = reference
         return check
-    return check_source(engine, file, content, metadata, harness_directory)
+    return check_source(engine, file, content, metadata, harness_directory, exhaustive)
 
 
 def inspect_file(file, root, args, harness_directory):
@@ -268,7 +275,8 @@ def inspect_file(file, root, args, harness_directory):
     entry.update(disposition=status, flags=metadata.get("flags", []),
                  features=metadata.get("features", []))
     if args.engine and status == "candidate:module":
-        entry["module_check"] = check_source(args.engine, file, content, metadata, harness_directory)
+        entry["module_check"] = check_source(args.engine, file, content, metadata,
+                                             harness_directory, args.exhaustive)
     expression = (
         args.expression_probes
         and len(path.parts) >= 4
@@ -277,7 +285,7 @@ def inspect_file(file, root, args, harness_directory):
     )
     if status == "candidate:script-profile-review" and (expression or args.script_probes):
         check = check_script_probe(args.engine, file, content, metadata, harness_directory,
-                                   args.script_reference_node)
+                                   args.script_reference_node, args.exhaustive)
         if expression:
             entry["expression_probe"] = check
         if args.script_probes:
@@ -313,11 +321,13 @@ def main():
                         help="use a Node.js executable to compare strict Script and Module assertions")
     parser.add_argument("--jobs", type=int, default=1,
                         help="maximum number of cases to inspect concurrently")
+    parser.add_argument("--exhaustive", action="store_true",
+                        help="retry resource-limited cases with the exhaustive budget")
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error("--jobs must be positive")
-    if (args.expression_probes or args.script_probes) and not args.engine:
-        parser.error("Script probes require --engine")
+    if (args.expression_probes or args.script_probes or args.exhaustive) and not args.engine:
+        parser.error("Script probes and exhaustive retries require --engine")
     reference_version = None
     if args.script_reference_node:
         if not (args.expression_probes or args.script_probes):
@@ -369,6 +379,8 @@ def main():
     except ValueError as error:
         parser.error(str(error))
     summary = {"revision": revision, "files": sum(counts.values()), "counts": counts}
+    if args.exhaustive:
+        summary["exhaustive_resource_retry"] = True
     if args.engine:
         summary["module_checks"] = module_checks
     if args.expression_probes:

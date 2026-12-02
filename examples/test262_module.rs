@@ -18,6 +18,10 @@ const EXTENDED_LIMITS: Limits = Limits {
 	memory: 8 * 1024 * 1024,
 	ticks: 20_000,
 };
+const EXHAUSTIVE_LIMITS: Limits = Limits {
+	memory: 256 * 1024 * 1024,
+	ticks: 500_000,
+};
 
 #[derive(Clone, Copy)]
 struct Limits {
@@ -482,13 +486,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 		&std::env::args_os().skip(1).collect::<Vec<_>>()[..]
 	else {
 		return Err(
-			"expected a harness mode, test path, Test262 harness directory, and optional --extended"
+			"expected a harness mode, test path, Test262 harness directory, and optional --extended or --exhaustive"
 				.into(),
 		);
 	};
 	let limits = match mode {
 		[] => STANDARD_LIMITS,
 		[flag] if flag == "--extended" => EXTENDED_LIMITS,
+		[flag] if flag == "--exhaustive" => EXHAUSTIVE_LIMITS,
 		_ => return Err("unknown resource limit option".into()),
 	};
 	let mut mode = harness.to_str().ok_or("unknown harness mode")?.split('+');
