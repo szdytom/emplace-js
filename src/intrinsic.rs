@@ -262,6 +262,9 @@ pub(crate) enum Builtin {
 	StringSearchRegExp,
 	RegExpMatch,
 	StringMatchRegExp,
+	Boolean,
+	BooleanToString,
+	BooleanValueOf,
 }
 
 impl Builtin {
@@ -500,6 +503,9 @@ impl Builtin {
 			231 => Self::StringSearchRegExp,
 			232 => Self::RegExpMatch,
 			233 => Self::StringMatchRegExp,
+			234 => Self::Boolean,
+			235 => Self::BooleanToString,
+			236 => Self::BooleanValueOf,
 			_ => return None,
 		})
 	}
@@ -515,6 +521,7 @@ impl Builtin {
 				| Self::Set
 				| Self::Date
 				| Self::Number
+				| Self::Boolean
 				| Self::Iterator
 				| Self::RegExp
 		)
@@ -583,6 +590,8 @@ impl Builtin {
 				| Self::RegExpMatch
 				| Self::StringMatchRegExp
 				| Self::NumberValueOf
+				| Self::BooleanToString
+				| Self::BooleanValueOf
 				| Self::NumberToString
 				| Self::NumberToLocaleString
 				| Self::NumberToFixed
@@ -746,6 +755,9 @@ impl Builtin {
 			Self::DateSetter => crate::date::setter::signature(method)?,
 			Self::DateToJson => ("toJSON", 1.0),
 			Self::Number => ("Number", 1.0),
+			Self::Boolean => ("Boolean", 1.0),
+			Self::BooleanToString => ("toString", 0.0),
+			Self::BooleanValueOf => ("valueOf", 0.0),
 			Self::BigInt => ("BigInt", 1.0),
 			Self::BigIntToLocaleString => ("toLocaleString", 0.0),
 			Self::BigIntToString => ("toString", 1.0),
@@ -969,6 +981,7 @@ pub(crate) fn global(heap: &Heap<'_>, instruction: Record) -> Option<Record> {
 			operand.data[1] = Builtin::Number as u8;
 		}
 		b"String" => return Some(callable_value(Builtin::String)),
+		b"Boolean" => return Some(callable_value(Builtin::Boolean)),
 		b"BigInt" => return Some(callable_value(Builtin::BigInt)),
 		b"RegExp" => return Some(callable_value(Builtin::RegExp)),
 		b"Map" => return Some(callable_value(Builtin::Map)),
@@ -1033,6 +1046,7 @@ pub(crate) fn materialize(
 			crate::iterator_constructor::constructor(heap)?
 		}
 		Some(Builtin::Number) => crate::number::constructor(heap)?,
+		Some(Builtin::Boolean) => crate::boolean::constructor(heap)?,
 		Some(Builtin::BigInt) => crate::bigint::constructor(heap)?,
 		Some(Builtin::RegExp) => crate::regexp::constructor(heap)?,
 		Some(Builtin::Map) => crate::collection::constructor(
@@ -1373,6 +1387,7 @@ pub(crate) fn constructable(heap: &Heap<'_>, value: Record) -> bool {
 					| Builtin::Iterator
 					| Builtin::Object
 					| Builtin::Number
+					| Builtin::Boolean
 					| Builtin::BigInt
 					| Builtin::RegExp
 					| Builtin::Symbol

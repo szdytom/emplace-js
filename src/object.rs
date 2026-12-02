@@ -197,38 +197,46 @@ pub(crate) fn wrap(
 			object.data[BOXED] = BOXED_BIGINT;
 			object.edges[BOXED_TEXT] = value.edges[1];
 			object.edges[PROTOTYPE] = crate::bigint::prototype(heap)?;
-		} else if let Some(number) = crate::number::primitive(value) {
-			return boxed_number(heap, number, None);
 		} else {
+			let value = Value::decode(&value).unwrap();
+			if matches!(value, Value::Number(_) | Value::Boolean(_)) {
+				return boxed_scalar(heap, value, None);
+			}
 			object.data[BOXED] = BOXED_SCALAR;
-			Value::decode(&value).unwrap().encode(&mut object);
+			value.encode(&mut object);
 		}
 	}
 	Ok(ordinary(heap.allocate(object)?))
 }
 
-pub(crate) fn boxed_number(
+pub(crate) fn boxed_scalar(
 	heap: &mut Heap<'_>,
-	number: f64,
+	value: Value,
 	prototype: Option<Id>,
 ) -> Result<Record, MemoryError> {
 	let parent = match prototype {
 		Some(parent) => parent,
+		None if matches!(value, Value::Boolean(_)) => {
+			crate::boolean::prototype(heap)?
+		}
 		None => crate::number::prototype(heap)?,
 	};
-	let value = with_prototype(heap, parent)?;
-	let mut wrapper = heap.read(value);
+	let id = with_prototype(heap, parent)?;
+	let mut wrapper = heap.read(id);
 	wrapper.data[BOXED] = BOXED_SCALAR;
-	Value::Number(number).encode(&mut wrapper);
-	heap.write(value, wrapper);
-	Ok(ordinary(value))
+	value.encode(&mut wrapper);
+	heap.write(id, wrapper);
+	Ok(ordinary(id))
 }
 
 pub(crate) fn wrapper_slots(heap: &Heap<'_>, input: Record) -> u32 {
 	match input.data[0] {
 		intrinsic::PRIMITIVE => {
-			1 + crate::number::primitive(input)
-				.map_or(0, |_| crate::number::slots(heap))
+			1 + match Value::decode(&input).unwrap() {
+				Value::Number(_) => crate::number::slots(heap),
+				Value::Boolean(_) => crate::boolean::slots(heap),
+				_ => 0,
+			}
 		}
 		intrinsic::TEXT => string_wrapper_slots(heap),
 		intrinsic::SYMBOL => 1 + crate::symbol::prototype_slots(heap),
@@ -1032,6 +1040,7 @@ pub(crate) fn backed_builtin(value: Record) -> bool {
 					| intrinsic::Builtin::Set
 					| intrinsic::Builtin::Date
 					| intrinsic::Builtin::Number
+					| intrinsic::Builtin::Boolean
 					| intrinsic::Builtin::BigInt
 					| intrinsic::Builtin::RegExp
 					| intrinsic::Builtin::Iterator
@@ -1321,6 +1330,12 @@ pub(crate) fn operand_prototype(
 			{
 				crate::number::prototype(heap)?
 			}
+			intrinsic::PRIMITIVE
+				if box_strings
+					&& crate::boolean::primitive(value).is_some() =>
+			{
+				crate::boolean::prototype(heap)?
+			}
 			intrinsic::SYMBOL if box_strings => crate::symbol::prototype(heap)?,
 			intrinsic::BIGINT if box_strings => crate::bigint::prototype(heap)?,
 			_ => return Ok(None),
@@ -1557,6 +1572,7 @@ fn builtin_index(record: Record) -> Option<u8> {
 		intrinsic::Builtin::Iterator if variant == 0 => Some(20),
 		intrinsic::Builtin::BigInt if variant == 0 => Some(21),
 		intrinsic::Builtin::RegExp if variant == 0 => Some(24),
+		intrinsic::Builtin::Boolean if variant == 0 => Some(25),
 		_ => None,
 	}
 }

@@ -1394,7 +1394,8 @@ fn advance<C>(
 					assign_array_length(heap, job, instruction, target, rhs)?;
 				} else if object::stores_properties(target)
 					|| op == Op::SetProperty
-						&& target.data[0] == intrinsic::BIGINT
+						&& (target.data[0] == intrinsic::BIGINT
+							|| crate::boolean::primitive(target).is_some())
 				{
 					object_property(
 						heap,
@@ -1427,6 +1428,7 @@ fn advance<C>(
 						intrinsic::TEXT | intrinsic::SYMBOL | intrinsic::BIGINT
 					) || object::stores_properties(target)
 						|| crate::number::primitive(target).is_some()
+						|| crate::boolean::primitive(target).is_some()
 						|| target.kind == Kind::SuperReference =>
 					{
 						object_property(
@@ -2025,12 +2027,15 @@ fn index_property(
 		);
 	}
 	let named_properties = (object::stores_properties(base) && !typed_numeric)
-		|| op == Op::SetIndex && base.data[0] == intrinsic::BIGINT;
+		|| op == Op::SetIndex
+			&& (base.data[0] == intrinsic::BIGINT
+				|| crate::boolean::primitive(base).is_some());
 	let primitive_properties = !write
 		&& (matches!(
 			base.data[0],
 			intrinsic::TEXT | intrinsic::SYMBOL | intrinsic::BIGINT
-		) || crate::number::primitive(base).is_some());
+		) || crate::number::primitive(base).is_some()
+			|| crate::boolean::primitive(base).is_some());
 	if !matches!(index.data[0], intrinsic::TEXT | intrinsic::SYMBOL)
 		&& (primitive_properties
 			|| base.data[0] == intrinsic::MODULE_NAMESPACE
@@ -3101,6 +3106,11 @@ fn object_property(
 			intrinsic::TEXT => object::string_prototype(heap)?,
 			intrinsic::SYMBOL => crate::symbol::prototype(heap)?,
 			intrinsic::BIGINT => crate::bigint::prototype(heap)?,
+			intrinsic::PRIMITIVE
+				if crate::boolean::primitive(target).is_some() =>
+			{
+				crate::boolean::prototype(heap)?
+			}
 			intrinsic::PRIMITIVE => crate::number::prototype(heap)?,
 			_ => target.edges[1],
 		};
@@ -3161,7 +3171,8 @@ fn object_property(
 			object::function_prototype(heap, target.edges[1])?
 		} else if let Some(property) = heap.get(property) {
 			object::operand(property)
-		} else if target.edges[1] == object::existing_global(heap)
+		} else if target.edges[1] != Id::NONE
+			&& target.edges[1] == object::existing_global(heap)
 			&& let Some(name) = key.name()
 		{
 			let mut result =
@@ -3176,7 +3187,7 @@ fn object_property(
 		value.edges[0] = target.edges[0];
 		heap.write(id, value);
 	} else {
-		if target.data[0] == intrinsic::BIGINT {
+		if crate::coercion::is_primitive(target) {
 			raise_runtime(heap, job, TYPE);
 			return Ok(());
 		}
@@ -7446,9 +7457,9 @@ fn invoke<C>(
 				}
 			}
 		}
-		Outcome::NumberObject(number) => {
+		Outcome::BoxedScalar(value) => {
 			let prototype = script_construction_prototype(heap, frame)?;
-			let value = object::boxed_number(heap, number, prototype)?;
+			let value = object::boxed_scalar(heap, value, prototype)?;
 			job.edges[STACK] =
 				native::push_operand(heap, frame, job.edges[STACK], value);
 			job.edges[ACTIVE] = instruction.edges[0];

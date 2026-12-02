@@ -17,6 +17,76 @@ fn drive(interpreter: &mut Interpreter<'_>) -> StepStatus {
 }
 
 #[test]
+fn boolean_wrappers_share_prototypes_and_retain_internal_values_on_restore() {
+	let source = r#"
+		if (Boolean() || Boolean(null) || Boolean(false) || Boolean(0n) ||
+		    Boolean(NaN) || Boolean('') || !Boolean({}) || !Boolean(Symbol()) ||
+		    !Boolean('false') || typeof Boolean(true) !== 'boolean') throw 1;
+		if (typeof true.Array !== 'undefined' || Object.getPrototypeOf(false) !== Boolean.prototype ||
+		    Boolean.prototype.constructor !== Boolean || globalThis.Boolean !== Boolean ||
+		    Object.getPrototypeOf(Boolean) !== Function.prototype) throw 2;
+		const boxed = new Boolean(false);
+		if (!(boxed instanceof Boolean) || !boxed || boxed.valueOf() !== false ||
+		    String(boxed) !== 'false' || JSON.stringify(boxed) !== 'false' ||
+		    Object.prototype.toString.call(boxed) !== '[object Boolean]') throw 3;
+		if (Object(false).valueOf() !== false || Boolean.prototype.valueOf() !== false ||
+		    true.toString() !== 'true' || false['toString']() !== 'false' ||
+		    Object.getPrototypeOf(Object(true)) !== Boolean.prototype) throw 4;
+		const descriptor = Object.getOwnPropertyDescriptor(Boolean, 'prototype');
+		if (descriptor.value !== Boolean.prototype || descriptor.writable ||
+		    descriptor.configurable || descriptor.enumerable || Boolean.length !== 1 ||
+		    Boolean.name !== 'Boolean') throw 5;
+		class Option extends Boolean {}
+		const child = new Option(true);
+		if (!(child instanceof Boolean) || !(child instanceof Option) ||
+		    child.valueOf() !== true || Object.getPrototypeOf(child) !== Option.prototype) throw 6;
+		function Alternate() {}
+		const alternate = Reflect.construct(Boolean, [0], Alternate);
+		if (Object.getPrototypeOf(alternate) !== Alternate.prototype ||
+		    Boolean.prototype.valueOf.call(alternate) !== false) throw 7;
+		for (const bad of [undefined, {}, new Number(0), 1, 'true']) {
+			try { Boolean.prototype.toString.call(bad); throw 8; }
+			catch (error) { if (!(error instanceof TypeError)) throw error; }
+		}
+		let count = 0;
+		Object.defineProperty(Boolean.prototype, 'custom', {
+			get() { if (this !== false) throw 9; return count; },
+			set(value) { if (this !== true) throw 10; count += value; },
+		});
+		true.custom = 18;
+		true['custom'] = 24;
+		if (false.custom !== 42) throw 11;
+		try { false.unknown = 1; throw 12; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		try { true['unknown'] = 1; throw 13; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		throw count;
+	"#;
+	let mut memory = vec![0; 192 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1900 {
+		let status = interpreter.step(23);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter =
+			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("Boolean evaluation did not finish");
+}
+
+#[test]
 fn ordinary_accessors_use_the_original_receiver_and_report_descriptors() {
 	let source = r#"
 		const base = {};

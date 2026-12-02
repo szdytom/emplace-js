@@ -55,7 +55,8 @@ pub(crate) fn constructor(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 	let function = object::function_prototype_intrinsic(heap)?;
 	let parent = object::object_prototype(heap)?;
 	heap.require(object::builtin_slots(heap) + PROPERTIES)?;
-	let prototype = object::boxed_number(heap, 0.0, Some(parent))?.edges[1];
+	let prototype =
+		object::boxed_scalar(heap, Value::Number(0.0), Some(parent))?.edges[1];
 	let constructor = object::allocate_builtin(
 		heap,
 		Builtin::Number,

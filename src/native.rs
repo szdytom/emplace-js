@@ -668,7 +668,7 @@ pub(crate) enum Outcome {
 		state: Id,
 		reflect: bool,
 	},
-	NumberObject(f64),
+	BoxedScalar(Value),
 	NumberText {
 		value: f64,
 		format: crate::number::Format,
@@ -2236,7 +2236,34 @@ pub(crate) fn step<C>(
 				if frame.data[CONSTRUCT] == 0 {
 					return (Outcome::Return(value), 1);
 				}
-				return (Outcome::NumberObject(number), 1);
+				return (Outcome::BoxedScalar(value), 1);
+			}
+			Builtin::Boolean => {
+				let truthy =
+					heap.get(frame.edges[ARGUMENTS]).is_some_and(|value| {
+						crate::evaluation::truthy(heap, &value)
+					});
+				let value = Value::Boolean(truthy);
+				let outcome = if frame.data[CONSTRUCT] != 0 {
+					Outcome::BoxedScalar(value)
+				} else {
+					Outcome::Return(value)
+				};
+				return (outcome, 1);
+			}
+			builtin @ (Builtin::BooleanToString | Builtin::BooleanValueOf) => {
+				let Some(value) = heap
+					.get(frame.edges[GLOBAL])
+					.and_then(|receiver| crate::boolean::value(heap, receiver))
+				else {
+					return (Outcome::NotCallable, 1);
+				};
+				let outcome = if builtin == Builtin::BooleanValueOf {
+					Outcome::Return(Value::Boolean(value))
+				} else {
+					Outcome::StaticText(if value { "true" } else { "false" })
+				};
+				return (outcome, 1);
 			}
 			builtin @ (Builtin::NumberValueOf
 			| Builtin::NumberToString
