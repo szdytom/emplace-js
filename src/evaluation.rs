@@ -10344,6 +10344,13 @@ fn execute(
 				}
 			}
 		}
+		Op::RegExpLiteral => {
+			job.edges[STACK] = crate::regexp::literal(
+				heap,
+				instruction.edges[1],
+				job.edges[STACK],
+			)?;
+		}
 		Op::PushText => {
 			let mut operand = text::operand(instruction.edges[1]);
 			operand.edges[0] = job.edges[STACK];

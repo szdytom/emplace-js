@@ -322,10 +322,11 @@ pub(crate) enum Op {
 	BigIntLiteral,
 	ToBigInt,
 	RegExpValue,
+	RegExpLiteral,
 }
 
 impl Op {
-	const ALL: [Self; 195] = [
+	const ALL: [Self; 196] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -521,6 +522,7 @@ impl Op {
 		Self::BigIntLiteral,
 		Self::ToBigInt,
 		Self::RegExpValue,
+		Self::RegExpLiteral,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -668,10 +670,11 @@ enum Task {
 	SwitchBody,
 	FunctionName,
 	InferFunctionName,
+	RegExpLiteral,
 }
 
 impl Task {
-	const ALL: [Self; 137] = [
+	const ALL: [Self; 138] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -809,6 +812,7 @@ impl Task {
 		Self::SwitchBody,
 		Self::FunctionName,
 		Self::InferFunctionName,
+		Self::RegExpLiteral,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -5012,6 +5016,14 @@ impl Compiler<'_, '_> {
 						self.emit_name(Op::BigIntLiteral, literal)?;
 						self.replace(id, task, Task::Infix, arg);
 					}
+					Token::RegExp => {
+						let (pattern, _) =
+							syntax::regexp_spans(self.heap, token);
+						task.edges[3] = self.state.edges[TOKEN];
+						task.edges[4] = text::copy_name(self.heap, pattern)?;
+						task.data[2] = 0;
+						self.replace(id, task, Task::RegExpLiteral, arg);
+					}
 					_ => {
 						let value = match symbol {
 							Token::Number => {
@@ -5042,6 +5054,57 @@ impl Compiler<'_, '_> {
 						self.emit(Op::PushText, text, Value::Undefined)?;
 						task.edges[4] = Id::NONE;
 						self.replace(id, task, Task::Infix, arg);
+					}
+				}
+			}
+			Task::RegExpLiteral => {
+				use crate::regexp::{self, CompileStep};
+				let literal = self.heap.read(task.edges[3]);
+				let offset = literal.word(4);
+				match task.data[2] {
+					0 => {
+						if let Some(pattern) =
+							self.decode_text_step(task.edges[4], offset)?
+						{
+							let (_, flags) =
+								syntax::regexp_spans(self.heap, literal);
+							task.edges[1] = pattern;
+							task.edges[4] = text::copy_name(self.heap, flags)?;
+							task.data[2] = 1;
+							self.heap.write(id, task);
+						}
+					}
+					1 => {
+						if let Some(flags) =
+							self.decode_text_step(task.edges[4], offset)?
+						{
+							task.edges[4] = regexp::compile_start(
+								self.heap,
+								task.edges[1],
+								flags,
+							)?;
+							task.data[2] = 2;
+							self.heap.write(id, task);
+						}
+					}
+					_ => {
+						match regexp::compile_step(self.heap, task.edges[4])? {
+							CompileStep::Pending => {}
+							CompileStep::Invalid => {
+								return Err(CompileError::Syntax(offset));
+							}
+							CompileStep::Done(program) => {
+								self.emit(
+									Op::RegExpLiteral,
+									program,
+									Value::Undefined,
+								)?;
+								task.edges[1] = Id::NONE;
+								task.edges[3] = Id::NONE;
+								task.edges[4] = Id::NONE;
+								self.replace(id, task, Task::Infix, arg);
+							}
+						}
 					}
 				}
 			}
@@ -6729,6 +6792,26 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							)
 					}) && is(record.edges[2], Kind::TextBuilder)
 				}
+				Task::RegExpLiteral => {
+					heap.get(record.edges[3]).is_some_and(|token| {
+						token.kind == Kind::Token
+							&& token.data[0] == Token::RegExp as u8
+					}) && match record.data[2] {
+						0 => {
+							record.edges[1] == Id::NONE
+								&& is(record.edges[4], Kind::TextBuilder)
+						}
+						1 => {
+							is(record.edges[1], Kind::Text)
+								&& is(record.edges[4], Kind::TextBuilder)
+						}
+						2 => {
+							is(record.edges[1], Kind::Text)
+								&& is(record.edges[4], Kind::RegExpCompile)
+						}
+						_ => false,
+					}
+				}
 				Task::ClassBody
 				| Task::ClassHeritage
 				| Task::ClassMethod
@@ -7281,6 +7364,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						})
 				} else if record.data[0] == Op::PushText as u8 {
 					is(record.edges[1], Kind::Text)
+				} else if record.data[0] == Op::RegExpLiteral as u8 {
+					crate::regexp::ready(heap, record.edges[1])
 				} else if record.data[0] == Op::TemplateObject as u8 {
 					is(record.edges[1], Kind::TemplateSite)
 				} else {

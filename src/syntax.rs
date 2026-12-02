@@ -2,8 +2,10 @@ use crate::MemoryError;
 use crate::heap::{DATA_BYTES, Heap, Id, Kind, Record};
 
 mod identifier;
+mod regexp;
 
 use identifier::{COPY_PREFIX, ESCAPE_BRACED, SCAN as IDENTIFIER};
+pub(crate) use regexp::spans as regexp_spans;
 
 pub(crate) const CHUNK_BYTES: usize = DATA_BYTES - 1;
 const MATCHING_DELIMITER: usize = 2;
@@ -182,10 +184,11 @@ pub(crate) enum Token {
 	EscapedReserved,
 	BigInt,
 	PrivateName,
+	RegExp,
 }
 
 impl Token {
-	const ALL: [Self; 105] = [
+	const ALL: [Self; 106] = [
 		Self::End,
 		Self::Name,
 		Self::Number,
@@ -291,6 +294,7 @@ impl Token {
 		Self::EscapedReserved,
 		Self::BigInt,
 		Self::PrivateName,
+		Self::RegExp,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -1107,6 +1111,12 @@ fn finish_token(
 	record.set_word(4, state.word(TOKEN_POSITION));
 	record.set_word(8, name.map_or(length(state), |(name, _)| name.length));
 	record.set_number(16, state.number(NUMBER));
+	if state.data[JSON_LEXER] == 0 {
+		regexp::mark_context(heap, &mut record, token, last, matched);
+	}
+	if token == Token::RegExp {
+		regexp::finish(&mut record, state);
+	}
 	let id = heap.allocate(record)?;
 	if let Some(mut last) = last {
 		last.edges[0] = id;
@@ -1325,6 +1335,14 @@ pub(crate) fn step(
 		(PUNCTUATOR, _) => {
 			let first = state.data[WORD];
 			let size = length(&state);
+			if first == b'/'
+				&& !matches!(input, Some(b'/' | b'*'))
+				&& regexp::allowed(heap, &state)
+			{
+				state.data[MODE] = regexp::BODY;
+				heap.write(id, state);
+				return Ok(LexStep::Running);
+			}
 			if input == Some(b'=')
 				&& let Some(token) = Token::compound_assignment(first, size)
 			{
@@ -1494,6 +1512,11 @@ pub(crate) fn step(
 			advance(heap, &mut state);
 			state.data[MODE] = TEMPLATE;
 		}
+		(regexp::BODY..=regexp::FLAGS, _) => {
+			let result = regexp::step(heap, &mut state, input)?;
+			heap.write(id, state);
+			return Ok(result);
+		}
 		(LINE_COMMENT, Some(_)) => advance(heap, &mut state),
 		_ => {
 			return Ok(LexStep::Syntax(state.word(TOKEN_POSITION)));
@@ -1525,8 +1548,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				(mode <= RADIX_INTEGER
 					|| matches!(
 						mode,
-						TEMPLATE | TEMPLATE_ESCAPE | COPY_PREFIX
-							..=ESCAPE_BRACED
+						TEMPLATE | TEMPLATE_ESCAPE | COPY_PREFIX..=ESCAPE_BRACED
+							| regexp::BODY..=regexp::FLAGS
 					) && record.data[JSON_LEXER] == 0)
 					&& (!matches!(
 						mode,
@@ -1546,6 +1569,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						)
 					&& optional(record.edges[FIRST], Kind::Token)
 					&& optional(record.edges[LAST], Kind::Token)
+					&& (!matches!(mode, regexp::BODY..=regexp::FLAGS)
+						|| regexp::valid_lexer(heap, record))
 			} else {
 				matches!(
 					mode,
@@ -1600,6 +1625,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					record.word(8) == 0 && record.edges[1] == Id::NONE
 				}
 				Some(Token::BigInt) => record.word(8) >= 2,
+				Some(Token::RegExp) => regexp::valid_token(heap, record),
 				Some(Token::PrivateName) => {
 					record.word(8) >= 2
 						&& record.edges[1] != Id::NONE
@@ -1631,6 +1657,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			};
 			let matching = record.edges[MATCHING_DELIMITER];
 			length_valid
+				&& regexp::nominal_context(record)
 				&& match token {
 					Some(Token::Name | Token::PrivateName) => {
 						record.data[3] <= 1
@@ -1657,7 +1684,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						}
 				} else {
 					let active = record.edges[ACTIVE_DELIMITER];
-					matching == Id::NONE
+					(matching == Id::NONE || token == Some(Token::RegExp))
 						&& record.edges[ENCLOSING_DELIMITER] == Id::NONE
 						&& (active == Id::NONE
 							|| record.edges[0] == Id::NONE && opening(active))

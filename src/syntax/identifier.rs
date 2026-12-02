@@ -78,6 +78,21 @@ pub(super) fn starts(heap: &Heap<'_>, state: &Record, byte: u8) -> bool {
 	}
 }
 
+pub(super) fn continue_width(
+	heap: &Heap<'_>,
+	state: &Record,
+	byte: u8,
+) -> Option<u32> {
+	if byte.is_ascii() {
+		(byte.is_ascii_alphanumeric() || matches!(byte, b'$' | b'_'))
+			.then_some(1)
+	} else {
+		character(heap, state)
+			.filter(|&(ch, _)| accepts(ch, false))
+			.map(|(_, width)| width)
+	}
+}
+
 fn name(heap: &Heap<'_>, state: &Record) -> Name {
 	let writer = state.edges[WRITER];
 	if writer == Id::NONE {

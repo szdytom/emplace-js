@@ -24,13 +24,13 @@ const TAIL: usize = 3;
 const LAST_ATOM: usize = 4;
 const LAST_CAPTURES: usize = 4;
 
-pub(super) enum Step {
+pub(crate) enum Step {
 	Pending,
 	Invalid,
 	Done(Id),
 }
 
-pub(super) fn start(
+pub(crate) fn start(
 	heap: &mut Heap<'_>,
 	pattern: Id,
 	flags: Id,
@@ -337,7 +337,7 @@ fn class_step(
 	Ok(true)
 }
 
-pub(super) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
+pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 	let mut state = heap.read(id);
 	let program_id = state.edges[PROGRAM];
 	let mut program = heap.read(program_id);

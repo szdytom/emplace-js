@@ -114,3 +114,81 @@ fn regexp_rejects_invalid_patterns_and_flags_and_respects_index_writes() {
 	}
 	panic!("RegExp validation did not finish");
 }
+
+#[test]
+fn regexp_literals_keep_lexical_context_and_resume_compilation() {
+	let source = r##"
+		const re = /['"#`{}()[\]]+/g;
+		if (re.exec('a{#]}')[0] !== '{#]}') throw 1;
+		let number = 72 / 2 / 3;
+		number /= 2;
+		const object = {throw: 8, if(value) { return value; }};
+		if (number !== 6 || object.throw / 2 !== 4 || object.if(16) / 2 !== 8) throw 2;
+		if (true) /=Value/i.test('=value');
+		if (true) (number) / 2;
+		{ /block/.test('block'); }
+		/a/.test('a');
+		function named() {}
+		/b/.test('b');
+		class Example {}
+		/c/.test('c');
+		const dividedFunction = function () {} / 2;
+		const dividedObject = { valueOf() { return 12; } } / 2;
+		if (!Number.isNaN(dividedFunction) || dividedObject !== 6) throw 3;
+		const compute = () => /[a-z]+/g;
+		const first = compute(), second = compute();
+		if (first === second || first.exec('42live').index !== 2 || second.lastIndex !== 0) throw 4;
+		if (eval('/a+/.exec("baa")[0]') !== 'aa' || (`part ${/x/.test('x')}`) !== 'part true') throw 5;
+		throw 42;
+	"##;
+	let mut memory = vec![0; 192 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1200 {
+		let status = interpreter.step(11);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter =
+			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("RegExp literal evaluation did not finish");
+}
+
+#[test]
+fn invalid_regexp_literals_are_early_errors() {
+	for source in [
+		"throw 1; const re = /(/;",
+		"const re = /[z-a]/;",
+		"const re = /a/gg;",
+		"const re = /a/uπ;",
+		"const re = /a/uv;",
+		"const re = /a\nb/;",
+		"const re = /a\\\nb/;",
+		"const re = /[a/;",
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		let mut statuses = (0..100).map(|_| interpreter.step(17));
+		let status =
+			statuses.find(|&status| status != StepStatus::BudgetExhausted);
+		assert!(
+			matches!(
+				status,
+				Some(StepStatus::Failed(ScriptError::Syntax { .. }))
+			),
+			"{source:?}: {status:?}"
+		);
+	}
+}

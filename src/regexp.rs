@@ -7,6 +7,9 @@ use crate::heap::{Heap, Id, Kind, Record};
 use crate::intrinsic::{self, Builtin};
 use crate::{MemoryError, Value, object, syntax, text};
 
+pub(crate) use compile::{
+	Step as CompileStep, start as compile_start, step as compile_step,
+};
 pub(crate) use operation::{Step, receive, start, step};
 
 const INDICES: u8 = 1 << 0;
@@ -187,6 +190,19 @@ fn create(
 	Ok(object::ordinary(owner))
 }
 
+pub(crate) fn literal(
+	heap: &mut Heap<'_>,
+	program: Id,
+	rest: Id,
+) -> Result<Id, MemoryError> {
+	let constructor = constructor(heap)?;
+	let prototype = object::builtin_instance_prototype(heap, constructor);
+	heap.require(5)?;
+	let mut value = create(heap, program, prototype)?;
+	value.edges[0] = rest;
+	heap.allocate(value)
+}
+
 fn index_value(heap: &Heap<'_>, instance: Record) -> Record {
 	object::operand(heap.read(instance.edges[LAST_INDEX]))
 }
@@ -223,7 +239,7 @@ fn optional(heap: &Heap<'_>, id: Id, kind: Kind) -> bool {
 	id == Id::NONE || is(heap, id, kind)
 }
 
-fn ready(heap: &Heap<'_>, id: Id) -> bool {
+pub(crate) fn ready(heap: &Heap<'_>, id: Id) -> bool {
 	heap.get(id).is_some_and(|record| {
 		record.kind == Kind::RegExpProgram && record.data[PROGRAM_READY] == 1
 	})
