@@ -7,7 +7,7 @@ use emplace_js::{
 };
 
 fn drive(interpreter: &mut Interpreter<'_>) -> StepStatus {
-	for _ in 0..10_000 {
+	for _ in 0..20_000 {
 		match interpreter.step(1) {
 			StepStatus::BudgetExhausted => {}
 			result => return result,

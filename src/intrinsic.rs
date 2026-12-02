@@ -279,6 +279,8 @@ pub(crate) enum Builtin {
 	TypedArrayReorder,
 	ArrayFlat,
 	ArrayFlatMap,
+	StringPadStart,
+	StringPadEnd,
 }
 
 impl Builtin {
@@ -534,6 +536,8 @@ impl Builtin {
 			248 => Self::TypedArrayReorder,
 			249 => Self::ArrayFlat,
 			250 => Self::ArrayFlatMap,
+			251 => Self::StringPadStart,
+			252 => Self::StringPadEnd,
 			_ => return None,
 		})
 	}
@@ -706,7 +710,13 @@ impl Builtin {
 	}
 
 	pub(crate) fn string_assembly(self) -> bool {
-		matches!(self, Self::StringConcat | Self::StringRepeat)
+		matches!(
+			self,
+			Self::StringConcat
+				| Self::StringRepeat
+				| Self::StringPadStart
+				| Self::StringPadEnd
+		)
 	}
 
 	pub(crate) fn string_search(self) -> bool {
@@ -915,6 +925,8 @@ impl Builtin {
 			Self::StringSubstring => ("substring", 2.0),
 			Self::StringConcat => ("concat", 1.0),
 			Self::StringRepeat => ("repeat", 1.0),
+			Self::StringPadStart => ("padStart", 1.0),
+			Self::StringPadEnd => ("padEnd", 1.0),
 			Self::StringTrim => ("trim", 0.0),
 			Self::StringTrimStart => ("trimStart", 0.0),
 			Self::StringTrimEnd => ("trimEnd", 0.0),

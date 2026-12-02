@@ -301,6 +301,56 @@ fn string_concat_and_repeat_use_ordered_conversions_and_range_errors() {
 }
 
 #[test]
+fn string_padding_resumes_ordered_coercion_and_utf16_copying() {
+	let mut memory = vec![0; 160 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter
+		.start_module(
+			r#"
+		let trace = '';
+		const receiver = {toString() { trace += 's'; return 'λ'; }};
+		const length = {valueOf() { trace += 'n'; return 4.9; }};
+		const fill = {toString() { trace += 'f'; return '😀'; }};
+		const padded = String.prototype.padStart.call(receiver, length, fill);
+		if (padded !== '😀\uD83Dλ' || trace !== 'snf') throw 1;
+		const right = String.prototype.padEnd.call(receiver, length, fill);
+		if (right !== 'λ😀\uD83D' || trace !== 'snfsnf') throw 2;
+		if ('λ'.padStart(3, undefined) !== '  λ' || 'λ'.padEnd(3) !== 'λ  ' ||
+		    'λ'.padStart(0, fill) !== 'λ' || trace !== 'snfsnf' ||
+		    'λ'.padEnd(Infinity, '') !== 'λ') throw 3;
+		try { 'λ'.padEnd(Infinity, fill); throw 4; }
+		catch (e) { if (!(e instanceof RangeError) || trace !== 'snfsnff') throw e; }
+		const block = 'abcdefghij😀kλ'.repeat(5);
+		const start = 'λ'.padStart(block.length * 2 + 4, block);
+		if (start !== block + block + 'abcλ') throw 5;
+		const end = 'λ'.padEnd(block.length * 2 + 4, block);
+		if (end !== 'λ' + block + block + 'abc') throw 6;
+		throw 42;
+	"#,
+		)
+		.unwrap();
+	for boundary in 0..1800 {
+		let status = interpreter.step(23);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("string padding did not finish");
+}
+
+#[test]
 fn repeated_and_concatenated_text_keeps_its_output_after_restoration() {
 	let prefix = "x😀α".repeat(32);
 	let source = format!(

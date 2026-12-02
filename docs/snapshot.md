@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 231 |
+| 8 | 4 | Format version, currently 232 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -146,7 +146,7 @@ All payload integers are unsigned unless otherwise specified.
 | 112 | Tagged template site | First fragment, last fragment, cooked array, raw array under construction, current fragment | Cached-object flag at 0 |
 | 113 | Tagged template fragment | Next fragment, optional cooked string, raw string | |
 | 114 | Raw string assembly | Template or raw operand, next substitution operand, optional pending length or segment operand, text builder | Phase at 0, 64-bit segment index at 8 and captured length at 16 |
-| 115 | String assembly | Receiver operand or converted string, remaining argument cursor, optional output writer | Built-in at 0, phase at 1, binary64 converted repetition count or 32-bit remaining repetitions at 8 |
+| 115 | String assembly | Receiver operand or converted string, remaining argument cursor, optional output writer, fill string and fill source cursor | Built-in at 0, phase at 1, fill byte offset at 2, binary64 converted repetition count or 32-bit remaining repetitions at 8, 64-bit remaining padding length at 16 |
 | 116 | DataView | Viewed ArrayBuffer | 32-bit fixed byte length at 0 and byte offset at 4, length-tracking flag at 8 |
 | 117 | DataView operation | Buffer being constructed over or DataView backing record, next argument operand, optional byte access cursor | Operation at 0, phase at 1, length-tracking flag at 2, converted position at 8 as binary64 until validated and then as a 64-bit integer, optional binary64 length or Number value or low 64 bits of a BigInt at 16, 32-bit captured buffer length at 24 |
 | 118 | Buffer resize | Target buffer, first staged page or current retained page, optional last staged page | Growth (0), shrink (1), or complete (2) phase at byte 0, 32-bit target length at 4 and remaining page steps at 8. Completion clears the references. |

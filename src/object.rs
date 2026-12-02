@@ -58,6 +58,8 @@ const STRING_METHODS: &[(&str, intrinsic::Builtin)] = &[
 	("substring", intrinsic::Builtin::StringSubstring),
 	("concat", intrinsic::Builtin::StringConcat),
 	("repeat", intrinsic::Builtin::StringRepeat),
+	("padStart", intrinsic::Builtin::StringPadStart),
+	("padEnd", intrinsic::Builtin::StringPadEnd),
 	("split", intrinsic::Builtin::StringSplit),
 	("trim", intrinsic::Builtin::StringTrim),
 	("trimStart", intrinsic::Builtin::StringTrimStart),

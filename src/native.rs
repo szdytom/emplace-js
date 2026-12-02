@@ -1547,7 +1547,9 @@ pub(crate) fn step<C>(
 			| Builtin::StringTrimStart
 			| Builtin::StringTrimEnd
 			| Builtin::StringConcat
-			| Builtin::StringRepeat) => {
+			| Builtin::StringRepeat
+			| Builtin::StringPadStart
+			| Builtin::StringPadEnd) => {
 				let assembly = method.string_assembly();
 				let cursor = frame.edges[NAME_CURSOR];
 				if cursor != Id::NONE {
