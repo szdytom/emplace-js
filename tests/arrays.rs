@@ -282,6 +282,33 @@ fn array_sort_resumes_stable_comparisons_and_preserves_hole_semantics() {
 }
 
 #[test]
+fn array_sort_updates_indexed_cursors_after_guest_callbacks() {
+	let source = r#"
+		const original = [2, 1];
+		const changing = [7, 8, 9];
+		Object.defineProperty(changing, '1', { get() {
+			delete changing[2];
+			changing[3] = 10;
+			return 3;
+		} });
+		const read = changing.toSorted();
+		if (read.length !== 3 || read[0] !== 3 || read[1] !== 7 ||
+		    !Object.hasOwn(read, 2) || read[2] !== undefined) throw 14;
+		let stored = 0;
+		original.sort((a, b) => {
+			Object.defineProperty(original, '0', { set(value) { stored = value; } });
+			return a - b;
+		});
+		if (stored !== 1 || original[1] !== 2) throw 15;
+		const fixed = Object.freeze([2, 1]);
+		try { fixed.sort(); throw 16; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		throw 42;
+	"#;
+	check_traversal_snapshots(source, "array sort and indexed callbacks");
+}
+
+#[test]
 fn array_at_uses_captured_length_and_reads_one_live_property() {
 	let source = r#"
 		const at = Array.prototype.at;

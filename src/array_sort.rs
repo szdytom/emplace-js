@@ -15,6 +15,7 @@ const COPY: usize = 1;
 const LENGTH: usize = 8;
 const INDEX: usize = 16;
 const COUNT: usize = 24;
+const REVISION: usize = 28;
 
 const READ_LENGTH: u8 = 0;
 const CONVERT_LENGTH: u8 = 1;
@@ -81,14 +82,63 @@ fn next_element(state: Record) -> u8 {
 	}
 }
 
-fn finish_sort(state: &mut Record, head: Id) {
+fn reset_array_cursor(heap: &Heap<'_>, state: &mut Record, receiver: Record) {
+	if receiver.data[0] == intrinsic::ARRAY {
+		let array = heap.read(receiver.edges[1]);
+		state.edges[VALUE] = array::first_item(array);
+		state.set_number(REVISION, array::revision(array));
+	}
+}
+
+enum ArrayItem {
+	Scan,
+	Present(Id, Record),
+	Absent,
+}
+
+fn array_item(
+	heap: &Heap<'_>,
+	state: &mut Record,
+	receiver: Record,
+	index: u64,
+) -> ArrayItem {
+	if receiver.data[0] != intrinsic::ARRAY {
+		return ArrayItem::Absent;
+	}
+	let array = heap.read(receiver.edges[1]);
+	if state.number(REVISION) != array::revision(array) {
+		reset_array_cursor(heap, state, receiver);
+	}
+	let cursor = state.edges[VALUE];
+	let Some(item) = heap.get(cursor) else {
+		return ArrayItem::Absent;
+	};
+	let (next, slot, _) = array::indexed_item(item);
+	match u64::from(slot).cmp(&index) {
+		core::cmp::Ordering::Less => {
+			state.edges[VALUE] = next;
+			ArrayItem::Scan
+		}
+		core::cmp::Ordering::Equal => ArrayItem::Present(cursor, item),
+		core::cmp::Ordering::Greater => ArrayItem::Absent,
+	}
+}
+
+fn finish_sort(
+	heap: &Heap<'_>,
+	state: &mut Record,
+	head: Id,
+	receiver: Record,
+) {
 	state.edges[ITEMS] = head;
 	state.edges[EXTRA] = Id::NONE;
+	state.edges[VALUE] = Id::NONE;
 	state.set_number(INDEX, 0);
-	state.data[PHASE] = if state.data[COPY] == 0 {
-		WRITE
-	} else {
+	state.data[PHASE] = if state.data[COPY] != 0 {
 		ALLOCATE_OUTPUT
+	} else {
+		reset_array_cursor(heap, state, receiver);
+		WRITE
 	};
 }
 
@@ -110,6 +160,7 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			if copy && length > u64::from(u32::MAX) {
 				return Ok(Step::Range);
 			}
+			reset_array_cursor(heap, &mut state, receiver);
 			state.data[PHASE] = next_element(state);
 			Step::Pending
 		}
@@ -118,18 +169,39 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			if count > 1 {
 				state.edges[ITEMS] = merge::start(heap, items, count)?;
 				state.edges[EXTRA] = Id::NONE;
+				state.edges[VALUE] = Id::NONE;
 				state.data[PHASE] = SORT;
 			} else {
-				finish_sort(&mut state, items);
+				finish_sort(heap, &mut state, items, receiver);
 			}
 			Step::Pending
 		}
-		PRESENT => Step::Request(Request::Present { receiver, index }),
-		ELEMENT => Step::Request(Request::Element { receiver, index }),
+		PRESENT | ELEMENT => {
+			match array_item(heap, &mut state, receiver, index) {
+				ArrayItem::Scan => Step::Pending,
+				ArrayItem::Present(_, item)
+					if object::accessor(item).is_none() =>
+				{
+					let (next, _, value) = array::indexed_item(item);
+					let slot = heap.allocate(value)?;
+					append_input(heap, &mut state, slot);
+					state.edges[VALUE] = next;
+					state.set_number(INDEX, index + 1);
+					state.data[PHASE] = next_element(state);
+					Step::Pending
+				}
+				_ if phase == PRESENT => {
+					Step::Request(Request::Present { receiver, index })
+				}
+				_ => Step::Request(Request::Element { receiver, index }),
+			}
+		}
 		SORT => {
 			match merge::step(heap, items) {
 				merge::Step::Pending => {}
-				merge::Step::Done(head) => finish_sort(&mut state, head),
+				merge::Step::Done(head) => {
+					finish_sort(heap, &mut state, head, receiver)
+				}
 				merge::Step::Compare => {
 					let [left, right] = merge::pair(heap, items).map(undefined);
 					if left || right {
@@ -191,18 +263,46 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			state.set_number(INDEX, index + 1);
 			Step::Pending
 		}
-		WRITE => Step::Request(match heap.get(items) {
-			Some(value) => Request::SetElement {
-				receiver,
-				index,
-				value,
-			},
-			None => Request::DeleteElement { receiver, index },
-		}),
+		WRITE => {
+			if let Some(value) = heap.get(items) {
+				match array_item(heap, &mut state, receiver, index) {
+					ArrayItem::Scan => Step::Pending,
+					ArrayItem::Present(cursor, item)
+						if object::accessor(item).is_none()
+							&& object::attributes(item) & object::WRITABLE
+								!= 0 =>
+					{
+						array::replace_item(heap, cursor, value);
+						state.edges[VALUE] = array::indexed_item(item).0;
+						state.edges[ITEMS] = value.edges[0];
+						state.set_number(INDEX, index + 1);
+						Step::Pending
+					}
+					_ => Step::Request(Request::SetElement {
+						receiver,
+						index,
+						value,
+					}),
+				}
+			} else {
+				Step::Request(Request::DeleteElement { receiver, index })
+			}
+		}
 		_ => unreachable!(),
 	};
 	heap.write(id, state);
 	Ok(step)
+}
+
+fn append_input(heap: &mut Heap<'_>, state: &mut Record, slot: Id) {
+	if let Some(mut tail) = heap.get(state.edges[EXTRA]) {
+		tail.edges[0] = slot;
+		heap.write(state.edges[EXTRA], tail);
+	} else {
+		state.edges[ITEMS] = slot;
+	}
+	state.edges[EXTRA] = slot;
+	state.set_word(COUNT, state.word(COUNT) + 1);
 }
 
 pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
@@ -235,14 +335,7 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
 				value.edges[0] = Id::NONE;
 				intrinsic::detach_receiver(&mut value);
 				heap.write(slot, value);
-				if let Some(mut tail) = heap.get(state.edges[EXTRA]) {
-					tail.edges[0] = slot;
-					heap.write(state.edges[EXTRA], tail);
-				} else {
-					state.edges[ITEMS] = slot;
-				}
-				state.edges[EXTRA] = slot;
-				state.set_word(COUNT, state.word(COUNT) + 1);
+				append_input(heap, &mut state, slot);
 			}
 			state.set_number(INDEX, state.number(INDEX) + 1);
 			next_element(state)
@@ -291,6 +384,11 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 	let kind =
 		|id, kind| heap.get(id).is_some_and(|record| record.kind == kind);
 	let optional_operand = |id| id == Id::NONE || kind(id, Kind::Operand);
+	let array_cursor = || {
+		value == Id::NONE
+			|| kind(value, Kind::ArrayItem)
+				&& heap.read(receiver).data[0] == intrinsic::ARRAY
+	};
 	heap.get(receiver).is_some_and(|receiver| {
 		receiver.kind == Kind::Operand && !coercion::is_primitive(receiver)
 	}) && optional_operand(comparator)
@@ -310,7 +408,7 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 						|| phase != CONVERT_LENGTH && value == Id::NONE)
 			}
 			PRESENT | ELEMENT => {
-				value == Id::NONE
+				array_cursor()
 					&& optional_operand(items)
 					&& optional_operand(extra)
 					&& (items == Id::NONE) == (count == 0)
@@ -339,15 +437,18 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 					}
 			}
 			ALLOCATE_OUTPUT | WRITE => {
-				value == Id::NONE
-					&& optional_operand(items)
+				optional_operand(items)
 					&& (items == Id::NONE) == (index >= u64::from(count))
 					&& if phase == ALLOCATE_OUTPUT {
-						copy && index == 0 && extra == Id::NONE
+						copy && index == 0
+							&& extra == Id::NONE
+							&& value == Id::NONE
 					} else if copy {
-						kind(extra, Kind::Array) && count as u64 == length
+						kind(extra, Kind::Array)
+							&& count as u64 == length
+							&& value == Id::NONE
 					} else {
-						extra == Id::NONE
+						extra == Id::NONE && array_cursor()
 					}
 			}
 			_ => false,
