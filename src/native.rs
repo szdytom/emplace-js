@@ -876,10 +876,6 @@ pub(crate) enum Outcome {
 		callback: Record,
 	},
 	PromiseExecutor(Record),
-	PromiseTry {
-		callback: Record,
-		arguments: Id,
-	},
 	StartCombinator {
 		input: Record,
 		mode: crate::combinator::Mode,
@@ -1279,18 +1275,6 @@ pub(crate) fn step<C>(
 					1,
 				);
 			}
-			Builtin::PromiseTry => {
-				let callback = heap
-					.get(frame.edges[ARGUMENTS])
-					.unwrap_or_else(|| Record::new(Kind::Operand));
-				return (
-					Outcome::PromiseTry {
-						callback,
-						arguments: callback.edges[0],
-					},
-					1,
-				);
-			}
 			method @ (Builtin::PromiseAll
 			| Builtin::PromiseRace
 			| Builtin::PromiseAllSettled
@@ -1348,7 +1332,8 @@ pub(crate) fn step<C>(
 			}
 			method @ (Builtin::PromiseResolve
 			| Builtin::PromiseReject
-			| Builtin::PromiseWithResolvers) => {
+			| Builtin::PromiseWithResolvers
+			| Builtin::PromiseTry) => {
 				use crate::promise::statics::Method;
 				let constructor = frame.edges[GLOBAL];
 				let cursor = frame.edges[NAME_CURSOR];
@@ -1385,7 +1370,10 @@ pub(crate) fn step<C>(
 						method: match method {
 							Builtin::PromiseResolve => Method::Resolve,
 							Builtin::PromiseReject => Method::Reject,
-							_ => Method::WithResolvers,
+							Builtin::PromiseWithResolvers => {
+								Method::WithResolvers
+							}
+							_ => Method::Try,
 						},
 						constructor,
 						input,
@@ -5649,7 +5637,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					INVOKE_BUILTIN if builtin == Some(Builtin::PromiseResolveFunction) => {
 						optional(record.edges[NAME_CURSOR], Kind::ThenableLookup)
 					}
-					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::PromiseResolve | Builtin::PromiseReject | Builtin::PromiseWithResolvers)) => {
+					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::PromiseResolve | Builtin::PromiseReject | Builtin::PromiseWithResolvers | Builtin::PromiseTry)) => {
 						optional(record.edges[NAME_CURSOR], Kind::PromiseStatic)
 							|| builtin == Some(Builtin::PromiseResolve)
 								&& is(record.edges[NAME_CURSOR], Kind::ThenableLookup)

@@ -75,6 +75,7 @@ const THENABLE_GETTER_HANDLER: u8 = 9;
 const SWITCH_HANDLER: u8 = 10;
 const ITERATOR_HELPER_HANDLER: u8 = 11;
 const REGEXP_ITERATOR_HANDLER: u8 = 12;
+const PROMISE_CALLBACK_HANDLER: u8 = 13;
 const BINDING_COMPLETE: u8 = 0;
 const HANDLER_RESULT: usize = 1;
 const SWITCH_MATCHED: usize = 1;
@@ -990,6 +991,18 @@ fn unwind(heap: &mut Heap<'_>, job: &mut Record) -> Result<(), MemoryError> {
 		}
 		if entry.data[0] == REGEXP_ITERATOR_HANDLER {
 			crate::regexp::derived::iterator::finish(heap, entry.edges[1]);
+			job.edges[STACK] = entry.edges[0];
+			return Ok(());
+		}
+		if entry.data[0] == PROMISE_CALLBACK_HANDLER {
+			if catchable(completion) {
+				let reason = materialize_error(heap, job)?;
+				promise::statics::reject_callback(heap, entry.edges[2], reason);
+				job.edges[ACTIVE] = entry.edges[1];
+				job.edges[NATIVE] = entry.edges[3];
+				job.data[0] = RUN;
+				job.data[EXCEPTION] = 0;
+			}
 			job.edges[STACK] = entry.edges[0];
 			return Ok(());
 		}
@@ -3697,6 +3710,26 @@ fn call_with_arguments(
 		stack = heap.allocate(value)?;
 	}
 	install_accessor_call(heap, job, stack, resume, argc)
+}
+
+fn call_with_argument_list(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	mut resume: Record,
+	mut function: Record,
+	arguments: Id,
+) -> Result<(), MemoryError> {
+	heap.require(5)?;
+	resume.edges[0] = job.edges[ACTIVE];
+	intrinsic::detach_receiver(&mut function);
+	function.edges[0] = job.edges[STACK];
+	let mut call = Record::new(Kind::Instruction);
+	call.data[0] = Op::Call as u8;
+	call.edges[0] = heap.allocate(resume)?;
+	job.edges[ACTIVE] = heap.allocate(call)?;
+	job.edges[STACK] = heap.allocate(function)?;
+	job.edges[NATIVE] = native::start_with_arguments(heap, arguments)?;
+	Ok(())
 }
 
 fn drive_object_assignment(
@@ -7149,20 +7182,12 @@ fn invoke<C>(
 					return Ok(work);
 				}
 				Step::Call {
-					mut function,
+					function,
 					arguments,
 				} => {
-					heap.require(5)?;
-					resume.edges[0] = job.edges[ACTIVE];
-					intrinsic::detach_receiver(&mut function);
-					function.edges[0] = job.edges[STACK];
-					let mut call = Record::new(Kind::Instruction);
-					call.data[0] = Op::Call as u8;
-					call.edges[0] = heap.allocate(resume)?;
-					job.edges[ACTIVE] = heap.allocate(call)?;
-					job.edges[STACK] = heap.allocate(function)?;
-					job.edges[NATIVE] =
-						native::start_with_arguments(heap, arguments)?;
+					call_with_argument_list(
+						heap, job, resume, function, arguments,
+					)?;
 					return Ok(work);
 				}
 				Step::Done(value) => {
@@ -8268,6 +8293,28 @@ fn invoke<C>(
 					)?;
 					return Ok(work);
 				}
+				Step::Try {
+					callback,
+					arguments,
+				} => {
+					heap.require(6)?;
+					let mut guard = Record::new(Kind::Handler);
+					guard.data[0] = PROMISE_CALLBACK_HANDLER;
+					guard.edges[0] = job.edges[STACK];
+					guard.edges[1] = job.edges[ACTIVE];
+					guard.edges[2] = state;
+					guard.edges[3] = frame;
+					job.edges[STACK] = heap.allocate(guard)?;
+					resume.data[0] = Op::PromiseTryResult as u8;
+					call_with_argument_list(
+						heap,
+						job,
+						resume,
+						promise_callback(callback),
+						arguments,
+					)?;
+					return Ok(work);
+				}
 				Step::Settle { method, argument } => {
 					call_with_arguments(
 						heap,
@@ -8365,22 +8412,6 @@ fn invoke<C>(
 				instruction.edges[2],
 				prototype,
 			)?;
-			return Ok(work);
-		}
-		Outcome::PromiseTry {
-			callback,
-			arguments,
-		} => {
-			heap.require(7)?;
-			install_promise_call(
-				heap,
-				job,
-				instruction.edges[2],
-				0,
-				Op::PromiseTryResult,
-			)?;
-			job.edges[STACK] = heap.allocate(promise_callback(callback))?;
-			job.edges[NATIVE] = native::start_with_arguments(heap, arguments)?;
 			return Ok(work);
 		}
 		Outcome::StartCombinator { input, mode } => {
@@ -11913,23 +11944,16 @@ fn execute(
 			begin_return(heap, job, Id::NONE, job.edges[STACK])?;
 			return Ok(());
 		}
-		Op::PromiseExecutorResult | Op::PromiseTryResult => {
-			if op == Op::PromiseTryResult {
-				let target = heap.read(job.edges[ACTIVATION]).edges[4];
-				let value = heap.read(job.edges[STACK]);
-				let progress = thenable::resolve(
-					heap,
-					target,
-					value,
-					&mut job.edges[NATIVE],
-				)?;
-				let lookup = job.edges[NATIVE];
-				if drive_thenable(heap, job, lookup, lookup, progress)?
-					.is_none()
-				{
-					return Ok(());
-				}
-			}
+		Op::PromiseTryResult => {
+			let guard = promise::statics::receive(
+				heap,
+				instruction.edges[2],
+				job.edges[STACK],
+			);
+			job.edges[STACK] = heap.read(guard).edges[0];
+			job.edges[NATIVE] = instruction.edges[1];
+		}
+		Op::PromiseExecutorResult => {
 			return_from_call(heap, job, Ok(Record::new(Kind::Operand)));
 			return Ok(());
 		}
@@ -12428,8 +12452,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								Some(
 									Op::Await
 									| Op::ReactionResult
-									| Op::AsyncGeneratorResolve
-									| Op::PromiseTryResult,
+									| Op::AsyncGeneratorResolve,
 								) => is(
 									record.edges[NATIVE],
 									Kind::ThenableLookup,
@@ -12643,11 +12666,15 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					}
 					_ => is(record.edges[1], Kind::Instruction),
 				}
-				&& if record.data[0] == THENABLE_GETTER_HANDLER {
-					optional(record.edges[2], Kind::Native)
-						|| is(record.edges[2], Kind::ThenableLookup)
-				} else {
-					optional(record.edges[2], Kind::Environment)
+				&& match record.data[0] {
+					THENABLE_GETTER_HANDLER => {
+						optional(record.edges[2], Kind::Native)
+							|| is(record.edges[2], Kind::ThenableLookup)
+					}
+					PROMISE_CALLBACK_HANDLER => {
+						is(record.edges[2], Kind::PromiseStatic)
+					}
+					_ => optional(record.edges[2], Kind::Environment),
 				}
 				&& match record.data[0] {
 					CATCH_HANDLER
@@ -12659,6 +12686,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					| ASYNC_FROM_SYNC_HANDLER => record.edges[3] == Id::NONE,
 					THENABLE_GETTER_HANDLER => {
 						is(record.edges[3], Kind::ThenableLookup)
+					}
+					PROMISE_CALLBACK_HANDLER => {
+						is(record.edges[3], Kind::Native)
 					}
 					LOOP_HANDLER => is(record.edges[3], Kind::Instruction),
 					SWITCH_HANDLER => {

@@ -7045,7 +7045,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::ErrorInitValue) => {
 						is(record.edges[2], Kind::ErrorInit)
 					}
-					Some(Op::PromiseStaticValue) => {
+					Some(Op::PromiseStaticValue | Op::PromiseTryResult) => {
 						is(record.edges[2], Kind::PromiseStatic)
 					}
 					Some(Op::RegExpDerivedValue) => {
@@ -7394,6 +7394,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							| Op::ErrorStringValue
 							| Op::ErrorInitValue
 							| Op::PromiseStaticValue
+							| Op::PromiseTryResult
 							| Op::BuiltinInputValue
 							| Op::StringRawValue
 							| Op::StringAssemblyValue

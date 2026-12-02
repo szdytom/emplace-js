@@ -1,6 +1,45 @@
 use emplace_js::{Interpreter, ScriptError, StepStatus, Value};
 
 #[test]
+fn promise_try_snapshots_variadic_calls_and_callback_failures() {
+	assert_snapshot_result(
+		r#"
+		const failure = {};
+		let trace = '';
+		function Factory(executor) {
+			trace += 'c';
+			const result = this;
+			executor(value => {
+				trace += 's';
+				result.value = value;
+			}, reason => {
+				trace += 'r';
+				result.reason = reason;
+			});
+		}
+		const success = Promise.try.call(Factory, function (...args) {
+			if (trace !== 'c' || this !== undefined || args.join(',') !== '2,4,8') throw 1;
+			trace += 'f';
+			return 22;
+		}, 2, 4, 8);
+		const rejected = Promise.try.call(Factory, () => { trace += 'f'; throw failure; });
+		if (trace !== 'cfscfr' || success.value !== 22 ||
+		    rejected.reason !== failure || !(rejected instanceof Factory)) throw 2;
+		try { await Promise.try(42); throw 3; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		function Broken(executor) {
+			executor(() => { throw failure; }, () => { throw 4; });
+		}
+		try { Promise.try.call(Broken, () => 1); throw 5; }
+		catch (error) { if (error !== failure) throw error; }
+		throw success.value + await Promise.try(() => 20);
+		"#,
+		512 * 1024,
+		31,
+	);
+}
+
+#[test]
 fn promise_statics_resume_custom_constructors_and_settlement_functions() {
 	assert_snapshot_result(
 		r#"

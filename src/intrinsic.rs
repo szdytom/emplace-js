@@ -641,6 +641,7 @@ impl Builtin {
 				| Self::PromiseResolve
 				| Self::PromiseReject
 				| Self::PromiseWithResolvers
+				| Self::PromiseTry
 				| Self::ArrayJoin
 				| Self::ArrayToString
 				| Self::SymbolToString
