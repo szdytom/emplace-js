@@ -4275,7 +4275,7 @@ fn convert_number(
 		}
 		None => value,
 	};
-	if object::stores_properties(value) {
+	if crate::coercion::supports_object(value) {
 		return Err(Outcome::StartNumberCoercion(value));
 	}
 	if value.data[0] == intrinsic::SYMBOL {

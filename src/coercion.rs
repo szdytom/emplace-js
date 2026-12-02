@@ -1,5 +1,6 @@
+use crate::evaluation::{PropertyPresence, has_property};
 use crate::heap::{Heap, Id, Kind, Record};
-use crate::{MemoryError, Value, intrinsic, object, symbol};
+use crate::{MemoryError, Value, intrinsic, object, symbol, text};
 
 const INPUT: usize = 0;
 const SEARCH: usize = 1;
@@ -45,6 +46,7 @@ pub(crate) enum Step {
 	},
 	Done(Record),
 	Invalid,
+	Uninitialized,
 }
 
 pub(crate) fn is_primitive(value: Record) -> bool {
@@ -55,6 +57,11 @@ pub(crate) fn is_primitive(value: Record) -> bool {
 			| intrinsic::SYMBOL
 			| intrinsic::BIGINT
 	)
+}
+
+pub(crate) fn supports_object(value: Record) -> bool {
+	object::stores_properties(value)
+		|| value.data[0] == intrinsic::MODULE_NAMESPACE
 }
 
 pub(crate) fn integer_or_infinity(number: f64) -> f64 {
@@ -96,7 +103,11 @@ pub(crate) fn start(
 	value: Record,
 	hint: Hint,
 ) -> Result<Id, MemoryError> {
-	let hook = symbol::existing_well_known(heap, symbol::TO_PRIMITIVE);
+	let hook = if value.data[0] == intrinsic::MODULE_NAMESPACE {
+		Id::NONE
+	} else {
+		symbol::existing_well_known(heap, symbol::TO_PRIMITIVE)
+	};
 	start_conversion(heap, value, hint, hook, false)
 }
 
@@ -178,6 +189,39 @@ fn find_method(
 	if index == EXHAUSTED {
 		return Ok(Step::Invalid);
 	}
+	let string_first = matches!(hint(*state), Hint::String);
+	let method = if (index == FIRST_ORDINARY) == string_first {
+		"toString"
+	} else {
+		"valueOf"
+	};
+	if receiver.data[0] == intrinsic::MODULE_NAMESPACE {
+		if state.edges[VALUE] == Id::NONE {
+			state.edges[VALUE] = text::ascii(heap, method)?;
+			return Ok(Step::Pending);
+		}
+		let key = text::operand(state.edges[VALUE]);
+		return Ok(
+			match has_property(
+				heap,
+				receiver,
+				key,
+				&mut state.edges[SEARCH],
+				true,
+				true,
+			)? {
+				PropertyPresence::Pending => Step::Pending,
+				PropertyPresence::Present(value, _) => {
+					use_method(state, receiver, value)
+				}
+				PropertyPresence::Uninitialized => Step::Uninitialized,
+				PropertyPresence::Absent => {
+					next_method(state);
+					Step::Pending
+				}
+			},
+		);
+	}
 	if index == FIRST_ORDINARY && state.data[ORDINARY_ONLY] == 0 {
 		let value = object::unbox_boolean(heap, receiver);
 		if is_primitive(value) {
@@ -199,13 +243,7 @@ fn find_method(
 			object::PropertyKey::Symbol(state.edges[HOOK]),
 		)?
 	} else {
-		let string_first = matches!(hint(*state), Hint::String);
-		let method = if (index == FIRST_ORDINARY) == string_first {
-			b"toString"
-		} else {
-			b"valueOf".as_slice()
-		};
-		object::search_known_name(heap, cursor, method)?
+		object::search_known_name(heap, cursor, method.as_bytes())?
 	};
 	Ok(match search {
 		object::Search::Pending => Step::Pending,
@@ -279,12 +317,16 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 	let index = state.data[METHOD_INDEX];
 	let cursor = state.edges[SEARCH];
 	let hook = state.edges[HOOK];
-	heap.get(state.edges[INPUT]).is_some_and(|input| {
-		input.kind == Kind::Operand && object::stores_properties(input)
-	}) && state.data[HINT] <= Hint::Number as u8
+	let Some(input) = heap.get(state.edges[INPUT]) else {
+		return false;
+	};
+	let namespace = input.data[0] == intrinsic::MODULE_NAMESPACE;
+	input.kind == Kind::Operand
+		&& supports_object(input)
+		&& state.data[HINT] <= Hint::Number as u8
 		&& index <= EXHAUSTED
 		&& state.data[ORDINARY_ONLY] <= 1
-		&& (state.data[ORDINARY_ONLY] == 0 || hook == Id::NONE)
+		&& (state.data[ORDINARY_ONLY] == 0 && !namespace || hook == Id::NONE)
 		&& if hook == Id::NONE {
 			index != EXOTIC
 		} else {
@@ -293,6 +335,14 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 			})
 		}
 		&& match state.data[0] {
+			FIND_METHOD if namespace => {
+				let key = state.edges[VALUE];
+				key == Id::NONE && cursor == Id::NONE
+					|| index < EXHAUSTED
+						&& is(key, Kind::Text)
+						&& (cursor == Id::NONE
+							|| is(cursor, Kind::ExportResolution))
+			}
 			FIND_METHOD => {
 				state.edges[VALUE] == Id::NONE
 					&& (cursor == Id::NONE

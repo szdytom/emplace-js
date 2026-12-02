@@ -1618,7 +1618,7 @@ fn coerce_object_operand(
 	operand: Record,
 	hint: Hint,
 ) -> Result<bool, MemoryError> {
-	if !object::stores_properties(operand) {
+	if !crate::coercion::supports_object(operand) {
 		return Ok(false);
 	}
 	let cursor = job.edges[NATIVE];
@@ -3693,7 +3693,7 @@ fn convert_bigint(
 			};
 			value
 		}
-		None if object::stores_properties(input) => {
+		None if crate::coercion::supports_object(input) => {
 			let cursor = crate::coercion::start(heap, input, Hint::Number)?;
 			set_bigint_cursor(heap, job, frame, cursor);
 			return Ok(None);
@@ -3752,6 +3752,7 @@ fn continue_coercion(
 		Step::Pending => {}
 		Step::Done(value) => return Ok(Some(value)),
 		Step::Invalid => raise_runtime(heap, job, TYPE),
+		Step::Uninitialized => raise_runtime(heap, job, REFERENCE),
 		Step::Call {
 			callable,
 			receiver,
@@ -4959,7 +4960,7 @@ fn convert_native_key(
 			return Ok(());
 		};
 		value = text::operand(text);
-	} else if object::stores_properties(value) {
+	} else if crate::coercion::supports_object(value) {
 		if cursor == Id::NONE {
 			let conversion = crate::coercion::start(heap, key, Hint::String)?;
 			native::set_builtin_cursor(heap, frame, conversion);
@@ -6070,7 +6071,7 @@ fn invoke<C>(
 			if let Some(object) =
 				input.filter(|value| !crate::coercion::is_primitive(*value))
 			{
-				if !object::stores_properties(object) {
+				if !crate::coercion::supports_object(object) {
 					raise_runtime(heap, job, TYPE);
 					return Ok(work);
 				}
@@ -9493,7 +9494,9 @@ fn invoke<C>(
 					return Ok(work);
 				}
 				let wrapper_slots = object::wrapper_slots(heap, receiver);
-				if wrapper_slots != 0 || object::stores_properties(receiver) {
+				if wrapper_slots != 0
+					|| crate::coercion::supports_object(receiver)
+				{
 					heap.require(2 + wrapper_slots)?;
 					if wrapper_slots != 0 {
 						receiver = object::wrap(heap, Some(receiver))?;

@@ -1751,7 +1751,7 @@ pub(crate) fn math_argument_chunk(
 		let argument = heap.read(next);
 		let value = object::unbox_boolean(heap, argument);
 		if matches!(value.data[0], TEXT | SYMBOL | BIGINT)
-			|| object::stores_properties(value)
+			|| crate::coercion::supports_object(value)
 		{
 			break;
 		}

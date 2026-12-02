@@ -1255,6 +1255,60 @@ fn dynamic_import_resumes_string_conversion_and_preserves_rejection_reasons() {
 }
 
 #[test]
+fn namespace_primitive_conversion_reads_live_exports_across_snapshots() {
+	let mut memory = vec![0; 256 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter
+		.start_module(
+			"import * as conversion from './conversion.js';
+			if (String(conversion) !== './leaf.js' || Number(conversion) !== 42 ||
+				+conversion !== 42 || Math.max(1, conversion) !== 42) throw 1;
+			const loaded = import(conversion);
+			conversion.update();
+			if (String(conversion) !== '42' || Reflect.get({ 42: 2 }, conversion) !== 2)
+				throw 2;
+			const leaf = await loaded;
+			try { String(leaf); throw 3; }
+			catch (error) { if (!(error instanceof TypeError)) throw error; }
+			throw leaf.n;",
+		)
+		.unwrap();
+	let mut requests = 0;
+	for _ in 0..1000 {
+		match interpreter.step(23) {
+			StepStatus::BudgetExhausted => {}
+			StepStatus::WaitingForModule(request) => {
+				let pending = interpreter.pending_module_load().unwrap();
+				let (specifier, source) = match requests {
+					0 => (
+						"./conversion.js",
+						"export let toString = () => './leaf.js';
+						export function valueOf() { return 42; }
+						export function update() { toString = undefined; }",
+					),
+					1 => ("./leaf.js", "export const n = 42;"),
+					_ => panic!("unexpected module request"),
+				};
+				assert!(pending.specifier_bytes().eq(specifier.bytes()));
+				requests += 1;
+				interpreter
+					.provide_module(request, ModuleId(requests + 1), source)
+					.unwrap();
+			}
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))) => {
+				assert_eq!(requests, 2);
+				return;
+			}
+			status => panic!("unexpected status {status:?}"),
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		interpreter = Interpreter::restore(&mut memory, &snapshot).unwrap();
+	}
+	panic!("namespace conversion did not finish");
+}
+
+#[test]
 fn a_module_namespace_reads_the_persistent_module_scope() {
 	let mut bytes = [0; 64 * 1024];
 	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
