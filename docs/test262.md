@@ -105,8 +105,8 @@ timeout applies to each attempt.
 The inventory tool accepts `--jobs N` to run separate cases concurrently
 and writes the manifest in path order.
 
-The diagnostic covers 658 module checks using interpreter commit
-`e580400` and inventory runner commit `ee1cc38`.
+The diagnostic covers 658 module checks using interpreter and inventory
+runner commit `413839f`.
 
 | Check | Passed | Failed |
 | --- | ---: | ---: |
@@ -162,13 +162,13 @@ interpreter and runner commits as the module checks.
 
 | Script probe outcome | Cases |
 | --- | ---: |
-| Passed | 34,585 |
-| Failed | 1,694 |
-| Unrun pending Script context review | 1,003 |
+| Passed | 34,646 |
+| Failed | 1,632 |
+| Unrun pending Script context review | 1,004 |
 | Unrun pending runtime harness support | 764 |
 | Unrun without the early-error sentinel | 20 |
 
-The pass count includes 3,973 early-error probes and 29 passes on the
+The pass count includes 3,991 early-error probes and 29 passes on the
 extended resource limits. The manifest retains the harness and
 expected and actual outcomes for each case. [Individual
 Script probe failures](test262-script-probe-failures.tsv)
@@ -179,7 +179,6 @@ entry. The reference driver tries positive cases that use
 the supported harness and do not need additional host hooks. It
 runs each source under strict Script and Module semantics in Node.js,
 then repeats both runs and compares the observed assertion traces.
-The traces record the arguments under test and omit diagnostic messages.
 Asynchronous cases must also signal successful completion exactly once
 through the pinned completion handler in every reference run.
 Dynamic imports can load same-directory fixtures with the same
@@ -192,10 +191,12 @@ driver compares the parser diagnostics without evaluating the source.
 It probes the Module conversion when both parsers report the same syntax
 error.
 The run above used Node.js v24.22.2 with `--jobs 8`. Assertion matching
-admitted 7,046 probes. Emplace JS passed 6,600 of these and failed 446.
-Syntax matching admitted 835 probes, with 817 passes and 18 failures.
-The reference check left 852 attempted cases pending because a run did
+admitted 7,045 probes. Emplace JS passed 6,643 of these and failed 402.
+All 835 probes admitted by syntax matching passed.
+The reference check left 853 attempted cases pending because a run did
 not complete, the tests recorded no assertions, or the results differed.
+The current traces omit diagnostic messages so timing-dependent
+messages do not affect the assertion comparison.
 [Node.js VM documentation](https://nodejs.org/download/release/v24.0.0/docs/api/vm.html)
 
 The release report is pending. Unsupported syntax can satisfy a parse
