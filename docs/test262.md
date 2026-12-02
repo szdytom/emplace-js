@@ -261,7 +261,11 @@ probes and 1,607 failures, with 985 still pending. The 660 passing
 module checks were unchanged. Both expression probes that had reached
 the extended memory limit passed after retrying.
 
-Six cases still reached the exhaustive work limit on that commit.
+A separate exhaustive retry at commit `bfe0494` recovered the same 524
+cases. That commit finished with 35,785 passing Script probes, 1,571
+failures, and 527 pending cases. It passed 678 module checks and 881
+expression probes. Both of the diagnostics above reached the exhaustive
+work limit on these six cases.
 
 | Test262 path | Exhaustive outcome |
 | --- | --- |
