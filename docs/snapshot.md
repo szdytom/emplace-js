@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 264 |
+| 8 | 4 | Format version, currently 265 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -47,7 +47,7 @@ All payload integers are unsigned unless otherwise specified.
 | 13 | Operand | Next operand, referenced value, optional method receiver | Value or callable. Built-in callable codes are 16-bit identifiers with their low byte at 1 and high byte at 4. Byte 2 marks direct eval and byte 3 holds an optional subtype. |
 | 14 | Global name | Next name, name source, optional object | Global binding state |
 | 15 | Native frame | Argument list, candidate name or reserved host completion, source or argument cursor, candidate cursor or script receiver operand or lexical receiver, reserved result operand | Native frame state |
-| 16 | Code instance | Full source, entry instruction, module subscribers, first import, last import | Identity-present flag at 0, JSON source flag at 1, 64-bit module identity at 8 |
+| 16 | Code instance | Full source, entry instruction, last dynamic import subscriber in a circular queue, first import, last import | Identity-present flag at 0, JSON source flag at 1, 64-bit module identity at 8 |
 | 17 | JavaScript activation | Previous activation, async receiver operand, lexical receiver or async generator state, saved operand stack or async method home object, saved instruction, suspended native frame or async arguments, lexical environment or promise under construction | Activation type at 0, with root (0), function call (1), promise callback (2), async function entry (3), resumed generator (4), and resumed async generator (5). The native frame of a resumed generator retains its generator receiver. |
 | 18 | Module graph | Active task, first parked task, identity cache, load queues, last parked task | 64-bit request ID counter at 0, 32-bit parked and checked counts at 8 and 12, memory recovery phase at 16, 64-bit evaluation revision at 24 |
 | 19 | Cached module | Next module, evaluation | 64-bit module identity at 0 |
@@ -56,7 +56,7 @@ All payload integers are unsigned unless otherwise specified.
 | 22 | Load queues | First pending node, last pending node, first ready node, last ready node | |
 | 23 | Load node | Next node, import | |
 | 24 | Promise | Settled value reference, first pending reaction, last pending reaction, first own property, custom prototype | State at 0, rejection phase at 1, encoded value or error payload, high byte of a settled built-in function identifier at 24, custom prototype flag at 25, non-extensible flag at 31 |
-| 25 | Module task | Current evaluation, static dependency stack or suspended caller, dynamic import, promise reaction, async result promise or async generator state, next parked task, kept-object list | Task type at 0, with evaluation (0), cleanup (1), promise reaction (2), async function or generator (3), and detached module evaluation (4) |
+| 25 | Module task | Current evaluation, static dependency stack or suspended caller, initiating dynamic import, promise reaction, async result promise or async generator state, next parked task, kept-object list | Task type at 0, with evaluation (0), cleanup (1), promise reaction (2), async function or generator (3), and detached module evaluation (4) |
 | 26 | Host completion | Next completion, pending promise | 64-bit completion ID at 0 |
 | 27 | Compiler context | Code instance, current lexical scope instruction, pending constructor body tokens, scope being checked for a declaration, optional private name compilation state | Compilation mode at 0 |
 | 28 | Declaration | Next declaration, name source cursor, import or hoisted function entry, remote name source cursor or hoisted function name text, linked import binding or parameter declaration copied into a body variable | Declaration state, variable declaration flag at 24, rest parameter flag at 25, implicit arguments binding flag at 26, destructured parameter binding flag at 27, private name binding kind at 28 (1 for a binding and 2 for the second half of a paired accessor), accessor kind with static flag at 29 |

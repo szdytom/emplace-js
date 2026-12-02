@@ -1054,15 +1054,24 @@ pub(crate) fn run_ready(
 			if !settle_import(heap, request, job)? {
 				return Ok(());
 			}
-		} else if evaluation::is_active(job) {
+		} else {
+			if !evaluation::is_active(job) {
+				activate(heap, graph, target, request)?;
+			}
 			let code_id = job.edges[evaluation::CODE];
 			let mut code = heap.read(code_id);
-			node.edges[0] = code.edges[SUBSCRIBERS];
+			let tail = code.edges[SUBSCRIBERS];
+			node.edges[0] = if let Some(mut last) = heap.get(tail) {
+				let first = last.edges[0];
+				last.edges[0] = node_id;
+				heap.write(tail, last);
+				first
+			} else {
+				node_id
+			};
 			heap.write(node_id, node);
 			code.edges[SUBSCRIBERS] = node_id;
 			heap.write(code_id, code);
-		} else {
-			activate(heap, graph, target, request)?;
 		}
 	}
 	queues.edges[READY] = next;
@@ -1073,7 +1082,7 @@ pub(crate) fn run_ready(
 	Ok(())
 }
 
-pub(crate) fn settle_import(
+fn settle_import(
 	heap: &mut Heap<'_>,
 	id: Id,
 	job: Record,
@@ -1129,14 +1138,53 @@ pub(crate) fn settle_one_subscriber(
 ) -> Result<bool, MemoryError> {
 	let code_id = job.edges[evaluation::CODE];
 	let mut code = heap.read(code_id);
-	let Some(node) = heap.get(code.edges[SUBSCRIBERS]) else {
+	let tail = code.edges[SUBSCRIBERS];
+	let Some(mut last) = heap.get(tail) else {
 		return Ok(false);
 	};
-	if settle_import(heap, node.edges[1], job)? {
-		code.edges[SUBSCRIBERS] = node.edges[0];
-		heap.write(code_id, code);
+	let head = last.edges[0];
+	let first = heap.read(head);
+	if settle_import(heap, first.edges[1], job)? {
+		if head == tail {
+			code.edges[SUBSCRIBERS] = Id::NONE;
+			heap.write(code_id, code);
+		} else {
+			last.edges[0] = first.edges[0];
+			heap.write(tail, last);
+		}
 	}
 	Ok(true)
+}
+
+pub(crate) fn valid_subscribers(heap: &Heap<'_>, tail: Id) -> bool {
+	if tail == Id::NONE {
+		return true;
+	}
+	let mut cursor = tail;
+	let mut target = None;
+	for _ in 0..heap.end() {
+		let Some(node) =
+			heap.get(cursor).filter(|node| node.kind == Kind::LoadNode)
+		else {
+			return false;
+		};
+		let Some(import) = heap.get(node.edges[1]).filter(|import| {
+			import.kind == Kind::Import
+				&& import.data[DYNAMIC] == 1
+				&& state(import) == LOADED
+		}) else {
+			return false;
+		};
+		let expected = target.get_or_insert(import.edges[TARGET]);
+		if import.edges[TARGET] != *expected {
+			return false;
+		}
+		cursor = node.edges[0];
+		if cursor == tail {
+			return true;
+		}
+	}
+	false
 }
 
 pub(crate) fn state(import: &Record) -> u8 {
@@ -1325,7 +1373,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								Kind::AsyncGenerator,
 							)
 					}
-					_ => optional(record.edges[TASK_IMPORT], Kind::Import),
+					EVALUATION_TASK => {
+						optional(record.edges[TASK_IMPORT], Kind::Import)
+					}
+					_ => record.edges[TASK_IMPORT] == Id::NONE,
 				}
 				&& optional(record.edges[NEXT_TASK], Kind::ModuleTask)
 				&& optional(record.edges[KEPT_OBJECTS], Kind::KeepAlive)

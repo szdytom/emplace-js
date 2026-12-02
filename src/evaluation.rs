@@ -562,15 +562,8 @@ fn return_to_parent(
 	} else if job.data[0] == LINKED {
 		start_dependencies(heap, job, task_id);
 	} else {
-		let request = task.edges[module::TASK_IMPORT];
-		if task.data[0] == module::REACTION_TASK {
-			if job.data[0] != COMPLETE {
-				reaction::fail(heap, request, *job);
-			}
-		} else if request != Id::NONE
-			&& !module::settle_import(heap, request, *job)?
-		{
-			return Ok(());
+		if task.data[0] == module::REACTION_TASK && job.data[0] != COMPLETE {
+			reaction::fail(heap, task.edges[module::TASK_IMPORT], *job);
 		}
 		graph.edges[module::ACTIVE_TASK] = Id::NONE;
 	}
@@ -13357,7 +13350,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& record.data[JSON_SOURCE] <= 1
 				&& optional(record.edges[0], Kind::Source)
 				&& optional(record.edges[1], Kind::Instruction)
-				&& optional(record.edges[module::SUBSCRIBERS], Kind::LoadNode)
+				&& module::valid_subscribers(
+					heap,
+					record.edges[module::SUBSCRIBERS],
+				)
 				&& optional(record.edges[module::FIRST_IMPORT], Kind::Import)
 				&& optional(record.edges[4], Kind::Import)
 		}

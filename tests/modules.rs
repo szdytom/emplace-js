@@ -1947,6 +1947,78 @@ fn top_level_await_suspends_while_other_dynamic_imports_can_finish() {
 }
 
 #[test]
+fn dynamic_import_subscribers_settle_in_registration_order_after_restore() {
+	let mut memory = [0; 96 * 1024];
+	let mut destination = [0; 96 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	let mut effects = Vec::new();
+	interpreter.define_native("mark", BindingId(1)).unwrap();
+	interpreter
+		.start_named_module(
+			ModuleId(1),
+			"
+			let resume;
+			globalThis.gate = new Promise(resolve => { resume = resolve; });
+			const entered = new Promise(resolve => { globalThis.entered = resolve; });
+			const first = import('./paused.js');
+			await entered;
+			const second = import('./paused.js');
+			const third = import('./paused.js');
+			await import('./checkpoint.js');
+			resume();
+			const values = await Promise.all([
+				first.then(result => { mark(1); return result; }),
+				second.then(result => { mark(2); return result; }),
+				third.then(result => { mark(3); return result; })
+			]);
+			if (values[0] !== values[1] || values[1] !== values[2]) throw 900;
+			throw values[0].answer;
+			",
+		)
+		.unwrap();
+	for _ in 0..3 {
+		let request = waiting(run(&mut interpreter, &mut effects, 1));
+		assert!(
+			interpreter
+				.pending_module_load()
+				.unwrap()
+				.specifier_bytes()
+				.eq("./paused.js".bytes())
+		);
+		interpreter
+			.provide_module(
+				request,
+				ModuleId(2),
+				"entered(); export const answer = await gate.then(() => 42);",
+			)
+			.unwrap();
+	}
+	let checkpoint = waiting(run(&mut interpreter, &mut effects, 1));
+	assert!(
+		interpreter
+			.pending_module_load()
+			.unwrap()
+			.specifier_bytes()
+			.eq("./checkpoint.js".bytes())
+	);
+	assert!(effects.is_empty());
+	let mut image = vec![0; interpreter.snapshot_size()];
+	interpreter.capture(&mut image).unwrap();
+	let mut restored = Interpreter::restore(&mut destination, &image).unwrap();
+	restored
+		.provide_module(checkpoint, ModuleId(3), "")
+		.unwrap();
+	assert_eq!(
+		run(&mut restored, &mut effects, 1),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+	assert_eq!(
+		effects,
+		[Value::Number(1.0), Value::Number(2.0), Value::Number(3.0)]
+	);
+}
+
+#[test]
 fn dynamic_load_rejection_and_evaluation_failure_reach_await() {
 	let mut memory = [0; 32 * 1024];
 	let mut interpreter = Interpreter::new(&mut memory).unwrap();
