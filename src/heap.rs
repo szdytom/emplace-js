@@ -219,6 +219,10 @@ pub(crate) enum Kind {
 	StringUnicode = 191,
 	StringReplace = 192,
 	StringReplaceLiteral = 193,
+	RegExpReplace = 194,
+	RegExpReplaceRender = 195,
+	RegExpReplaceMatch = 196,
+	RegExpReplaceTemplate = 197,
 }
 
 impl Kind {
@@ -417,6 +421,10 @@ impl Kind {
 			191 => Self::StringUnicode,
 			192 => Self::StringReplace,
 			193 => Self::StringReplaceLiteral,
+			194 => Self::RegExpReplace,
+			195 => Self::RegExpReplaceRender,
+			196 => Self::RegExpReplaceMatch,
+			197 => Self::RegExpReplaceTemplate,
 			_ => return None,
 		})
 	}

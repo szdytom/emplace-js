@@ -45,7 +45,7 @@ const READ_PATTERN_OBJECT: u8 = 26;
 const READ_FLAGS_OBJECT: u8 = 27;
 const CONVERT_PATTERN_OBJECT: u8 = 28;
 const RETURN_EXEC: u8 = 29;
-const INTERNAL_CALL: u8 = 1;
+pub(super) const INTERNAL_CALL: u8 = 1;
 
 pub(crate) enum Step {
 	Pending,
@@ -137,7 +137,13 @@ pub(crate) fn start(
 		Builtin::RegExpSearch
 		| Builtin::StringSearchRegExp
 		| Builtin::StringMatchRegExp => super::search::entry(builtin),
-		Builtin::RegExpMatch => super::symbol_match::ENTRY,
+		Builtin::RegExpMatch => {
+			super::symbol_match::configure(
+				&mut state,
+				variant == INTERNAL_CALL,
+			);
+			super::symbol_match::ENTRY
+		}
 		_ => unreachable!(),
 	};
 	heap.allocate(state)

@@ -10,6 +10,7 @@ const OUTPUT: usize = 3;
 const MODE: usize = 0;
 const FLAGS_FOUND: usize = 2;
 const OFFSET: usize = 3;
+const RAW_RESULTS: usize = 7;
 const INDEX: usize = 8;
 
 pub(super) const ENTRY: u8 = 0;
@@ -28,6 +29,12 @@ const ADVANCE_INDEX: u8 = 12;
 const WRITE_INDEX: u8 = 13;
 const DONE: u8 = 14;
 const DONE_GLOBAL: u8 = 15;
+const APPEND_RESULT: u8 = 16;
+
+pub(super) fn configure(state: &mut Record, raw_results: bool) {
+	state.data[FLAGS_FOUND] = 0;
+	state.data[RAW_RESULTS] = u8::from(raw_results);
+}
 
 fn flag_cursor(state: Record) -> Position {
 	Position {
@@ -45,6 +52,8 @@ pub(super) fn step(
 	let input = state.edges[INPUT];
 	let cursor = state.edges[CURSOR];
 	let output = state.edges[OUTPUT];
+	let raw_results = state.data[RAW_RESULTS] != 0;
+	let global = state.data[FLAGS_FOUND] & GLOBAL != 0;
 	let request = match state.data[MODE] {
 		ENTRY => {
 			if crate::coercion::is_primitive(receiver) {
@@ -68,8 +77,10 @@ pub(super) fn step(
 				state.edges[CURSOR] = next.chunk;
 				state.data[OFFSET] = next.offset;
 			} else {
-				state.data[MODE] = if state.data[FLAGS_FOUND] & GLOBAL != 0 {
+				state.data[MODE] = if global {
 					RESET_INDEX
+				} else if raw_results {
+					BUILD_ARRAY
 				} else {
 					EXEC
 				};
@@ -88,8 +99,20 @@ pub(super) fn step(
 			internal_call(Builtin::RegExpExec, receiver, text::operand(input))
 		}
 		READ_MATCH => Step::Read(operand(heap, cursor), "0"),
+		APPEND_RESULT => {
+			array::append(heap, output, Some(operand(heap, cursor)))?;
+			state.data[MODE] = if global {
+				READ_MATCH
+			} else {
+				state.edges[CURSOR] = Id::NONE;
+				DONE_GLOBAL
+			};
+			Step::Pending
+		}
 		APPEND => {
-			array::append(heap, output, Some(text::operand(cursor)))?;
+			if !raw_results {
+				array::append(heap, output, Some(text::operand(cursor)))?;
+			}
 			state.data[MODE] = if heap.read(cursor).word(0) == 0 {
 				READ_INDEX
 			} else {
@@ -130,11 +153,13 @@ pub(super) fn step(
 			scalar(Value::Number(state.number(INDEX) as f64)),
 		),
 		DONE => Step::Done(operand(heap, cursor)),
-		DONE_GLOBAL => Step::Done(if array::length(heap, output) == 0 {
-			scalar(Value::Null)
-		} else {
-			object::from_id(heap, output).unwrap()
-		}),
+		DONE_GLOBAL => {
+			Step::Done(if !raw_results && array::length(heap, output) == 0 {
+				scalar(Value::Null)
+			} else {
+				object::from_id(heap, output).unwrap()
+			})
+		}
 		_ => unreachable!(),
 	};
 	heap.write(id, state);
@@ -169,7 +194,11 @@ pub(super) fn receive(
 		EXEC if object::is_nullish(value) => DONE_GLOBAL,
 		EXEC => {
 			state.edges[CURSOR] = slot;
-			READ_MATCH
+			if state.data[RAW_RESULTS] != 0 {
+				APPEND_RESULT
+			} else {
+				READ_MATCH
+			}
 		}
 		READ_MATCH => {
 			state.edges[CURSOR] = slot;
@@ -201,8 +230,10 @@ pub(super) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 	let [receiver, input, cursor, output, unused] = state.edges;
 	let mode = state.data[MODE];
 	let global = state.data[FLAGS_FOUND] & GLOBAL != 0;
+	let raw = state.data[RAW_RESULTS] != 0;
 	optional(heap, receiver, Kind::Operand)
 		&& unused == Id::NONE
+		&& state.data[RAW_RESULTS] <= 1
 		&& state.data[FLAGS_FOUND] & !(GLOBAL | UNICODE_MODE) == 0
 		&& state.number(INDEX) <= 1 << 53
 		&& if mode == ENTRY {
@@ -210,10 +241,12 @@ pub(super) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 		} else {
 			is(heap, input, Kind::Text)
 		}
-		&& if matches!(mode, READ_MATCH..=WRITE_INDEX | DONE_GLOBAL)
-			|| mode == EXEC && global
+		&& if matches!(
+			mode,
+			READ_MATCH..=WRITE_INDEX | DONE_GLOBAL | APPEND_RESULT
+		) || mode == EXEC && (global || raw)
 		{
-			global && is(heap, output, Kind::Array)
+			(global || raw) && is(heap, output, Kind::Array)
 		} else {
 			output == Id::NONE
 		}
@@ -222,6 +255,7 @@ pub(super) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 			| READ_INDEX | WRITE_INDEX | DONE_GLOBAL => cursor == Id::NONE,
 			CONVERT_FLAGS | READ_MATCH | CONVERT_MATCH | CONVERT_INDEX
 			| DONE => is(heap, cursor, Kind::Operand),
+			APPEND_RESULT => raw && is(heap, cursor, Kind::Operand),
 			SCAN_FLAGS => flag_cursor(state).valid(heap),
 			APPEND => is(heap, cursor, Kind::Text),
 			ADVANCE_INDEX => optional(heap, cursor, Kind::TextAccess),

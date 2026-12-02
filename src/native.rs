@@ -770,6 +770,11 @@ pub(crate) enum Outcome {
 		all: bool,
 	},
 	StepStringReplace(Id),
+	StartRegExpReplace {
+		receiver: Id,
+		arguments: Id,
+	},
+	StepRegExpReplace(Id),
 	StartStringRaw(Id),
 	StepStringRaw(Id),
 	StartStringCodeUnits {
@@ -1038,6 +1043,7 @@ pub(crate) fn step<C>(
 							| Builtin::DateSetter
 							| Builtin::RegExpFlag
 							| Builtin::RegExpExec
+							| Builtin::RegExpMatch
 							| Builtin::ArraySlice
 							| Builtin::ArrayCopyWithin
 							| Builtin::IteratorConsumer
@@ -3524,6 +3530,24 @@ pub(crate) fn step<C>(
 				}
 			}
 			Builtin::DateUtc => return (date_calendar(frame, true), 1),
+			Builtin::RegExpReplace => {
+				let receiver = frame.edges[GLOBAL];
+				let cursor = frame.edges[NAME_CURSOR];
+				let outcome = if cursor != Id::NONE {
+					Outcome::StepRegExpReplace(cursor)
+				} else if heap
+					.get(receiver)
+					.is_none_or(crate::coercion::is_primitive)
+				{
+					Outcome::NotCallable
+				} else {
+					Outcome::StartRegExpReplace {
+						receiver,
+						arguments: frame.edges[ARGUMENTS],
+					}
+				};
+				return (outcome, 1);
+			}
 			builtin @ (Builtin::RegExp
 			| Builtin::RegExpExec
 			| Builtin::RegExpTest
@@ -5166,6 +5190,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						optional(record.edges[NAME_CURSOR], Kind::RegExpOperation)
 							&& (builtin != Some(Builtin::RegExpFlag)
 								|| crate::regexp::flag_name(record.data[BUILTIN_DIRECT]).is_some())
+							&& (builtin != Some(Builtin::RegExpMatch)
+								|| record.data[BUILTIN_DIRECT] <= 1)
+					}
+					INVOKE_BUILTIN if builtin == Some(Builtin::RegExpReplace) => {
+						optional(record.edges[NAME_CURSOR], Kind::RegExpReplace)
 					}
 					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::DatePrimitive | Builtin::DateToJson)) => {
 						optional(record.edges[NAME_CURSOR], Kind::Coercion)

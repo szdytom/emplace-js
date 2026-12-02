@@ -291,6 +291,7 @@ pub(crate) enum Builtin {
 	StringToLocaleUpperCase,
 	StringReplace,
 	StringReplaceAll,
+	RegExpReplace,
 }
 
 impl Builtin {
@@ -556,6 +557,7 @@ impl Builtin {
 			258 => Self::StringToLocaleUpperCase,
 			259 => Self::StringReplace,
 			260 => Self::StringReplaceAll,
+			261 => Self::RegExpReplace,
 			_ => return None,
 		})
 	}
@@ -649,6 +651,7 @@ impl Builtin {
 				| Self::StringSearchRegExp
 				| Self::RegExpMatch
 				| Self::StringMatchRegExp
+				| Self::RegExpReplace
 				| Self::NumberValueOf
 				| Self::BooleanToString
 				| Self::BooleanValueOf
@@ -971,6 +974,7 @@ impl Builtin {
 			Self::StringToLocaleUpperCase => ("toLocaleUpperCase", 0.0),
 			Self::StringReplace => ("replace", 2.0),
 			Self::StringReplaceAll => ("replaceAll", 2.0),
+			Self::RegExpReplace => ("[Symbol.replace]", 2.0),
 			Self::StringTrim => ("trim", 0.0),
 			Self::StringTrimStart => ("trimStart", 0.0),
 			Self::StringTrimEnd => ("trimEnd", 0.0),

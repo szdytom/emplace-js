@@ -1,6 +1,83 @@
 use emplace_js::{Interpreter, ScriptError, StepStatus, Value};
 
 #[test]
+fn regexp_replacement_preserves_captures_and_callback_order_across_snapshots() {
+	let mut memory = vec![0; 512 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(r#"
+		const replace = RegExp.prototype[Symbol.replace];
+		if ('zabx'.replace(/(a)(b)(c)?/, "[$2$1][$01][$0][$19][$3][$`][$']") !==
+		    "z[ba][a][$0][a9][][z][x]x" ||
+		    '😀'.replaceAll(/()/gu, '|') !== '|😀|' ||
+		    'abcd'.replace(/(.)/g, '$1$&') !== 'aabbccdd') throw 1;
+
+		let trace = '';
+		let calls = 0;
+		const receiver = {
+			get flags() { trace += 'f'; return 'g'; },
+			set lastIndex(value) { if (value !== 0) throw 2; trace += 'i'; },
+			get exec() {
+				trace += 'e';
+				return function (source) {
+					if (source !== 'abc' || this !== receiver) throw 3;
+					trace += 'x';
+					const ordinal = calls++;
+					if (ordinal === 2) return null;
+					return {
+						get length() { trace += 'l'; return 3; },
+						get 0() { trace += 'm'; return ordinal === 0 ? 'c' : 'a'; },
+						get index() { trace += 'p'; return ordinal === 0 ? 2 : 0; },
+						get 1() { trace += '1'; return 12; },
+						get 2() { trace += '2'; return undefined; },
+						get groups() { trace += 'g'; return null; }
+					};
+				};
+			}
+		};
+		const edited = replace.call(receiver, 'abc', function (match, a, b, index, source, groups) {
+			trace += 'r' + index;
+			if (this !== undefined || match !== source[index] || a !== '12' ||
+			    b !== undefined || source !== 'abc' || groups !== null) throw 4;
+			return {toString() { trace += 's'; return 'X'; }};
+		});
+		if (edited !== 'abX' || trace !== 'fiexmexmexlmp12gr2slmp12gr0s') throw 5;
+
+		const groups = {get 猫() { trace += 'n'; return {toString() { return 'cat'; }}; }};
+		const named = {flags: '', exec() { return {length: 1, 0: 'b', index: 1, groups}; }};
+		if (replace.call(named, 'abc', '$<猫>:$<missing>:$<unfinished') !==
+		    'acat::$<unfinishedc' || !trace.endsWith('n')) throw 6;
+		try {
+			replace.call({flags: '', exec() { return {length: 1, 0: 'a', index: 0, groups: null}; }}, 'a', 'x');
+			throw 7;
+		} catch (error) {
+			if (!(error instanceof TypeError)) throw error;
+		}
+		if ('abcdefg'.replace(/(.)(.)(.)(.)(.)(.)(.)/, (...args) =>
+		    args.length + args[7] + args[8] + args[9]) !== '10g0abcdefg') throw 8;
+		throw 42;
+	"#).unwrap();
+	for boundary in 0..1800 {
+		let status = interpreter.step(23);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("RegExp replacement did not finish");
+}
+
+#[test]
 fn string_predicates_use_regexp_slots_when_symbol_match_is_undefined() {
 	let source = r#"
 		const pattern = /needle/;

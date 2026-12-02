@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 237 |
+| 8 | 4 | Format version, currently 238 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -214,7 +214,7 @@ All payload integers are unsigned unless otherwise specified.
 | 180 | RegExp repetition | Containing repetition or assertion, repetition instruction | 32-bit iteration count and start index at 4 and 8 |
 | 181 | RegExp capture event | Previous event, input chunk when opening a capture | Event kind at 0, opening input offset at 1, 32-bit group number or first group to clear at 4, and 32-bit input position or exclusive group bound at 8 |
 | 182 | RegExp result construction | Result array, optional indices array, capture event cursor, optional text writer, input chunk | Phase at 0, source offset at 1, and 32-bit capture number, capture start and end, and input cursor index at 4, 8, 12, and 16 |
-| 183 | RegExp native operation | Pattern or receiver operand, argument or converted input or source cursor, compiler or matcher or text writer, pattern operand or text or callable or result builder, optional construction prototype. Search retains the receiver, argument or converted text or current index, previous index or converted string receiver, method or result, and optional equality cursor. Symbol match retains its receiver, input, temporary operand or string cursor, and optional output array. | Phase and built-in at 0 and 1, flag or call variant or next flag at 2, source offset and escape state at 3 and 4, accumulated flag bits or Boolean result at 5, construction flag at 6, and 64-bit converted last index at 8. Symbol match uses byte 2 for flags found and byte 3 for its flag string offset. |
+| 183 | RegExp native operation | Pattern or receiver operand, argument or converted input or source cursor, compiler or matcher or text writer, pattern operand or text or callable or result builder, optional construction prototype. Search retains the receiver, argument or converted text or current index, previous index or converted string receiver, method or result, and optional equality cursor. Symbol match retains its receiver, input, temporary operand or string cursor, and optional output array. | Phase and built-in at 0 and 1, flag or call variant or next flag at 2, source offset and escape state at 3 and 4, accumulated flag bits or Boolean result at 5, construction flag at 6, and 64-bit converted last index at 8. Symbol match uses byte 2 for flags found, byte 3 for its flag string offset, and byte 7 for collection of match objects for replacement. |
 | 184 | RegExp instance | Ready program, own `lastIndex` property | |
 | 185 | String construction from character codes | Next argument, text output writer | Code-point conversion flag at 0 |
 | 186 | Array or typed array reversal, copy, splice, or shift | Receiver operand, arguments or output array or removed value, pending length or element or lower value, upper value or insertion count cursor, replacement operand or remaining inserted values | Built-in and phase at 0 and 1, splice applied and typed-array flags at 2 and 3. The 64-bit captured length, current index or insertion count, replacement or splice start index, and deletion count or final length are at 4, 12, 20, and 28. During typed replacement conversion, offset 20 holds the binary64 bits of the proposed index. |
@@ -225,6 +225,10 @@ All payload integers are unsigned unless otherwise specified.
 | 191 | String well-formedness or case conversion | Receiver operand or converted string, source chunk cursor, optional output writer, optional final sigma lookahead | Phase, operation mode, source byte offset, preceding cased flag, and lookahead byte offset at 0 through 4 |
 | 192 | String replacement | Receiver operand or input text, search operand or search text, replacement operand or text, pending flags or method operand or flag cursor or literal replacement state | Phase, replace-all flag, flag string byte offset at 0 through 2 |
 | 193 | Literal replacement state | Match cursor, output writer, input chunk, template chunk, pending result or substitution chunk | Phase, input, template and substitution byte offsets, match and stop flags at 0 through 5. The 32-bit source position, match position, next empty match position and substitution units remaining are at 8, 12, 16 and 20. |
+| 194 | RegExp replacement | Receiver operand, input operand or text, replacement operand or text, collected match array, optional renderer | Phase at 0 |
+| 195 | RegExp replacement renderer | Next match item, output writer, input chunk, current capture state, pending callback arguments or result or template state | Phase and input offset at 0 and 1, 32-bit input index at 4, 64-bit next replacement position at 8 |
+| 196 | RegExp replacement captures | Matched text, capture or callback argument list head and tail, optional groups operand, pending conversion operand | Phase at 0, 64-bit capture count and next capture index at 8 and 16, 32-bit clamped match position at 24 |
+| 197 | RegExp substitution template | Output writer, template chunk, substitution chunk, groups operand, pending group name writer or value | Phase, template offset and substitution offset at 0 through 2, 32-bit units to skip and copy at 4 and 8 |
 
 ## Evaluation state
 
@@ -760,6 +764,9 @@ expression, or invoking the method.
 `RegExp.prototype[Symbol.match]` retains the global result array and can
 suspend while reading and converting flags, executing a match, or
 advancing the input position after an empty match.
+RegExp replacement collects match objects before reading their captures,
+calling the replacement function, or expanding substitution templates.
+The renderer retains its input and output cursors across those calls.
 
 ## Weak references
 

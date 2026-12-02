@@ -7081,6 +7081,83 @@ fn invoke<C>(
 				Step::Range => raise_runtime(heap, job, RANGE),
 			}
 		}
+		Outcome::StartRegExpReplace {
+			receiver,
+			arguments,
+		} => {
+			let state =
+				crate::regexp::replace::start(heap, receiver, arguments)?;
+			native::set_builtin_cursor(heap, frame, state);
+			return Ok(work);
+		}
+		Outcome::StepRegExpReplace(state) => {
+			use crate::regexp::replace::{self, Step};
+			let mut resume = Record::new(Kind::Instruction);
+			resume.data[0] = Op::RegExpReplaceValue as u8;
+			resume.edges[1] = frame;
+			resume.edges[2] = state;
+			match replace::step(heap, state)? {
+				Step::Pending => return Ok(work),
+				Step::Request(request) => {
+					request_array_like(
+						heap,
+						job,
+						frame,
+						state,
+						Op::RegExpReplaceValue,
+						request,
+					)?;
+					return Ok(work);
+				}
+				Step::Convert(op, value) => {
+					request_conversion(heap, job, resume, op, value)?;
+					return Ok(work);
+				}
+				Step::Collect {
+					method,
+					receiver,
+					input,
+				} => {
+					call_with_arguments(
+						heap,
+						job,
+						resume,
+						method,
+						receiver,
+						&[input],
+					)?;
+					return Ok(work);
+				}
+				Step::Call {
+					mut function,
+					arguments,
+				} => {
+					heap.require(5)?;
+					resume.edges[0] = job.edges[ACTIVE];
+					intrinsic::detach_receiver(&mut function);
+					function.edges[0] = job.edges[STACK];
+					let mut call = Record::new(Kind::Instruction);
+					call.data[0] = Op::Call as u8;
+					call.edges[0] = heap.allocate(resume)?;
+					job.edges[ACTIVE] = heap.allocate(call)?;
+					job.edges[STACK] = heap.allocate(function)?;
+					job.edges[NATIVE] =
+						native::start_with_arguments(heap, arguments)?;
+					return Ok(work);
+				}
+				Step::Done(value) => {
+					job.edges[STACK] = native::push_operand(
+						heap,
+						frame,
+						job.edges[STACK],
+						value,
+					);
+					job.edges[ACTIVE] = instruction.edges[0];
+				}
+				Step::Type => raise_runtime(heap, job, TYPE),
+				Step::Range => raise_runtime(heap, job, RANGE),
+			}
+		}
 		Outcome::StartStringUnicode { receiver, mode } => {
 			let state = crate::string_unicode::start(heap, receiver, mode)?;
 			native::set_builtin_cursor(heap, frame, state);
@@ -10295,6 +10372,14 @@ fn execute(
 		}
 		Op::StringReplaceValue => {
 			job.edges[STACK] = crate::string_replace::receive(
+				heap,
+				instruction.edges[2],
+				job.edges[STACK],
+			);
+			job.edges[NATIVE] = instruction.edges[1];
+		}
+		Op::RegExpReplaceValue => {
+			job.edges[STACK] = crate::regexp::replace::receive(
 				heap,
 				instruction.edges[2],
 				job.edges[STACK],
