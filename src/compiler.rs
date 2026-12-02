@@ -334,10 +334,12 @@ pub(crate) enum Op {
 	ErrorStringValue,
 	ErrorInitValue,
 	PromiseStaticValue,
+	PromiseCombinatorValue,
+	PromiseElementValue,
 }
 
 impl Op {
-	const ALL: [Self; 207] = [
+	const ALL: [Self; 209] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -545,6 +547,8 @@ impl Op {
 		Self::ErrorStringValue,
 		Self::ErrorInitValue,
 		Self::PromiseStaticValue,
+		Self::PromiseCombinatorValue,
+		Self::PromiseElementValue,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -7048,6 +7052,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::PromiseStaticValue | Op::PromiseTryResult) => {
 						is(record.edges[2], Kind::PromiseStatic)
 					}
+					Some(Op::PromiseCombinatorValue) => {
+						is(record.edges[2], Kind::PromiseCombinator)
+					}
 					Some(Op::RegExpDerivedValue) => {
 						heap.get(record.edges[2]).is_some_and(|state| {
 							matches!(
@@ -7395,6 +7402,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							| Op::ErrorInitValue
 							| Op::PromiseStaticValue
 							| Op::PromiseTryResult
+							| Op::PromiseCombinatorValue
+							| Op::PromiseElementValue
 							| Op::BuiltinInputValue
 							| Op::StringRawValue
 							| Op::StringAssemblyValue

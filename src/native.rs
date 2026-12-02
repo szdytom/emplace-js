@@ -877,10 +877,16 @@ pub(crate) enum Outcome {
 	},
 	PromiseExecutor(Record),
 	StartCombinator {
-		input: Record,
+		constructor: Id,
+		input: Id,
 		mode: crate::combinator::Mode,
 	},
 	AdvanceCombinator(Id),
+	SettleCombinatorElement {
+		element: Id,
+		value: Record,
+		reject: bool,
+	},
 	PromiseSettlement {
 		resolver: Id,
 		value: Record,
@@ -1068,7 +1074,12 @@ pub(crate) fn step<C>(
 							| Builtin::PromiseRejectFunction
 					) {
 						frame.edges[GLOBAL] = function.edges[1];
-					} else if method == Builtin::PromiseCapabilityExecutor {
+					} else if matches!(
+						method,
+						Builtin::PromiseCapabilityExecutor
+							| Builtin::PromiseElementResolve
+							| Builtin::PromiseElementReject
+					) {
 						frame.edges[GLOBAL] = heap
 							.read(function.edges[1])
 							.edges[object::INTERNAL];
@@ -1283,12 +1294,14 @@ pub(crate) fn step<C>(
 				if cursor != Id::NONE {
 					return (Outcome::AdvanceCombinator(cursor), 1);
 				}
-				let input = heap
-					.get(frame.edges[ARGUMENTS])
-					.unwrap_or_else(|| Record::new(Kind::Operand));
+				let constructor = frame.edges[GLOBAL];
+				if constructor == Id::NONE {
+					return (Outcome::NotCallable, 1);
+				}
 				return (
 					Outcome::StartCombinator {
-						input,
+						constructor,
+						input: frame.edges[ARGUMENTS],
 						mode: match method {
 							Builtin::PromiseAll => crate::combinator::Mode::All,
 							Builtin::PromiseRace => {
@@ -1303,6 +1316,21 @@ pub(crate) fn step<C>(
 					},
 					1,
 				);
+			}
+			method @ (Builtin::PromiseElementResolve
+			| Builtin::PromiseElementReject) => {
+				let outcome = if frame.edges[NAME_CURSOR] == Id::NONE {
+					Outcome::SettleCombinatorElement {
+						element: frame.edges[GLOBAL],
+						value: heap
+							.get(frame.edges[ARGUMENTS])
+							.unwrap_or_else(|| Record::new(Kind::Operand)),
+						reject: method == Builtin::PromiseElementReject,
+					}
+				} else {
+					Outcome::Return(Value::Undefined)
+				};
+				return (outcome, 1);
 			}
 			method @ (Builtin::PromiseResolveFunction
 			| Builtin::PromiseRejectFunction) => {
@@ -5118,6 +5146,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 									&& object::valid_constructor_reference(heap, record.edges[GLOBAL])
 						} else if phase == INVOKE_BUILTIN && builtin == Some(Builtin::PromiseCapabilityExecutor) {
 							is(record.edges[GLOBAL], Kind::PromiseCapability)
+						} else if phase == INVOKE_BUILTIN && matches!(
+							builtin,
+							Some(Builtin::PromiseElementResolve | Builtin::PromiseElementReject),
+						) {
+							is(record.edges[GLOBAL], Kind::PromiseCombinatorElement)
 						} else if phase == INVOKE_BUILTIN {
 							record.edges[GLOBAL] == Id::NONE
 								|| is(record.edges[GLOBAL], Kind::Weak)
@@ -5188,6 +5221,15 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							record.edges[NAME_CURSOR],
 							Kind::PromiseCombinator,
 						)
+					}
+					INVOKE_BUILTIN
+						if matches!(
+							builtin,
+							Some(Builtin::PromiseElementResolve | Builtin::PromiseElementReject),
+						) =>
+					{
+						record.edges[NAME_CURSOR] == Id::NONE
+							|| record.edges[NAME_CURSOR] == record.edges[GLOBAL]
 					}
 					INVOKE_BUILTIN
 						if matches!(builtin, Some(Builtin::MathNumeric)) =>

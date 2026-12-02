@@ -1760,6 +1760,10 @@ pub(crate) fn valid_builtin(heap: &Heap<'_>, record: Record) -> bool {
 			Some(intrinsic::Builtin::PromiseCapabilityExecutor) => {
 				kind(record.edges[INTERNAL], Kind::PromiseCapability)
 			}
+			Some(
+				intrinsic::Builtin::PromiseElementResolve
+				| intrinsic::Builtin::PromiseElementReject,
+			) => kind(record.edges[INTERNAL], Kind::PromiseCombinatorElement),
 			Some(intrinsic::Builtin::Iterator) => {
 				kind(record.edges[INTERNAL], Kind::IteratorHelperPrototypes)
 			}

@@ -237,6 +237,8 @@ pub(crate) enum Kind {
 	ErrorInit = 209,
 	PromiseCapability = 210,
 	PromiseStatic = 211,
+	PromiseCombinatorGroup = 212,
+	PromiseCombinatorElement = 213,
 }
 
 impl Kind {
@@ -453,6 +455,8 @@ impl Kind {
 			209 => Self::ErrorInit,
 			210 => Self::PromiseCapability,
 			211 => Self::PromiseStatic,
+			212 => Self::PromiseCombinatorGroup,
+			213 => Self::PromiseCombinatorElement,
 			_ => return None,
 		})
 	}

@@ -1,6 +1,115 @@
 use emplace_js::{Interpreter, ScriptError, StepStatus, Value};
 
 #[test]
+fn promise_combinators_snapshot_custom_constructors_iterators_and_then() {
+	assert_snapshot_result(
+		r#"
+		let order = '';
+		let resolveResult, rejectResult;
+		function C(executor) {
+			order += 'c';
+			resolveResult = value => { order += 'f'; this.value = value; };
+			rejectResult = reason => { order += 'r'; this.reason = reason; };
+			executor(resolveResult, rejectResult);
+		}
+		Object.defineProperty(C, 'resolve', {get() {
+			order += 'g';
+			return function (value) {
+				if (this !== C) throw 1;
+				order += 'v';
+				const intermediate = {get then() {
+					order += 't';
+					return function (fulfill, reject) {
+						if (this !== intermediate || fulfill === resolveResult ||
+						    fulfill === reject || fulfill.name !== '' || fulfill.length !== 1) throw 2;
+						if (value === 22) {
+							reject(value);
+							fulfill(100);
+						} else {
+							fulfill(value);
+							reject(100);
+						}
+					};
+				}};
+				return intermediate;
+			};
+		}});
+		const input = {
+			[Symbol.iterator]() {
+				if (this !== input) throw 3;
+				order += 'i';
+				let n = 0;
+				return { next() {
+					order += 'n';
+					n++;
+					return {done: n > 2, value: n === 1 ? 20 : 22};
+				}};
+			}
+		};
+		const result = Promise.allSettled.call(C, input);
+		if (!(result instanceof C) || order !== 'cginvtnvtnf' ||
+		    result.value[0].status !== 'fulfilled' || result.value[1].status !== 'rejected' ||
+		    Object.keys(result.value[0]).join(',') !== 'status,value' ||
+		    Object.keys(result.value[1]).join(',') !== 'status,reason') throw 4;
+
+		function R(executor) { executor(resolveResult, rejectResult); }
+		R.resolve = () => ({then(fulfill, reject) {
+			if (fulfill !== resolveResult || reject !== rejectResult) throw 5;
+		}});
+		if (!(Promise.race.call(R, new Set([1])) instanceof R)) throw 6;
+		const array = [99];
+		array[Symbol.iterator] = function* () { yield 'a'; yield 'b'; };
+		if ((await Promise.all(array)).join('') !== 'ab') throw 7;
+		const fulfilled = await Promise.any(new Set([Promise.reject(0), 1]));
+		throw result.value[0].value + result.value[1].reason + fulfilled - 1;
+		"#,
+		512 * 1024,
+		29,
+	);
+}
+
+#[test]
+fn promise_combinators_snapshot_iterator_closing_and_rejection_order() {
+	assert_snapshot_result(
+		r#"
+		const reason = {};
+		let order = '';
+		function C(executor) {
+			executor(() => { throw 1; }, error => {
+				order += 'r';
+				this.reason = error;
+			});
+		}
+		C.resolve = () => ({get then() { order += 't'; throw reason; }});
+		const input = {
+			[Symbol.iterator]() { return this; },
+			next() { order += 'n'; return { done: false, value: 1 }; },
+			get return() {
+				order += 'c';
+				return function () { order += 'x'; throw 2; };
+			}
+		};
+		const result = Promise.all.call(C, input);
+		if (result.reason !== reason || order !== 'ntcxr') throw 3;
+		input.next = () => ({get value() { throw reason; }});
+		if (Promise.race.call(C, input).reason !== reason || order !== 'ntcxrr') throw 4;
+
+		const empty = Promise.all.call(C, []);
+		if (empty.reason !== 1 || order !== 'ntcxrrr') throw 5;
+		function Broken(executor) {
+			executor(() => {}, () => { throw reason; });
+		}
+		Broken.resolve = C.resolve;
+		try { Promise.any.call(Broken, []); throw 6; }
+		catch (error) { if (error !== reason) throw error; }
+		throw 42;
+		"#,
+		512 * 1024,
+		31,
+	);
+}
+
+#[test]
 fn promise_try_snapshots_variadic_calls_and_callback_failures() {
 	assert_snapshot_result(
 		r#"

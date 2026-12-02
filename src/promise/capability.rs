@@ -40,26 +40,25 @@ fn default(heap: &mut Heap<'_>, state: &mut Record) -> Result<(), MemoryError> {
 	Ok(())
 }
 
-fn executor(heap: &mut Heap<'_>, capability: Id) -> Result<Id, MemoryError> {
-	let prototype = object::function_prototype_intrinsic(heap)?;
+pub(crate) fn builtin_function(
+	heap: &mut Heap<'_>,
+	builtin: Builtin,
+	prototype: Id,
+	internal: Id,
+	length: f64,
+) -> Result<Record, MemoryError> {
 	heap.require(6)?;
-	let id = object::allocate_builtin(
-		heap,
-		Builtin::PromiseCapabilityExecutor,
-		0,
-		prototype,
-		Id::NONE,
-	)?;
+	let id = object::allocate_builtin(heap, builtin, 0, prototype, Id::NONE)?;
 	let mut function = heap.read(id);
-	function.edges[object::INTERNAL] = capability;
+	function.edges[object::INTERNAL] = internal;
 	heap.write(id, function);
-	let mut length = Record::new(Kind::Operand);
-	Value::Number(2.0).encode(&mut length);
+	let mut arity = Record::new(Kind::Operand);
+	Value::Number(length).encode(&mut arity);
 	object::add_intrinsic_property(
 		heap,
 		id,
 		"length",
-		length,
+		arity,
 		object::CONFIGURABLE,
 	)?;
 	let name = text::operand(text::ascii(heap, "")?);
@@ -70,7 +69,7 @@ fn executor(heap: &mut Heap<'_>, capability: Id) -> Result<Id, MemoryError> {
 		name,
 		object::CONFIGURABLE,
 	)?;
-	Ok(id)
+	Ok(object::from_id(heap, id).unwrap())
 }
 
 pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
@@ -102,7 +101,15 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			executor,
 		});
 	}
-	state.edges[EXECUTOR] = executor(heap, id)?;
+	let prototype = object::function_prototype_intrinsic(heap)?;
+	state.edges[EXECUTOR] = builtin_function(
+		heap,
+		Builtin::PromiseCapabilityExecutor,
+		prototype,
+		id,
+		2.0,
+	)?
+	.edges[1];
 	heap.write(id, state);
 	Ok(Step::Pending)
 }
@@ -137,6 +144,10 @@ pub(crate) fn assign(heap: &mut Heap<'_>, id: Id, arguments: Id) -> bool {
 
 pub(crate) fn promise(heap: &Heap<'_>, id: Id) -> Record {
 	heap.read(heap.read(id).edges[PROMISE])
+}
+
+pub(crate) fn constructor(heap: &Heap<'_>, id: Id) -> Record {
+	heap.read(heap.read(id).edges[CONSTRUCTOR])
 }
 
 pub(crate) fn settlement(heap: &Heap<'_>, id: Id, reject: bool) -> Record {

@@ -297,6 +297,8 @@ pub(crate) enum Builtin {
 	StringMatchAll,
 	ErrorToString,
 	PromiseCapabilityExecutor,
+	PromiseElementResolve,
+	PromiseElementReject,
 }
 
 impl Builtin {
@@ -569,6 +571,8 @@ impl Builtin {
 			265 => Self::StringMatchAll,
 			266 => Self::ErrorToString,
 			267 => Self::PromiseCapabilityExecutor,
+			268 => Self::PromiseElementResolve,
+			269 => Self::PromiseElementReject,
 			_ => return None,
 		})
 	}
@@ -642,6 +646,10 @@ impl Builtin {
 				| Self::PromiseReject
 				| Self::PromiseWithResolvers
 				| Self::PromiseTry
+				| Self::PromiseAll
+				| Self::PromiseAllSettled
+				| Self::PromiseAny
+				| Self::PromiseRace
 				| Self::ArrayJoin
 				| Self::ArrayToString
 				| Self::SymbolToString
@@ -946,6 +954,9 @@ impl Builtin {
 			Self::PromiseTry => ("try", 1.0),
 			Self::PromiseWithResolvers => ("withResolvers", 0.0),
 			Self::PromiseCapabilityExecutor => ("", 2.0),
+			Self::PromiseElementResolve | Self::PromiseElementReject => {
+				("", 1.0)
+			}
 			Self::ObjectValues => ("values", 1.0),
 			Self::ObjectEntries => ("entries", 1.0),
 			Self::ObjectDefineProperties => ("defineProperties", 2.0),
@@ -1859,9 +1870,11 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 				Some(Builtin::TypedArrayIntrinsic) => {
 					backed && operand.edges[2] == Id::NONE
 				}
-				Some(Builtin::PromiseCapabilityExecutor) => {
-					backed && operand.edges[2] == Id::NONE
-				}
+				Some(
+					Builtin::PromiseCapabilityExecutor
+					| Builtin::PromiseElementResolve
+					| Builtin::PromiseElementReject,
+				) => backed && operand.edges[2] == Id::NONE,
 				Some(Builtin::MathNumeric) => {
 					operand.edges[2] == Id::NONE
 						&& math::method(operand.data[3]).is_some()

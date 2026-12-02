@@ -86,14 +86,6 @@ pub(crate) fn last_item(array: Record) -> Id {
 	array.edges[TAIL]
 }
 
-pub(crate) fn take_at(heap: &Heap<'_>, cursor: Id, index: u32) -> (Id, Record) {
-	if let Some(item) = item_at(heap, cursor, index) {
-		(item.edges[NEXT], operand(item))
-	} else {
-		(cursor, Record::new(Kind::Operand))
-	}
-}
-
 pub(crate) fn item_at(
 	heap: &Heap<'_>,
 	cursor: Id,

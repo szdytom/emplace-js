@@ -311,7 +311,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 247;
+const VERSION: u32 = 248;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -779,6 +779,12 @@ impl<'mem> Interpreter<'mem> {
 					| Kind::HostCompletion
 					| Kind::PromiseResolver => promise::valid(&heap, record),
 					Kind::PromiseCombinator => combinator::valid(&heap, record),
+					Kind::PromiseCombinatorGroup => {
+						combinator::valid_group(&heap, record)
+					}
+					Kind::PromiseCombinatorElement => {
+						combinator::valid_element(&heap, record)
+					}
 					Kind::ThenableLookup => thenable::valid(&heap, record),
 					Kind::ImportOptions => import_options::valid(&heap, record),
 					Kind::ExportResolution

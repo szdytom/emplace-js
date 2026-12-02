@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 247 |
+| 8 | 4 | Format version, currently 248 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -86,14 +86,14 @@ All payload integers are unsigned unless otherwise specified.
 | 52 | Array | First item, last item, first own property, optional custom prototype | 32-bit length at 0, shared array prototype flag at 4, read-only length flag at 5, active join flag at 6, prototype override flag at 7, 64-bit item-list revision at 8, non-extensible flag at 31. An active override with no prototype reference represents null. |
 | 53 | Array item | Next item, previous item, referenced value or accessor pair | Value payload, 32-bit index at 24, disabled writable, enumerable, and configurable bits at 29, accessor flag at 30 |
 | 54 | Array index lookup | Next candidate, previous item, optional inherited property search and its text key | 32-bit target index at 0 |
-| 55 | Control-flow handler | Previous stack slot, handler instruction or guarded array or iterator, optional lexical environment or Promise static operation, pending abrupt operand or continue target or switch selector or saved native frame, optional switch default body | Handler type at 0, including iterator cleanup (4), array binding (5), array iterator callback (6), active array join (7), switch (10), RegExp iterator execution (12), and Promise.try callback (13), pending completion or switch match flag at 1, saved error payload at 4 |
+| 55 | Control-flow handler | Previous stack slot, handler instruction or guarded array or iterator, optional lexical environment or Promise operation, pending abrupt operand or continue target or switch selector or saved native frame, optional switch default body | Handler type at 0, including iterator cleanup (4), array binding (5), array iterator callback (6), active array join (7), switch (10), RegExp iterator execution (12), and Promise rejection (13), pending completion or switch match flag at 1, saved error payload at 4 |
 | 56 | Error object | Own properties, optional prototype override in the third reference | Error phase at 0, explicit error class at 1, source offset at 4 when present, prototype override flag at 16 |
-| 57 | Promise reaction | Next reaction, source promise or thenable receiver, destination promise or task or combinator, fulfillment callback or original promise or result item, rejection callback or thenable resolver cell | Reaction type at 0, with callback (0), await (1), forwarding (2), adoption (3), finally callback (4), finally completion (5), combinator (6), and thenable job (7) |
+| 57 | Promise reaction | Next reaction, source promise or thenable receiver, destination promise or task, fulfillment callback or original promise, rejection callback or thenable resolver cell | Reaction type at 0, with callback (0), await (1), forwarding (2), adoption (3), finally callback (4), finally completion (5), and thenable job (7) |
 | 58 | Promise reaction queue | First ready reaction, last ready reaction, selected awaiting task | |
 | 59 | String index access | Current text chunk | Chunk offset at 0 and remaining UTF-16 units at 4 |
 | 60 | Export alias | Next alias, local or imported name token, exported name token, resolved local binding, hidden import declaration | Namespace re-export flag at 0 |
 | 61 | Export alias validation | Candidate binding or alias, left and right comparison cursors | Validation stage at 0, comparison flag at 1, cursor offsets at 2 and 3, remaining name length at 4 |
-| 62 | Promise combinator | Result promise, next input array item, optional result array, thenable lookup for the current element | Mode at 0 with all (0), race (1), allSettled (2), and any (3), 32-bit input length at 4, next input index at 8, and pending settlement count at 12 |
+| 62 | Promise combinator operation | Settlement group, optional iterable or then method, optional iterator protocol, optional constructor resolve method, optional current operand | Phase at 0 and rejection guard flag at 1 |
 | 63 | Compiler block metadata | Enclosing scope instruction, first variable declaration occurrence | |
 | 64 | String-to-number conversion | Input cursor, unused, unused, numeric start cursor, first significant digit | Scan mode and cursor offsets, number parsing state, optional sign at 32, conversion mode at 34, requested integer radix at 35 |
 | 65 | Module attribute list | Decoded specifier, first attribute, last attribute | |
@@ -243,6 +243,8 @@ All payload integers are unsigned unless otherwise specified.
 | 209 | Error initialization | Error object, optional message operand or text, optional options operand, optional aggregate input operand or iterator, optional cause operand or errors array | Phase at 0 |
 | 210 | Promise capability | Constructor operand, optional constructed promise operand, optional resolve and reject operands, optional executor function | |
 | 211 | Promise static operation | Constructor operand, optional input operand, optional promise capability, optional callback result or failure | Phase and method at 0 and 1, callback rejection flag at 2 |
+| 212 | Promise combinator group | Promise capability and optional result array | Mode at 0 with all (0), race (1), allSettled (2), and any (3), 64-bit pending element count at 4 |
+| 213 | Promise combinator element | Optional settlement group and result array item | Already called flag at 0 |
 
 ## Evaluation state
 
@@ -257,6 +259,10 @@ The static resolve, reject, withResolvers, and try methods preserve the
 constructor and the resolving functions across custom constructor calls.
 Promise.try retains the callback arguments and routes its return value or
 exception to the corresponding resolving function.
+Promise combinators retain iterator and property lookup progress. Their
+element callbacks share a pending count and write to reserved result
+positions. Both callbacks for an allSettled element share the same
+already-called flag.
 
 A Date parser or single-value constructor retains its converted operand in
 the native frame. Calendar construction uses the Date calendar record for

@@ -75,7 +75,7 @@ const THENABLE_GETTER_HANDLER: u8 = 9;
 const SWITCH_HANDLER: u8 = 10;
 const ITERATOR_HELPER_HANDLER: u8 = 11;
 const REGEXP_ITERATOR_HANDLER: u8 = 12;
-const PROMISE_CALLBACK_HANDLER: u8 = 13;
+const PROMISE_REJECTION_HANDLER: u8 = 13;
 const BINDING_COMPLETE: u8 = 0;
 const HANDLER_RESULT: usize = 1;
 const SWITCH_MATCHED: usize = 1;
@@ -994,10 +994,15 @@ fn unwind(heap: &mut Heap<'_>, job: &mut Record) -> Result<(), MemoryError> {
 			job.edges[STACK] = entry.edges[0];
 			return Ok(());
 		}
-		if entry.data[0] == PROMISE_CALLBACK_HANDLER {
+		if entry.data[0] == PROMISE_REJECTION_HANDLER {
 			if catchable(completion) {
 				let reason = materialize_error(heap, job)?;
-				promise::statics::reject_callback(heap, entry.edges[2], reason);
+				let state = entry.edges[2];
+				if heap.read(state).kind == Kind::PromiseStatic {
+					promise::statics::reject_callback(heap, state, reason);
+				} else {
+					crate::combinator::reject(heap, state, reason);
+				}
 				job.edges[ACTIVE] = entry.edges[1];
 				job.edges[NATIVE] = entry.edges[3];
 				job.data[0] = RUN;
@@ -3795,6 +3800,137 @@ fn leave_iterator_body(heap: &mut Heap<'_>, job: &mut Record, protocol: Id) {
 	let handler = heap.read(job.edges[STACK]);
 	job.edges[STACK] = heap.read(handler.edges[0]).edges[0];
 	crate::iterator_protocol::leave_body(heap, protocol);
+}
+
+fn guard_promise_rejection(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	frame: Id,
+	state: Id,
+) -> Result<(), MemoryError> {
+	let mut guard = Record::new(Kind::Handler);
+	guard.data[0] = PROMISE_REJECTION_HANDLER;
+	guard.edges[0] = job.edges[STACK];
+	guard.edges[1] = job.edges[ACTIVE];
+	guard.edges[2] = state;
+	guard.edges[3] = frame;
+	job.edges[STACK] = heap.allocate(guard)?;
+	Ok(())
+}
+
+fn drive_combinator(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	frame: Id,
+	state: Id,
+) -> Result<Option<Record>, MemoryError> {
+	use crate::combinator::{self, Step};
+	use crate::iterator_protocol::{Mode, Step as IteratorStep};
+	let op = Op::PromiseCombinatorValue;
+	let mut resume = Record::new(Kind::Instruction);
+	resume.data[0] = op as u8;
+	resume.edges[1] = frame;
+	resume.edges[2] = state;
+	match combinator::step(heap, state)? {
+		Step::Pending => {}
+		Step::Construct {
+			constructor,
+			executor,
+		} => {
+			construct_with_arguments(
+				heap,
+				job,
+				resume,
+				constructor,
+				&[executor],
+			)?;
+		}
+		Step::Guard => {
+			guard_promise_rejection(heap, job, frame, state)?;
+			combinator::guarded(heap, state);
+		}
+		Step::Read { receiver, name } => {
+			request_array_like(
+				heap,
+				job,
+				frame,
+				state,
+				op,
+				crate::apply_arguments::Request::Named { receiver, name },
+			)?;
+		}
+		Step::Iterate(iterator) => {
+			match drive_iterator_protocol(
+				heap,
+				job,
+				iterator,
+				frame,
+				Mode::Read,
+			)? {
+				Some(IteratorStep::Value) => {
+					heap.require(3)?;
+					guard_iterator_body(heap, job, iterator)?;
+					if !combinator::yielded(heap, state)? {
+						raise_runtime(heap, job, RANGE);
+					}
+				}
+				Some(IteratorStep::Done) => combinator::exhausted(heap, state)?,
+				Some(IteratorStep::Invalid) => raise_runtime(heap, job, TYPE),
+				None => {}
+				_ => unreachable!(),
+			}
+		}
+		Step::Resolve {
+			method,
+			receiver,
+			argument,
+		} => {
+			call_with_arguments(
+				heap,
+				job,
+				resume,
+				method,
+				receiver,
+				&[argument],
+			)?;
+		}
+		Step::Then {
+			method,
+			receiver,
+			handlers,
+		} => {
+			call_with_arguments(
+				heap, job, resume, method, receiver, &handlers,
+			)?;
+		}
+		Step::Settle {
+			method,
+			argument,
+			unguard,
+		} => {
+			heap.require(5)?;
+			if unguard {
+				job.edges[STACK] = heap.read(job.edges[STACK]).edges[0];
+				combinator::unguard(heap, state);
+			}
+			call_with_arguments(
+				heap,
+				job,
+				resume,
+				method,
+				Record::new(Kind::Operand),
+				&[argument],
+			)?;
+		}
+		Step::Done { value, guarded } => {
+			if guarded {
+				job.edges[STACK] = heap.read(job.edges[STACK]).edges[0];
+			}
+			return Ok(Some(value));
+		}
+		Step::Type => raise_runtime(heap, job, TYPE),
+	}
+	Ok(None)
 }
 
 fn drive_group_by(
@@ -8298,13 +8434,7 @@ fn invoke<C>(
 					arguments,
 				} => {
 					heap.require(6)?;
-					let mut guard = Record::new(Kind::Handler);
-					guard.data[0] = PROMISE_CALLBACK_HANDLER;
-					guard.edges[0] = job.edges[STACK];
-					guard.edges[1] = job.edges[ACTIVE];
-					guard.edges[2] = state;
-					guard.edges[3] = frame;
-					job.edges[STACK] = heap.allocate(guard)?;
+					guard_promise_rejection(heap, job, frame, state)?;
 					resume.data[0] = Op::PromiseTryResult as u8;
 					call_with_argument_list(
 						heap,
@@ -8414,41 +8544,52 @@ fn invoke<C>(
 			)?;
 			return Ok(work);
 		}
-		Outcome::StartCombinator { input, mode } => {
-			match crate::combinator::start(heap, input, mode)? {
-				crate::combinator::Start::Ready(value) => {
-					job.edges[STACK] = native::push_operand(
-						heap,
-						frame,
-						job.edges[STACK],
-						value,
-					);
-					job.edges[ACTIVE] = instruction.edges[0];
-				}
-				crate::combinator::Start::Iterating(combinator) => {
-					native::set_builtin_cursor(heap, frame, combinator);
-					return Ok(work);
-				}
-			}
+		Outcome::StartCombinator {
+			constructor,
+			input,
+			mode,
+		} => {
+			let state =
+				crate::combinator::start(heap, constructor, input, mode)?;
+			native::set_builtin_cursor(heap, frame, state);
+			return Ok(work);
 		}
-		Outcome::AdvanceCombinator(combinator) => {
-			use crate::combinator::Step;
-			let value = match crate::combinator::step(heap, combinator)? {
-				Step::Pending => return Ok(work),
-				Step::ReadGetter {
-					lookup,
-					getter,
-					receiver,
-				} => {
-					call_thenable_getter(
-						heap, job, frame, lookup, getter, receiver,
-					)?;
-					return Ok(work);
-				}
-				Step::Done(value) => value,
+		Outcome::AdvanceCombinator(state) => {
+			let Some(value) = drive_combinator(heap, job, frame, state)? else {
+				return Ok(work);
 			};
 			job.edges[STACK] =
 				native::push_operand(heap, frame, job.edges[STACK], value);
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
+		Outcome::SettleCombinatorElement {
+			element,
+			value,
+			reject,
+		} => {
+			if let Some((method, argument)) =
+				crate::combinator::settle_element(heap, element, value, reject)?
+			{
+				let mut resume = Record::new(Kind::Instruction);
+				resume.data[0] = Op::PromiseElementValue as u8;
+				resume.edges[1] = frame;
+				call_with_arguments(
+					heap,
+					job,
+					resume,
+					method,
+					Record::new(Kind::Operand),
+					&[argument],
+				)?;
+				native::set_builtin_cursor(heap, frame, element);
+				return Ok(work);
+			}
+			job.edges[STACK] = native::push_result(
+				heap,
+				frame,
+				job.edges[STACK],
+				Value::Undefined,
+			);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
 		Outcome::PromiseSettlement {
@@ -10740,6 +10881,22 @@ fn execute(
 			);
 			job.edges[NATIVE] = instruction.edges[1];
 		}
+		Op::PromiseCombinatorValue => {
+			let (stack, body) = crate::combinator::receive(
+				heap,
+				instruction.edges[2],
+				job.edges[STACK],
+			);
+			job.edges[STACK] = stack;
+			if let Some(iterator) = body {
+				leave_iterator_body(heap, job, iterator);
+			}
+			job.edges[NATIVE] = instruction.edges[1];
+		}
+		Op::PromiseElementValue => {
+			job.edges[STACK] = heap.read(job.edges[STACK]).edges[0];
+			job.edges[NATIVE] = instruction.edges[1];
+		}
 		Op::StringUnicodeValue => {
 			let result = heap.read(job.edges[STACK]);
 			crate::string_unicode::receive(
@@ -12671,8 +12828,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						optional(record.edges[2], Kind::Native)
 							|| is(record.edges[2], Kind::ThenableLookup)
 					}
-					PROMISE_CALLBACK_HANDLER => {
+					PROMISE_REJECTION_HANDLER => {
 						is(record.edges[2], Kind::PromiseStatic)
+							|| is(record.edges[2], Kind::PromiseCombinator)
 					}
 					_ => optional(record.edges[2], Kind::Environment),
 				}
@@ -12687,7 +12845,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					THENABLE_GETTER_HANDLER => {
 						is(record.edges[3], Kind::ThenableLookup)
 					}
-					PROMISE_CALLBACK_HANDLER => {
+					PROMISE_REJECTION_HANDLER => {
 						is(record.edges[3], Kind::Native)
 					}
 					LOOP_HANDLER => is(record.edges[3], Kind::Instruction),
