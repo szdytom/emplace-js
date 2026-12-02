@@ -5015,28 +5015,28 @@ fn instance_of(
 	} else {
 		let requested = if object::backed_builtin(right) {
 			object::builtin_instance_prototype(heap, right.edges[1])
-		} else if right.data[0] == intrinsic::BUILTIN_FUNCTION
-			&& right.data[1] == intrinsic::Builtin::Object as u8
+		} else if intrinsic::Builtin::from_operand(right)
+			== Some(intrinsic::Builtin::Object)
 		{
 			object::object_prototype(heap)?
-		} else if right.data[0] == intrinsic::BUILTIN_FUNCTION
-			&& right.data[1] == intrinsic::Builtin::String as u8
+		} else if intrinsic::Builtin::from_operand(right)
+			== Some(intrinsic::Builtin::String)
 		{
 			object::string_prototype(heap)?
-		} else if right.data[0] == intrinsic::BUILTIN_FUNCTION
-			&& right.data[1] == intrinsic::Builtin::Symbol as u8
+		} else if intrinsic::Builtin::from_operand(right)
+			== Some(intrinsic::Builtin::Symbol)
 		{
 			crate::symbol::prototype(heap)?
-		} else if right.data[0] == intrinsic::BUILTIN_FUNCTION
-			&& right.data[1] == intrinsic::Builtin::Array as u8
+		} else if intrinsic::Builtin::from_operand(right)
+			== Some(intrinsic::Builtin::Array)
 		{
 			object::array_prototype(heap)?
-		} else if right.data[0] == intrinsic::BUILTIN_FUNCTION
-			&& right.data[1] == intrinsic::Builtin::DataView as u8
+		} else if intrinsic::Builtin::from_operand(right)
+			== Some(intrinsic::Builtin::DataView)
 		{
 			object::data_view_prototype(heap)?
-		} else if right.data[0] == intrinsic::BUILTIN_FUNCTION
-			&& right.data[1] == intrinsic::Builtin::ArrayBuffer as u8
+		} else if intrinsic::Builtin::from_operand(right)
+			== Some(intrinsic::Builtin::ArrayBuffer)
 		{
 			object::array_buffer_prototype(heap)?
 		} else if intrinsic::is_promise_constructor(right) {
@@ -10808,8 +10808,8 @@ fn execute(
 			let id = job.edges[STACK];
 			let mut operand = heap.read(id);
 			intrinsic::detach_receiver(&mut operand);
-			if operand.data[0] == intrinsic::BUILTIN_FUNCTION
-				&& operand.data[1] == intrinsic::Builtin::Eval as u8
+			if intrinsic::Builtin::from_operand(operand)
+				== Some(intrinsic::Builtin::Eval)
 			{
 				operand.data[2] = 0;
 			}
@@ -11059,8 +11059,8 @@ fn execute(
 				write_scalar(heap, top, value.edges[0], Value::Undefined);
 				next = instruction.edges[1];
 			} else if instruction.data[1] != 0
-				&& value.data[0] == intrinsic::BUILTIN_FUNCTION
-				&& value.data[1] == intrinsic::Builtin::Eval as u8
+				&& intrinsic::Builtin::from_operand(value)
+					== Some(intrinsic::Builtin::Eval)
 			{
 				value.data[2] = 0;
 				heap.write(top, value);
@@ -11274,8 +11274,8 @@ fn execute(
 							.unwrap();
 				}
 				property.edges[0] = operand.edges[0];
-			} else if operand.data[0] == intrinsic::BUILTIN_FUNCTION
-				&& operand.data[1] == intrinsic::Builtin::ErrorConstructor as u8
+			} else if intrinsic::Builtin::from_operand(operand)
+				== Some(intrinsic::Builtin::ErrorConstructor)
 			{
 				if named(heap, instruction, b"name") {
 					let class = error::Class::decode(operand.data[3]).unwrap();
@@ -11298,8 +11298,8 @@ fn execute(
 					_ => None,
 				};
 				if let Some(method) = method {
-					property.data[0] = intrinsic::BUILTIN_FUNCTION;
-					property.data[1] = method as u8;
+					property = intrinsic::callable_value(method);
+					property.edges[0] = operand.edges[0];
 					property.edges[2] = operand.edges[1];
 				}
 			} else if operand.data[0] == intrinsic::WEAK_REFERENCE
@@ -11310,8 +11310,9 @@ fn execute(
 					instruction.word(16),
 					b"deref",
 				) {
-				property.data[0] = intrinsic::BUILTIN_FUNCTION;
-				property.data[1] = intrinsic::Builtin::WeakDeref as u8;
+				property =
+					intrinsic::callable_value(intrinsic::Builtin::WeakDeref);
+				property.edges[0] = operand.edges[0];
 				property.edges[2] = operand.edges[1];
 			} else if let Some(mut value) =
 				intrinsic::property(heap, operand, instruction)?
@@ -11521,7 +11522,8 @@ pub(crate) fn equal(left: &Record, right: &Record) -> bool {
 		intrinsic::NATIVE_FUNCTION => left.number(16) == right.number(16),
 		intrinsic::NAMESPACE => left.data[1] == right.data[1],
 		intrinsic::BUILTIN_FUNCTION => {
-			left.data[1] == right.data[1]
+			intrinsic::Builtin::from_operand(*left)
+				== intrinsic::Builtin::from_operand(*right)
 				&& left.data[3] == right.data[3]
 				&& left.edges[1] == right.edges[1]
 		}

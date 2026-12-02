@@ -73,8 +73,8 @@ fn own_array(heap: &Heap<'_>, state: Record) -> bool {
 	heap.get(state.edges[CONSTRUCTOR])
 		.is_none_or(|constructor| {
 			!intrinsic::constructable(heap, constructor)
-				|| constructor.data[0] == intrinsic::BUILTIN_FUNCTION
-					&& constructor.data[1] == intrinsic::Builtin::Array as u8
+				|| intrinsic::Builtin::from_operand(constructor)
+					== Some(intrinsic::Builtin::Array)
 		})
 }
 

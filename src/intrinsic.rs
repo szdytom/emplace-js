@@ -25,9 +25,11 @@ const MATH: u8 = 1;
 pub(crate) const PROMISE_CONSTRUCTOR: u8 = 3;
 const JSON: u8 = 4;
 const REFLECT: u8 = 5;
+const BUILTIN_LOW: usize = 1;
+const BUILTIN_HIGH: usize = 4;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
+#[repr(u16)]
 pub(crate) enum Builtin {
 	Random = 1,
 	Now,
@@ -284,8 +286,8 @@ pub(crate) enum Builtin {
 }
 
 impl Builtin {
-	pub(crate) fn decode(byte: u8) -> Option<Self> {
-		Some(match byte {
+	pub(crate) fn decode(code: impl Into<u16>) -> Option<Self> {
+		Some(match code.into() {
 			1 => Self::Random,
 			2 => Self::Now,
 			3 => Self::Max,
@@ -540,6 +542,16 @@ impl Builtin {
 			252 => Self::StringPadEnd,
 			_ => return None,
 		})
+	}
+
+	pub(crate) fn from_operand(value: Record) -> Option<Self> {
+		if value.data[0] != BUILTIN_FUNCTION {
+			return None;
+		}
+		Self::decode(u16::from_le_bytes([
+			value.data[BUILTIN_LOW],
+			value.data[BUILTIN_HIGH],
+		]))
 	}
 
 	pub(crate) fn uses_new_target(self) -> bool {
@@ -1020,34 +1032,17 @@ pub(crate) fn global(heap: &Heap<'_>, instruction: Record) -> Option<Record> {
 			operand.data[1] = REFLECT;
 		}
 		b"eval" => {
-			operand.data[0] = BUILTIN_FUNCTION;
-			operand.data[1] = Builtin::Eval as u8;
+			operand = callable_value(Builtin::Eval);
 			operand.data[2] = 1;
 		}
-		b"Function" => {
-			operand.data[0] = BUILTIN_FUNCTION;
-			operand.data[1] = Builtin::Function as u8;
-		}
-		b"WeakRef" => {
-			operand.data[0] = BUILTIN_FUNCTION;
-			operand.data[1] = Builtin::WeakRef as u8;
-		}
+		b"Function" => operand = callable_value(Builtin::Function),
+		b"WeakRef" => operand = callable_value(Builtin::WeakRef),
 		b"FinalizationRegistry" => {
-			operand.data[0] = BUILTIN_FUNCTION;
-			operand.data[1] = Builtin::FinalizationRegistry as u8;
+			operand = callable_value(Builtin::FinalizationRegistry)
 		}
-		b"Array" => {
-			operand.data[0] = BUILTIN_FUNCTION;
-			operand.data[1] = Builtin::Array as u8;
-		}
-		b"Object" => {
-			operand.data[0] = BUILTIN_FUNCTION;
-			operand.data[1] = Builtin::Object as u8;
-		}
-		b"Number" => {
-			operand.data[0] = BUILTIN_FUNCTION;
-			operand.data[1] = Builtin::Number as u8;
-		}
+		b"Array" => operand = callable_value(Builtin::Array),
+		b"Object" => operand = callable_value(Builtin::Object),
+		b"Number" => operand = callable_value(Builtin::Number),
 		b"String" => return Some(callable_value(Builtin::String)),
 		b"Boolean" => return Some(callable_value(Builtin::Boolean)),
 		b"BigInt" => return Some(callable_value(Builtin::BigInt)),
@@ -1071,17 +1066,13 @@ pub(crate) fn global(heap: &Heap<'_>, instruction: Record) -> Option<Record> {
 		b"undefined" => Value::Undefined.encode(&mut operand),
 		b"Infinity" => Value::Number(f64::INFINITY).encode(&mut operand),
 		b"NaN" => Value::Number(f64::NAN).encode(&mut operand),
-		b"ArrayBuffer" => {
-			operand.data[0] = BUILTIN_FUNCTION;
-			operand.data[1] = Builtin::ArrayBuffer as u8;
-		}
+		b"ArrayBuffer" => operand = callable_value(Builtin::ArrayBuffer),
 		name => {
 			if let Some(error) = error::Class::lookup(name) {
 				return Some(error.constructor());
 			}
 			let element = crate::buffer::Element::lookup(name)?;
-			operand.data[0] = BUILTIN_FUNCTION;
-			operand.data[1] = Builtin::TypedArray as u8;
+			operand = callable_value(Builtin::TypedArray);
 			operand.data[3] = element as u8;
 		}
 	}
@@ -1091,7 +1082,9 @@ pub(crate) fn global(heap: &Heap<'_>, instruction: Record) -> Option<Record> {
 pub(crate) fn callable_value(builtin: Builtin) -> Record {
 	let mut operand = Record::new(crate::heap::Kind::Operand);
 	operand.data[0] = BUILTIN_FUNCTION;
-	operand.data[1] = builtin as u8;
+	let [low, high] = (builtin as u16).to_le_bytes();
+	operand.data[BUILTIN_LOW] = low;
+	operand.data[BUILTIN_HIGH] = high;
 	operand
 }
 
@@ -1102,7 +1095,7 @@ pub(crate) fn materialize(
 	if value.data[0] != BUILTIN_FUNCTION || value.edges[1] != Id::NONE {
 		return Ok(value);
 	}
-	let id = match Builtin::decode(value.data[1]) {
+	let id = match Builtin::from_operand(value) {
 		Some(Builtin::TypedArray) => {
 			let element =
 				crate::buffer::Element::decode(value.data[3]).unwrap();
@@ -1175,10 +1168,8 @@ pub(crate) fn property(
 			return Ok(Some(call_reference(heap, owner, method)?));
 		}
 	}
-	if owner.data[0] == BUILTIN_FUNCTION {
-		if let Some((method, length)) = Builtin::decode(owner.data[1])
-			.and_then(|builtin| builtin.signature(owner.data[3]))
-		{
+	if let Some(builtin) = Builtin::from_operand(owner) {
+		if let Some((method, length)) = builtin.signature(owner.data[3]) {
 			if name == b"name" {
 				return Ok(Some(text::operand(text::ascii(heap, method)?)));
 			}
@@ -1186,25 +1177,23 @@ pub(crate) fn property(
 				return Ok(Some(number_operand(length)));
 			}
 		}
-		if owner.data[1] == Builtin::Object as u8 && name == b"prototype" {
+		if builtin == Builtin::Object && name == b"prototype" {
 			return Ok(Some(object::ordinary(object::object_prototype(heap)?)));
 		}
-		if owner.data[1] == Builtin::String as u8 && name == b"prototype" {
+		if builtin == Builtin::String && name == b"prototype" {
 			return Ok(Some(object::ordinary(object::string_prototype(heap)?)));
 		}
-		if owner.data[1] == Builtin::DataView as u8 && name == b"prototype" {
+		if builtin == Builtin::DataView && name == b"prototype" {
 			return Ok(Some(object::ordinary(object::data_view_prototype(
 				heap,
 			)?)));
 		}
-		if owner.data[1] == Builtin::TypedArray as u8
-			&& name == b"BYTES_PER_ELEMENT"
-		{
+		if builtin == Builtin::TypedArray && name == b"BYTES_PER_ELEMENT" {
 			let element =
 				crate::buffer::Element::decode(owner.data[3]).unwrap();
 			return Ok(Some(number_operand(f64::from(element.bytes()))));
 		}
-		if owner.data[1] == Builtin::ArrayBuffer as u8 {
+		if builtin == Builtin::ArrayBuffer {
 			match name {
 				b"isView" => {
 					return Ok(Some(callable_value(
@@ -1219,7 +1208,7 @@ pub(crate) fn property(
 				_ => {}
 			}
 		}
-		if owner.data[1] == Builtin::Symbol as u8 {
+		if builtin == Builtin::Symbol {
 			if name == b"prototype" {
 				return Ok(Some(object::ordinary(crate::symbol::prototype(
 					heap,
@@ -1230,11 +1219,11 @@ pub(crate) fn property(
 				return Ok(Some(crate::symbol::operand(id)));
 			}
 		}
-		if owner.data[1] == Builtin::Function as u8 && name == b"prototype" {
+		if builtin == Builtin::Function && name == b"prototype" {
 			let id = object::function_prototype_intrinsic(heap)?;
 			return Ok(object::from_id(heap, id));
 		}
-		if owner.data[1] == Builtin::Array as u8 && name == b"prototype" {
+		if builtin == Builtin::Array && name == b"prototype" {
 			let id = object::array_prototype(heap)?;
 			return Ok(object::from_id(heap, id));
 		}
@@ -1281,9 +1270,7 @@ pub(crate) fn is_fixed_constant(
 		return name[..length] == *b"prototype"
 			|| crate::symbol::well_known_index(&name[..length]).is_some();
 	}
-	if owner.data[0] == BUILTIN_FUNCTION
-		&& owner.data[1] == Builtin::TypedArray as u8
-	{
+	if Builtin::from_operand(owner) == Some(Builtin::TypedArray) {
 		let (name, length) = read_name(heap, instruction);
 		return &name[..length] == b"BYTES_PER_ELEMENT";
 	}
@@ -1291,7 +1278,7 @@ pub(crate) fn is_fixed_constant(
 }
 
 pub(crate) fn is_symbol_constructor(owner: Record) -> bool {
-	owner.data[0] == BUILTIN_FUNCTION && owner.data[1] == Builtin::Symbol as u8
+	Builtin::from_operand(owner) == Some(Builtin::Symbol)
 }
 
 fn number_operand(number: f64) -> Record {
@@ -1305,9 +1292,7 @@ fn property_method(
 	object: Record,
 	instruction: Record,
 ) -> Option<Builtin> {
-	if object.data[0] == BUILTIN_FUNCTION
-		&& object.data[1] == Builtin::String as u8
-	{
+	if Builtin::from_operand(object) == Some(Builtin::String) {
 		let (name, length) = read_name(heap, instruction);
 		return match &name[..length] {
 			b"raw" => Some(Builtin::StringRaw),
@@ -1324,9 +1309,7 @@ fn property_method(
 			_ => None,
 		};
 	}
-	if object.data[0] == BUILTIN_FUNCTION
-		&& object.data[1] == Builtin::Object as u8
-	{
+	if Builtin::from_operand(object) == Some(Builtin::Object) {
 		let (name, length) = read_name(heap, instruction);
 		return match &name[..length] {
 			b"is" => Some(Builtin::ObjectIs),
@@ -1361,9 +1344,7 @@ fn property_method(
 			_ => None,
 		};
 	}
-	if object.data[0] == BUILTIN_FUNCTION
-		&& object.data[1] == Builtin::Array as u8
-	{
+	if Builtin::from_operand(object) == Some(Builtin::Array) {
 		let (name, length) = read_name(heap, instruction);
 		return match &name[..length] {
 			b"isArray" => Some(Builtin::IsArray),
@@ -1422,8 +1403,7 @@ pub(crate) fn callable(value: Record) -> bool {
 }
 
 pub(crate) fn is_bound(value: Record) -> bool {
-	value.data[0] == BUILTIN_FUNCTION
-		&& value.data[1] == Builtin::BoundFunction as u8
+	Builtin::from_operand(value) == Some(Builtin::BoundFunction)
 }
 
 pub(crate) fn constructable(heap: &Heap<'_>, value: Record) -> bool {
@@ -1436,7 +1416,7 @@ pub(crate) fn constructable(heap: &Heap<'_>, value: Record) -> bool {
 			crate::bound::constructable(heap.read(value.edges[1]))
 		}
 		BUILTIN_FUNCTION => matches!(
-			Builtin::decode(value.data[1]),
+			Builtin::from_operand(value),
 			Some(
 				Builtin::Function
 					| Builtin::GeneratorFunction
@@ -1513,7 +1493,7 @@ pub(crate) fn builtin_instance(
 	if constructor.data[0] != BUILTIN_FUNCTION {
 		return None;
 	}
-	Some(match Builtin::decode(constructor.data[1])? {
+	Some(match Builtin::from_operand(constructor)? {
 		Builtin::Object
 			if !matches_tag(ORDINARY_OBJECT) && !matches_tag(PROMISE) =>
 		{
@@ -1551,20 +1531,18 @@ pub(crate) fn detach_receiver(value: &mut Record) {
 }
 
 pub(crate) fn uses_array_receiver(value: Record) -> bool {
-	value.data[0] == BUILTIN_FUNCTION
-		&& matches!(Builtin::decode(value.data[1]), Some(Builtin::ArrayPush))
+	Builtin::from_operand(value) == Some(Builtin::ArrayPush)
 }
 
 pub(crate) fn uses_object_receiver(value: Record) -> bool {
-	value.data[0] == BUILTIN_FUNCTION
-		&& Builtin::decode(value.data[1]).is_some_and(Builtin::object_receiver)
+	Builtin::from_operand(value).is_some_and(Builtin::object_receiver)
 }
 
 pub(crate) fn explicit_call(value: Record) -> Option<Builtin> {
 	if value.data[0] != BUILTIN_FUNCTION {
 		return None;
 	}
-	match Builtin::decode(value.data[1]) {
+	match Builtin::from_operand(value) {
 		method @ Some(
 			Builtin::FunctionCall
 			| Builtin::FunctionApply
@@ -1581,9 +1559,7 @@ pub(crate) fn call_reference(
 ) -> Result<Record, MemoryError> {
 	target.edges[0] = Id::NONE;
 	detach_receiver(&mut target);
-	if target.data[0] == BUILTIN_FUNCTION
-		&& target.data[1] == Builtin::Eval as u8
-	{
+	if Builtin::from_operand(target) == Some(Builtin::Eval) {
 		target.data[2] = 0;
 	}
 	let mut method = callable_value(method);
@@ -1606,7 +1582,7 @@ pub(crate) fn bind_explicit_receiver(
 	let value = heap
 		.get(receiver)
 		.unwrap_or_else(|| Record::new(crate::heap::Kind::Operand));
-	let builtin = Builtin::decode(target.data[1]).unwrap();
+	let builtin = Builtin::from_operand(*target).unwrap();
 	if builtin.object_receiver() {
 		target.edges[SCRIPT_RECEIVER] = receiver;
 		return;
@@ -1716,7 +1692,7 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 		}
 		BUILTIN_FUNCTION
 			if matches!(
-				Builtin::decode(operand.data[1]),
+				Builtin::from_operand(operand),
 				Some(
 					Builtin::PromiseResolveFunction
 						| Builtin::PromiseRejectFunction
@@ -1746,7 +1722,7 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 					MATH | PROMISE_CONSTRUCTOR | JSON | REFLECT
 				)
 			}
-			BUILTIN_FUNCTION => match Builtin::decode(operand.data[1]) {
+			BUILTIN_FUNCTION => match Builtin::from_operand(operand) {
 				Some(
 					Builtin::FunctionCall
 					| Builtin::FunctionApply
@@ -1826,6 +1802,14 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 mod tests {
 	use super::*;
 	use crate::heap::{Kind, SLOT_BYTES};
+
+	#[test]
+	fn builtin_operands_reject_unknown_high_bytes() {
+		let mut operand = callable_value(Builtin::ArraySort);
+		assert!(Builtin::from_operand(operand) == Some(Builtin::ArraySort));
+		operand.data[BUILTIN_HIGH] = u8::MAX;
+		assert!(Builtin::from_operand(operand).is_none());
+	}
 
 	fn arguments<'mem>(memory: &'mem mut [u8], count: u32) -> (Heap<'mem>, Id) {
 		let mut heap = Heap::new(memory).unwrap();

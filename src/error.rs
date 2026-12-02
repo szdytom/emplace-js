@@ -52,9 +52,8 @@ impl Class {
 	}
 
 	pub(crate) fn constructor(self) -> Record {
-		let mut value = Record::new(Kind::Operand);
-		value.data[0] = intrinsic::BUILTIN_FUNCTION;
-		value.data[1] = intrinsic::Builtin::ErrorConstructor as u8;
+		let mut value =
+			intrinsic::callable_value(intrinsic::Builtin::ErrorConstructor);
 		value.data[3] = self as u8;
 		value
 	}

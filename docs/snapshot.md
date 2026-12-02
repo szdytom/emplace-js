@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 232 |
+| 8 | 4 | Format version, currently 233 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -44,7 +44,7 @@ All payload integers are unsigned unless otherwise specified.
 | 10 | Compiler task | Next task, pending branch, loop start | Task state |
 | 11 | Instruction | Next instruction, opcode-specific target, lexical code owner or export aliases, persistent module environment, compiler block metadata or cached import.meta object | Opcode at 0, value or call metadata, generator function entry flag for `OpenScope` at 1, function context flags for `Call` at 2, private key flag for `GetIndex` at 3, dynamic function arity for `OpenScope` at 20 |
 | 12 | Evaluation | Code instance, active phase, operand stack, JavaScript activation, native frame or completion operand | Phase at 0, memory recovery phase at 1, async job flag at 2, exception or await state at 3, error offset at 4 or thrown value, dependency task slot at 16, pending dependency and completion flags at 20 and 21, dependency revision at 24 |
-| 13 | Operand | Next operand, referenced value, optional method receiver | Value or callable |
+| 13 | Operand | Next operand, referenced value, optional method receiver | Value or callable. Built-in callable codes are 16-bit identifiers with their low byte at 1 and high byte at 4. Byte 2 marks direct eval and byte 3 holds an optional subtype. |
 | 14 | Global name | Next name, name source, optional object | Global binding state |
 | 15 | Native frame | Argument list, candidate name or reserved host completion, source or argument cursor, candidate cursor or script receiver operand or lexical receiver, reserved result operand | Native frame state |
 | 16 | Code instance | Full source, entry instruction, module subscribers, first import, last import | Identity-present flag at 0, JSON source flag at 1, 64-bit module identity at 8 |
@@ -153,7 +153,7 @@ All payload integers are unsigned unless otherwise specified.
 | 119 | Buffer transfer | Source buffer, optional destination builder, current source and destination pages, optional result buffer | Allocation (0), copying (1), or complete (2) phase at byte 0, 32-bit remaining bytes at 4. Completion clears the source and copy cursors. |
 | 120 | Buffer slice | Source buffer, optional argument cursor, constructor or species operand or result buffer, source page or allocation builder, destination page | Phase at byte 0, 32-bit captured byte length at 4, start index at 8, result length at 12, remaining bytes at 16, and source pages to skip at 20. Source and destination byte offsets are at 24 and 25. Completion clears the source and copy cursors. |
 | 121 | Array concatenation | Current source operand, unprocessed arguments, pending constructor, species or length operand, array output, optional array item cursor | Phase at byte 0, flag for an unspread source at byte 1, 64-bit source index at 8, captured source length at 16, and array revision at 24. |
-| 122 | Builtin object | Optional own properties, optional next builtin object, optional prototype, intrinsic instance prototype, optional collection iterator prototype or Iterator auxiliary prototypes | Null prototype flag at byte 0, builtin and subtype discriminants at 4 and 5, extensibility flag at 31 as for ordinary objects. The realm stores ArrayBuffer, typed-array, Function, GeneratorFunction, AsyncFunction, AsyncGeneratorFunction, Map, Set, Date, Number, and Iterator constructors in this list. |
+| 122 | Builtin object | Optional own properties, optional next builtin object, optional prototype, intrinsic instance prototype, optional collection iterator prototype or Iterator auxiliary prototypes | Null prototype flag at byte 0, 16-bit built-in identifier at 4, subtype at 6, extensibility flag at 31 as for ordinary objects. The realm stores ArrayBuffer, typed-array, Function, GeneratorFunction, AsyncFunction, AsyncGeneratorFunction, Map, Set, Date, Number, and Iterator constructors in this list. |
 | 123 | Typed array input | Source operand, optional instance prototype or destination page, buffer builder or result view, iterator collection or current input item or page, optional operand awaiting conversion | Phase at byte 0, destination element kind at 1, input kind at 2, source and destination page offsets at 3 and 4. The 32-bit element count, copy position, and source pages to skip are at 8, 12, and 16. The converted binary64 value or low 64 BigInt bits are at 24. Completion retains only the result view. |
 | 124 | Typed array set | Target view, optional source operand, optional pending value or source clone, optional source and target pages | Phase at byte 0, source and target page offsets at 1 and 2, element kinds at 3 and 4. The 64-bit target index at 8 becomes two 32-bit page skip counts in the copy phase. Captured target length, element count, and element position are 32-bit words at 16, 20, and 24. |
 | 125 | Typed array fill | Target view, optional unprocessed arguments, optional destination page | Phase at byte 0, destination page offset at 1, captured 32-bit length, start and end at 4, 8, and 12, converted binary64 value or low 64 BigInt bits at 16, 32-bit remaining elements and pages to skip at 24 and 28. |
@@ -583,17 +583,18 @@ an explicit target. Phase 19 reads the array-like argument list for
 `Reflect.construct`. The second reference can hold the original constructor
 target as a function record or constructor operand.
 The phase occupies
-byte 0. Bytes 1 and 2 hold source chunk offsets. Byte 3 records callback
+byte 0. Bytes 1 and 2 hold source chunk offsets during name lookup. Byte 1
+holds the subtype or direct eval flag during built-in calls. Byte 3 records callback
 completion, where tags 0 through 3 represent no result, return, throw and
 an invalid callback argument. Byte 4 holds a 32-bit argument index or
 remaining count, and byte 8 holds the 64-bit binding ID. Bytes 16 through 31 hold portable continuation
 bytes supplied by the native implementation. Built-in calls store the
-operation discriminant at byte 32. A variadic Math operation stores
+16-bit operation identifier at byte 32. A variadic Math operation stores
 its current argument in the third reference and its numeric string or
 primitive coercion state, when active, in the fourth. The accumulator occupies byte 16
 as binary64. `hypot` stores the scale at byte 16 and its normalized sum
 of squares at byte 24. A fixed-arity Math operation stores the method
-index at byte 33, the argument index (0 or 1) at byte 34, and a pending
+index at byte 1, the argument index (0 or 1) at byte 34, and a pending
 numeric string or primitive coercion state in the third reference. While converting its
 second argument, byte 16 holds its first argument as binary64. All active arguments are
 represented as operand slots. The result slot is reserved before invoking

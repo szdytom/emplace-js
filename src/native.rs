@@ -28,7 +28,7 @@ const LEFT: usize = 4;
 const BINDING: usize = 8;
 const STATE: usize = 16;
 const BUILTIN: usize = 32;
-const BUILTIN_DIRECT: usize = 33;
+const BUILTIN_DIRECT: usize = NAME_OFFSET;
 const LOOKUP_GLOBALS: usize = 34;
 const CONSTRUCT: usize = 35;
 
@@ -57,6 +57,17 @@ const INTEGRITY_INDICES: u8 = 1;
 const INTEGRITY_PROPERTIES: u8 = 2;
 const READ_BUFFER_MAXIMUM: u8 = 1;
 const CONVERT_BUFFER_MAXIMUM: u8 = 2;
+
+fn frame_builtin(frame: Record) -> Option<Builtin> {
+	Builtin::decode(u16::from_le_bytes(
+		frame.data[BUILTIN..BUILTIN + 2].try_into().unwrap(),
+	))
+}
+
+fn set_frame_builtin(frame: &mut Record, builtin: Builtin) {
+	frame.data[BUILTIN..BUILTIN + 2]
+		.copy_from_slice(&(builtin as u16).to_le_bytes());
+}
 
 /// Stable identifier of a native implementation.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -867,18 +878,15 @@ pub(crate) fn step<C>(
 			let function = heap.read(*stack);
 			*stack = function.edges[0];
 			if frame.data[CONSTRUCT] != 0 && frame.edges[GLOBAL] != Id::NONE {
-				if function.data[0] == intrinsic::BUILTIN_FUNCTION
-					&& function.data[1] == Builtin::Object as u8
-				{
+				if Builtin::from_operand(function) == Some(Builtin::Object) {
 					frame.data[PHASE] = CREATE_OBJECT_RECEIVER;
 					heap.write(frame_id, frame);
 					return (Outcome::Pending, 1);
 				}
 				if function.data[0] != intrinsic::SCRIPT_FUNCTION
 					&& !intrinsic::is_bound(function)
-					&& !(function.data[0] == intrinsic::BUILTIN_FUNCTION
-						&& Builtin::decode(function.data[1])
-							.is_some_and(Builtin::uses_new_target))
+					&& !Builtin::from_operand(function)
+						.is_some_and(Builtin::uses_new_target)
 				{
 					return (Outcome::NotCallable, 1);
 				}
@@ -888,7 +896,7 @@ pub(crate) fn step<C>(
 					if function.data[1] == intrinsic::PROMISE_CONSTRUCTOR
 						&& frame.data[CONSTRUCT] != 0 =>
 				{
-					frame.data[BUILTIN] = Builtin::PromiseConstructor as u8;
+					set_frame_builtin(&mut frame, Builtin::PromiseConstructor);
 					frame.data[PHASE] = INVOKE_BUILTIN;
 				}
 				intrinsic::NATIVE_FUNCTION if frame.data[CONSTRUCT] == 0 => {
@@ -923,76 +931,65 @@ pub(crate) fn step<C>(
 					frame.data[PHASE] = CALL_BOUND;
 				}
 				intrinsic::BUILTIN_FUNCTION => {
-					let method = function.data[1];
+					let method = Builtin::from_operand(function).unwrap();
 					if frame.data[CONSTRUCT] != 0
 						&& (!intrinsic::constructable(heap, function)
 							|| matches!(
-								Builtin::decode(method),
-								Some(Builtin::BigInt | Builtin::Symbol)
+								method,
+								Builtin::BigInt | Builtin::Symbol
 							)) {
 						return (Outcome::NotCallable, 1);
 					}
 					if matches!(
-						Builtin::decode(method),
-						Some(
-							Builtin::DateMethod
-								| Builtin::DateSetter
-								| Builtin::RegExpFlag
-								| Builtin::RegExpExec
-								| Builtin::ArraySlice
-								| Builtin::ArrayCopyWithin
-								| Builtin::IteratorConsumer
-								| Builtin::IteratorCreateHelper
-								| Builtin::DataViewMethod
-								| Builtin::ArrayBufferGetter
-								| Builtin::TypedArrayGetter
-								| Builtin::TypedArrayTraversal
-								| Builtin::TypedArrayReorder
-								| Builtin::CollectionMethod
-								| Builtin::SetOperation
-								| Builtin::CollectionNext
-						)
+						method,
+						Builtin::DateMethod
+							| Builtin::DateSetter
+							| Builtin::RegExpFlag
+							| Builtin::RegExpExec
+							| Builtin::ArraySlice
+							| Builtin::ArrayCopyWithin
+							| Builtin::IteratorConsumer
+							| Builtin::IteratorCreateHelper
+							| Builtin::DataViewMethod
+							| Builtin::ArrayBufferGetter
+							| Builtin::TypedArrayGetter
+							| Builtin::TypedArrayTraversal
+							| Builtin::TypedArrayReorder
+							| Builtin::CollectionMethod
+							| Builtin::SetOperation
+							| Builtin::CollectionNext
 					) {
 						frame.edges[GLOBAL] = function.edges[2];
 						frame.data[BUILTIN_DIRECT] = function.data[3];
 					} else if matches!(
-						Builtin::decode(method),
-						Some(
-							Builtin::TypedArray
-								| Builtin::ErrorConstructor
-								| Builtin::MathNumeric
-								| Builtin::RegExp
-						)
+						method,
+						Builtin::TypedArray
+							| Builtin::ErrorConstructor
+							| Builtin::MathNumeric
+							| Builtin::RegExp
 					) {
 						frame.data[BUILTIN_DIRECT] = function.data[3];
 					} else if matches!(
-						Builtin::decode(method),
-						Some(
-							Builtin::PromiseResolveFunction
-								| Builtin::PromiseRejectFunction
-						)
+						method,
+						Builtin::PromiseResolveFunction
+							| Builtin::PromiseRejectFunction
 					) {
 						frame.edges[GLOBAL] = function.edges[1];
-					} else if Builtin::decode(method)
-						.is_some_and(Builtin::object_receiver)
+					} else if method.object_receiver()
 						|| matches!(
-							Builtin::decode(method),
-							Some(
-								Builtin::WeakDeref
-									| Builtin::Register
-									| Builtin::Unregister
-									| Builtin::ArrayPush
-							)
+							method,
+							Builtin::WeakDeref
+								| Builtin::Register
+								| Builtin::Unregister
+								| Builtin::ArrayPush
 						) {
 						frame.edges[GLOBAL] = function.edges[2];
 					} else {
 						frame.data[BUILTIN_DIRECT] = function.data[2];
 					}
-					frame.data[BUILTIN] = method;
+					set_frame_builtin(&mut frame, method);
 					frame.data[PHASE] = INVOKE_BUILTIN;
-					if let Some(operation) = Builtin::decode(method)
-						.and_then(Builtin::math_aggregate)
-					{
+					if let Some(operation) = method.math_aggregate() {
 						frame.edges[NAME_CURSOR] = frame.edges[ARGUMENTS];
 						store_math_state(&mut frame, operation.initial());
 					}
@@ -1136,7 +1133,7 @@ pub(crate) fn step<C>(
 				}
 			}
 		}
-		INVOKE_BUILTIN => match Builtin::decode(frame.data[BUILTIN]).unwrap() {
+		INVOKE_BUILTIN => match frame_builtin(frame).unwrap() {
 			Builtin::ThrowTypeError => return (Outcome::NotCallable, 1),
 			Builtin::ErrorConstructor => {
 				let class =
@@ -1675,7 +1672,7 @@ pub(crate) fn step<C>(
 				if cursor != Id::NONE {
 					return (Outcome::StepCollectionInput(cursor), 1);
 				}
-				let flavor = if frame.data[BUILTIN] == Builtin::Map as u8 {
+				let flavor = if frame_builtin(frame) == Some(Builtin::Map) {
 					crate::collection::Flavor::Map
 				} else {
 					crate::collection::Flavor::Set
@@ -2823,7 +2820,7 @@ pub(crate) fn step<C>(
 					return (Outcome::NotCallable, 1);
 				};
 				let typed =
-					frame.data[BUILTIN] == Builtin::TypedArrayJoin as u8;
+					frame_builtin(frame) == Some(Builtin::TypedArrayJoin);
 				if object::is_nullish(receiver)
 					|| typed
 						&& !crate::typed_array::in_bounds_receiver(
@@ -2844,7 +2841,7 @@ pub(crate) fn step<C>(
 				);
 			}
 			Builtin::Array | Builtin::ArrayPush => {
-				let constructor = frame.data[BUILTIN] == Builtin::Array as u8;
+				let constructor = frame_builtin(frame) == Some(Builtin::Array);
 				if frame.data[LOOKUP_GLOBALS] == 0 {
 					if constructor {
 						let args = frame.edges[ARGUMENTS];
@@ -2958,7 +2955,7 @@ pub(crate) fn step<C>(
 			Builtin::TypedArrayFill | Builtin::TypedArrayCopyWithin => {
 				let cursor = frame.edges[NAME_CURSOR];
 				let copy =
-					frame.data[BUILTIN] == Builtin::TypedArrayCopyWithin as u8;
+					frame_builtin(frame) == Some(Builtin::TypedArrayCopyWithin);
 				if cursor != Id::NONE {
 					let outcome = if copy {
 						Outcome::StepTypedArrayCopyWithin(cursor)
@@ -3000,7 +2997,7 @@ pub(crate) fn step<C>(
 					return (Outcome::NotCallable, 1);
 				};
 				let slice =
-					frame.data[BUILTIN] == Builtin::TypedArraySlice as u8;
+					frame_builtin(frame) == Some(Builtin::TypedArraySlice);
 				if slice
 					&& !crate::typed_array::in_bounds_receiver(heap, target)
 				{
@@ -3022,8 +3019,7 @@ pub(crate) fn step<C>(
 				let Some(context) = generator_context(heap, frame) else {
 					return (Outcome::NotCallable, 1);
 				};
-				let resume = match Builtin::decode(frame.data[BUILTIN]).unwrap()
-				{
+				let resume = match frame_builtin(frame).unwrap() {
 					Builtin::GeneratorNext => Resume::Next,
 					Builtin::GeneratorReturn => Resume::Return,
 					Builtin::GeneratorThrow => Resume::Throw,
@@ -3105,7 +3101,8 @@ pub(crate) fn step<C>(
 					return (Outcome::StepDataView(cursor), 1);
 				}
 				let arguments = frame.edges[ARGUMENTS];
-				let result = if frame.data[BUILTIN] == Builtin::DataView as u8 {
+				let result = if frame_builtin(frame) == Some(Builtin::DataView)
+				{
 					if frame.data[CONSTRUCT] == 0 {
 						return (Outcome::NotCallable, 1);
 					}
@@ -3344,7 +3341,7 @@ pub(crate) fn step<C>(
 				}
 			}
 			Builtin::WeakRef | Builtin::WeakDeref => {
-				let construct = frame.data[BUILTIN] == Builtin::WeakRef as u8;
+				let construct = frame_builtin(frame) == Some(Builtin::WeakRef);
 				if frame.data[LOOKUP_GLOBALS] == 0 {
 					let target = if construct {
 						if frame.data[CONSTRUCT] == 0 {
@@ -3640,19 +3637,17 @@ pub(crate) fn step<C>(
 					heap.write(frame_id, frame);
 					return (Outcome::Pending, 1);
 				}
-				if parent.data[0] == intrinsic::BUILTIN_FUNCTION
-					&& parent.data[1] == Builtin::Object as u8
-				{
+				let builtin = Builtin::from_operand(parent);
+				if builtin == Some(Builtin::Object) {
 					return (
 						Outcome::ConstructFromPrototype(frame.edges[GLOBAL]),
 						1,
 					);
 				}
-				if parent.data[0] == intrinsic::BUILTIN_FUNCTION
-					&& Builtin::decode(parent.data[1])
-						.is_some_and(Builtin::uses_new_target)
+				if let Some(builtin) =
+					builtin.filter(|builtin| builtin.uses_new_target())
 				{
-					frame.data[BUILTIN] = parent.data[1];
+					set_frame_builtin(&mut frame, builtin);
 					frame.data[BUILTIN_DIRECT] = parent.data[3];
 					frame.edges[NAME_CURSOR] = Id::NONE;
 					frame.data[PHASE] = INVOKE_BUILTIN;
@@ -3720,7 +3715,7 @@ pub(crate) fn step<C>(
 			let value = heap.read(frame.edges[RESULT]);
 			let result = match frame.data[RESUME] {
 				0 => Outcome::NotCallable,
-				1 if frame.data[BUILTIN] == Builtin::JsonParse as u8 => {
+				1 if frame_builtin(frame) == Some(Builtin::JsonParse) => {
 					let callback = heap
 						.get(frame.edges[ARGUMENTS])
 						.map_or(Id::NONE, |input| input.edges[0]);
@@ -4180,7 +4175,7 @@ fn set_prototype_step(
 	if !null && crate::coercion::is_primitive(prototype) {
 		return Outcome::NotCallable;
 	}
-	let reflect = frame.data[BUILTIN] == Builtin::ReflectSetPrototypeOf as u8;
+	let reflect = frame_builtin(frame) == Some(Builtin::ReflectSetPrototypeOf);
 	let finish = |accepted| {
 		if reflect {
 			Outcome::Return(Value::Boolean(accepted))
@@ -4671,7 +4666,7 @@ pub(crate) fn generator_context(heap: &Heap<'_>, frame: Record) -> Option<Id> {
 	if frame.kind != Kind::Native
 		|| frame.data[PHASE] != INVOKE_BUILTIN
 		|| !matches!(
-			Builtin::decode(frame.data[BUILTIN]),
+			frame_builtin(frame),
 			Some(
 				Builtin::GeneratorNext
 					| Builtin::GeneratorReturn
@@ -4734,7 +4729,7 @@ pub(crate) fn set_builtin_cursor(heap: &mut Heap<'_>, frame: Id, cursor: Id) {
 
 pub(crate) fn set_number_cursor(heap: &mut Heap<'_>, frame: Id, cursor: Id) {
 	let mut record = heap.read(frame);
-	let slot = if Builtin::decode(record.data[BUILTIN])
+	let slot = if frame_builtin(record)
 		.and_then(Builtin::math_aggregate)
 		.is_some()
 	{
@@ -4876,7 +4871,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		Kind::Native => {
 			let phase = record.data[PHASE];
 			let resolving = matches!(phase, FIND | COMPARE);
-			let builtin = Builtin::decode(record.data[BUILTIN]);
+			let builtin = frame_builtin(record);
 			let math_aggregate = phase == INVOKE_BUILTIN
 				&& builtin.and_then(Builtin::math_aggregate).is_some();
 			let object_method = phase == INVOKE_BUILTIN
@@ -5575,22 +5570,16 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					}
 					INVOKE_BUILTIN => {
 						builtin.is_some()
-							&& record.data[BUILTIN]
-								!= Builtin::FunctionCall as u8
-							&& record.data[BUILTIN]
-								!= Builtin::FunctionApply as u8
-							&& record.data[BUILTIN]
-								!= Builtin::FunctionBind as u8
-							&& record.data[BUILTIN]
-								!= Builtin::BoundFunction as u8
-							&& (record.data[BUILTIN]
-								!= Builtin::DateMethod as u8
+							&& builtin != Some(Builtin::FunctionCall)
+							&& builtin != Some(Builtin::FunctionApply)
+							&& builtin != Some(Builtin::FunctionBind)
+							&& builtin != Some(Builtin::BoundFunction)
+							&& (builtin != Some(Builtin::DateMethod)
 								|| date::method(
 									record.data[BUILTIN_DIRECT],
 								)
 								.is_some())
-							&& (record.data[BUILTIN]
-								!= Builtin::ErrorConstructor as u8
+							&& (builtin != Some(Builtin::ErrorConstructor)
 								|| crate::error::Class::decode(
 									record.data[BUILTIN_DIRECT],
 								)

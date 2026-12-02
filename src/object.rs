@@ -42,7 +42,7 @@ const BUILTIN_OBJECTS: usize = 4;
 const BUILTIN_NEXT: usize = 1;
 const BUILTIN_INSTANCE: usize = 3;
 const BUILTIN_CODE: usize = 4;
-const BUILTIN_VARIANT: usize = 5;
+const BUILTIN_VARIANT: usize = 6;
 const OBJECT_PROTOTYPE_SLOTS: u32 = 14;
 const STRING_METHODS: &[(&str, intrinsic::Builtin)] = &[
 	("constructor", intrinsic::Builtin::String),
@@ -1040,7 +1040,7 @@ pub(crate) fn backed_builtin(value: Record) -> bool {
 	value.data[0] == intrinsic::BUILTIN_FUNCTION
 		&& value.edges[1] != Id::NONE
 		&& matches!(
-			intrinsic::Builtin::decode(value.data[1]),
+			intrinsic::Builtin::from_operand(value),
 			Some(
 				intrinsic::Builtin::TypedArray
 					| intrinsic::Builtin::TypedArrayIntrinsic
@@ -1061,6 +1061,14 @@ pub(crate) fn backed_builtin(value: Record) -> bool {
 		)
 }
 
+fn builtin_code(record: Record) -> Option<intrinsic::Builtin> {
+	intrinsic::Builtin::decode(u16::from_le_bytes(
+		record.data[BUILTIN_CODE..BUILTIN_CODE + 2]
+			.try_into()
+			.unwrap(),
+	))
+}
+
 pub(crate) fn find_builtin(
 	heap: &Heap<'_>,
 	builtin: intrinsic::Builtin,
@@ -1068,7 +1076,7 @@ pub(crate) fn find_builtin(
 ) -> Id {
 	let mut next = extra_intrinsic(heap, BUILTIN_OBJECTS);
 	while let Some(record) = heap.get(next) {
-		if record.data[BUILTIN_CODE] == builtin as u8
+		if builtin_code(record) == Some(builtin)
 			&& record.data[BUILTIN_VARIANT] == variant
 		{
 			return next;
@@ -1090,7 +1098,8 @@ pub(crate) fn allocate_builtin(
 	instance_prototype: Id,
 ) -> Result<Id, MemoryError> {
 	let mut record = Record::new(Kind::BuiltinObject);
-	record.data[BUILTIN_CODE] = builtin as u8;
+	record.data[BUILTIN_CODE..BUILTIN_CODE + 2]
+		.copy_from_slice(&(builtin as u16).to_le_bytes());
 	record.data[BUILTIN_VARIANT] = variant;
 	record.edges[PROTOTYPE] = prototype;
 	record.edges[BUILTIN_INSTANCE] = instance_prototype;
@@ -1176,7 +1185,7 @@ pub(crate) fn constructor_prototype(
 	} else if intrinsic::is_promise_constructor(target) {
 		promise_prototype(heap)?
 	} else {
-		match Builtin::decode(target.data[1]) {
+		match Builtin::from_operand(target) {
 			Some(Builtin::Object) => object_prototype(heap)?,
 			Some(Builtin::Array) => array_prototype(heap)?,
 			Some(Builtin::String) => string_prototype(heap)?,
@@ -1562,7 +1571,7 @@ pub(crate) fn valid_realm_extras(heap: &Heap<'_>, extras: Record) -> bool {
 
 fn builtin_index(record: Record) -> Option<u8> {
 	let variant = record.data[BUILTIN_VARIANT];
-	match intrinsic::Builtin::decode(record.data[BUILTIN_CODE])? {
+	match builtin_code(record)? {
 		intrinsic::Builtin::TypedArray => {
 			crate::buffer::Element::decode(variant).map(|element| {
 				if element.uses_bigint() {
@@ -1626,7 +1635,7 @@ pub(crate) fn valid_builtin(heap: &Heap<'_>, record: Record) -> bool {
 		} else {
 			record.data[NULL_PROTOTYPE] == 1 && parent == Id::NONE
 		}
-		&& if record.data[BUILTIN_CODE] == intrinsic::Builtin::Function as u8 {
+		&& if builtin_code(record) == Some(intrinsic::Builtin::Function) {
 			heap.get(record.edges[BUILTIN_INSTANCE])
 				.is_some_and(|instance| {
 					instance.kind == Kind::Function
@@ -1635,7 +1644,7 @@ pub(crate) fn valid_builtin(heap: &Heap<'_>, record: Record) -> bool {
 		} else {
 			kind(record.edges[BUILTIN_INSTANCE], Kind::Object)
 		}
-		&& match intrinsic::Builtin::decode(record.data[BUILTIN_CODE]) {
+		&& match builtin_code(record) {
 			Some(intrinsic::Builtin::Iterator) => {
 				kind(record.edges[INTERNAL], Kind::IteratorHelperPrototypes)
 			}
@@ -1652,7 +1661,8 @@ pub(crate) fn valid_builtin_operand(heap: &Heap<'_>, operand: Record) -> bool {
 	operand.edges[2] == Id::NONE
 		&& heap.get(operand.edges[1]).is_some_and(|record| {
 			record.kind == Kind::BuiltinObject
-				&& record.data[BUILTIN_CODE] == operand.data[1]
+				&& builtin_code(record)
+					== intrinsic::Builtin::from_operand(operand)
 				&& record.data[BUILTIN_VARIANT] == operand.data[3]
 		})
 }
@@ -1662,9 +1672,7 @@ pub(crate) fn from_id(heap: &Heap<'_>, object: Id) -> Option<Record> {
 	let tag = match backing.kind {
 		Kind::BoundFunction => return Some(crate::bound::operand(object)),
 		Kind::BuiltinObject => {
-			let mut operand = intrinsic::callable_value(
-				intrinsic::Builtin::decode(backing.data[BUILTIN_CODE])?,
-			);
+			let mut operand = intrinsic::callable_value(builtin_code(backing)?);
 			operand.data[3] = backing.data[BUILTIN_VARIANT];
 			operand.edges[1] = object;
 			return Some(operand);
