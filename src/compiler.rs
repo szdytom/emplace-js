@@ -7324,7 +7324,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							)
 					}
 					Some(Op::ProxyConstructionPrototype) => {
-						record.data[1] <= 1 && record.edges[2] == Id::NONE
+						record.data[1] <= 1
+							&& (record.edges[2] == Id::NONE
+								|| crate::object::valid_constructor_reference(
+									heap,
+									record.edges[2],
+								))
 					}
 					Some(Op::ProxyPropertyTest) => {
 						crate::proxy::property::valid(heap, record)

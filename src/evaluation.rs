@@ -12786,6 +12786,34 @@ fn execute(
 		Op::ProxyConstructionPrototype => {
 			let frame = instruction.edges[1];
 			let prototype = heap.read(job.edges[STACK]);
+			if crate::coercion::is_primitive(prototype) {
+				let cursor = if instruction.edges[2] == Id::NONE {
+					native::construction_target(heap, frame)
+				} else {
+					instruction.edges[2]
+				};
+				let constructor =
+					object::constructor_reference(heap, cursor).unwrap();
+				let parent = if constructor.data[0] == intrinsic::PROXY {
+					let Some((target, _)) =
+						crate::proxy::parts(heap, constructor)
+					else {
+						raise_runtime(heap, job, TYPE);
+						return Ok(());
+					};
+					target
+				} else if intrinsic::is_bound(constructor) {
+					crate::bound::target(heap.read(constructor.edges[1]))
+				} else {
+					Id::NONE
+				};
+				if parent != Id::NONE {
+					let mut resume = instruction;
+					resume.edges[2] = parent;
+					job.edges[ACTIVE] = heap.allocate(resume)?;
+					return Ok(());
+				}
+			}
 			if instruction.data[1] != 0 {
 				native::create_script_receiver_with_prototype(
 					heap, frame, prototype,

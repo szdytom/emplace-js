@@ -3016,6 +3016,22 @@ fn proxy_calls_and_construction_resume_traps_and_keep_new_target() {
 		assert(Object.getPrototypeOf(derived) === Derived.prototype, 41);
 		const object = Reflect.construct(Object, [], wrapping);
 		assert(Object.getPrototypeOf(object) === marker, 64);
+		const revokedWithDefault = Proxy.revocable(Constructor, {
+			get(original, key) {
+				assert(original === Constructor && key === 'prototype', 65);
+				revokedWithDefault.revoke();
+			}
+		});
+		try { new revokedWithDefault.proxy(); throw 66; }
+		catch (error) { assert(error instanceof TypeError, 67); }
+		const revokedWithPrototype = Proxy.revocable(Constructor, {
+			get() {
+				revokedWithPrototype.revoke();
+				return marker;
+			}
+		});
+		const revived = new revokedWithPrototype.proxy(81);
+		assert(revived.first === 81 && Object.getPrototypeOf(revived) === marker, 68);
 		throw 42;
 	"#).unwrap();
 	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));

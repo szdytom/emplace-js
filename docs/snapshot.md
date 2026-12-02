@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 275 |
+| 8 | 4 | Format version, currently 276 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -376,6 +376,8 @@ construction retains the original `newTarget` through each forwarded call.
 When a trap is present, the interpreter builds its argument array one
 element at a time. Script and Object construction with a Proxy `newTarget`
 save the constructor frame while reading that Proxy's `prototype`.
+If the result is a primitive, the continuation follows the constructor
+target chain and checks for revocation before using the default prototype.
 The `instanceof` and `Object.prototype.isPrototypeOf` walks retain the
 requested prototype while a Proxy trap returns the next object in the
 chain.
