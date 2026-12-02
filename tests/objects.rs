@@ -3390,6 +3390,82 @@ fn proxy_set_traps_preserve_receivers_and_fixed_properties_after_restore() {
 }
 
 #[test]
+fn transparent_proxy_writes_define_on_the_receiver_and_resume_descriptor_reads()
+{
+	let mut memory = vec![0; 512 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(r#"
+		const check = (ok, stage) => { if (!ok) throw stage; };
+		const target = { existing: 1 };
+		const observed = [];
+		const handler = {
+			getOwnPropertyDescriptor(object, key) {
+				observed.push('own:' + key);
+				return Reflect.getOwnPropertyDescriptor(object, key);
+			},
+			defineProperty(object, key, descriptor) {
+				check(this === handler && object === target && Object.getPrototypeOf(descriptor) === Object.prototype, 1);
+				observed.push('define:' + key + ':' + Object.keys(descriptor).join(','));
+				if (key === 'ignored') return false;
+				return Reflect.defineProperty(object, key, descriptor);
+			}
+		};
+		const proxy = new Proxy(new Proxy(target, handler), { set: null, defineProperty: null });
+		check((proxy.existing = 2) === 2, 2);
+		check((proxy['new'] = 3) === 3, 3);
+		check(target.existing === 2 && target.new === 3, 4);
+		check(observed.slice(0, 4).join(';') ===
+			'own:existing;define:existing:value;own:new;define:new:value,writable,enumerable,configurable', 5);
+		check(!Reflect.defineProperty(proxy, 'ignored', {value: 7}), 6);
+		try { Object.defineProperty(proxy, 'ignored', {value: 7}); throw 7; }
+		catch (error) { check(error instanceof TypeError, 8); }
+		let conversion = '';
+		const options = new Proxy({ value: 42, configurable: true }, {
+			has(object, key) { conversion += 'h' + key[0]; return Reflect.has(object, key); },
+			get(object, key, receiver) { conversion += 'g' + key[0]; return Reflect.get(object, key, receiver); }
+		});
+		check(Object.defineProperty(proxy, 'specified', options) === proxy && target.specified === 42, 9);
+		check(conversion === 'hehcgchvgvhwhghs', 10);
+		const ordinary = {};
+		Object.defineProperty(ordinary, 'specified', options);
+		check(ordinary.specified === 42, 11);
+		const fabricated = new Proxy(Object.preventExtensions({}), {
+			defineProperty() { return true; }
+		});
+		try { Reflect.defineProperty(fabricated, 'forbidden', { value: 1 }); throw 12; }
+		catch (error) { check(error instanceof TypeError, 13); }
+		let converted = false;
+		const revocable = Proxy.revocable({}, {});
+		try {
+			Reflect.defineProperty(revocable.proxy, 'item', { get value() {
+				converted = true;
+				revocable.revoke();
+				return 1;
+			}});
+			throw 14;
+		} catch (error) { check(error instanceof TypeError && converted, 15); }
+		const setterTarget = { set field(value) { check(this === setterProxy && value === 29, 16); } };
+		const setterProxy = new Proxy(setterTarget, {});
+		setterProxy.field = 29;
+		throw 42;
+	"#).unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for _ in 0..3200 {
+		let status = interpreter.step(31);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &image).unwrap();
+	}
+	panic!("Proxy property definition did not finish");
+}
+
+#[test]
 fn sealing_and_freezing_update_own_descriptors_across_snapshots() {
 	let mut memory = [0; 96 * 1024];
 	let mut destination = [0; 96 * 1024];

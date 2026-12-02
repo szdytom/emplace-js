@@ -259,6 +259,7 @@ pub(crate) enum Kind {
 	ProxyDescriptor = 231,
 	ProxyDescriptorFields = 232,
 	ProxySet = 233,
+	ProxyDefine = 234,
 }
 
 impl Kind {
@@ -497,6 +498,7 @@ impl Kind {
 			231 => Self::ProxyDescriptor,
 			232 => Self::ProxyDescriptorFields,
 			233 => Self::ProxySet,
+			234 => Self::ProxyDefine,
 			_ => return None,
 		})
 	}

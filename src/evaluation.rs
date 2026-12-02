@@ -2961,6 +2961,32 @@ fn start_proxy_set(
 	schedule_named_read(heap, job, resume, handler, "set")
 }
 
+fn start_proxy_receiver_set(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	next: Id,
+	receiver_id: Id,
+	operands: [Record; 3],
+) -> Result<(), MemoryError> {
+	heap.require(10)?;
+	let [key, _, receiver] = operands;
+	let mut resume = Record::new(Kind::Instruction);
+	resume.data[0] = Op::ProxySet as u8;
+	resume.data[1] = crate::proxy::set::Phase::ReceiverDescriptor as u8;
+	resume.edges[0] = next;
+	resume.edges[2] =
+		crate::proxy::set::start(heap, receiver_id, operands, false)?;
+	let rest = job.edges[STACK];
+	request_proxy_builtin(
+		heap,
+		job,
+		resume,
+		rest,
+		intrinsic::Builtin::ReflectGetOwnPropertyDescriptor,
+		&[receiver, key],
+	)
+}
+
 fn finish_proxy_set(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
@@ -3049,6 +3075,25 @@ fn proxy_set_step(
 				raise_runtime(heap, job, TYPE);
 			}
 		}
+		Phase::ReceiverDescriptor => {
+			use crate::proxy::descriptor;
+			let create = descriptor::undefined(value);
+			if create || descriptor::descriptor_flag(heap, value, b"writable") {
+				heap.require(7 + descriptor::assignment_slots(create))?;
+				let descriptor = descriptor::assignment(heap, args[2], create)?;
+				resume.data[1] = Phase::Forwarded as u8;
+				request_proxy_builtin(
+					heap,
+					job,
+					resume,
+					value.edges[0],
+					intrinsic::Builtin::ReflectDefineProperty,
+					&[args[3], args[1], descriptor],
+				)?;
+			} else {
+				finish_proxy_set(heap, job, instruction, false);
+			}
+		}
 	}
 	Ok(())
 }
@@ -3110,20 +3155,17 @@ fn request_proxy_builtin(
 fn request_descriptor_field(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
-	mut resume: Record,
+	resume: Record,
 	rest: Id,
 	field: (&str, Record),
 	presence: bool,
 ) -> Result<(), MemoryError> {
-	use crate::proxy::descriptor::Phase;
 	heap.require(8)?;
 	let (name, receiver) = field;
 	let key = text::operand(text::ascii(heap, name)?);
 	let method = if presence {
-		resume.data[1] = Phase::FieldPresence as u8;
 		intrinsic::Builtin::ReflectHas
 	} else {
-		resume.data[1] = Phase::FieldValue as u8;
 		intrinsic::Builtin::ReflectGet
 	};
 	request_proxy_builtin(heap, job, resume, rest, method, &[receiver, key])
@@ -3136,11 +3178,13 @@ fn proxy_descriptor_step(
 ) -> Result<(), MemoryError> {
 	use crate::proxy::descriptor::{self, Compatibility, Phase};
 	let state = instruction.edges[2];
+	let fields = descriptor::fields(heap, state);
 	let phase = Phase::decode(instruction.data[1]).unwrap();
 	let mut resume = instruction;
 	let slot = job.edges[STACK];
 	if phase == Phase::NextField {
-		if let Some(field) = descriptor::field(heap, state) {
+		if let Some(field) = descriptor::field(heap, fields) {
+			resume.data[1] = Phase::FieldPresence as u8;
 			return request_descriptor_field(
 				heap, job, resume, slot, field, true,
 			);
@@ -3255,7 +3299,8 @@ fn proxy_descriptor_step(
 			}
 		}
 		Phase::FieldPresence if truthy(heap, &value) => {
-			let field = descriptor::field(heap, state).unwrap();
+			let field = descriptor::field(heap, fields).unwrap();
+			resume.data[1] = Phase::FieldValue as u8;
 			request_descriptor_field(
 				heap,
 				job,
@@ -3268,7 +3313,7 @@ fn proxy_descriptor_step(
 		Phase::FieldPresence | Phase::FieldValue => {
 			heap.require(1)?;
 			let observed = (phase == Phase::FieldValue).then_some(slot);
-			if !descriptor::advance_field(heap, state, observed) {
+			if !descriptor::advance_field(heap, fields, observed) {
 				raise_runtime(heap, job, TYPE);
 				return Ok(());
 			}
@@ -3287,6 +3332,223 @@ fn proxy_descriptor_step(
 		Phase::Forwarded => {
 			let result = descriptor::result(heap, state, value);
 			finish_proxy_descriptor(heap, job, instruction, result);
+		}
+		Phase::NextField => unreachable!(),
+	}
+	Ok(())
+}
+
+fn start_proxy_definition(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	next: Id,
+	operands: [Record; 3],
+	reflect: bool,
+) -> Result<(), MemoryError> {
+	let [owner, key, source] = operands;
+	heap.require(6)?;
+	let state = crate::proxy::define::start(heap, owner, key, source, reflect)?;
+	let mut resume = Record::new(Kind::Instruction);
+	resume.data[0] = Op::ProxyDefine as u8;
+	resume.edges[0] = next;
+	resume.edges[2] = state;
+	job.edges[ACTIVE] = heap.allocate(resume)?;
+	job.edges[NATIVE] = Id::NONE;
+	Ok(())
+}
+
+fn finish_proxy_definition(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	instruction: Record,
+	success: bool,
+) {
+	if let Some(result) =
+		crate::proxy::define::result(heap, instruction.edges[2], success)
+	{
+		finish_proxy_descriptor(heap, job, instruction, result);
+	} else {
+		raise_runtime(heap, job, TYPE);
+	}
+}
+
+fn forward_proxy_definition(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	mut resume: Record,
+	rest: Id,
+	target_key: [Record; 2],
+	fields: Id,
+) -> Result<(), MemoryError> {
+	heap.require(7 + crate::proxy::descriptor::partial_slots(heap, fields))?;
+	let descriptor = crate::proxy::descriptor::partial(heap, fields, true)?;
+	let [target, key] = target_key;
+	resume.data[1] = crate::proxy::define::Phase::Forwarded as u8;
+	request_proxy_builtin(
+		heap,
+		job,
+		resume,
+		rest,
+		intrinsic::Builtin::ReflectDefineProperty,
+		&[target, key, descriptor],
+	)
+}
+
+fn proxy_define_step(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	instruction: Record,
+) -> Result<(), MemoryError> {
+	use crate::proxy::define::{self, Phase};
+	use crate::proxy::descriptor::{self, Compatibility};
+	let state = instruction.edges[2];
+	let fields = define::fields(heap, state);
+	let phase = Phase::decode(instruction.data[1]).unwrap();
+	let slot = job.edges[STACK];
+	let mut resume = instruction;
+	if phase == Phase::NextField {
+		if let Some(field) = descriptor::field(heap, fields) {
+			resume.data[1] = Phase::FieldPresence as u8;
+			return request_descriptor_field(
+				heap, job, resume, slot, field, true,
+			);
+		}
+		if !descriptor::well_formed(heap, fields) {
+			raise_runtime(heap, job, TYPE);
+			return Ok(());
+		}
+		let owner_key = define::owner_and_key(heap, state);
+		if owner_key[0].data[0] != intrinsic::PROXY {
+			return forward_proxy_definition(
+				heap, job, resume, slot, owner_key, fields,
+			);
+		}
+		let Some((target, handler)) = crate::proxy::parts(heap, owner_key[0])
+		else {
+			raise_runtime(heap, job, TYPE);
+			return Ok(());
+		};
+		heap.require(4)?;
+		define::capture_target(heap, state, target);
+		resume.data[1] = Phase::Trap as u8;
+		let resume = heap.allocate(resume)?;
+		return schedule_named_read(
+			heap,
+			job,
+			resume,
+			handler,
+			"defineProperty",
+		);
+	}
+	let value = heap.read(slot);
+	match phase {
+		Phase::FieldPresence if truthy(heap, &value) => {
+			let field = descriptor::field(heap, fields).unwrap();
+			resume.data[1] = Phase::FieldValue as u8;
+			request_descriptor_field(
+				heap,
+				job,
+				resume,
+				value.edges[0],
+				field,
+				false,
+			)?;
+		}
+		Phase::FieldPresence | Phase::FieldValue => {
+			heap.require(1)?;
+			let observed = (phase == Phase::FieldValue).then_some(slot);
+			if !descriptor::advance_field(heap, fields, observed) {
+				raise_runtime(heap, job, TYPE);
+				return Ok(());
+			}
+			resume.data[1] = Phase::NextField as u8;
+			job.edges[STACK] = value.edges[0];
+			job.edges[ACTIVE] = heap.allocate(resume)?;
+		}
+		Phase::Trap if object::is_nullish(value) => {
+			let target_key = define::target_and_key(heap, state);
+			forward_proxy_definition(
+				heap,
+				job,
+				resume,
+				value.edges[0],
+				target_key,
+				fields,
+			)?;
+		}
+		Phase::Trap if intrinsic::callable(value) => {
+			heap.require(5 + descriptor::partial_slots(heap, fields))?;
+			let descriptor = descriptor::partial(heap, fields, false)?;
+			let [target, key] = define::target_and_key(heap, state);
+			resume.data[1] = Phase::TrapResult as u8;
+			let resume = heap.allocate(resume)?;
+			let mut stack = slot;
+			for mut argument in [target, key, descriptor] {
+				argument.edges[0] = stack;
+				stack = heap.allocate(argument)?;
+			}
+			install_accessor_call(heap, job, stack, resume, 3)?;
+		}
+		Phase::Trap => raise_runtime(heap, job, TYPE),
+		Phase::TrapResult if truthy(heap, &value) => {
+			let args = define::target_and_key(heap, state);
+			resume.data[1] = Phase::Current as u8;
+			request_proxy_builtin(
+				heap,
+				job,
+				resume,
+				value.edges[0],
+				intrinsic::Builtin::ReflectGetOwnPropertyDescriptor,
+				&args,
+			)?;
+		}
+		Phase::TrapResult | Phase::Forwarded => {
+			let success = truthy(heap, &value);
+			finish_proxy_definition(heap, job, instruction, success);
+		}
+		Phase::Current => {
+			heap.require(5)?;
+			let [target, _] = define::target_and_key(heap, state);
+			define::save_current(heap, state, slot);
+			resume.data[1] = Phase::Extensible as u8;
+			request_proxy_builtin(
+				heap,
+				job,
+				resume,
+				value.edges[0],
+				intrinsic::Builtin::ReflectIsExtensible,
+				&[target],
+			)?;
+		}
+		Phase::Extensible => {
+			let current = define::current(heap, state);
+			let extensible = truthy(heap, &value);
+			match descriptor::partial_compatibility(
+				heap, fields, current, extensible,
+			) {
+				Compatibility::Valid => {
+					finish_proxy_definition(heap, job, instruction, true)
+				}
+				Compatibility::Invalid => raise_runtime(heap, job, TYPE),
+				Compatibility::Compare(left, right) => {
+					resume.data[1] = Phase::Compare as u8;
+					request_proxy_builtin(
+						heap,
+						job,
+						resume,
+						value.edges[0],
+						intrinsic::Builtin::ObjectIs,
+						&[left, right],
+					)?;
+				}
+			}
+		}
+		Phase::Compare => {
+			if truthy(heap, &value) {
+				finish_proxy_definition(heap, job, instruction, true);
+			} else {
+				raise_runtime(heap, job, TYPE);
+			}
 		}
 		Phase::NextField => unreachable!(),
 	}
@@ -7281,7 +7543,8 @@ fn invoke<C>(
 				convert_native_key(heap, job, frame, key, operand, cursor)?;
 				return Ok(work);
 			};
-			let mut receiver = heap.read(receiver);
+			let receiver_id = receiver;
+			let mut receiver = heap.read(receiver_id);
 			let value = heap
 				.get(value)
 				.unwrap_or_else(|| Record::new(Kind::Operand));
@@ -7330,8 +7593,10 @@ fn invoke<C>(
 					receiver =
 						intrinsic::materialize_method_owner(heap, receiver)?;
 					if !object::stores_properties(receiver)
-						&& receiver.data[0] != intrinsic::MODULE_NAMESPACE
-					{
+						&& !matches!(
+							receiver.data[0],
+							intrinsic::MODULE_NAMESPACE | intrinsic::PROXY
+						) {
 						break 'assignment false;
 					}
 				}
@@ -7382,6 +7647,16 @@ fn invoke<C>(
 					}
 				};
 				if !check_receiver {
+					if receiver.data[0] == intrinsic::PROXY {
+						start_proxy_receiver_set(
+							heap,
+							job,
+							instruction.edges[0],
+							receiver_id,
+							[operand, value, receiver],
+						)?;
+						return Ok(work);
+					}
 					native::begin_reflect_receiver_lookup(heap, frame);
 					return Ok(work);
 				}
@@ -7457,10 +7732,16 @@ fn invoke<C>(
 			);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
-		Outcome::StartPropertyDefinition { arguments, cursor } => {
+		Outcome::StartPropertyDefinition {
+			arguments,
+			cursor,
+			reflect,
+		} => {
 			let Some(owner) = heap.get(arguments).filter(|value| {
-				value.data[0] == intrinsic::MODULE_NAMESPACE
-					|| object::stores_properties(*value)
+				matches!(
+					value.data[0],
+					intrinsic::MODULE_NAMESPACE | intrinsic::PROXY
+				) || object::stores_properties(*value)
 			}) else {
 				raise_runtime(heap, job, TYPE);
 				return Ok(work);
@@ -7476,11 +7757,27 @@ fn invoke<C>(
 			}
 			let Some(source) = heap
 				.get(key.edges[0])
-				.filter(|value| object::stores_properties(*value))
+				.filter(|value| !crate::coercion::is_primitive(*value))
 			else {
 				raise_runtime(heap, job, TYPE);
 				return Ok(work);
 			};
+			if owner.data[0] == intrinsic::PROXY
+				|| source.data[0] == intrinsic::PROXY
+			{
+				start_proxy_definition(
+					heap,
+					job,
+					instruction.edges[0],
+					[owner, key, source],
+					reflect,
+				)?;
+				return Ok(work);
+			}
+			if !object::stores_properties(source) {
+				raise_runtime(heap, job, TYPE);
+				return Ok(work);
+			}
 			let state = crate::property_definition::start(
 				heap,
 				owner.edges[1],
@@ -12745,6 +13042,7 @@ fn execute(
 			return Ok(());
 		}
 		Op::ProxySet => return proxy_set_step(heap, job, instruction),
+		Op::ProxyDefine => return proxy_define_step(heap, job, instruction),
 		Op::ProxyDescriptor => {
 			return proxy_descriptor_step(heap, job, instruction);
 		}

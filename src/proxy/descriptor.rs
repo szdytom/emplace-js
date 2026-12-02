@@ -118,15 +118,26 @@ pub(crate) fn build(
 ) -> Result<(), MemoryError> {
 	let mut state = heap.read(id);
 	state.data[EXTENSIBLE] = u8::from(extensible);
-	let mut fields = Record::new(Kind::ProxyDescriptorFields);
-	fields.edges[0] = state.edges[REPORTED];
-	state.edges[BUILDER] = heap.allocate(fields)?;
+	state.edges[BUILDER] = start_fields(heap, state.edges[REPORTED])?;
 	heap.write(id, state);
 	Ok(())
 }
 
+pub(crate) fn start_fields(
+	heap: &mut Heap<'_>,
+	source: Id,
+) -> Result<Id, MemoryError> {
+	let mut fields = Record::new(Kind::ProxyDescriptorFields);
+	fields.edges[0] = source;
+	heap.allocate(fields)
+}
+
+pub(crate) fn fields(heap: &Heap<'_>, id: Id) -> Id {
+	heap.read(id).edges[BUILDER]
+}
+
 pub(crate) fn field(heap: &Heap<'_>, id: Id) -> Option<(&'static str, Record)> {
-	let fields = heap.read(heap.read(id).edges[BUILDER]);
+	let fields = heap.read(id);
 	FIELDS
 		.get(usize::from(fields.data[POSITION]))
 		.map(|&(name, _)| (name, heap.read(fields.edges[0])))
@@ -137,7 +148,7 @@ pub(crate) fn advance_field(
 	id: Id,
 	slot: Option<Id>,
 ) -> bool {
-	let fields = heap.read(id).edges[BUILDER];
+	let fields = id;
 	let mut state = heap.read(fields);
 	if let Some(slot) = slot {
 		let mut value = heap.read(slot);
@@ -210,50 +221,177 @@ pub(crate) enum Compatibility {
 }
 
 pub(crate) fn compatibility(heap: &Heap<'_>, id: Id) -> Compatibility {
-	use Compatibility::{Compare, Invalid, Valid};
 	let state = heap.read(id);
-	let fields = heap.read(state.edges[BUILDER]);
+	check_compatibility(
+		heap,
+		heap.read(state.edges[BUILDER]),
+		heap.read(state.edges[CURRENT]),
+		state.data[EXTENSIBLE] != 0,
+		true,
+	)
+}
+
+pub(crate) fn partial_slots(heap: &Heap<'_>, id: Id) -> u32 {
+	1 + 2 * heap.read(id).data[PRESENT].count_ones()
+}
+
+pub(crate) fn partial(
+	heap: &mut Heap<'_>,
+	id: Id,
+	null_prototype: bool,
+) -> Result<Record, MemoryError> {
+	let fields = heap.read(id);
+	let present = fields.data[PRESENT];
+	heap.require(partial_slots(heap, id))?;
+	let target = if null_prototype {
+		object::with_prototype(heap, Id::NONE)?
+	} else {
+		heap.allocate(Record::new(Kind::Object))?
+	};
+	for (name, flag, edge) in [
+		("value", HAS_VALUE, FIELD_VALUE),
+		("writable", object::WRITABLE, 0),
+		("get", HAS_GET, FIELD_GET),
+		("set", HAS_SET, FIELD_SET),
+		("enumerable", object::ENUMERABLE, 0),
+		("configurable", object::CONFIGURABLE, 0),
+	] {
+		if present & flag != 0 {
+			let value = if edge == 0 {
+				boolean(fields.data[FLAGS] & flag != 0)
+			} else {
+				read_value(heap, fields, edge)
+			};
+			object::add_intrinsic_property(
+				heap,
+				target,
+				name,
+				value,
+				object::DATA_ATTRIBUTES,
+			)?;
+		}
+	}
+	Ok(object::ordinary(target))
+}
+
+pub(crate) fn well_formed(heap: &Heap<'_>, id: Id) -> bool {
+	let present = heap.read(id).data[PRESENT];
+	present & DATA == 0 || present & ACCESSOR == 0
+}
+
+pub(crate) fn assignment_slots(create: bool) -> u32 {
+	3 + 6 * u32::from(create)
+}
+
+pub(crate) fn assignment(
+	heap: &mut Heap<'_>,
+	value: Record,
+	create: bool,
+) -> Result<Record, MemoryError> {
+	heap.require(assignment_slots(create))?;
+	let descriptor = object::with_prototype(heap, Id::NONE)?;
+	object::add_intrinsic_property(
+		heap,
+		descriptor,
+		"value",
+		value,
+		object::DATA_ATTRIBUTES,
+	)?;
+	if create {
+		for name in ["writable", "enumerable", "configurable"] {
+			object::add_intrinsic_property(
+				heap,
+				descriptor,
+				name,
+				boolean(true),
+				object::DATA_ATTRIBUTES,
+			)?;
+		}
+	}
+	Ok(object::ordinary(descriptor))
+}
+
+pub(crate) fn partial_compatibility(
+	heap: &Heap<'_>,
+	id: Id,
+	current: Record,
+	extensible: bool,
+) -> Compatibility {
+	check_compatibility(heap, heap.read(id), current, extensible, false)
+}
+
+fn check_compatibility(
+	heap: &Heap<'_>,
+	fields: Record,
+	current: Record,
+	extensible: bool,
+	complete: bool,
+) -> Compatibility {
+	use Compatibility::{Compare, Invalid, Valid};
 	let attributes = fields.data[FLAGS];
-	let data = fields.data[PRESENT] & DATA != 0;
-	let accessor = fields.data[PRESENT] & ACCESSOR != 0;
-	if data && accessor {
+	let mut present = fields.data[PRESENT];
+	let accessor = present & ACCESSOR != 0;
+	if accessor && present & DATA != 0 {
 		return Invalid;
 	}
+	if complete {
+		present |= object::CONFIGURABLE
+			| object::ENUMERABLE
+			| if accessor { ACCESSOR } else { DATA };
+	}
 	let configurable = attributes & object::CONFIGURABLE != 0;
-	let current = heap.read(state.edges[CURRENT]);
+	let setting_config_false =
+		present & object::CONFIGURABLE != 0 && !configurable;
 	if undefined(current) {
-		return if state.data[EXTENSIBLE] != 0 && configurable {
+		return if extensible && !setting_config_false {
 			Valid
 		} else {
 			Invalid
 		};
 	}
 	if descriptor_flag(heap, current, b"configurable") {
-		return if configurable { Valid } else { Invalid };
+		return if !setting_config_false {
+			Valid
+		} else {
+			Invalid
+		};
 	}
-	let enumerable = attributes & object::ENUMERABLE != 0;
-	let old_value = present_value(heap, current, b"value");
 	if configurable
-		|| enumerable != descriptor_flag(heap, current, b"enumerable")
-		|| accessor == old_value.is_some()
+		|| present & object::ENUMERABLE != 0
+			&& (attributes & object::ENUMERABLE != 0)
+				!= descriptor_flag(heap, current, b"enumerable")
 	{
+		return Invalid;
+	}
+	if present & (DATA | ACCESSOR) == 0 {
+		return Valid;
+	}
+	let old_value = present_value(heap, current, b"value");
+	if accessor == old_value.is_some() {
 		return Invalid;
 	}
 	if let Some(old) = old_value {
 		let writable = attributes & object::WRITABLE != 0;
 		let old_writable = descriptor_flag(heap, current, b"writable");
-		if writable != old_writable {
+		if present & object::WRITABLE != 0 && writable != old_writable {
 			return Invalid;
 		}
-		if old_writable {
+		if old_writable || present & HAS_VALUE == 0 {
 			return Valid;
 		}
 		return Compare(old, read_value(heap, fields, FIELD_VALUE));
 	}
-	for (edge, name) in [(FIELD_GET, b"get"), (FIELD_SET, b"set")] {
-		let current = present_value(heap, current, name).unwrap();
-		if !evaluation::same_value(&current, &read_value(heap, fields, edge)) {
-			return Invalid;
+	for (edge, name, flag) in
+		[(FIELD_GET, b"get", HAS_GET), (FIELD_SET, b"set", HAS_SET)]
+	{
+		if present & flag != 0 {
+			let current = present_value(heap, current, name).unwrap();
+			if !evaluation::same_value(
+				&current,
+				&read_value(heap, fields, edge),
+			) {
+				return Invalid;
+			}
 		}
 	}
 	Valid

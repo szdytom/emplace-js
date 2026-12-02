@@ -16,6 +16,7 @@ pub(crate) enum Phase {
 	Forwarded,
 	Descriptor,
 	Compare,
+	ReceiverDescriptor,
 }
 
 impl Phase {
@@ -26,6 +27,7 @@ impl Phase {
 			Self::Forwarded,
 			Self::Descriptor,
 			Self::Compare,
+			Self::ReceiverDescriptor,
 		]
 		.get(usize::from(value))
 		.copied()

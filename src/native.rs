@@ -821,6 +821,7 @@ pub(crate) enum Outcome {
 	StartPropertyDefinition {
 		arguments: Id,
 		cursor: Id,
+		reflect: bool,
 	},
 	StartBulkDefinitions {
 		target: Id,
@@ -2243,21 +2244,17 @@ pub(crate) fn step<C>(
 			definition @ (Builtin::ObjectDefineProperty
 			| Builtin::ReflectDefineProperty) => {
 				let state = frame.edges[NAME_CURSOR];
+				let reflect = definition == Builtin::ReflectDefineProperty;
 				let outcome = if heap.get(state).is_none_or(|cursor| {
 					matches!(cursor.kind, Kind::Coercion | Kind::BigIntFormat)
 				}) {
 					Outcome::StartPropertyDefinition {
 						arguments: frame.edges[ARGUMENTS],
 						cursor: state,
+						reflect,
 					}
 				} else {
-					Outcome::StepPropertyDefinition {
-						state,
-						reflect: matches!(
-							definition,
-							Builtin::ReflectDefineProperty
-						),
-					}
+					Outcome::StepPropertyDefinition { state, reflect }
 				};
 				return (outcome, 1);
 			}
