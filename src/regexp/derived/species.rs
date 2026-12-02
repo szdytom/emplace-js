@@ -47,8 +47,16 @@ pub(super) fn source(heap: &Heap<'_>, id: Id) -> Id {
 	heap.read(id).edges[SOURCE]
 }
 
+pub(super) fn receiver(heap: &Heap<'_>, id: Id) -> Record {
+	heap.read(heap.read(id).edges[RECEIVER])
+}
+
+pub(super) fn matcher_id(heap: &Heap<'_>, id: Id) -> Id {
+	heap.read(id).edges[TEMP]
+}
+
 pub(super) fn matcher(heap: &Heap<'_>, id: Id) -> Record {
-	heap.read(heap.read(id).edges[TEMP])
+	heap.read(matcher_id(heap, id))
 }
 
 pub(super) fn flags(heap: &Heap<'_>, id: Id) -> u8 {

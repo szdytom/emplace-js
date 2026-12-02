@@ -1,6 +1,94 @@
 use emplace_js::{Interpreter, ScriptError, StepStatus, Value};
 
 #[test]
+fn regexp_match_all_iterator_preserves_species_and_abrupt_completion() {
+	let mut memory = vec![0; 512 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(r#"
+		const regex = /./gu;
+		regex.lastIndex = 1;
+		const matches = 'a😀b'.matchAll(regex);
+		const prototype = Object.getPrototypeOf(matches);
+		if (Object.getPrototypeOf(prototype) !== Iterator.prototype ||
+		    prototype[Symbol.toStringTag] !== 'RegExp String Iterator' ||
+		    matches[Symbol.iterator]() !== matches ||
+		    matches.next().value[0] !== '😀' || matches.next().value.index !== 3 ||
+		    !matches.next().done || regex.lastIndex !== 1) throw 1;
+		const empty = '😀'.matchAll(/()/gu);
+		if (empty.next().value.index !== 0 || empty.next().value.index !== 2 ||
+		    !empty.next().done || !empty.next().done) throw 2;
+		if ('aba'.matchAll('(a)').next().value[1] !== 'a') throw 3;
+		try { 'a'.matchAll(/a/); throw 4; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		const method = RegExp.prototype[Symbol.matchAll];
+		const single = method.call(/(a)/, 'aa');
+		if (single.next().value[1] !== 'a' || !single.next().done) throw 5;
+
+		let iterator;
+		let events = '';
+		const token = {get 0() { events += 'm'; return 'a'; }};
+		const thrown = {};
+		let calls = 0;
+		const matcher = {
+			set lastIndex(value) { if (value !== 0) throw 6; events += 'w'; },
+			exec(source) {
+				if (this !== matcher || source !== 'a') throw 7;
+				events += 'e';
+				if (calls++ !== 0) throw thrown;
+				try { iterator.next(); throw 8; }
+				catch (error) { if (!(error instanceof TypeError)) throw error; }
+				return token;
+			}
+		};
+		const receiver = {
+			get lastIndex() { events += 'i'; return 0.8; },
+			get flags() { events += 'f'; return 'g'; },
+			constructor: {get [Symbol.species]() {
+				events += 's';
+				return function (pattern, flags) {
+					if (pattern !== receiver || flags !== 'g') throw 9;
+					events += 'c';
+					return matcher;
+				};
+			}}
+		};
+		iterator = method.call(receiver, {toString() { events += 't'; return 'a'; }});
+		if (events !== 'tsfciw' || iterator.next().value !== token ||
+		    events !== 'tsfciwem') throw 10;
+		try { iterator.next(); throw 11; }
+		catch (error) { if (error !== thrown) throw error; }
+		if (!iterator.next().done || events !== 'tsfciweme') throw 12;
+
+		const unconverted = {toString() { throw 13; }};
+		const hook = {[Symbol.match]: true, flags: 'g', [Symbol.matchAll](value) {
+			if (value !== unconverted || this !== hook || arguments.length !== 1) throw 14;
+			return token;
+		}};
+		if (String.prototype.matchAll.call(unconverted, hook) !== token) throw 15;
+		throw 42;
+	"#).unwrap();
+	for boundary in 0..1800 {
+		let status = interpreter.step(23);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("RegExp matchAll did not finish");
+}
+
+#[test]
 fn regexp_split_resumes_species_exec_and_capture_reads_across_snapshots() {
 	let mut memory = vec![0; 512 * 1024];
 	let mut destination = vec![0; memory.len()];

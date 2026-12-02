@@ -461,7 +461,7 @@ pub(crate) enum Outcome {
 		state: Id,
 		close: bool,
 	},
-	DoneIteratorHelper,
+	DoneIterator,
 	StepIteratorHelper(Id),
 	StepIteratorFrom(Id),
 	IteratorWrappedNext {
@@ -775,11 +775,13 @@ pub(crate) enum Outcome {
 		arguments: Id,
 	},
 	StepRegExpReplace(Id),
-	StartRegExpSplit {
+	StartRegExpDerived {
+		method: Builtin,
 		receiver: Id,
 		arguments: Id,
 	},
-	StepRegExpSplit(Id),
+	EnterRegExpIterator(Id),
+	StepRegExpDerived(Id),
 	StartStringRaw(Id),
 	StepStringRaw(Id),
 	StartStringCodeUnits {
@@ -2660,7 +2662,7 @@ pub(crate) fn step<C>(
 						state,
 						close: matches!(builtin, Builtin::IteratorHelperReturn),
 					},
-					Status::Done => Outcome::DoneIteratorHelper,
+					Status::Done => Outcome::DoneIterator,
 					Status::Running => Outcome::NotCallable,
 				};
 				return (outcome, 1);
@@ -3553,20 +3555,42 @@ pub(crate) fn step<C>(
 				};
 				return (outcome, 1);
 			}
-			Builtin::RegExpSplit => {
+			method @ (Builtin::RegExpSplit
+			| Builtin::RegExpMatchAll
+			| Builtin::StringMatchAll) => {
 				let receiver = frame.edges[GLOBAL];
 				let cursor = frame.edges[NAME_CURSOR];
 				let outcome = if cursor != Id::NONE {
-					Outcome::StepRegExpSplit(cursor)
-				} else if heap
-					.get(receiver)
-					.is_none_or(crate::coercion::is_primitive)
-				{
+					Outcome::StepRegExpDerived(cursor)
+				} else if heap.get(receiver).is_none_or(|value| {
+					if method == Builtin::StringMatchAll {
+						object::is_nullish(value)
+					} else {
+						crate::coercion::is_primitive(value)
+					}
+				}) {
 					Outcome::NotCallable
 				} else {
-					Outcome::StartRegExpSplit {
+					Outcome::StartRegExpDerived {
+						method,
 						receiver,
 						arguments: frame.edges[ARGUMENTS],
+					}
+				};
+				return (outcome, 1);
+			}
+			Builtin::RegExpIteratorNext => {
+				use crate::regexp::derived::iterator::{self, Entry};
+				let cursor = frame.edges[NAME_CURSOR];
+				let outcome = if cursor != Id::NONE {
+					Outcome::StepRegExpDerived(cursor)
+				} else {
+					match iterator::entry(heap, frame.edges[GLOBAL]) {
+						Entry::Ready(iterator) => {
+							Outcome::EnterRegExpIterator(iterator)
+						}
+						Entry::Done => Outcome::DoneIterator,
+						Entry::Invalid => Outcome::NotCallable,
 					}
 				};
 				return (outcome, 1);
@@ -5221,6 +5245,15 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					}
 					INVOKE_BUILTIN if builtin == Some(Builtin::RegExpSplit) => {
 						optional(record.edges[NAME_CURSOR], Kind::RegExpSplit)
+					}
+					INVOKE_BUILTIN if builtin == Some(Builtin::RegExpMatchAll) => {
+						optional(record.edges[NAME_CURSOR], Kind::RegExpMatchAll)
+					}
+					INVOKE_BUILTIN if builtin == Some(Builtin::RegExpIteratorNext) => {
+						optional(record.edges[NAME_CURSOR], Kind::RegExpIterator)
+					}
+					INVOKE_BUILTIN if builtin == Some(Builtin::StringMatchAll) => {
+						optional(record.edges[NAME_CURSOR], Kind::StringMatchAll)
 					}
 					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::DatePrimitive | Builtin::DateToJson)) => {
 						optional(record.edges[NAME_CURSOR], Kind::Coercion)

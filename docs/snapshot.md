@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 241 |
+| 8 | 4 | Format version, currently 242 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -86,7 +86,7 @@ All payload integers are unsigned unless otherwise specified.
 | 52 | Array | First item, last item, first own property, optional custom prototype | 32-bit length at 0, shared array prototype flag at 4, read-only length flag at 5, active join flag at 6, prototype override flag at 7, 64-bit item-list revision at 8, non-extensible flag at 31. An active override with no prototype reference represents null. |
 | 53 | Array item | Next item, previous item, referenced value or accessor pair | Value payload, 32-bit index at 24, disabled writable, enumerable, and configurable bits at 29, accessor flag at 30 |
 | 54 | Array index lookup | Next candidate, previous item, optional inherited property search and its text key | 32-bit target index at 0 |
-| 55 | Control-flow handler | Previous stack slot, handler instruction or guarded array or iterator, optional lexical environment, pending abrupt operand or continue target or switch selector, optional switch default body | Handler type at 0, including iterator cleanup (4), array binding (5), array iterator callback (6), active array join (7), and switch (10), pending completion or switch match flag at 1, saved error payload at 4 |
+| 55 | Control-flow handler | Previous stack slot, handler instruction or guarded array or iterator, optional lexical environment, pending abrupt operand or continue target or switch selector, optional switch default body | Handler type at 0, including iterator cleanup (4), array binding (5), array iterator callback (6), active array join (7), switch (10), and RegExp iterator execution (12), pending completion or switch match flag at 1, saved error payload at 4 |
 | 56 | Error object | Optional message string, errors array for AggregateError | Error phase at 0, explicit error class at 1, source offset at 4 when present |
 | 57 | Promise reaction | Next reaction, source promise or thenable receiver, destination promise or task or combinator, fulfillment callback or original promise or result item, rejection callback or thenable resolver cell | Reaction type at 0, with callback (0), await (1), forwarding (2), adoption (3), finally callback (4), finally completion (5), combinator (6), and thenable job (7) |
 | 58 | Promise reaction queue | First ready reaction, last ready reaction, selected awaiting task | |
@@ -236,6 +236,9 @@ All payload integers are unsigned unless otherwise specified.
 | 202 | RegExp species construction | Receiver operand, source operand or text, optional constructor operand, converted flag text, pending operand or flag scan cursor or text writer or constructed matcher operand | Phase at 0, sticky flag required at 1, observed flags at 2 and flag string offset at 3 |
 | 203 | RegExp split | Species construction, limit operand or split cursor, output array, pending match result, pending property operand | Phase and final piece flag at 0 and 1, 32-bit output limit at 4, 64-bit capture count and next index at 8 and 16, 32-bit match end at 24 |
 | 204 | RegExp split cursor | Source piece cursor, search cursor, optional output piece writer | Piece and search offsets at 0 and 1, 32-bit piece and search indices at 4 and 8 |
+| 205 | RegExp match-all setup | Species construction, optional pending last-index operand | Phase at 0 and 64-bit converted index at 4 |
+| 206 | RegExp string iterator | Matcher operand, source text, optional current match operand, optional pending value or code point cursor | Phase and flags at 0 and 1 and 64-bit converted index at 8 |
+| 207 | String match-all dispatch | Receiver operand or source text, pattern operand, optional flag text or scan cursor or hook or result operand | Phase and flag string offset at 0 and 1 |
 
 ## Evaluation state
 
@@ -781,6 +784,10 @@ The renderer retains its input and output cursors across those calls.
 RegExp splitting retains the derived matcher across species construction,
 sticky matching, and guest property reads. Separate source cursors track
 the next search position and the piece currently being copied.
+RegExp match-all setup copies the original `lastIndex` into a derived
+matcher. Each iterator retains that matcher and its input between steps.
+A stack handler closes the iterator if a property read, conversion, or
+guest call throws during `next()`.
 
 ## Weak references
 

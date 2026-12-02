@@ -74,6 +74,7 @@ const ASYNC_FROM_SYNC_HANDLER: u8 = 8;
 const THENABLE_GETTER_HANDLER: u8 = 9;
 const SWITCH_HANDLER: u8 = 10;
 const ITERATOR_HELPER_HANDLER: u8 = 11;
+const REGEXP_ITERATOR_HANDLER: u8 = 12;
 const BINDING_COMPLETE: u8 = 0;
 const HANDLER_RESULT: usize = 1;
 const SWITCH_MATCHED: usize = 1;
@@ -984,6 +985,11 @@ fn unwind(heap: &mut Heap<'_>, job: &mut Record) -> Result<(), MemoryError> {
 		}
 		if entry.data[0] == ITERATOR_HELPER_HANDLER {
 			crate::iterator_helper::finish(heap, entry.edges[1], true);
+			job.edges[STACK] = entry.edges[0];
+			return Ok(());
+		}
+		if entry.data[0] == REGEXP_ITERATOR_HANDLER {
+			crate::regexp::derived::iterator::finish(heap, entry.edges[1]);
 			job.edges[STACK] = entry.edges[0];
 			return Ok(());
 		}
@@ -6312,7 +6318,7 @@ fn invoke<C>(
 			native::set_builtin_cursor(heap, frame, state);
 			return Ok(work);
 		}
-		Outcome::DoneIteratorHelper => {
+		Outcome::DoneIterator => {
 			let value = crate::iterator_object::result(
 				heap,
 				Record::new(Kind::Operand),
@@ -7158,23 +7164,46 @@ fn invoke<C>(
 				Step::Range => raise_runtime(heap, job, RANGE),
 			}
 		}
-		Outcome::StartRegExpSplit {
+		Outcome::StartRegExpDerived {
+			method,
 			receiver,
 			arguments,
 		} => {
-			let state = crate::regexp::derived::split::start(
-				heap, receiver, arguments,
-			)?;
+			use crate::intrinsic::Builtin;
+			use crate::regexp::derived::{match_all, split, string_match_all};
+			let state = match method {
+				Builtin::RegExpSplit => {
+					split::start(heap, receiver, arguments)?
+				}
+				Builtin::RegExpMatchAll => {
+					match_all::start(heap, receiver, arguments)?
+				}
+				Builtin::StringMatchAll => {
+					string_match_all::start(heap, receiver, arguments)?
+				}
+				_ => unreachable!(),
+			};
 			native::set_builtin_cursor(heap, frame, state);
 			return Ok(work);
 		}
-		Outcome::StepRegExpSplit(state) => {
+		Outcome::EnterRegExpIterator(state) => {
+			let mut guard = Record::new(Kind::Handler);
+			guard.data[0] = REGEXP_ITERATOR_HANDLER;
+			guard.edges[0] = job.edges[STACK];
+			guard.edges[1] = state;
+			job.edges[STACK] = heap.allocate(guard)?;
+			crate::regexp::derived::iterator::begin(heap, state);
+			native::set_builtin_cursor(heap, frame, state);
+			return Ok(work);
+		}
+		Outcome::StepRegExpDerived(state) => {
 			use crate::regexp::derived::{self, Step};
+			let kind = heap.read(state).kind;
 			let mut resume = Record::new(Kind::Instruction);
-			resume.data[0] = Op::RegExpSplitValue as u8;
+			resume.data[0] = Op::RegExpDerivedValue as u8;
 			resume.edges[1] = frame;
 			resume.edges[2] = state;
-			match derived::split::step(heap, state)? {
+			match derived::step(heap, state, kind)? {
 				Step::Pending => return Ok(work),
 				Step::Request(request) => {
 					request_array_like(
@@ -7182,7 +7211,7 @@ fn invoke<C>(
 						job,
 						frame,
 						state,
-						Op::RegExpSplitValue,
+						Op::RegExpDerivedValue,
 						request,
 					)?;
 					return Ok(work);
@@ -7211,7 +7240,36 @@ fn invoke<C>(
 					)?;
 					return Ok(work);
 				}
+				Step::Call {
+					method,
+					receiver,
+					argument,
+				} => {
+					call_with_arguments(
+						heap,
+						job,
+						resume,
+						method,
+						receiver,
+						&[argument],
+					)?;
+					return Ok(work);
+				}
+				Step::CreateGlobal { pattern, flags } => {
+					call_with_arguments(
+						heap,
+						job,
+						resume,
+						derived::create_method(),
+						Record::new(Kind::Operand),
+						&[pattern, flags],
+					)?;
+					return Ok(work);
+				}
 				Step::Done(value) => {
+					if kind == Kind::RegExpIterator {
+						job.edges[STACK] = heap.read(job.edges[STACK]).edges[0];
+					}
 					job.edges[STACK] = native::push_operand(
 						heap,
 						frame,
@@ -10452,8 +10510,8 @@ fn execute(
 			);
 			job.edges[NATIVE] = instruction.edges[1];
 		}
-		Op::RegExpSplitValue => {
-			job.edges[STACK] = crate::regexp::derived::split::receive(
+		Op::RegExpDerivedValue => {
+			job.edges[STACK] = crate::regexp::derived::receive(
 				heap,
 				instruction.edges[2],
 				job.edges[STACK],
@@ -12427,6 +12485,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					ITERATOR_HELPER_HANDLER => {
 						is(record.edges[1], Kind::IteratorHelper)
 					}
+					REGEXP_ITERATOR_HANDLER => {
+						is(record.edges[1], Kind::RegExpIterator)
+					}
 					_ => is(record.edges[1], Kind::Instruction),
 				}
 				&& if record.data[0] == THENABLE_GETTER_HANDLER {
@@ -12441,6 +12502,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					| ARRAY_ITERATOR_HANDLER
 					| ARRAY_JOIN_HANDLER
 					| ITERATOR_HELPER_HANDLER
+					| REGEXP_ITERATOR_HANDLER
 					| ASYNC_FROM_SYNC_HANDLER => record.edges[3] == Id::NONE,
 					THENABLE_GETTER_HANDLER => {
 						is(record.edges[3], Kind::ThenableLookup)

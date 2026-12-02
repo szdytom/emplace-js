@@ -330,7 +330,7 @@ pub(crate) enum Op {
 	StringUnicodeValue,
 	StringReplaceValue,
 	RegExpReplaceValue,
-	RegExpSplitValue,
+	RegExpDerivedValue,
 }
 
 impl Op {
@@ -538,7 +538,7 @@ impl Op {
 		Self::StringUnicodeValue,
 		Self::StringReplaceValue,
 		Self::RegExpReplaceValue,
-		Self::RegExpSplitValue,
+		Self::RegExpDerivedValue,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -7033,8 +7033,16 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::RegExpReplaceValue) => {
 						is(record.edges[2], Kind::RegExpReplace)
 					}
-					Some(Op::RegExpSplitValue) => {
-						is(record.edges[2], Kind::RegExpSplit)
+					Some(Op::RegExpDerivedValue) => {
+						heap.get(record.edges[2]).is_some_and(|state| {
+							matches!(
+								state.kind,
+								Kind::RegExpSplit
+									| Kind::RegExpMatchAll
+									| Kind::RegExpIterator
+									| Kind::StringMatchAll
+							)
+						})
 					}
 					Some(Op::IteratorConsumerValue) => {
 						is(record.edges[2], Kind::IteratorConsumer)
@@ -7367,7 +7375,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							| Op::StringUnicodeValue
 							| Op::StringReplaceValue
 							| Op::RegExpReplaceValue
-							| Op::RegExpSplitValue
+							| Op::RegExpDerivedValue
 							| Op::BuiltinInputValue
 							| Op::StringRawValue
 							| Op::StringAssemblyValue

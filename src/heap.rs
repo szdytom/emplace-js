@@ -230,6 +230,9 @@ pub(crate) enum Kind {
 	RegExpSpecies = 202,
 	RegExpSplit = 203,
 	RegExpSplitCursor = 204,
+	RegExpMatchAll = 205,
+	RegExpIterator = 206,
+	StringMatchAll = 207,
 }
 
 impl Kind {
@@ -439,6 +442,9 @@ impl Kind {
 			202 => Self::RegExpSpecies,
 			203 => Self::RegExpSplit,
 			204 => Self::RegExpSplitCursor,
+			205 => Self::RegExpMatchAll,
+			206 => Self::RegExpIterator,
+			207 => Self::StringMatchAll,
 			_ => return None,
 		})
 	}

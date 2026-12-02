@@ -46,6 +46,7 @@ pub(crate) const ITERATOR: usize = 3;
 pub(crate) const ASYNC_ITERATOR: usize = 0;
 pub(crate) const IS_CONCAT_SPREADABLE: usize = 2;
 pub(crate) const MATCH: usize = 4;
+pub(crate) const MATCH_ALL: usize = 5;
 pub(crate) const REPLACE: usize = 6;
 pub(crate) const SEARCH: usize = 7;
 pub(crate) const SPLIT: usize = 9;

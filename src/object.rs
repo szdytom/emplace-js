@@ -48,6 +48,7 @@ const STRING_METHODS: &[(&str, intrinsic::Builtin)] = &[
 	("constructor", intrinsic::Builtin::String),
 	("search", intrinsic::Builtin::StringSearchRegExp),
 	("match", intrinsic::Builtin::StringMatchRegExp),
+	("matchAll", intrinsic::Builtin::StringMatchAll),
 	("toString", intrinsic::Builtin::StringToString),
 	("valueOf", intrinsic::Builtin::StringValueOf),
 	("at", intrinsic::Builtin::StringAt),
@@ -1690,7 +1691,11 @@ pub(crate) fn valid_builtin(heap: &Heap<'_>, record: Record) -> bool {
 			Some(intrinsic::Builtin::Iterator) => {
 				kind(record.edges[INTERNAL], Kind::IteratorHelperPrototypes)
 			}
-			Some(intrinsic::Builtin::Map | intrinsic::Builtin::Set) => {
+			Some(
+				intrinsic::Builtin::Map
+				| intrinsic::Builtin::Set
+				| intrinsic::Builtin::RegExp,
+			) => {
 				record.edges[INTERNAL] == Id::NONE
 					|| kind(record.edges[INTERNAL], Kind::Object)
 			}
@@ -2255,6 +2260,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							|| is(
 								record.edges[INTERNAL],
 								Kind::RegExpInstance,
+							)
+							|| is(
+								record.edges[INTERNAL],
+								Kind::RegExpIterator,
 							)
 							|| is(record.edges[INTERNAL], Kind::Collection)
 							|| is(
