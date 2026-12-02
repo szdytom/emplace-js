@@ -247,6 +247,10 @@ pub(crate) enum Kind {
 	RegExpSetCompile = 219,
 	RegExpSetExpression = 220,
 	RegExpSetMatch = 221,
+	RegExpSetString = 222,
+	RegExpSetUnit = 223,
+	RegExpSetCandidate = 224,
+	RegExpSetEndpoint = 225,
 }
 
 impl Kind {
@@ -473,6 +477,10 @@ impl Kind {
 			219 => Self::RegExpSetCompile,
 			220 => Self::RegExpSetExpression,
 			221 => Self::RegExpSetMatch,
+			222 => Self::RegExpSetString,
+			223 => Self::RegExpSetUnit,
+			224 => Self::RegExpSetCandidate,
+			225 => Self::RegExpSetEndpoint,
 			_ => return None,
 		})
 	}

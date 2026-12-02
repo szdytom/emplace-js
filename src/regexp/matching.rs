@@ -31,6 +31,8 @@ const REFERENCE_END: u8 = 2;
 const REFERENCE_START: u8 = 3;
 const REFERENCE_TEXT: u8 = 4;
 const CLASS_SET: u8 = 5;
+const CLASS_STRINGS: u8 = 6;
+const CLASS_STRINGS_ALTERNATIVE: u8 = 7;
 
 const REPEAT_PARENT: usize = 0;
 const REPEAT_INSTRUCTION: usize = 1;
@@ -126,7 +128,7 @@ fn only_case(mut characters: impl Iterator<Item = char>, original: u32) -> u32 {
 	}
 }
 
-fn canonical(point: u32, flags: u8) -> u32 {
+pub(super) fn canonical(point: u32, flags: u8) -> u32 {
 	if flags & IGNORE_CASE == 0 {
 		return point;
 	}
@@ -318,6 +320,13 @@ fn fail(
 	if let Some(mut alternative) = heap.get(matcher.edges[CHOICES]) {
 		matcher.edges[CHOICES] = alternative.edges[SCAN_OR_NEXT_CHOICE];
 		alternative.edges[SCAN_OR_NEXT_CHOICE] = Id::NONE;
+		if alternative.data[SCAN] == CLASS_STRINGS_ALTERNATIVE {
+			let state = alternative.edges[CONTROL];
+			alternative.data[SCAN] = CLASS_STRINGS;
+			alternative.edges[CONTROL] =
+				class_strings::saved_control(heap, state);
+			alternative.edges[SCAN_OR_NEXT_CHOICE] = state;
+		}
 		*position = alternative;
 	} else {
 		let flags = program.data[PROGRAM_FLAGS];
@@ -333,6 +342,54 @@ fn fail(
 		*position = initial(*matcher, program.edges[ENTRY]);
 	}
 	Step::Pending
+}
+
+fn match_class_strings(
+	heap: &mut Heap<'_>,
+	matcher: &mut Record,
+	position: &mut Record,
+	node: Record,
+	first: Option<u32>,
+	flags: u8,
+) -> Result<Option<bool>, MemoryError> {
+	let input = input_cursor(*position);
+	let state = position.edges[SCAN_OR_NEXT_CHOICE];
+	if state == Id::NONE {
+		position.edges[SCAN_OR_NEXT_CHOICE] =
+			class_strings::start(heap, input)?;
+		position.data[SCAN] = CLASS_STRINGS;
+		return Ok(None);
+	}
+	match class_strings::step(heap, state, node, input, first, flags)? {
+		class_strings::Step::Pending => Ok(None),
+		class_strings::Step::Miss => Ok(Some(false)),
+		class_strings::Step::Matched {
+			end,
+			consumed,
+			last_point,
+			shorter,
+		} => {
+			if shorter {
+				heap.require(1)?;
+				class_strings::choose_shorter(
+					heap,
+					state,
+					position.edges[CONTROL],
+				);
+				let mut alternative = *position;
+				alternative.data[SCAN] = CLASS_STRINGS_ALTERNATIVE;
+				alternative.edges[CONTROL] = state;
+				choose(heap, matcher, alternative)?;
+			}
+			if consumed != 0 {
+				position.edges[INPUT_CHUNK] = end.chunk;
+				position.data[OFFSET] = end.offset;
+				position.set_word(INDEX, position.word(INDEX) + consumed);
+				position.set_word(PREVIOUS, last_point);
+			}
+			Ok(Some(true))
+		}
+	}
 }
 
 fn finish_lookahead(
@@ -495,13 +552,26 @@ pub(super) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 		Op::Class => {
 			let matched = if node.data[CLASS_SET_NODE] == 0 {
 				class_step(heap, &mut position, node, point, flags)
+			} else if node.data[CLASS_SET_NODE] == 2 {
+				match_class_strings(
+					heap,
+					&mut matcher,
+					&mut position,
+					node,
+					point,
+					flags,
+				)?
 			} else if let Some(point) = point {
 				position.data[SCAN] = CLASS_SET;
 				class_set::match_step(
 					heap,
 					&mut position.edges[SCAN_OR_NEXT_CHOICE],
 					node.edges[ALTERNATE],
-					point,
+					class_set::Candidate {
+						start: input,
+						width: 1,
+						first: Some(point),
+					},
 					flags,
 				)?
 				.map(|included| included != (node.data[NEGATED] != 0))
@@ -569,7 +639,9 @@ pub(super) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 	};
 	if matched {
 		position.edges[INSTRUCTION] = node.edges[NEXT];
-		if matches!(op, Op::Character | Op::Any | Op::Class) {
+		if matches!(op, Op::Character | Op::Any)
+			|| op == Op::Class && node.data[CLASS_SET_NODE] != 2
+		{
 			let (point, next) = character.unwrap();
 			advance(&mut position, point, next);
 		}
@@ -613,7 +685,7 @@ pub(super) fn capture(
 	(part, event.edges[0])
 }
 
-fn optional_control(heap: &Heap<'_>, id: Id) -> bool {
+pub(super) fn optional_control(heap: &Heap<'_>, id: Id) -> bool {
 	optional(heap, id, Kind::RegExpIteration) || assertion_marker(heap, id)
 }
 
@@ -656,10 +728,21 @@ pub(super) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			let instruction = record.edges[INSTRUCTION];
 			let control = record.edges[CONTROL];
 			let look_end = instruction_is(heap, instruction, Op::LookAheadEnd);
+			let string_class = || {
+				heap.get(instruction).is_some_and(|node| {
+					node.kind == Kind::RegExpInstruction
+						&& node.data[0] == Op::Class as u8
+						&& node.data[CLASS_SET_NODE] == 2
+				})
+			};
 			optional(heap, instruction, Kind::RegExpInstruction)
 				&& input_cursor(record).valid(heap)
 				&& optional(heap, record.edges[CAPTURES], Kind::RegExpCapture)
-				&& optional_control(heap, control)
+				&& if record.data[SCAN] == CLASS_STRINGS_ALTERNATIVE {
+					is(heap, control, Kind::RegExpSetCandidate)
+				} else {
+					optional_control(heap, control)
+				}
 				&& match record.data[ASSERTION_FAILED] {
 					0 => !look_end || assertion_marker(heap, control),
 					1 => look_end && record.data[SCAN] == 0,
@@ -700,6 +783,22 @@ pub(super) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								&& node.data[0] == Op::Class as u8
 								&& node.data[CLASS_SET_NODE] == 1
 						})
+					}
+					CLASS_STRINGS => {
+						string_class()
+							&& is(
+								heap,
+								record.edges[SCAN_OR_NEXT_CHOICE],
+								Kind::RegExpSetCandidate,
+							)
+					}
+					CLASS_STRINGS_ALTERNATIVE => {
+						string_class()
+							&& optional(
+								heap,
+								record.edges[SCAN_OR_NEXT_CHOICE],
+								Kind::RegExpPosition,
+							)
 					}
 					_ => false,
 				}

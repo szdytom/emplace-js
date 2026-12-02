@@ -1,4 +1,5 @@
 mod class_set;
+mod class_strings;
 mod compile;
 pub(crate) mod derived;
 mod escape;
@@ -387,6 +388,18 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							record.edges[ALTERNATE],
 							Kind::RegExpSetExpression,
 						),
+						2 => {
+							record.data[NEGATED] == 0
+								&& heap
+									.get(record.edges[ALTERNATE])
+									.is_some_and(|node| {
+										matches!(
+											node.kind,
+											Kind::RegExpSetExpression
+												| Kind::RegExpSetString
+										)
+									})
+						}
 						_ => false,
 					},
 					Op::Choice | Op::Repeat => {
@@ -441,7 +454,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		Kind::RegExpCompile | Kind::RegExpGroup => compile::valid(heap, record),
 		Kind::RegExpSetCompile
 		| Kind::RegExpSetExpression
-		| Kind::RegExpSetMatch => class_set::valid(heap, record),
+		| Kind::RegExpSetMatch
+		| Kind::RegExpSetString
+		| Kind::RegExpSetUnit => class_set::valid(heap, record),
+		Kind::RegExpSetCandidate | Kind::RegExpSetEndpoint => {
+			class_strings::valid(heap, record)
+		}
 		Kind::RegExpMatch
 		| Kind::RegExpPosition
 		| Kind::RegExpIteration

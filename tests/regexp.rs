@@ -92,6 +92,54 @@ fn regexp_unicode_set_operators_resume_nested_classes_and_backtracking() {
 }
 
 #[test]
+fn regexp_unicode_set_strings_resume_longest_match_and_shorter_alternatives() {
+	let mut memory = vec![0; 256 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter
+		.start_module(
+			r#"
+		if (/[\q{ab|a}]/v.exec('ab')[0] !== 'ab' ||
+		    /^[\q{ab|a}]b$/v.exec('ab')[0] !== 'ab') throw 1;
+		if (/^(?=([\q{xy|x}]))\1y$/v.test('xy') ||
+		    !/^([\q{ab|c}])\1$/v.test('abab')) throw 2;
+		if (!/^[[\q{a|ab|abc}]&&[\q{ab|a}]]b$/v.test('ab') ||
+		    !/^[[\q{a|ab}]--[\q{ab}]]b$/v.test('ab') ||
+		    /^[[^x]\q{xy}]$/v.test('az')) throw 3;
+		if (!/^[^\q{a|b}]$/v.test('c') ||
+		    !/^[^[\q{xy}&&[a]]]$/v.test('x') ||
+		    !/^[\q{AZ}]$/vi.test('az')) throw 4;
+		if (!/^[\q{}]*$/v.test('') ||
+		    !/^[\q{|a}]*?b$/v.test('ab')) throw 5;
+		const match = /([\q{😀a|😀}])a/dv.exec('😀a');
+		if (match[1] !== '😀' || match.indices[1][1] !== 2) throw 6;
+		for (const pattern of ['[^\\q{ab}]', '[^\\q{}]', '[\\q{\\d}]',
+		                       '[\\q{a&&b}]', '[\\q{unclosed]', '[\\q{a}-b]']) {
+			try { new RegExp(pattern, 'v'); throw 7; }
+			catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+		}
+		throw 42;
+	"#,
+		)
+		.unwrap();
+	for _ in 0..2000 {
+		let status = interpreter.step(19);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &image).unwrap();
+	}
+	panic!("Unicode string set matching did not finish");
+}
+
+#[test]
 fn regexp_match_all_iterator_preserves_species_and_abrupt_completion() {
 	let mut memory = vec![0; 512 * 1024];
 	let mut destination = vec![0; memory.len()];

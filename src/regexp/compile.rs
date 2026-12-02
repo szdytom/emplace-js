@@ -418,7 +418,7 @@ fn escape(
 	Some((Character::literal(value), after))
 }
 
-fn class_character(
+pub(super) fn class_character(
 	heap: &Heap<'_>,
 	position: Position,
 	flags: u8,
