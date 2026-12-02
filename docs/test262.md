@@ -174,11 +174,14 @@ Script probe failures](test262-script-probe-failures.tsv)
 Use `--script-reference-node "$(command -v node)"` with the probe command
 to run additional Script candidates when their assertions survive Module
 entry. The reference driver tries positive cases that use
-the supported harness and do not need host hooks or import loading. It
+the supported harness and do not need additional host hooks. It
 runs each source under strict Script and Module semantics in Node.js,
 then repeats both runs and compares the observed assertion traces.
 Asynchronous cases must also signal successful completion exactly once
 through the pinned completion handler in every reference run.
+Dynamic imports can load same-directory fixtures with the same
+specifier and attribute rules as the Emplace JS driver. Each reference
+run uses its own module cache and realm.
 Matching nonempty traces allow the original source to run against Emplace
 JS. The manifest records the reference outcome for each attempted case.
 For parse-negative cases with the early-error sentinel, the reference

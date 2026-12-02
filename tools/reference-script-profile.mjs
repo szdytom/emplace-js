@@ -1,11 +1,12 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { join } from 'node:path';
-import { Script, SourceTextModule, createContext } from 'node:vm';
+import { basename, dirname, join } from 'node:path';
+import { Script, SourceTextModule, SyntheticModule, createContext } from 'node:vm';
 
 const [filename, harnessDirectory, ...requested] = process.argv.slice(2);
-const asynchronous = requested[0] === '--async';
-const includes = asynchronous ? requested.slice(1) : requested;
+const asynchronous = requested.includes('--async');
+const fixtures = requested.includes('--fixtures');
+const includes = requested.filter(option => !option.startsWith('--'));
 const source = readFileSync(filename, 'utf8');
 const hashbang = /^#![^\n\r\u2028\u2029]*/.exec(source)?.[0].length ?? 0;
 const strictScript = source.slice(0, hashbang) + '\n"use strict";\n' + source.slice(hashbang);
@@ -68,6 +69,95 @@ function reportValue(identities, value) {
   return `${type}:digest:${digest}:${text.length}`;
 }
 
+function fixtureLoader(context) {
+  const entryPath = realpathSync(filename);
+  const directory = dirname(entryPath);
+  const [TypeError, GuestSyntaxError, parseJson] =
+    new Script('[TypeError, SyntaxError, JSON.parse]').runInContext(context, options);
+  const modules = new Map();
+  const evaluations = new Map();
+  let linkQueue = Promise.resolve();
+
+  function load(specifier, attributes) {
+    const entries = Object.entries(attributes);
+    if (entries.some(([key, value]) => key !== 'type' || value !== 'json')) {
+      throw new TypeError('Unsupported import attributes');
+    }
+    const relative = specifier.slice(2);
+    if (!specifier.startsWith('./') || !relative || basename(relative) !== relative) {
+      throw new TypeError('Invalid fixture specifier');
+    }
+    let path;
+    try {
+      path = realpathSync(join(directory, relative));
+    } catch {
+      throw new TypeError('Fixture not found');
+    }
+    if (dirname(path) !== directory) throw new TypeError('Invalid fixture path');
+    const json = entries.length !== 0;
+    const id = json ? `json:${path}` : path;
+    if (!modules.has(id)) {
+      const content = readFileSync(path, 'utf8');
+      let fixture;
+      if (json) {
+        const value = parseJson(content);
+        fixture = new SyntheticModule(['default'], () => {
+          fixture.setExport('default', value);
+        }, { context, identifier: id });
+      } else {
+        try {
+          fixture = new SourceTextModule(content, {
+            context, identifier: path, importModuleDynamically,
+          });
+        } catch (error) {
+          if (error instanceof SyntaxError) throw new GuestSyntaxError(error.message);
+          throw error;
+        }
+      }
+      modules.set(id, fixture);
+    }
+    return modules.get(id);
+  }
+
+  function link(module) {
+    const result = linkQueue.then(() => {
+      if (module.status === 'unlinked') {
+        return module.link((specifier, _, { attributes }) => load(specifier, attributes));
+      }
+      if (module.status === 'errored') throw module.error;
+    });
+    linkQueue = result.catch(() => {});
+    return result;
+  }
+
+  function evaluate(module) {
+    if (!evaluations.has(module)) evaluations.set(module, module.evaluate(options));
+    return evaluations.get(module);
+  }
+
+  async function importModuleDynamically(specifier, _, attributes, phase) {
+    if (phase === 'source') throw new TypeError('Unsupported import phase');
+    const module = load(specifier, attributes);
+    try {
+      await link(module);
+    } catch (error) {
+      if (error instanceof SyntaxError) throw new GuestSyntaxError(error.message);
+      throw error;
+    }
+    await evaluate(module);
+    return module;
+  }
+
+  return {
+    importModuleDynamically,
+    async evaluateEntry(entry) {
+      modules.set(entryPath, entry);
+      await link(entry);
+      await evaluate(entry);
+    },
+  };
+}
+
 async function run(module, traced) {
   const context = createContext();
   const assertions = [];
@@ -97,12 +187,18 @@ async function run(module, traced) {
       traceSetup.runInContext(context, options);
       delete context.$referenceTrace;
     }
+    const loader = fixtures ? fixtureLoader(context) : undefined;
+    const importModuleDynamically = loader?.importModuleDynamically;
     if (module) {
-      const entry = new SourceTextModule(source, { context, identifier: filename });
-      await entry.link(() => { throw new Error('Unexpected module dependency'); });
-      await entry.evaluate(options);
+      const entry = new SourceTextModule(source, { context, identifier: filename, importModuleDynamically });
+      if (loader) {
+        await loader.evaluateEntry(entry);
+      } else {
+        await entry.link(() => { throw new Error('Unexpected module dependency'); });
+        await entry.evaluate(options);
+      }
     } else {
-      new Script(strictScript, { filename }).runInContext(context, options);
+      new Script(strictScript, { filename, importModuleDynamically }).runInContext(context, options);
     }
     await new Promise(resolve => setImmediate(resolve));
     if (rejection) return { result: 'unhandled-rejection' };

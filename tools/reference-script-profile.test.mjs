@@ -60,6 +60,30 @@ test('Script evidence preserves observable assertions before probing Modules', (
     deepStrictEqual(probe('var await;', '--parse-negative'), {
       script: 'parsed', module: 'SyntaxError', syntax: 'differ',
     });
+
+    writeFileSync(join(directory, 'dep.js'), "import value from './value.json' with { type: 'json' }; await 0; export const answer = value.answer;");
+    writeFileSync(join(directory, 'value.json'), '{"answer":42}');
+    const imports = `
+      Promise.all([import('./dep.js'), import('./dep.js')]).then(([first, second]) => {
+        assert.sameValue(first, second);
+        assert.sameValue(first.answer, 42);
+        return import('./value.json', { with: { type: 'json' } });
+      }).then(data => {
+        assert.sameValue(Object.getPrototypeOf(data.default), Object.prototype);
+        assert.sameValue(data.default.answer, 42);
+      }).then($DONE, $DONE);
+    `;
+    deepStrictEqual(probe(imports, '--async', '--fixtures'), {
+      script: 'complete', module: 'complete', assertions: 'match', assertion_count: 8,
+    });
+    const missing = `
+      import('node:fs').then(() => { throw new Test262Error(); }, error => {
+        assert.sameValue(error.constructor, TypeError);
+      }).then($DONE, $DONE);
+    `;
+    deepStrictEqual(probe(missing, '--async', '--fixtures'), {
+      script: 'complete', module: 'complete', assertions: 'match', assertion_count: 2,
+    });
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

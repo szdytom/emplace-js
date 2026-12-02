@@ -212,10 +212,13 @@ def check_script_reference(node, file, source, metadata, harness_directory):
     elif (negative
             or not set(includes) <= HARNESS_OPTIONS.keys()
             or "detachArrayBuffer.js" in includes
-            or ADDITIONAL_HARNESS.search(source) or REFERENCE_DYNAMIC_IMPORT.search(source)):
+            or ADDITIONAL_HARNESS.search(source)):
         return None
     else:
-        options = (["--async"] if "async" in flags else []) + list(includes)
+        options = ["--async"] if "async" in flags else []
+        if "dynamic-import" in metadata.get("features", ()) or REFERENCE_DYNAMIC_IMPORT.search(source):
+            options.append("--fixtures")
+        options.extend(includes)
     try:
         reference = subprocess.run(
             [node, "--experimental-vm-modules", REFERENCE_DRIVER, file,
