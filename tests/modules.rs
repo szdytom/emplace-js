@@ -1047,6 +1047,10 @@ fn dynamic_import_coerces_primitive_specifier_values() {
 		("-1e-7", "-1e-7"),
 		("Infinity", "Infinity"),
 		("NaN", "NaN"),
+		(
+			"123456789012345678901234567890n",
+			"123456789012345678901234567890",
+		),
 	] {
 		let mut interpreter = Interpreter::new(&mut bytes).unwrap();
 		interpreter
@@ -1063,6 +1067,74 @@ fn dynamic_import_coerces_primitive_specifier_values() {
 			"{source}",
 		);
 	}
+}
+
+#[test]
+fn dynamic_import_resumes_string_conversion_and_preserves_rejection_reasons() {
+	let mut memory = vec![0; 256 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter
+		.start_module(
+			"let order = '';
+			const reason = {};
+			const input = {
+				get [Symbol.toPrimitive]() {
+					order += 'get';
+					return function(hint) {
+						if (this !== input || hint !== 'string') throw 1;
+						order += 'call';
+						return './dep.js';
+					};
+				}
+			};
+			const loaded = import(input, (order += 'options', undefined));
+			if (order !== 'optionsgetcall') throw 2;
+			const rejected = import({
+				toString() { throw reason; }
+			}, undefined);
+			if (!(rejected instanceof Promise)) throw 3;
+			try { await rejected; throw 4; }
+			catch (error) { if (error !== reason) throw error; }
+			try { await import(Symbol()); throw 5; }
+			catch (error) { if (!(error instanceof TypeError)) throw error; }
+			try { import((() => { throw reason; })()); throw 6; }
+			catch (error) { if (error !== reason) throw error; }
+			throw (await loaded).n;",
+		)
+		.unwrap();
+	let mut request_seen = false;
+	for _ in 0..1000 {
+		match interpreter.step(17) {
+			StepStatus::BudgetExhausted => {}
+			StepStatus::WaitingForModule(request) => {
+				assert!(!request_seen);
+				request_seen = true;
+				assert!(
+					interpreter
+						.pending_module_load()
+						.unwrap()
+						.specifier_bytes()
+						.eq(b"./dep.js".iter().copied())
+				);
+				interpreter
+					.provide_module(
+						request,
+						ModuleId(2),
+						"export const n = 42;",
+					)
+					.unwrap();
+			}
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))) => {
+				assert!(request_seen);
+				return;
+			}
+			status => panic!("unexpected status {status:?}"),
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		interpreter = Interpreter::restore(&mut memory, &snapshot).unwrap();
+	}
+	panic!("dynamic import did not settle");
 }
 
 #[test]

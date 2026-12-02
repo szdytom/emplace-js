@@ -336,10 +336,11 @@ pub(crate) enum Op {
 	PromiseStaticValue,
 	PromiseCombinatorValue,
 	PromiseElementValue,
+	ImportSpecifierValue,
 }
 
 impl Op {
-	const ALL: [Self; 209] = [
+	const ALL: [Self; 210] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -549,6 +550,7 @@ impl Op {
 		Self::PromiseStaticValue,
 		Self::PromiseCombinatorValue,
 		Self::PromiseElementValue,
+		Self::ImportSpecifierValue,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -6993,6 +6995,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::DynamicImport) => {
 						is(record.edges[2], Kind::Code)
 							&& record.data[IMPORT_OPTIONS] <= 1
+					}
+					Some(Op::ImportSpecifierValue) => {
+						heap.get(record.edges[0]).is_some_and(|next| {
+							next.kind == Kind::Instruction
+								&& next.data[0] == Op::DynamicImport as u8
+						})
 					}
 					Some(Op::ImportMeta) => is(record.edges[2], Kind::Code),
 					Some(Op::OpenSuperProperty) => record.data[1] <= 1,

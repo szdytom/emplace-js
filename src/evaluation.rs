@@ -76,6 +76,7 @@ const SWITCH_HANDLER: u8 = 10;
 const ITERATOR_HELPER_HANDLER: u8 = 11;
 const REGEXP_ITERATOR_HANDLER: u8 = 12;
 const PROMISE_REJECTION_HANDLER: u8 = 13;
+const IMPORT_REJECTION_HANDLER: u8 = 14;
 const BINDING_COMPLETE: u8 = 0;
 const HANDLER_RESULT: usize = 1;
 const SWITCH_MATCHED: usize = 1;
@@ -1006,6 +1007,28 @@ fn unwind(heap: &mut Heap<'_>, job: &mut Record) -> Result<(), MemoryError> {
 			job.edges[STACK] = entry.edges[0];
 			return Ok(());
 		}
+		if entry.data[0] == IMPORT_REJECTION_HANDLER {
+			if catchable(completion) {
+				let target = heap.allocate(Record::new(Kind::Promise))?;
+				if let Some(reason) = heap.get(job.edges[NATIVE]) {
+					promise::settle_value(heap, target, reason, true);
+				} else {
+					promise::reject_phase(heap, target, completion, *job);
+				}
+				let slot = entry.edges[2];
+				let mut value = promise::operand(target);
+				value.edges[0] = heap.read(slot).edges[0];
+				heap.write(slot, value);
+				job.edges[STACK] = slot;
+				job.edges[ACTIVE] = heap.read(entry.edges[1]).edges[0];
+				job.edges[NATIVE] = Id::NONE;
+				job.data[0] = RUN;
+				job.data[EXCEPTION] = 0;
+			} else {
+				job.edges[STACK] = entry.edges[0];
+			}
+			return Ok(());
+		}
 		if entry.data[0] == ARRAY_JOIN_HANDLER {
 			array::set_joining(heap, entry.edges[1], false);
 			job.edges[STACK] = entry.edges[0];
@@ -1652,16 +1675,33 @@ fn execute_dynamic_import(
 	instruction: Record,
 ) -> Result<(), MemoryError> {
 	let top = job.edges[STACK];
-	if instruction.data[compiler::IMPORT_OPTIONS] == 0 {
-		module::dynamic_import(heap, graph, instruction, top)?;
+	let has_options = instruction.data[compiler::IMPORT_OPTIONS] != 0;
+	let slot = if has_options {
+		heap.read(top).edges[0]
 	} else {
-		let options = heap.read(top);
-		let slot = options.edges[0];
+		top
+	};
+	let specifier = heap.read(slot);
+	if !matches!(specifier.data[0], intrinsic::PRIMITIVE | intrinsic::TEXT) {
+		heap.require(4)?;
+		let mut guard = Record::new(Kind::Handler);
+		guard.data[0] = IMPORT_REJECTION_HANDLER;
+		guard.edges[0] = top;
+		guard.edges[1] = job.edges[ACTIVE];
+		guard.edges[2] = slot;
+		job.edges[STACK] = heap.allocate(guard)?;
+		let mut resume = Record::new(Kind::Instruction);
+		resume.data[0] = Op::ImportSpecifierValue as u8;
+		return request_conversion(heap, job, resume, Op::ToString, specifier);
+	}
+	if !has_options {
+		module::dynamic_import(heap, graph, instruction, slot)?;
+	} else {
 		let stage = if job.edges[NATIVE] == Id::NONE {
 			import_options::start(
 				heap,
-				options,
-				heap.read(slot),
+				heap.read(top),
+				specifier,
 				&mut job.edges[NATIVE],
 			)?
 		} else {
@@ -11282,6 +11322,14 @@ fn execute(
 			);
 			job.edges[NATIVE] = instruction.edges[1];
 		}
+		Op::ImportSpecifierValue => {
+			let mut value = heap.read(job.edges[STACK]);
+			let guard = heap.read(value.edges[0]);
+			let slot = guard.edges[2];
+			value.edges[0] = heap.read(slot).edges[0];
+			heap.write(slot, value);
+			job.edges[STACK] = guard.edges[0];
+		}
 		Op::OwnValueResult => {
 			let value = heap.read(job.edges[STACK]);
 			if !crate::own_values::receive(heap, instruction.edges[2], value)? {
@@ -13069,6 +13117,13 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					REGEXP_ITERATOR_HANDLER => {
 						is(record.edges[1], Kind::RegExpIterator)
 					}
+					IMPORT_REJECTION_HANDLER => {
+						heap.get(record.edges[1]).is_some_and(|instruction| {
+							instruction.kind == Kind::Instruction
+								&& instruction.data[0]
+									== Op::DynamicImport as u8
+						})
+					}
 					_ => is(record.edges[1], Kind::Instruction),
 				}
 				&& match record.data[0] {
@@ -13080,6 +13135,21 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						is(record.edges[2], Kind::PromiseStatic)
 							|| is(record.edges[2], Kind::PromiseCombinator)
 					}
+					IMPORT_REJECTION_HANDLER => {
+						let slot = record.edges[2];
+						is(slot, Kind::Operand)
+							&& heap.get(record.edges[0]).is_some_and(|top| {
+								if heap.read(record.edges[1]).data
+									[compiler::IMPORT_OPTIONS]
+									== 0
+								{
+									record.edges[0] == slot
+								} else {
+									top.kind == Kind::Operand
+										&& top.edges[0] == slot
+								}
+							})
+					}
 					_ => optional(record.edges[2], Kind::Environment),
 				}
 				&& match record.data[0] {
@@ -13089,6 +13159,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					| ARRAY_JOIN_HANDLER
 					| ITERATOR_HELPER_HANDLER
 					| REGEXP_ITERATOR_HANDLER
+					| IMPORT_REJECTION_HANDLER
 					| ASYNC_FROM_SYNC_HANDLER => record.edges[3] == Id::NONE,
 					THENABLE_GETTER_HANDLER => {
 						is(record.edges[3], Kind::ThenableLookup)
