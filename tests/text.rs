@@ -534,6 +534,41 @@ fn string_replace_dispatches_symbol_hooks_before_receiver_coercion() {
 }
 
 #[test]
+fn concatenation_shares_the_right_operand_across_chunk_boundaries() {
+	let mut memory = vec![0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter
+		.start_module(
+			r#"
+			const left = 'a'.repeat(40) + '\uD83D';
+			const right = '\uDE00' + 'π'.repeat(100);
+			const joined = left + right;
+			const another = left + '!' + right;
+			if (joined.length !== 142 || joined.codePointAt(40) !== 0x1F600 ||
+			    joined.slice(42) !== 'π'.repeat(100) || another.length !== 143 ||
+			    another.charAt(41) !== '!' || left.length !== 41 || right.length !== 101) throw 1;
+			if ('' + joined !== joined || another + '' !== another) throw 2;
+			throw 42;
+			"#,
+		)
+		.unwrap();
+	for _ in 0..900 {
+		let status = interpreter.step(17);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		interpreter = Interpreter::restore(&mut memory, &image).unwrap();
+	}
+	panic!("string concatenation did not finish");
+}
+
+#[test]
 fn repeated_and_concatenated_text_keeps_its_output_after_restoration() {
 	let prefix = "x😀α".repeat(32);
 	let source = format!(

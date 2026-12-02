@@ -42,3 +42,6 @@ supplementary characters.
 ```sh
 cargo test --release --lib calibrate_uri_steps -- --ignored --nocapture
 ```
+
+String concatenation copies one source chunk of up to 35 bytes per work
+unit, then links the immutable right operand in one step.

@@ -220,14 +220,19 @@ pub(crate) fn concat(
 	first: Id,
 	second: Id,
 ) -> Result<Id, MemoryError> {
-	heap.require(2)?;
 	let mut builder = Record::new(Kind::TextBuilder);
-	builder.edges[OUTPUT] = heap.allocate(Record::new(Kind::Text))?;
-	builder.edges[SECOND] = second;
-	builder.data[RAW] = 1;
-	let first = heap.read(first);
-	builder.edges[INPUT] = first.edges[0];
-	builder.set_word(REMAINING, first.word(4));
+	let left = heap.read(first);
+	if left.word(4) == 0 {
+		builder.edges[OUTPUT] = second;
+	} else if heap.read(second).word(4) == 0 {
+		builder.edges[OUTPUT] = first;
+	} else {
+		heap.require(2)?;
+		builder.edges[OUTPUT] = heap.allocate(Record::new(Kind::Text))?;
+		builder.edges[SECOND] = second;
+		builder.edges[INPUT] = left.edges[0];
+		builder.set_word(REMAINING, left.word(4));
+	}
 	heap.allocate(builder)
 }
 
@@ -468,18 +473,47 @@ pub(crate) fn write_number(
 	}
 }
 
+fn step_concat(
+	heap: &mut Heap<'_>,
+	id: Id,
+	mut builder: Record,
+) -> Result<Build, MemoryError> {
+	let remaining = builder.word(REMAINING);
+	if remaining != 0 {
+		let chunk = heap.read(builder.edges[INPUT]);
+		let length = remaining.min(u32::from(chunk.data[0]));
+		let bytes = &chunk.data[1..1 + length as usize];
+		let units = bytes.iter().filter(|&&byte| byte & 0xc0 != 0x80).count();
+		append_encoded(heap, &mut builder, bytes, units as u32)?;
+		builder.edges[INPUT] = chunk.edges[0];
+		builder.set_word(REMAINING, remaining - length);
+		heap.write(id, builder);
+		return Ok(Build::Running);
+	}
+	let output = builder.edges[OUTPUT];
+	let mut text = heap.read(output);
+	let right = heap.read(builder.edges[SECOND]);
+	let bytes = text
+		.word(4)
+		.checked_add(right.word(4))
+		.ok_or(MemoryError::UnsupportedCapacity)?;
+	text.set_word(0, text.word(0) + right.word(0));
+	text.set_word(4, bytes);
+	let tail_id = builder.edges[TAIL];
+	let mut tail = heap.read(tail_id);
+	tail.edges[0] = right.edges[0];
+	heap.write(tail_id, tail);
+	heap.write(output, text);
+	Ok(Build::Done(output))
+}
+
 pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Build, MemoryError> {
 	let mut builder = heap.read(id);
+	if builder.edges[SECOND] != Id::NONE {
+		return step_concat(heap, id, builder);
+	}
 	let mode = builder.data[MODE];
 	let Some(byte) = read(heap, &mut builder) else {
-		if let Some(second) = heap.get(builder.edges[SECOND]) {
-			builder.edges[SECOND] = Id::NONE;
-			builder.edges[INPUT] = second.edges[0];
-			builder.data[OFFSET] = 0;
-			builder.set_word(REMAINING, second.word(4));
-			heap.write(id, builder);
-			return Ok(Build::Running);
-		}
 		return Ok(if mode == NORMAL {
 			Build::Done(builder.edges[OUTPUT])
 		} else {
@@ -928,6 +962,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& optional(record.edges[TAIL], Kind::Source)
 				&& optional(record.edges[SECOND], Kind::Text)
 				&& record.data[RAW] <= 1
+				&& (record.edges[SECOND] == Id::NONE
+					|| record.data[OFFSET] == 0
+						&& record.data[MODE] == NORMAL
+						&& (record.word(REMAINING) != 0
+							|| record.edges[TAIL] != Id::NONE))
 		}
 		Kind::TextCompare => {
 			record.data[LENGTH_ORDER] <= 2
