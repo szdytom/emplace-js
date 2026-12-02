@@ -533,6 +533,12 @@ fn drive(
 			StepStatus::WaitingForHost => return Ok("waiting-for-host"),
 			StepStatus::Failed(error) => {
 				return Ok(match error {
+					ScriptError::Syntax { .. }
+						if requested
+							&& matches!(harness, Harness::EarlyError) =>
+					{
+						"resolution:SyntaxError"
+					}
 					ScriptError::Syntax { .. } if requested => {
 						"dependency-parse:SyntaxError"
 					}
@@ -629,6 +635,8 @@ mod tests {
 		std::fs::write(directory.join("dep.js"), "export const n = 1;")
 			.unwrap();
 		std::fs::write(directory.join("data.json"), r#"{"n":42}"#).unwrap();
+		std::fs::write(directory.join("bad.js"), "export const = 1;").unwrap();
+		std::fs::write(directory.join("bad.json"), r#"{"n":}"#).unwrap();
 		std::fs::write(
 			directory.join("sta.js"),
 			"function Test262Error(message) { this.message = message; }",
@@ -693,6 +701,16 @@ mod tests {
 			),
 			(
 				"import { m } from './dep.js'; $DONOTEVALUATE();",
+				Harness::EarlyError,
+				"resolution:SyntaxError",
+			),
+			(
+				"import './bad.js'; $DONOTEVALUATE();",
+				Harness::EarlyError,
+				"resolution:SyntaxError",
+			),
+			(
+				"import './bad.json' with { type: 'json' }; $DONOTEVALUATE();",
 				Harness::EarlyError,
 				"resolution:SyntaxError",
 			),

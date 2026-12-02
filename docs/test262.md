@@ -147,8 +147,11 @@ The other five module candidates are awaiting more harness support. The
 manifest records each result and the expected and observed outcome.
 [Individual module failures](test262-module-failures.tsv)
 
-The driver records an invalid JSON fixture as a dependency parse
-failure. Test262 expects a resolution failure for that case.
+The historical run recorded invalid JavaScript and JSON fixtures as
+dependency parse failures. The current driver reports a resolution
+failure for an early-error probe that reaches module loading and then
+encounters a syntax error. The sentinel still detects unexpected entry
+evaluation.
 
 ## Strict expression probes
 
