@@ -30,6 +30,20 @@ LATER_FEATURES = frozenset({
     "uint8array-base64",
     "upsert",
 })
+# ES2026 limits RegExp symbol dispatch to objects. The pinned tests for
+# this change are tagged with the existing well-known symbols.
+LATER_REGEXP_PROTOCOL_CASES = frozenset(
+    f"built-ins/String/prototype/{method}/cstm-{test_name}-on-{primitive}-primitive.js"
+    for method, test_name in (
+        ("match", "matcher"),
+        ("matchAll", "matchall"),
+        ("replace", "replace"),
+        ("replaceAll", "replaceall"),
+        ("search", "search"),
+        ("split", "split"),
+    )
+    for primitive in ("bigint", "boolean", "number", "string")
+)
 ANNEX_B_FEATURES = frozenset({"IsHTMLDDA", "__getter__", "__setter__"})
 DO_NOT_EVALUATE = re.compile(r"(?m)^\s*\$DONOTEVALUATE\s*\(\s*\)")
 ASSERTION_PROPERTIES = re.compile(r"\bassert\s*\.\s*([A-Za-z_$][\w$]*)")
@@ -109,7 +123,7 @@ def disposition(path, metadata):
             or any(feature == "Atomics" or feature.startswith("Atomics.") for feature in features)
             or tuple(path.parts[:2]) in {("built-ins", "SharedArrayBuffer"), ("built-ins", "Atomics")}):
         return "excluded:shared-memory"
-    if features & LATER_FEATURES:
+    if features & LATER_FEATURES or path.as_posix() in LATER_REGEXP_PROTOCOL_CASES:
         return "excluded:beyond-es2025"
     if "noStrict" in flags:
         return "excluded:requires-non-strict"

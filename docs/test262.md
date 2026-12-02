@@ -19,11 +19,11 @@ python3 tools/inventory-test262.py test262-checkout --manifest /tmp/emplace-test
 | Disposition | Files | Meaning |
 | --- | ---: | --- |
 | Module candidates | 684 | Declared module tests remaining after the explicit exclusions |
-| Script candidates | 38,090 | Tests whose behavior needs review before adapting to strict module entry |
+| Script candidates | 38,066 | Tests whose behavior needs review before adapting to strict module entry |
 | Annex B | 1,162 | Dedicated directories or metadata for deferred legacy web features |
 | ECMA-402 | 1,584 | Dedicated directory or explicit internationalization metadata |
 | Shared memory | 603 | SharedArrayBuffer or Atomics directory or feature metadata |
-| Beyond ES2025 | 5,325 | Feature metadata for proposals outside the pinned edition |
+| Beyond ES2025 | 5,349 | Later feature metadata or an identified ES2026 behavior change |
 | Requires non-strict code | 3,047 | The suite marks these tests `noStrict` |
 | Harness self-tests | 116 | Tests of the Test262 harness rather than language conformance |
 | Fixtures | 231 | Dependency files marked `_FIXTURE` by the suite |
@@ -33,6 +33,14 @@ The tool assigns each file one disposition in the order defined by its
 classifier. It writes the path, flags, and features for each file to the
 optional manifest. Published feature years inform the edition filter.
 [TC39 finished proposals](https://github.com/tc39/proposals/blob/main/finished-proposals.md)
+
+The ES2026 exclusion covers 24 tests for primitive arguments to
+`String.prototype.match`, `matchAll`, `replace`, `replaceAll`, `search`,
+and `split`. The pinned tests use existing symbol feature tags and
+check the ES2026 requirement to skip symbol lookup for primitive
+arguments. The inventory identifies these files by path.
+[ES2025 String search](https://262.ecma-international.org/16.0/#sec-string.prototype.search),
+[ES2026 String search](https://tc39.es/ecma262/2026/multipage/text-processing.html#sec-string.prototype.search)
 
 ## Module checks
 
@@ -138,8 +146,9 @@ and whitespace. The runner executes the original source. Reviewing
 whether conversion to a Module preserves each test's original behavior
 remains part of validating the release denominator.
 
-The inventory covers all 38,090 Script candidates using the same
-interpreter and runner commits as the module checks.
+This diagnostic covered 38,090 Script candidates using the same
+interpreter and runner commits as the module checks. It predates the
+ES2026 primitive argument exclusion.
 
 | Script probe outcome | Cases |
 | --- | ---: |
