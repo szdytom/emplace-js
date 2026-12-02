@@ -247,6 +247,7 @@ pub(crate) enum Builtin {
 	BigIntValueOf,
 	BigIntAsIntN,
 	BigIntAsUintN,
+	ReflectConstruct,
 }
 
 impl Builtin {
@@ -470,6 +471,7 @@ impl Builtin {
 			216 => Self::BigIntValueOf,
 			217 => Self::BigIntAsIntN,
 			218 => Self::BigIntAsUintN,
+			219 => Self::ReflectConstruct,
 			_ => return None,
 		})
 	}
@@ -693,6 +695,7 @@ impl Builtin {
 			Self::BigIntValueOf => ("valueOf", 0.0),
 			Self::BigIntAsIntN => ("asIntN", 2.0),
 			Self::BigIntAsUintN => ("asUintN", 2.0),
+			Self::ReflectConstruct => ("construct", 2.0),
 			Self::NumberValueOf => ("valueOf", 0.0),
 			Self::NumberToString => ("toString", 1.0),
 			Self::NumberToLocaleString => ("toLocaleString", 0.0),
@@ -1243,6 +1246,7 @@ fn property_method(
 		(REFLECT, b"deleteProperty") => Some(Builtin::ReflectDeleteProperty),
 		(REFLECT, b"ownKeys") => Some(Builtin::ReflectOwnKeys),
 		(REFLECT, b"apply") => Some(Builtin::ReflectApply),
+		(REFLECT, b"construct") => Some(Builtin::ReflectConstruct),
 		(REFLECT, b"getOwnPropertyDescriptor") => {
 			Some(Builtin::ReflectGetOwnPropertyDescriptor)
 		}

@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 206 |
+| 8 | 4 | Format version, currently 207 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -136,7 +136,7 @@ All payload integers are unsigned unless otherwise specified.
 | 102 | Array traversal | Receiver operand, optional argument list, optional pending length, constructor, or element operand, optional reduction accumulator, string comparison, or array output, optional own array item cursor | Built-in at 0, phase at 1, typed-array flag at 2, 64-bit offset from the start of traversal at 8, captured length at 16, observed array revision at 24. The built-in selects the direction of traversal. For `slice`, traversal starts at the converted start bound and the captured length is replaced by the clamped end after conversion. |
 | 103 | Additional realm intrinsics | Optional `Array.prototype`, optional `Promise.prototype`, optional `DataView.prototype`, optional `ArrayBuffer.prototype`, optional builtin object list | |
 | 104 | Class metadata | Instance prototype operand, optional superclass constructor or null operand, pending static elements, instance fields | Explicit derived constructor flag at 0 |
-| 105 | Lexical receiver | Optional receiver operand, optional original construction target, optional class whose derived constructor owns the binding, optional home object | |
+| 105 | Lexical receiver | Optional receiver operand, optional original construction target as a function record or constructor operand, optional class whose derived constructor owns the binding, optional home object | |
 | 106 | Super property reference | Previous stack slot, method home object pending a computed key or resolved prototype, optional actual receiver operand, original key operand for a computed compound assignment | Lookup phase at 0, with base lookup (0) and own receiver lookup (1) |
 | 107 | Class element | Next element, optional literal name instruction or computed key operand, optional initializer function, last entry on the list head | A block has no key and always has an initializer. |
 | 108 | Class element initialization | Current element, optional completed initializer value, optional property definition | |
@@ -554,6 +554,10 @@ receiver for a JavaScript constructor, gathering a spread argument,
 looking up a name on the global object, binding an explicit receiver,
 preparing array-like arguments for an apply call, creating a bound function,
 and preparing its arguments for invocation.
+Phase 18 prepares the receiver when constructing through `Object` with
+an explicit target. Phase 19 reads the array-like argument list for
+`Reflect.construct`. The second reference can hold the original constructor
+target as a function record or constructor operand.
 The phase occupies
 byte 0. Bytes 1 and 2 hold source chunk offsets. Byte 3 records callback
 completion, where tags 0 through 3 represent no result, return, throw and

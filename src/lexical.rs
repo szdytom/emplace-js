@@ -299,9 +299,7 @@ pub(crate) fn valid_receiver(heap: &Heap<'_>, record: Record) -> bool {
 			.get(record.edges[0])
 			.is_some_and(|entry| entry.kind == Kind::Operand))
 		&& (record.edges[1] == Id::NONE
-			|| heap.get(record.edges[1]).is_some_and(|entry| {
-				entry.kind == Kind::Function && is_constructor(entry)
-			}))
+			|| object::valid_constructor_reference(heap, record.edges[1]))
 		&& (record.edges[2] == Id::NONE
 			|| heap.get(record.edges[2]).is_some_and(|entry| {
 				entry.kind == Kind::Function

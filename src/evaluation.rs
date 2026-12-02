@@ -2274,7 +2274,7 @@ fn script_construction_prototype(
 	if target == Id::NONE {
 		return Ok(None);
 	}
-	let prototype = object::function_prototype(heap, target)?;
+	let prototype = object::constructor_prototype(heap, target)?;
 	Ok(object::stores_properties(prototype).then_some(prototype.edges[1]))
 }
 
@@ -5316,7 +5316,7 @@ fn invoke<C>(
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
 		Outcome::ConstructFromPrototype(target) => {
-			let instance = native::construct_receiver(heap, target)?;
+			let instance = native::construct_receiver(heap, target, 0)?;
 			job.edges[STACK] =
 				native::push_operand(heap, frame, job.edges[STACK], instance);
 			job.edges[ACTIVE] = instruction.edges[0];
@@ -10241,12 +10241,10 @@ fn execute(
 			job.edges[STACK] = heap.allocate(operand)?;
 		}
 		Op::NewTarget => {
-			let mut operand = Record::new(Kind::Operand);
 			let target = current_new_target(heap, job);
-			if target != Id::NONE {
-				operand.data[0] = intrinsic::SCRIPT_FUNCTION;
-				operand.edges[1] = target;
-			}
+			let mut operand = object::constructor_reference(heap, target)
+				.unwrap_or_else(|| Record::new(Kind::Operand));
+			intrinsic::detach_receiver(&mut operand);
 			operand.edges[0] = job.edges[STACK];
 			job.edges[STACK] = heap.allocate(operand)?;
 		}

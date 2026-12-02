@@ -1119,6 +1119,45 @@ pub(crate) fn global_object(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 	Ok(id)
 }
 
+pub(crate) fn constructor_reference(heap: &Heap<'_>, id: Id) -> Option<Record> {
+	let value = heap.get(id)?;
+	match value.kind {
+		Kind::Function => from_id(heap, id),
+		Kind::Operand => Some(value),
+		_ => None,
+	}
+}
+
+pub(crate) fn valid_constructor_reference(heap: &Heap<'_>, id: Id) -> bool {
+	constructor_reference(heap, id)
+		.is_some_and(|value| intrinsic::constructable(heap, value))
+}
+
+pub(crate) fn constructor_prototype(
+	heap: &mut Heap<'_>,
+	id: Id,
+) -> Result<Record, MemoryError> {
+	use intrinsic::Builtin;
+	let target = heap.read(id);
+	if target.kind == Kind::Function {
+		return function_prototype(heap, id);
+	}
+	let prototype = if backed_builtin(target) {
+		builtin_instance_prototype(heap, target.edges[1])
+	} else if intrinsic::is_promise_constructor(target) {
+		promise_prototype(heap)?
+	} else {
+		match Builtin::decode(target.data[1]) {
+			Some(Builtin::Object) => object_prototype(heap)?,
+			Some(Builtin::Array) => array_prototype(heap)?,
+			Some(Builtin::String) => string_prototype(heap)?,
+			Some(Builtin::DataView) => data_view_prototype(heap)?,
+			_ => Id::NONE,
+		}
+	};
+	Ok(from_id(heap, prototype).unwrap_or_else(|| Record::new(Kind::Operand)))
+}
+
 pub(crate) fn function_prototype(
 	heap: &mut Heap<'_>,
 	id: Id,

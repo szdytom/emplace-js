@@ -824,6 +824,76 @@ fn new_target_follows_the_nearest_non_arrow_function() {
 }
 
 #[test]
+fn reflect_construct_resumes_arguments_and_preserves_new_target() {
+	let source = r#"
+		let reads = '';
+		const args = {
+			get length() { reads += 'length;'; return 2; },
+			get 0() { reads += 'first;'; return 40; },
+			get 1() { reads += 'second;'; return 2; },
+		};
+		function Target(a, b) {
+			this.answer = a + b;
+			this.target = new.target;
+			this.captured = () => new.target;
+		}
+		function Other() { throw 1; }
+		Other.prototype.marker = 'custom';
+		const value = Reflect.construct(Target, args, Other);
+		if (value.answer !== 42 || value.marker !== 'custom' || value.target !== Other ||
+		    value.captured() !== Other || Object.getPrototypeOf(value) !== Other.prototype ||
+		    reads !== 'length;first;second;') throw 2;
+		const defaultTarget = Reflect.construct(Target, [41, 1]);
+		if (defaultTarget.answer !== 42 || defaultTarget.target !== Target ||
+		    Object.getPrototypeOf(defaultTarget) !== Target.prototype) throw 3;
+		const backing = Reflect.construct(Target, [41, 1], Array);
+		if (backing.target !== Array || backing.captured() !== Array ||
+		    Object.getPrototypeOf(backing) !== Array.prototype || Array.isArray(backing)) throw 4;
+		const array = Reflect.construct(Array, [40, 2], Other);
+		if (!Array.isArray(array) || array.length !== 2 || array[0] !== 40 ||
+		    Object.getPrototypeOf(array) !== Other.prototype) throw 5;
+		const bound = Reflect.construct(Target.bind(null, 40), [2], Other);
+		if (bound.answer !== 42 || bound.target !== Other) throw 6;
+		for (const invoke of [
+		    () => Reflect.construct(() => 0, args),
+		    () => Reflect.construct(Target, args, undefined),
+		    () => Reflect.construct(Target, 0),
+		]) {
+			try { invoke(); throw 7; }
+			catch (error) { if (!(error instanceof TypeError)) throw error; }
+		}
+		if (reads !== 'length;first;second;' || Reflect.construct.length !== 2 ||
+		    Reflect.construct.name !== 'construct') throw 8;
+		const sentinel = {};
+		try { Reflect.construct(Target, {get length() { throw sentinel; }}); throw 9; }
+		catch (error) { if (error !== sentinel) throw error; }
+		throw value.answer;
+	"#;
+	let mut memory = vec![0; 256 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1500 {
+		let status = interpreter.step(31);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter =
+			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("Reflect.construct did not finish");
+}
+
+#[test]
 fn derived_receiver_is_shared_with_arrows_and_direct_eval() {
 	let source = r#"
 		let calls = 0;

@@ -263,7 +263,8 @@ pub(crate) fn step(
 				let inherited = if new_target == Id::NONE {
 					Id::NONE
 				} else {
-					let value = object::function_prototype(heap, new_target)?;
+					let value =
+						object::constructor_prototype(heap, new_target)?;
 					if object::stores_properties(value) {
 						value.edges[1]
 					} else {

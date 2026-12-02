@@ -51,6 +51,7 @@ const APPLY_ARGUMENTS: u8 = 15;
 const BIND_FUNCTION: u8 = 16;
 const CALL_BOUND: u8 = 17;
 const CREATE_OBJECT_RECEIVER: u8 = 18;
+const APPLY_CONSTRUCT: u8 = 19;
 
 const INTEGRITY_INDICES: u8 = 1;
 const INTEGRITY_PROPERTIES: u8 = 2;
@@ -1917,6 +1918,36 @@ pub(crate) fn step<C>(
 				frame.data[PHASE] = APPLY_ARGUMENTS;
 				frame.data[BUILTIN_DIRECT] = 1;
 			}
+			Builtin::ReflectConstruct => {
+				let target_id = frame.edges[ARGUMENTS];
+				let Some(target) = heap
+					.get(target_id)
+					.filter(|&target| intrinsic::constructable(heap, target))
+				else {
+					return (Outcome::NotCallable, 1);
+				};
+				let arguments = target.edges[0];
+				let new_target = heap
+					.get(arguments)
+					.map_or(Id::NONE, |value| value.edges[0]);
+				if let Some(new_target_value) = heap.get(new_target) {
+					if !intrinsic::constructable(heap, new_target_value) {
+						return (Outcome::NotCallable, 1);
+					}
+					if !evaluation::equal(&target, &new_target_value) {
+						frame.edges[GLOBAL] = if new_target_value.data[0]
+							== intrinsic::SCRIPT_FUNCTION
+						{
+							new_target_value.edges[1]
+						} else {
+							new_target
+						};
+					}
+				}
+				frame.edges[NAME_CURSOR] = target_id;
+				frame.edges[ARGUMENTS] = arguments;
+				frame.data[PHASE] = APPLY_CONSTRUCT;
+			}
 			method @ (Builtin::ObjectToString | Builtin::ObjectValueOf) => {
 				let mut value = heap
 					.get(frame.edges[GLOBAL])
@@ -3426,15 +3457,19 @@ pub(crate) fn step<C>(
 		}
 		GATHER_SPREAD => return (Outcome::GatherSpread, 1),
 		CALL_WITH_THIS => return (Outcome::BindExplicitCall, 1),
-		APPLY_ARGUMENTS => {
-			let source = heap
-				.get(frame.edges[ARGUMENTS])
-				.map_or(Id::NONE, |receiver| receiver.edges[0]);
+		phase @ (APPLY_ARGUMENTS | APPLY_CONSTRUCT) => {
+			let source = if phase == APPLY_CONSTRUCT {
+				frame.edges[ARGUMENTS]
+			} else {
+				heap.get(frame.edges[ARGUMENTS])
+					.map_or(Id::NONE, |receiver| receiver.edges[0])
+			};
 			return (
 				Outcome::ApplyArguments {
 					source,
 					cursor: frame.edges[GLOBAL_CURSOR],
-					reflect: frame.data[BUILTIN_DIRECT] != 0,
+					reflect: phase == APPLY_CONSTRUCT
+						|| frame.data[BUILTIN_DIRECT] != 0,
 				},
 				1,
 			);
@@ -4265,10 +4300,15 @@ pub(crate) fn bind_call(
 	stack: &mut Id,
 	arguments: Option<Id>,
 ) -> Result<(), MemoryError> {
-	let frame = heap.read(frame_id);
+	let mut frame = heap.read(frame_id);
 	let mut target = heap.read(frame.edges[NAME_CURSOR]);
 	let receiver = frame.edges[ARGUMENTS];
-	intrinsic::bind_explicit_receiver(heap, &mut target, receiver);
+	if frame.data[PHASE] == APPLY_CONSTRUCT {
+		frame.data[CONSTRUCT] = 1;
+		intrinsic::detach_receiver(&mut target);
+	} else {
+		intrinsic::bind_explicit_receiver(heap, &mut target, receiver);
+	}
 	let arguments = arguments.unwrap_or_else(|| {
 		heap.get(receiver).map_or(Id::NONE, |value| value.edges[0])
 	});
@@ -4329,10 +4369,7 @@ pub(crate) fn create_script_receiver(
 		let home = lexical::method_home(heap, heap.read(class));
 		lexical::lexical_receiver(Id::NONE, target, class, home)
 	} else {
-		let lazy_prototype =
-			heap.read(target).edges[lexical::FUNCTION_PROTOTYPE] == Id::NONE;
-		heap.require(2 + 4 * u32::from(lazy_prototype))?;
-		construct_receiver(heap, target)?
+		construct_receiver(heap, target, 1)?
 	};
 	frame.edges[GLOBAL_CURSOR] = heap.allocate(receiver)?;
 	frame.data[PHASE] = INVOKE_SCRIPT;
@@ -4343,8 +4380,10 @@ pub(crate) fn create_script_receiver(
 pub(crate) fn construct_receiver(
 	heap: &mut Heap<'_>,
 	target: Id,
+	reserve: u32,
 ) -> Result<Record, MemoryError> {
-	let prototype = object::function_prototype(heap, target)?;
+	let prototype = object::constructor_prototype(heap, target)?;
+	heap.require(1 + reserve)?;
 	if object::stores_properties(prototype) {
 		Ok(object::ordinary(object::with_prototype(
 			heap,
@@ -4648,7 +4687,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				);
 			let buffer_constructor = phase == INVOKE_BUILTIN
 				&& matches!(builtin, Some(Builtin::ArrayBuffer));
-			record.data[PHASE] <= CREATE_OBJECT_RECEIVER
+			record.data[PHASE] <= APPLY_CONSTRUCT
 				&& record.data[RESUME] <= 3
 				&& if resolving {
 					optional(record.edges[ARGUMENTS], Kind::Environment)
@@ -4667,13 +4706,14 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								| INVOKE_SCRIPT
 						) && record.data[CONSTRUCT] == 1
 						{
-							is(record.edges[GLOBAL], Kind::Function)
-						} else if matches!(
+							object::valid_constructor_reference(heap, record.edges[GLOBAL])
+						} else if phase == APPLY_CONSTRUCT || matches!(
 							phase,
 							GATHER | GATHER_SPREAD | CALL_BOUND
 						) && record.data[CONSTRUCT] == 1
 						{
-							optional(record.edges[GLOBAL], Kind::Function)
+							record.edges[GLOBAL] == Id::NONE
+								|| object::valid_constructor_reference(heap, record.edges[GLOBAL])
 						} else if object_method {
 							optional(record.edges[GLOBAL], Kind::Operand)
 						} else if phase == INVOKE_BUILTIN && matches!(builtin, Some(Builtin::Array)) && record.data[LOOKUP_GLOBALS] != 0 {
@@ -4683,7 +4723,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						{
 							record.edges[GLOBAL] == Id::NONE
 								|| record.data[CONSTRUCT] == 1
-									&& is(record.edges[GLOBAL], Kind::Function)
+									&& object::valid_constructor_reference(heap, record.edges[GLOBAL])
 						} else if phase == INVOKE_BUILTIN {
 							record.edges[GLOBAL] == Id::NONE
 								|| is(record.edges[GLOBAL], Kind::Weak)
@@ -5367,6 +5407,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								},
 							)
 					}
+					APPLY_CONSTRUCT => {
+						record.data[CONSTRUCT] == 0
+							&& record.word(LEFT) == 0
+							&& is(record.edges[NAME_CURSOR], Kind::Operand)
+							&& object::valid_constructor_reference(heap, record.edges[NAME_CURSOR])
+					}
 					CALL_BOUND => {
 						record.data[CONSTRUCT] <= 1
 							&& is(
@@ -5394,7 +5440,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				} else {
 					weak_reference
 						|| phase == INVOKE_SCRIPT
-						|| phase == APPLY_ARGUMENTS
+						|| matches!(phase, APPLY_ARGUMENTS | APPLY_CONSTRUCT)
 							&& optional(
 								record.edges[GLOBAL_CURSOR],
 								Kind::ApplyArguments,
