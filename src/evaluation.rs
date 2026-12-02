@@ -2828,6 +2828,115 @@ fn finish_proxy_extensibility(
 	}
 }
 
+fn start_proxy_property_test(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	next: Id,
+	proxy: Record,
+	mut key: Record,
+	operation: crate::proxy::property::Test,
+) -> Result<(), MemoryError> {
+	let Some((target, handler)) = crate::proxy::parts(heap, proxy) else {
+		raise_runtime(heap, job, TYPE);
+		return Ok(());
+	};
+	heap.require(5)?;
+	key.edges[0] = Id::NONE;
+	let mut resume = Record::new(Kind::Instruction);
+	resume.data[0] = Op::ProxyPropertyTest as u8;
+	resume.data[1] = operation as u8;
+	resume.edges[0] = next;
+	resume.edges[1] = target;
+	resume.edges[2] = heap.allocate(key)?;
+	let resume = heap.allocate(resume)?;
+	schedule_named_read(heap, job, resume, handler, operation.name())
+}
+
+fn proxy_property_test(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	instruction: Record,
+) -> Result<(), MemoryError> {
+	use crate::proxy::property::{self, Phase, Test};
+	let (operation, phase) = property::operation(instruction);
+	let slot = job.edges[STACK];
+	let value = heap.read(slot);
+	let target = heap.read(instruction.edges[1]);
+	let key = heap.read(instruction.edges[2]);
+	let truth = truthy(heap, &value);
+	let accepted = operation != Test::Has;
+	let mut resume = instruction;
+	let finish = |heap: &mut Heap<'_>, job: &mut Record, result: bool| {
+		if !result && operation == Test::StrictDelete {
+			raise_runtime(heap, job, TYPE);
+		} else {
+			write_scalar(heap, slot, value.edges[0], Value::Boolean(result));
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
+	};
+	let method = match phase {
+		Phase::Trap if object::is_nullish(value) => {
+			resume.data[2] = Phase::Forward as u8;
+			operation.reflect()
+		}
+		Phase::Trap => {
+			heap.require(4)?;
+			resume.data[2] = Phase::Result as u8;
+			let resume = heap.allocate(resume)?;
+			let mut stack = slot;
+			for mut argument in [target, key] {
+				argument.edges[0] = stack;
+				stack = heap.allocate(argument)?;
+			}
+			return install_accessor_call(heap, job, stack, resume, 2);
+		}
+		Phase::Forward => {
+			finish(heap, job, truth);
+			return Ok(());
+		}
+		Phase::Result if !operation.needs_invariant(truth) => {
+			finish(heap, job, truth);
+			return Ok(());
+		}
+		Phase::Result => {
+			resume.data[2] = Phase::Descriptor as u8;
+			intrinsic::Builtin::ReflectGetOwnPropertyDescriptor
+		}
+		Phase::Descriptor if object::is_nullish(value) => {
+			finish(heap, job, accepted);
+			return Ok(());
+		}
+		Phase::Descriptor if property::configurable(heap, value) => {
+			resume.data[2] = Phase::Extensible as u8;
+			intrinsic::Builtin::ReflectIsExtensible
+		}
+		Phase::Extensible if truth => {
+			finish(heap, job, accepted);
+			return Ok(());
+		}
+		Phase::Descriptor | Phase::Extensible => {
+			raise_runtime(heap, job, TYPE);
+			return Ok(());
+		}
+	};
+	let args = [target, key];
+	let count = if matches!(phase, Phase::Descriptor) {
+		1
+	} else {
+		2
+	};
+	heap.require(4 + count as u32)?;
+	job.edges[STACK] = value.edges[0];
+	call_with_arguments_to(
+		heap,
+		job,
+		resume,
+		intrinsic::callable_value(method),
+		Record::new(Kind::Operand),
+		&args[..count],
+	)
+}
+
 fn finish_proxy_prototype(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
@@ -3379,6 +3488,23 @@ fn bigint_operator(
 	Ok(true)
 }
 
+fn named_property_operand(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	name: linking::Name,
+) -> Result<Option<Record>, MemoryError> {
+	let frame = job.edges[NATIVE];
+	if frame == Id::NONE {
+		job.edges[NATIVE] = text::copy_name(heap, name)?;
+		return Ok(None);
+	}
+	Ok(match text::step(heap, frame)? {
+		text::Build::Running => None,
+		text::Build::Done(value) => Some(text::operand(value)),
+		text::Build::Invalid => unreachable!(),
+	})
+}
+
 fn object_property(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
@@ -3411,15 +3537,12 @@ fn object_property(
 		let key = if op == Op::GetIndex {
 			heap.read(job.edges[STACK])
 		} else {
-			if frame == Id::NONE {
-				job.edges[NATIVE] = text::copy_name(heap, key.name().unwrap())?;
+			let Some(key) =
+				named_property_operand(heap, job, key.name().unwrap())?
+			else {
 				return Ok(());
-			}
-			match text::step(heap, frame)? {
-				text::Build::Running => return Ok(()),
-				text::Build::Done(value) => text::operand(value),
-				text::Build::Invalid => unreachable!(),
-			}
+			};
+			key
 		};
 		job.edges[STACK] = target.edges[0];
 		return start_proxy_get(
@@ -5073,6 +5196,30 @@ fn delete_property_operation(
 	} else {
 		PropertyKey::from(linking::Name::from_instruction(instruction))
 	};
+	if owner.data[0] == intrinsic::PROXY {
+		let key = if op == Op::DeleteIndex {
+			operand
+		} else {
+			let Some(key) = named_property_operand(
+				heap,
+				job,
+				property_key.name().unwrap(),
+			)?
+			else {
+				return Ok(());
+			};
+			key
+		};
+		job.edges[STACK] = owner.edges[0];
+		return start_proxy_property_test(
+			heap,
+			job,
+			instruction.edges[0],
+			owner,
+			key,
+			crate::proxy::property::Test::StrictDelete,
+		);
+	}
 	let Some(deleted) =
 		delete_own_property(heap, owner, property_key, &mut job.edges[NATIVE])?
 	else {
@@ -5291,6 +5438,21 @@ fn property_membership(
 			raise_runtime(heap, job, TYPE);
 		}
 		return Ok(());
+	}
+	if owner.data[0] == intrinsic::PROXY
+		&& !PropertyKey::from_operand(heap, key)
+			.unwrap()
+			.is_private(heap)
+	{
+		job.edges[STACK] = key.edges[0];
+		return start_proxy_property_test(
+			heap,
+			job,
+			instruction.edges[0],
+			owner,
+			key,
+			crate::proxy::property::Test::Has,
+		);
 	}
 	let found = match has_property(
 		heap,
@@ -6568,6 +6730,17 @@ fn invoke<C>(
 				convert_native_key(heap, job, frame, key_id, key, cursor)?;
 				return Ok(work);
 			}
+			if !own && owner.data[0] == intrinsic::PROXY {
+				start_proxy_property_test(
+					heap,
+					job,
+					instruction.edges[0],
+					owner,
+					key,
+					crate::proxy::property::Test::Has,
+				)?;
+				return Ok(work);
+			}
 			let result = match has_property(
 				heap,
 				owner,
@@ -6850,6 +7023,17 @@ fn invoke<C>(
 				convert_native_key(heap, job, frame, key, operand, cursor)?;
 				return Ok(work);
 			};
+			if owner.data[0] == intrinsic::PROXY {
+				start_proxy_property_test(
+					heap,
+					job,
+					instruction.edges[0],
+					owner,
+					operand,
+					crate::proxy::property::Test::Delete,
+				)?;
+				return Ok(work);
+			}
 			let Some(deleted) =
 				delete_own_property(heap, owner, property_key, &mut cursor)?
 			else {
@@ -12151,6 +12335,9 @@ fn execute(
 			}
 			return Ok(());
 		}
+		Op::ProxyPropertyTest => {
+			return proxy_property_test(heap, job, instruction);
+		}
 		Op::ProxyPrototypeTrap => {
 			use crate::proxy::prototype::{self, Operation};
 			let state = instruction.edges[2];
@@ -13919,6 +14106,18 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 											access.kind == Kind::ParameterAccess
 											&& (access.edges[1] != Id::NONE)
 												== (entry.data[compiler::PARAMETER_REST] != 0)
+										},
+									)
+								}
+								Some(Op::DeleteProperty)
+									if is(
+										record.edges[NATIVE],
+										Kind::TextBuilder,
+									) =>
+								{
+									heap.get(record.edges[STACK]).is_some_and(
+										|owner| {
+											owner.data[0] == intrinsic::PROXY
 										},
 									)
 								}

@@ -3159,6 +3159,78 @@ fn proxy_prototype_walk_resumes_and_propagates_trap_errors() {
 }
 
 #[test]
+fn proxy_membership_and_deletion_resume_and_enforce_target_invariants() {
+	let mut memory = vec![0; 256 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(r#"
+		const check = (ok, stage) => { if (!ok) throw stage; };
+		const symbol = Symbol();
+		const target = { kept: 2, removing: 4, [symbol]: 8 };
+		Object.defineProperty(target, 'fixed', { value: 16 });
+		let trace = '';
+		const handler = {
+			get has() {
+				trace += 'g';
+				return function (object, key) {
+					check(this === handler && object === target, 1);
+					trace += 'h';
+					return key === symbol;
+				};
+			},
+			deleteProperty(object, key) {
+				check(this === handler && object === target, 2);
+				trace += 'd';
+				if (key === 'removing') return Reflect.deleteProperty(object, key);
+				return key !== symbol;
+			}
+		};
+		const proxy = new Proxy(target, handler);
+		check(symbol in proxy, 3);
+		check(!Reflect.has(proxy, 'kept'), 4);
+		check(delete proxy.removing && !Reflect.has(target, 'removing'), 5);
+		check(!Reflect.deleteProperty(proxy, symbol), 6);
+		try { delete proxy[symbol]; throw 7; }
+		catch (error) { check(error instanceof TypeError, 8); }
+		try { 'fixed' in proxy; throw 9; }
+		catch (error) { check(error instanceof TypeError, 10); }
+		try { Reflect.deleteProperty(proxy, 'fixed'); throw 11; }
+		catch (error) { check(error instanceof TypeError, 12); }
+		Object.preventExtensions(target);
+		try { Reflect.has(proxy, 'kept'); throw 13; }
+		catch (error) { check(error instanceof TypeError, 14); }
+		try { delete proxy.kept; throw 15; }
+		catch (error) { check(error instanceof TypeError, 16); }
+		check(delete proxy.missing && !('missing' in proxy), 17);
+		check(trace === 'ghghdddghdghddgh', 18);
+		const transparent = new Proxy(new Proxy(target, {}), { has: null, deleteProperty: null });
+		check('kept' in transparent && !Reflect.deleteProperty(transparent, 'fixed'), 19);
+		check(delete transparent[symbol], 20);
+		const revocable = Proxy.revocable({}, {});
+		revocable.revoke();
+		const reason = {};
+		try { Reflect.has(revocable.proxy, { toString() { throw reason; } }); throw 21; }
+		catch (error) { check(error === reason, 22); }
+		try { delete revocable.proxy.foo; throw 23; }
+		catch (error) { check(error instanceof TypeError, 24); }
+		throw 42;
+	"#).unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for _ in 0..2200 {
+		let status = interpreter.step(23);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &image).unwrap();
+	}
+	panic!("Proxy membership and deletion did not finish");
+}
+
+#[test]
 fn sealing_and_freezing_update_own_descriptors_across_snapshots() {
 	let mut memory = [0; 96 * 1024];
 	let mut destination = [0; 96 * 1024];

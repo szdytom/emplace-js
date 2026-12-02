@@ -360,10 +360,11 @@ pub(crate) enum Op {
 	ProxyPrototypeInvariant,
 	ProxyPrototypeForwarded,
 	ProxyPrototypeWalk,
+	ProxyPropertyTest,
 }
 
 impl Op {
-	const ALL: [Self; 233] = [
+	const ALL: [Self; 234] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -597,6 +598,7 @@ impl Op {
 		Self::ProxyPrototypeInvariant,
 		Self::ProxyPrototypeForwarded,
 		Self::ProxyPrototypeWalk,
+		Self::ProxyPropertyTest,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -7322,6 +7324,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::ProxyConstructionPrototype) => {
 						record.data[1] <= 1 && record.edges[2] == Id::NONE
 					}
+					Some(Op::ProxyPropertyTest) => {
+						crate::proxy::property::valid(heap, record)
+					}
 					Some(
 						op @ (Op::ProxyPrototypeTrap
 						| Op::ProxyPrototypeTrapResult
@@ -7780,6 +7785,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					is(record.edges[1], Kind::Native)
 				} else if record.data[0] == Op::ProxyPrototypeWalk as u8 {
 					crate::object::from_id(heap, record.edges[1]).is_some()
+				} else if record.data[0] == Op::ProxyPropertyTest as u8 {
+					heap.get(record.edges[1]).is_some_and(|target| {
+						target.kind == Kind::Operand
+							&& !crate::coercion::is_primitive(target)
+					})
 				} else if record.data[0] == Op::PromiseInvokeThen as u8 {
 					is(record.edges[1], Kind::Operand)
 				} else if matches!(
