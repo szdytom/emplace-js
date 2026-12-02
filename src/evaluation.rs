@@ -2803,6 +2803,45 @@ fn finish_proxy_extensibility(
 	}
 }
 
+fn finish_proxy_prototype(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	instruction: Record,
+	success: bool,
+) {
+	if let Some(mut result) =
+		crate::proxy::prototype::result(heap, instruction.edges[2], success)
+	{
+		let slot = job.edges[STACK];
+		result.edges[0] = heap.read(slot).edges[0];
+		heap.write(slot, result);
+		job.edges[ACTIVE] = instruction.edges[0];
+	} else {
+		raise_runtime(heap, job, TYPE);
+	}
+}
+
+fn check_proxy_target_prototype(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	mut resume: Record,
+	rest: Id,
+	op: Op,
+	method: intrinsic::Builtin,
+) -> Result<(), MemoryError> {
+	resume.data[0] = op as u8;
+	let target = crate::proxy::prototype::target(heap, resume.edges[2]);
+	job.edges[STACK] = rest;
+	call_with_arguments_to(
+		heap,
+		job,
+		resume,
+		intrinsic::callable_value(method),
+		Record::new(Kind::Operand),
+		&[target],
+	)
+}
+
 fn start_proxy_get(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
@@ -9308,6 +9347,28 @@ fn invoke<C>(
 			schedule_named_read(heap, job, resume, handler, method.name())?;
 			return Ok(work);
 		}
+		Outcome::StartProxyPrototype {
+			input,
+			prototype,
+			operation,
+		} => {
+			let Some((target, handler)) =
+				crate::proxy::parts(heap, heap.read(input))
+			else {
+				raise_runtime(heap, job, TYPE);
+				return Ok(work);
+			};
+			heap.require(5)?;
+			let mut resume = Record::new(Kind::Instruction);
+			resume.data[0] = Op::ProxyPrototypeTrap as u8;
+			resume.edges[0] = instruction.edges[0];
+			resume.edges[2] = crate::proxy::prototype::start(
+				heap, target, input, prototype, operation,
+			)?;
+			let resume = heap.allocate(resume)?;
+			schedule_named_read(heap, job, resume, handler, operation.name())?;
+			return Ok(work);
+		}
 		Outcome::StartCombinator {
 			constructor,
 			input,
@@ -12013,6 +12074,106 @@ fn execute(
 				raise_runtime(heap, job, TYPE);
 			}
 			return Ok(());
+		}
+		Op::ProxyPrototypeTrap => {
+			use crate::proxy::prototype::{self, Operation};
+			let state = instruction.edges[2];
+			let operation = prototype::operation(heap, state);
+			let trap = heap.read(job.edges[STACK]);
+			let target = prototype::target(heap, state);
+			let parent = prototype::parent(heap, state);
+			let args = [target, parent.unwrap_or(Record::new(Kind::Operand))];
+			let count = 1 + usize::from(operation != Operation::Get);
+			let mut resume = instruction;
+			if object::is_nullish(trap) {
+				heap.require(4 + count as u32)?;
+				resume.data[0] = Op::ProxyPrototypeForwarded as u8;
+				job.edges[STACK] = trap.edges[0];
+				call_with_arguments_to(
+					heap,
+					job,
+					resume,
+					intrinsic::callable_value(operation.fallback()),
+					Record::new(Kind::Operand),
+					&args[..count],
+				)?;
+			} else {
+				heap.require(2 + count as u32)?;
+				resume.data[0] = Op::ProxyPrototypeTrapResult as u8;
+				let resume = heap.allocate(resume)?;
+				let mut stack = job.edges[STACK];
+				for mut argument in args[..count].iter().copied() {
+					argument.edges[0] = stack;
+					stack = heap.allocate(argument)?;
+				}
+				install_accessor_call(heap, job, stack, resume, count as u32)?;
+			}
+			return Ok(());
+		}
+		Op::ProxyPrototypeTrapResult => {
+			use crate::proxy::prototype::{self, Operation};
+			let slot = job.edges[STACK];
+			let value = heap.read(slot);
+			let state = instruction.edges[2];
+			let get = prototype::operation(heap, state) == Operation::Get;
+			if get && !prototype::valid_value(value) {
+				raise_runtime(heap, job, TYPE);
+			} else if !get && !truthy(heap, &value) {
+				finish_proxy_prototype(heap, job, instruction, false);
+			} else {
+				heap.require(5)?;
+				if get {
+					prototype::save_prototype(heap, state, slot);
+				}
+				check_proxy_target_prototype(
+					heap,
+					job,
+					instruction,
+					value.edges[0],
+					Op::ProxyPrototypeExtensible,
+					intrinsic::Builtin::ReflectIsExtensible,
+				)?;
+			}
+			return Ok(());
+		}
+		Op::ProxyPrototypeExtensible => {
+			let value = heap.read(job.edges[STACK]);
+			if truthy(heap, &value) {
+				finish_proxy_prototype(heap, job, instruction, true);
+			} else {
+				heap.require(5)?;
+				check_proxy_target_prototype(
+					heap,
+					job,
+					instruction,
+					value.edges[0],
+					Op::ProxyPrototypeInvariant,
+					intrinsic::Builtin::ReflectGetPrototypeOf,
+				)?;
+			}
+			return Ok(());
+		}
+		Op::ProxyPrototypeInvariant => {
+			let actual = heap.read(job.edges[STACK]);
+			let expected =
+				crate::proxy::prototype::parent(heap, instruction.edges[2])
+					.unwrap();
+			if equal(&actual, &expected) {
+				finish_proxy_prototype(heap, job, instruction, true);
+			} else {
+				raise_runtime(heap, job, TYPE);
+			}
+			return Ok(());
+		}
+		Op::ProxyPrototypeForwarded => {
+			use crate::proxy::prototype::{self, Operation};
+			if prototype::operation(heap, instruction.edges[2])
+				== Operation::ObjectSet
+			{
+				let success = truthy(heap, &heap.read(job.edges[STACK]));
+				finish_proxy_prototype(heap, job, instruction, success);
+				return Ok(());
+			}
 		}
 		Op::ProxyCallTrap => {
 			let trap = heap.read(job.edges[STACK]);

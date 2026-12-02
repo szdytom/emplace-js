@@ -602,6 +602,11 @@ pub(crate) enum Outcome {
 		input: Record,
 		box_strings: bool,
 	},
+	StartProxyPrototype {
+		input: Id,
+		prototype: Id,
+		operation: crate::proxy::prototype::Operation,
+	},
 	IsPrototypeOf {
 		receiver: Record,
 		candidate: Record,
@@ -1686,6 +1691,16 @@ pub(crate) fn step<C>(
 				let input = heap
 					.get(frame.edges[ARGUMENTS])
 					.unwrap_or_else(|| Record::new(Kind::Operand));
+				if input.data[0] == intrinsic::PROXY {
+					return (
+						Outcome::StartProxyPrototype {
+							input: frame.edges[ARGUMENTS],
+							prototype: Id::NONE,
+							operation: crate::proxy::prototype::Operation::Get,
+						},
+						1,
+					);
+				}
 				return (
 					Outcome::GetPrototypeOf {
 						input,
@@ -4665,6 +4680,18 @@ fn set_prototype_step(
 		return Outcome::NotCallable;
 	}
 	let reflect = frame_builtin(frame) == Some(Builtin::ReflectSetPrototypeOf);
+	if target.data[0] == intrinsic::PROXY {
+		use crate::proxy::prototype::Operation;
+		return Outcome::StartProxyPrototype {
+			input: frame.edges[ARGUMENTS],
+			prototype: target.edges[0],
+			operation: if reflect {
+				Operation::ReflectSet
+			} else {
+				Operation::ObjectSet
+			},
+		};
+	}
 	let finish = |accepted| {
 		if reflect {
 			Outcome::Return(Value::Boolean(accepted))

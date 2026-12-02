@@ -313,7 +313,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 271;
+const VERSION: u32 = 272;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -931,6 +931,9 @@ impl<'mem> Interpreter<'mem> {
 					}
 					Kind::ProxyGet => proxy::get::valid(&heap, record),
 					Kind::ProxyCall => proxy::call::valid(&heap, record),
+					Kind::ProxyPrototype => {
+						proxy::prototype::valid(&heap, record)
+					}
 					Kind::Registry
 					| Kind::Registration
 					| Kind::RegistryLink

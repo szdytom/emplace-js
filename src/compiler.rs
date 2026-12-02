@@ -354,10 +354,15 @@ pub(crate) enum Op {
 	ProxyCallArguments,
 	ProxyCallResult,
 	ProxyConstructionPrototype,
+	ProxyPrototypeTrap,
+	ProxyPrototypeTrapResult,
+	ProxyPrototypeExtensible,
+	ProxyPrototypeInvariant,
+	ProxyPrototypeForwarded,
 }
 
 impl Op {
-	const ALL: [Self; 227] = [
+	const ALL: [Self; 232] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -585,6 +590,11 @@ impl Op {
 		Self::ProxyCallArguments,
 		Self::ProxyCallResult,
 		Self::ProxyConstructionPrototype,
+		Self::ProxyPrototypeTrap,
+		Self::ProxyPrototypeTrapResult,
+		Self::ProxyPrototypeExtensible,
+		Self::ProxyPrototypeInvariant,
+		Self::ProxyPrototypeForwarded,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -7309,6 +7319,24 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					}
 					Some(Op::ProxyConstructionPrototype) => {
 						record.data[1] <= 1 && record.edges[2] == Id::NONE
+					}
+					Some(
+						op @ (Op::ProxyPrototypeTrap
+						| Op::ProxyPrototypeTrapResult
+						| Op::ProxyPrototypeExtensible
+						| Op::ProxyPrototypeInvariant
+						| Op::ProxyPrototypeForwarded),
+					) => {
+						is(record.edges[2], Kind::ProxyPrototype)
+							&& (!matches!(
+								op,
+								Op::ProxyPrototypeExtensible
+									| Op::ProxyPrototypeInvariant
+							) || crate::proxy::prototype::parent(
+								heap,
+								record.edges[2],
+							)
+							.is_some())
 					}
 					Some(
 						op @ (Op::ProxyExtensibilityTrap

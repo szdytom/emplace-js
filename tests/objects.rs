@@ -3000,6 +3000,80 @@ fn proxy_calls_and_construction_resume_traps_and_keep_new_target() {
 }
 
 #[test]
+fn proxy_prototype_traps_preserve_forwarding_and_invariants_across_snapshots() {
+	let mut memory = vec![0; 256 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(r#"
+		const check = (ok, stage) => { if (!ok) throw stage; };
+		const originalPrototype = {};
+		const reportedPrototype = {};
+		const target = Object.create(originalPrototype);
+		let trace = '';
+		const handler = {
+			get getPrototypeOf() {
+				trace += 'g';
+				return function (object) {
+					check(this === handler && object === target, 1);
+					trace += 'r';
+					return reportedPrototype;
+				};
+			},
+			setPrototypeOf(object, value) {
+				check(this === handler && object === target && value === reportedPrototype, 2);
+				trace += 's';
+				return true;
+			}
+		};
+		const proxy = new Proxy(target, handler);
+		check(Object.getPrototypeOf(proxy) === reportedPrototype, 3);
+		check(Reflect.getPrototypeOf(proxy) === reportedPrototype, 4);
+		check(Reflect.setPrototypeOf(proxy, reportedPrototype), 5);
+		check(Object.setPrototypeOf(proxy, reportedPrototype) === proxy, 6);
+		check(Object.getPrototypeOf(target) === originalPrototype, 7);
+		Object.preventExtensions(target);
+		try { Object.getPrototypeOf(proxy); throw 8; }
+		catch (error) { check(error instanceof TypeError, 9); }
+		try { Reflect.setPrototypeOf(proxy, reportedPrototype); throw 10; }
+		catch (error) { check(error instanceof TypeError, 11); }
+		check(trace === 'grgrssgrs', 12);
+		const transparent = new Proxy(new Proxy(target, {}), {
+			getPrototypeOf: undefined, setPrototypeOf: null,
+		});
+		check(Reflect.getPrototypeOf(transparent) === originalPrototype, 13);
+		check(Object.setPrototypeOf(transparent, originalPrototype) === transparent, 14);
+		check(!Reflect.setPrototypeOf(transparent, reportedPrototype), 15);
+		try { Object.setPrototypeOf(transparent, reportedPrototype); throw 16; }
+		catch (error) { check(error instanceof TypeError, 17); }
+		const reject = new Proxy(target, { setPrototypeOf() { return 0; } });
+		check(!Reflect.setPrototypeOf(reject, null), 18);
+		try { Object.setPrototypeOf(reject, null); throw 19; }
+		catch (error) { check(error instanceof TypeError, 20); }
+		try { Reflect.getPrototypeOf(new Proxy({}, { getPrototypeOf() { return 1; } })); throw 21; }
+		catch (error) { check(error instanceof TypeError, 22); }
+		const nullBase = Object.create(null);
+		const matching = new Proxy(Object.preventExtensions(nullBase), {
+			getPrototypeOf() { return null; }
+		});
+		check(Reflect.getPrototypeOf(matching) === null, 23);
+		throw 42;
+	"#).unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for _ in 0..2000 {
+		let status = interpreter.step(23);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &image).unwrap();
+	}
+	panic!("Proxy prototype operations did not finish");
+}
+
+#[test]
 fn sealing_and_freezing_update_own_descriptors_across_snapshots() {
 	let mut memory = [0; 96 * 1024];
 	let mut destination = [0; 96 * 1024];
