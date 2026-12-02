@@ -319,6 +319,56 @@ fn dynamic_import_resolves_a_callable_namespace_export_across_snapshots() {
 }
 
 #[test]
+fn labelled_statements_preserve_scope_and_reject_duplicate_active_labels() {
+	let mut memory = [0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter
+		.start_module(
+			"outer: {
+				var answer = 40;
+				function increment() { outer: { answer += 2; } }
+				inner: increment();
+			}
+			outer: ;
+			throw answer;",
+		)
+		.unwrap();
+	let mut completed = false;
+	for _ in 0..1000 {
+		match interpreter.step(7) {
+			StepStatus::BudgetExhausted => {
+				let mut image = vec![0; interpreter.snapshot_size()];
+				interpreter.capture(&mut image).unwrap();
+				interpreter =
+					Interpreter::restore(&mut memory, &image).unwrap();
+			}
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))) => {
+				completed = true;
+				break;
+			}
+			status => panic!("unexpected status {status:?}"),
+		}
+	}
+	assert!(completed, "labelled module did not finish");
+	for source in [
+		r"outer: { \u006futer: ; }",
+		"outer: outer: ;",
+		"outer: let a;",
+		"outer: function f() {}",
+	] {
+		let mut candidate = Interpreter::new(&mut memory).unwrap();
+		candidate.start_module(source).unwrap();
+		assert!(
+			matches!(
+				run(&mut candidate, &mut Vec::new(), 1),
+				StepStatus::Failed(ScriptError::Syntax { .. })
+			),
+			"{source}"
+		);
+	}
+}
+
+#[test]
 fn import_calls_require_parentheses_in_constructor_position() {
 	let mut bytes = [0; 64 * 1024];
 	for source in [
