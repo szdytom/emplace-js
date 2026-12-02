@@ -87,6 +87,10 @@ comparisons, iterator comparisons, relative-date assertions, date constants,
 or the tail-call iteration limit use the corresponding helpers from the
 pinned suite.
 [Pinned Test262 harness](https://github.com/tc39/test262/tree/6a73fa8f114611269ce4442e8f19a31239cb3827/harness)
+The resizable buffer helper gets a strict directive in its generated
+subclass factory so it can construct the same typed-array subclasses
+through the strict-only dynamic function API.
+[Pinned resizable buffer helper](https://github.com/tc39/test262/blob/6a73fa8f114611269ce4442e8f19a31239cb3827/harness/resizableArrayBufferUtils.js)
 The runner also checks synchronous runtime negatives for `RangeError`,
 `ReferenceError`, and `TypeError`. It compares the uncaught error class
 against the test metadata.

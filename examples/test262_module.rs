@@ -96,6 +96,22 @@ const ADDITIONAL_HELPERS: &[HarnessHelper] = &[
 		file: "tcoHelper.js",
 		bindings: &["$MAX_ITERATIONS"],
 	},
+	HarnessHelper {
+		option: "resizable-array-buffer",
+		file: "resizableArrayBufferUtils.js",
+		bindings: &[
+			"floatCtors",
+			"ctors",
+			"MyBigInt64Array",
+			"CreateResizableArrayBuffer",
+			"MayNeedBigInt",
+			"Convert",
+			"ToNumbers",
+			"CreateRabForTest",
+			"CollectValuesAndResize",
+			"TestIterationAndResize",
+		],
+	},
 ];
 const DETACH_HOST: &str = r#"
 	const detachApply = Reflect.apply;
@@ -227,7 +243,17 @@ fn install_assertions(
 	{
 		let script = std::fs::read_to_string(harness_directory.join(filename))
 			.map_err(|error| format!("read harness {filename}: {error}"))?;
-		source.push_str(&script);
+		if filename == "resizableArrayBufferUtils.js" {
+			// The helper builds classes through a generated function body.
+			let (before, after) = script
+				.split_once("new Function('return class My")
+				.ok_or("missing subclass constructor in buffer harness")?;
+			source.push_str(before);
+			source.push_str("new Function('\"use strict\"; return class My");
+			source.push_str(after);
+		} else {
+			source.push_str(&script);
+		}
 		source.push('\n');
 	}
 	let mut names = vec!["assert", "Test262Error"];
@@ -724,6 +750,41 @@ mod tests {
 		includes.enable_additional("hex-strings").unwrap();
 		includes.enable_additional("compare-iterator").unwrap();
 		assert!(includes.enable_additional("compare-iterator").is_err());
+		assert_eq!(
+			drive(&entry, Harness::Assertions, &directory, includes).unwrap(),
+			"complete"
+		);
+		std::fs::write(
+			directory.join("resizableArrayBufferUtils.js"),
+			r#"
+			function subClass(type) {
+			    return new Function('return class My' + type + ' extends ' + type + ' {}')();
+			}
+			const ctors = [subClass('Uint8Array')];
+			const MyBigInt64Array = subClass('BigInt64Array');
+			const floatCtors = [];
+			function CreateResizableArrayBuffer(length, max) {
+			    return new ArrayBuffer(length, {maxByteLength: max});
+			}
+			let MayNeedBigInt, Convert, ToNumbers, CreateRabForTest,
+			    CollectValuesAndResize, TestIterationAndResize;
+			"#,
+		).unwrap();
+		std::fs::write(
+			&entry,
+			"const buffer = CreateResizableArrayBuffer(1, 4);
+			 const Subclass = ctors[0];
+			 const view = new Subclass(buffer);
+			 buffer.resize(4);
+			 assert.sameValue(view.length, 4);
+			 assert.sameValue(Object.getPrototypeOf(Subclass), Uint8Array);
+			 assert(new MyBigInt64Array() instanceof BigInt64Array);",
+		)
+		.unwrap();
+		let mut includes = Includes::default();
+		includes
+			.enable_additional("resizable-array-buffer")
+			.unwrap();
 		assert_eq!(
 			drive(&entry, Harness::Assertions, &directory, includes).unwrap(),
 			"complete"

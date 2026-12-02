@@ -68,6 +68,7 @@ HARNESS_OPTIONS = {
     "assertRelativeDateMs.js": "relative-date",
     "dateConstants.js": "date-constants",
     "tcoHelper.js": "tail-call-limit",
+    "resizableArrayBufferUtils.js": "resizable-array-buffer",
 }
 RUNTIME_ERROR_TYPES = {"RangeError", "ReferenceError", "TypeError"}
 EXPRESSION_GROUPS = frozenset({
