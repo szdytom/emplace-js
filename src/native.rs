@@ -402,6 +402,14 @@ pub(crate) enum Outcome {
 		cursor: Id,
 	},
 	StartDateCalendar(Id),
+	StartRegExp {
+		operation: Builtin,
+		variant: u8,
+		arguments: Id,
+		receiver: Id,
+		constructing: bool,
+	},
+	StepRegExp(Id),
 	StepDateCalendar {
 		state: Id,
 		utc: bool,
@@ -902,6 +910,7 @@ pub(crate) fn step<C>(
 						Some(
 							Builtin::DateMethod
 								| Builtin::DateSetter
+								| Builtin::RegExpFlag
 								| Builtin::IteratorConsumer
 								| Builtin::IteratorCreateHelper
 								| Builtin::DataViewMethod
@@ -3212,6 +3221,26 @@ pub(crate) fn step<C>(
 				}
 			}
 			Builtin::DateUtc => return (date_calendar(frame, true), 1),
+			builtin @ (Builtin::RegExp
+			| Builtin::RegExpExec
+			| Builtin::RegExpTest
+			| Builtin::RegExpFlag
+			| Builtin::RegExpFlags
+			| Builtin::RegExpSource) => {
+				let cursor = frame.edges[NAME_CURSOR];
+				let outcome = if cursor == Id::NONE {
+					Outcome::StartRegExp {
+						operation: builtin,
+						variant: frame.data[BUILTIN_DIRECT],
+						arguments: frame.edges[ARGUMENTS],
+						receiver: frame.edges[GLOBAL],
+						constructing: frame.data[CONSTRUCT] != 0,
+					}
+				} else {
+					Outcome::StepRegExp(cursor)
+				};
+				return (outcome, 1);
+			}
 			Builtin::DateParse => {
 				let cursor = heap.get(frame.edges[NAME_CURSOR]);
 				let value = cursor
@@ -4825,6 +4854,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::DateSetter)) => {
 						date::setter::signature(record.data[BUILTIN_DIRECT]).is_some()
 							&& optional(record.edges[NAME_CURSOR], Kind::DateSetter)
+					}
+					INVOKE_BUILTIN if builtin.is_some_and(Builtin::regexp) => {
+						optional(record.edges[NAME_CURSOR], Kind::RegExpOperation)
+							&& (builtin != Some(Builtin::RegExpFlag)
+								|| crate::regexp::flag_name(record.data[BUILTIN_DIRECT]).is_some())
 					}
 					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::DatePrimitive | Builtin::DateToJson)) => {
 						optional(record.edges[NAME_CURSOR], Kind::Coercion)

@@ -26,7 +26,7 @@ pub(crate) const PROMISE_CONSTRUCTOR: u8 = 3;
 const JSON: u8 = 4;
 const REFLECT: u8 = 5;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub(crate) enum Builtin {
 	Random = 1,
@@ -248,6 +248,12 @@ pub(crate) enum Builtin {
 	BigIntAsIntN,
 	BigIntAsUintN,
 	ReflectConstruct,
+	RegExp,
+	RegExpExec,
+	RegExpTest,
+	RegExpFlag,
+	RegExpFlags,
+	RegExpSource,
 }
 
 impl Builtin {
@@ -472,6 +478,12 @@ impl Builtin {
 			217 => Self::BigIntAsIntN,
 			218 => Self::BigIntAsUintN,
 			219 => Self::ReflectConstruct,
+			220 => Self::RegExp,
+			221 => Self::RegExpExec,
+			222 => Self::RegExpTest,
+			223 => Self::RegExpFlag,
+			224 => Self::RegExpFlags,
+			225 => Self::RegExpSource,
 			_ => return None,
 		})
 	}
@@ -488,6 +500,19 @@ impl Builtin {
 				| Self::Date
 				| Self::Number
 				| Self::Iterator
+				| Self::RegExp
+		)
+	}
+
+	pub(crate) fn regexp(self) -> bool {
+		matches!(
+			self,
+			Self::RegExp
+				| Self::RegExpExec
+				| Self::RegExpTest
+				| Self::RegExpFlag
+				| Self::RegExpFlags
+				| Self::RegExpSource
 		)
 	}
 
@@ -525,6 +550,11 @@ impl Builtin {
 				| Self::DatePrimitive
 				| Self::DateSetter
 				| Self::DateToJson
+				| Self::RegExpExec
+				| Self::RegExpTest
+				| Self::RegExpFlag
+				| Self::RegExpFlags
+				| Self::RegExpSource
 				| Self::NumberValueOf
 				| Self::NumberToString
 				| Self::NumberToLocaleString
@@ -696,6 +726,12 @@ impl Builtin {
 			Self::BigIntAsIntN => ("asIntN", 2.0),
 			Self::BigIntAsUintN => ("asUintN", 2.0),
 			Self::ReflectConstruct => ("construct", 2.0),
+			Self::RegExp => ("RegExp", 2.0),
+			Self::RegExpExec => ("exec", 1.0),
+			Self::RegExpTest => ("test", 1.0),
+			Self::RegExpFlag => (crate::regexp::flag_name(method)?, 0.0),
+			Self::RegExpFlags => ("get flags", 0.0),
+			Self::RegExpSource => ("get source", 0.0),
 			Self::NumberValueOf => ("valueOf", 0.0),
 			Self::NumberToString => ("toString", 1.0),
 			Self::NumberToLocaleString => ("toLocaleString", 0.0),
@@ -899,6 +935,7 @@ pub(crate) fn global(heap: &Heap<'_>, instruction: Record) -> Option<Record> {
 		}
 		b"String" => return Some(callable_value(Builtin::String)),
 		b"BigInt" => return Some(callable_value(Builtin::BigInt)),
+		b"RegExp" => return Some(callable_value(Builtin::RegExp)),
 		b"Map" => return Some(callable_value(Builtin::Map)),
 		b"Set" => return Some(callable_value(Builtin::Set)),
 		b"DataView" => return Some(callable_value(Builtin::DataView)),
@@ -962,6 +999,7 @@ pub(crate) fn materialize(
 		}
 		Some(Builtin::Number) => crate::number::constructor(heap)?,
 		Some(Builtin::BigInt) => crate::bigint::constructor(heap)?,
+		Some(Builtin::RegExp) => crate::regexp::constructor(heap)?,
 		Some(Builtin::Map) => crate::collection::constructor(
 			heap,
 			crate::collection::Flavor::Map,
@@ -1296,6 +1334,7 @@ pub(crate) fn constructable(heap: &Heap<'_>, value: Record) -> bool {
 					| Builtin::Object
 					| Builtin::Number
 					| Builtin::BigInt
+					| Builtin::RegExp
 					| Builtin::Symbol
 					| Builtin::String
 					| Builtin::ErrorConstructor
@@ -1310,6 +1349,9 @@ pub(crate) fn object_tag(heap: &Heap<'_>, value: Record) -> &'static str {
 	match value.data[0] {
 		ORDINARY_OBJECT if crate::date::backing(heap, value).is_some() => {
 			"[object Date]"
+		}
+		ORDINARY_OBJECT if crate::regexp::backing(heap, value).is_some() => {
+			"[object RegExp]"
 		}
 		ORDINARY_OBJECT if object::is_arguments(heap.read(value.edges[1])) => {
 			"[object Arguments]"

@@ -8229,6 +8229,77 @@ fn invoke<C>(
 				}
 			}
 		}
+		Outcome::StartRegExp {
+			operation,
+			variant,
+			arguments,
+			receiver,
+			constructing,
+		} => {
+			let prototype = if operation == intrinsic::Builtin::RegExp {
+				script_construction_prototype(heap, frame)?.unwrap_or(Id::NONE)
+			} else {
+				Id::NONE
+			};
+			let state = crate::regexp::start(
+				heap,
+				operation,
+				variant,
+				arguments,
+				receiver,
+				constructing,
+				prototype,
+			)?;
+			native::set_builtin_cursor(heap, frame, state);
+			return Ok(work);
+		}
+		Outcome::StepRegExp(state) => {
+			use crate::regexp::Step;
+			let mut resume = Record::new(Kind::Instruction);
+			resume.data[0] = Op::RegExpValue as u8;
+			resume.edges[1] = frame;
+			resume.edges[2] = state;
+			match crate::regexp::step(heap, state)? {
+				Step::Pending => return Ok(work),
+				Step::Convert(op, value) => {
+					request_conversion(heap, job, resume, op, value)?;
+					return Ok(work);
+				}
+				Step::Read(receiver, name) => {
+					heap.require(4)?;
+					resume.edges[0] = job.edges[ACTIVE];
+					let resume = heap.allocate(resume)?;
+					schedule_named_read(heap, job, resume, receiver, name)?;
+					return Ok(work);
+				}
+				Step::Call {
+					method,
+					receiver,
+					argument,
+				} => {
+					call_with_arguments(
+						heap,
+						job,
+						resume,
+						method,
+						receiver,
+						&[argument],
+					)?;
+					return Ok(work);
+				}
+				Step::Type => raise_runtime(heap, job, TYPE),
+				Step::Syntax => raise_runtime(heap, job, SYNTAX),
+				Step::Done(value) => {
+					job.edges[STACK] = native::push_operand(
+						heap,
+						frame,
+						job.edges[STACK],
+						value,
+					);
+					job.edges[ACTIVE] = instruction.edges[0];
+				}
+			}
+		}
 		Outcome::StartDateCalendar(arguments) => {
 			let state = date::start_calendar(heap, arguments)?;
 			native::set_builtin_cursor(heap, frame, state);
@@ -9717,6 +9788,12 @@ fn execute(
 			let result = heap.read(job.edges[STACK]);
 			crate::data_view::receive(heap, instruction.edges[2], result);
 			job.edges[STACK] = result.edges[0];
+			job.edges[NATIVE] = instruction.edges[1];
+		}
+		Op::RegExpValue => {
+			let top = job.edges[STACK];
+			crate::regexp::receive(heap, instruction.edges[2], top);
+			job.edges[STACK] = heap.read(top).edges[0];
 			job.edges[NATIVE] = instruction.edges[1];
 		}
 		Op::BufferMaximumValue => {

@@ -1031,6 +1031,7 @@ pub(crate) fn backed_builtin(value: Record) -> bool {
 					| intrinsic::Builtin::Date
 					| intrinsic::Builtin::Number
 					| intrinsic::Builtin::BigInt
+					| intrinsic::Builtin::RegExp
 					| intrinsic::Builtin::Iterator
 			)
 		)
@@ -1553,6 +1554,7 @@ fn builtin_index(record: Record) -> Option<u8> {
 		intrinsic::Builtin::Number if variant == 0 => Some(19),
 		intrinsic::Builtin::Iterator if variant == 0 => Some(20),
 		intrinsic::Builtin::BigInt if variant == 0 => Some(21),
+		intrinsic::Builtin::RegExp if variant == 0 => Some(22),
 		_ => None,
 	}
 }
@@ -2168,6 +2170,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							Kind::IteratorHelper,
 						) || is(record.edges[INTERNAL], Kind::DateObject)
 							|| is(record.edges[INTERNAL], Kind::DataView)
+							|| is(
+								record.edges[INTERNAL],
+								Kind::RegExpInstance,
+							)
 							|| is(record.edges[INTERNAL], Kind::Collection)
 							|| is(
 								record.edges[INTERNAL],

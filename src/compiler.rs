@@ -321,10 +321,11 @@ pub(crate) enum Op {
 	ArrayMutationValue,
 	BigIntLiteral,
 	ToBigInt,
+	RegExpValue,
 }
 
 impl Op {
-	const ALL: [Self; 194] = [
+	const ALL: [Self; 195] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -519,6 +520,7 @@ impl Op {
 		Self::ArrayMutationValue,
 		Self::BigIntLiteral,
 		Self::ToBigInt,
+		Self::RegExpValue,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -6947,6 +6949,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::DataViewValue) => {
 						is(record.edges[2], Kind::DataViewOperation)
 					}
+					Some(Op::RegExpValue) => {
+						is(record.edges[2], Kind::RegExpOperation)
+					}
 					Some(Op::BufferMaximumValue) => {
 						record.edges[1] == record.edges[2]
 					}
@@ -7237,6 +7242,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							| Op::StringRawValue
 							| Op::StringAssemblyValue
 							| Op::DataViewValue
+							| Op::RegExpValue
 							| Op::BufferMaximumValue
 							| Op::BufferSliceValue
 							| Op::ArrayConcatValue

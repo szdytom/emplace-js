@@ -198,6 +198,18 @@ pub(crate) enum Kind {
 	PrivateCompile = 170,
 	PrivateContext = 171,
 	PrivateCheck = 172,
+	RegExpProgram = 173,
+	RegExpCompile = 174,
+	RegExpGroup = 175,
+	RegExpInstruction = 176,
+	RegExpRange = 177,
+	RegExpMatch = 178,
+	RegExpPosition = 179,
+	RegExpIteration = 180,
+	RegExpCapture = 181,
+	RegExpResult = 182,
+	RegExpOperation = 183,
+	RegExpInstance = 184,
 }
 
 impl Kind {
@@ -375,6 +387,18 @@ impl Kind {
 			170 => Self::PrivateCompile,
 			171 => Self::PrivateContext,
 			172 => Self::PrivateCheck,
+			173 => Self::RegExpProgram,
+			174 => Self::RegExpCompile,
+			175 => Self::RegExpGroup,
+			176 => Self::RegExpInstruction,
+			177 => Self::RegExpRange,
+			178 => Self::RegExpMatch,
+			179 => Self::RegExpPosition,
+			180 => Self::RegExpIteration,
+			181 => Self::RegExpCapture,
+			182 => Self::RegExpResult,
+			183 => Self::RegExpOperation,
+			184 => Self::RegExpInstance,
 			_ => return None,
 		})
 	}

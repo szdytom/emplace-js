@@ -1,0 +1,574 @@
+use super::*;
+use crate::MemoryError;
+
+const PROGRAM: usize = 0;
+const INPUT: usize = 1;
+const GROUP: usize = 2;
+const CLASS_NODE: usize = 3;
+const MODE: usize = 0;
+const OFFSET: usize = 1;
+const DIGITS: usize = 2;
+const MINIMUM: usize = 4;
+const MAXIMUM: usize = 8;
+
+const FLAG_LIST: u8 = 0;
+const PATTERN_BODY: u8 = 1;
+const CHARACTER_CLASS: u8 = 2;
+const QUANTIFIER_MIN: u8 = 3;
+const QUANTIFIER_MAX: u8 = 4;
+
+const PARENT: usize = 0;
+const CHOICE: usize = 1;
+const JOIN: usize = 2;
+const TAIL: usize = 3;
+const LAST_ATOM: usize = 4;
+const LAST_CAPTURES: usize = 4;
+
+pub(super) enum Step {
+	Pending,
+	Invalid,
+	Done(Id),
+}
+
+pub(super) fn start(
+	heap: &mut Heap<'_>,
+	pattern: Id,
+	flags: Id,
+) -> Result<Id, MemoryError> {
+	heap.require(5)?;
+	let entry = heap.allocate(Op::Next.instruction())?;
+	let join = heap.allocate(Op::Accept.instruction())?;
+	let mut program = Record::new(Kind::RegExpProgram);
+	program.edges[PATTERN] = pattern;
+	program.edges[ENTRY] = entry;
+	let program = heap.allocate(program)?;
+	let mut group = Record::new(Kind::RegExpGroup);
+	group.edges = [Id::NONE, entry, join, entry, Id::NONE];
+	let mut compiler = Record::new(Kind::RegExpCompile);
+	compiler.edges[PROGRAM] = program;
+	compiler.edges[INPUT] = heap.read(flags).edges[0];
+	compiler.edges[GROUP] = heap.allocate(group)?;
+	heap.allocate(compiler)
+}
+
+fn seek(state: &mut Record, position: Position) {
+	state.edges[INPUT] = position.chunk;
+	state.data[OFFSET] = position.offset;
+}
+
+fn link(heap: &mut Heap<'_>, from: Id, to: Id) {
+	let mut node = heap.read(from);
+	node.edges[NEXT] = to;
+	heap.write(from, node);
+}
+
+fn choice(heap: &mut Heap<'_>, group_id: Id) -> Result<(), MemoryError> {
+	let mut group = heap.read(group_id);
+	let other = heap.allocate(Op::Next.instruction())?;
+	link(heap, group.edges[TAIL], group.edges[JOIN]);
+	let choice = group.edges[CHOICE];
+	let mut head = heap.read(choice);
+	head.data[0] = Op::Choice as u8;
+	head.edges[ALTERNATE] = other;
+	heap.write(choice, head);
+	group.edges[CHOICE] = other;
+	group.edges[TAIL] = other;
+	group.edges[LAST_ATOM] = Id::NONE;
+	heap.write(group_id, group);
+	Ok(())
+}
+
+fn begin_atom(
+	heap: &mut Heap<'_>,
+	group: &mut Record,
+	captures: u32,
+) -> Result<Id, MemoryError> {
+	let start = heap.allocate(Op::Next.instruction())?;
+	link(heap, group.edges[TAIL], start);
+	group.edges[LAST_ATOM] = start;
+	group.set_word(LAST_CAPTURES, captures);
+	Ok(start)
+}
+
+fn atom(
+	heap: &mut Heap<'_>,
+	state: Record,
+	program: Record,
+	node: Record,
+	quantifiable: bool,
+) -> Result<Id, MemoryError> {
+	heap.require(1 + u32::from(quantifiable))?;
+	let group_id = state.edges[GROUP];
+	let mut group = heap.read(group_id);
+	let start = if quantifiable {
+		begin_atom(heap, &mut group, program.word(CAPTURE_COUNT))?
+	} else {
+		group.edges[LAST_ATOM] = Id::NONE;
+		group.edges[TAIL]
+	};
+	let body = heap.allocate(node)?;
+	link(heap, start, body);
+	group.edges[TAIL] = body;
+	heap.write(group_id, group);
+	Ok(body)
+}
+
+fn open_group(
+	heap: &mut Heap<'_>,
+	state: &mut Record,
+	mut program: Record,
+	capturing: bool,
+) -> Result<(), MemoryError> {
+	heap.require(4 + u32::from(capturing))?;
+	let parent_id = state.edges[GROUP];
+	let mut parent = heap.read(parent_id);
+	let captures = program.word(CAPTURE_COUNT);
+	let start = begin_atom(heap, &mut parent, captures)?;
+	let entry = heap.allocate(Op::Next.instruction())?;
+	let join = if capturing {
+		let capture = captures + 1;
+		let mut head = Op::CaptureStart.instruction();
+		head.edges[NEXT] = entry;
+		head.set_word(ARGUMENT, capture);
+		let head = heap.allocate(head)?;
+		link(heap, start, head);
+		program.set_word(CAPTURE_COUNT, capture);
+		heap.write(state.edges[PROGRAM], program);
+		let mut tail = Op::CaptureEnd.instruction();
+		tail.set_word(ARGUMENT, capture);
+		tail
+	} else {
+		link(heap, start, entry);
+		Op::Next.instruction()
+	};
+	let join = heap.allocate(join)?;
+	parent.edges[TAIL] = join;
+	heap.write(parent_id, parent);
+	let mut group = Record::new(Kind::RegExpGroup);
+	group.edges = [parent_id, entry, join, entry, Id::NONE];
+	state.edges[GROUP] = heap.allocate(group)?;
+	Ok(())
+}
+
+fn repeat(
+	heap: &mut Heap<'_>,
+	state: &mut Record,
+	program: Record,
+	next: Position,
+	min: u32,
+	max: u32,
+) -> Result<bool, MemoryError> {
+	let group_id = state.edges[GROUP];
+	let mut group = heap.read(group_id);
+	let head = group.edges[LAST_ATOM];
+	if head == Id::NONE || min > max {
+		return Ok(false);
+	}
+	heap.require(2)?;
+	let (lazy, next) = match next.ascii(heap) {
+		Some((b'?', after)) => (true, after),
+		_ => (false, next),
+	};
+	let mut end = Op::RepeatEnd.instruction();
+	end.edges[NEXT] = head;
+	let end = heap.allocate(end)?;
+	let exit = heap.allocate(Op::Next.instruction())?;
+	link(heap, group.edges[TAIL], end);
+	let mut start = heap.read(head);
+	start.data[0] = Op::Repeat as u8;
+	start.data[NEGATED] = u8::from(lazy);
+	start.edges[ALTERNATE] = exit;
+	start.set_word(ARGUMENT, min);
+	start.set_word(LIMIT, max);
+	start.set_word(FIRST_CAPTURE, group.word(LAST_CAPTURES) + 1);
+	start.set_word(END_CAPTURE, program.word(CAPTURE_COUNT) + 1);
+	heap.write(head, start);
+	group.edges[TAIL] = exit;
+	group.edges[LAST_ATOM] = Id::NONE;
+	heap.write(group_id, group);
+	state.data[MODE] = PATTERN_BODY;
+	seek(state, next);
+	Ok(true)
+}
+
+fn hex(
+	heap: &Heap<'_>,
+	mut position: Position,
+	digits: usize,
+) -> Option<(u32, Position)> {
+	let mut value = 0;
+	for _ in 0..digits {
+		let (digit, next) = position.ascii(heap)?;
+		value = value * 16 + char::from(digit).to_digit(16)?;
+		position = next;
+	}
+	Some((value, position))
+}
+
+fn escaped_point(
+	heap: &Heap<'_>,
+	mut position: Position,
+) -> Option<(u32, Position)> {
+	let mut value = 0;
+	for digits in 0..=6 {
+		let (digit, next) = position.ascii(heap)?;
+		if digit == b'}' {
+			return (digits != 0 && value <= 0x10ffff).then_some((value, next));
+		}
+		value = value * 16 + char::from(digit).to_digit(16)?;
+		position = next;
+	}
+	None
+}
+
+fn escape(
+	heap: &Heap<'_>,
+	position: Position,
+	unicode: bool,
+	class: bool,
+) -> Option<(Character, Position)> {
+	let (symbol, next) = position.read(heap, unicode)?;
+	let byte = u8::try_from(symbol).ok().filter(u8::is_ascii);
+	let class_kind = match byte {
+		Some(b'd' | b'D') => Some(CharacterKind::Digit),
+		Some(b'w' | b'W') => Some(CharacterKind::Word),
+		Some(b's' | b'S') => Some(CharacterKind::Space),
+		_ => None,
+	};
+	if let Some(kind) = class_kind {
+		return Some((
+			Character {
+				kind,
+				negated: byte.unwrap().is_ascii_uppercase(),
+				value: 0,
+			},
+			next,
+		));
+	}
+	let (value, after) = match byte {
+		Some(b'f') => (0x0c, next),
+		Some(b'n') => (0x0a, next),
+		Some(b'r') => (0x0d, next),
+		Some(b't') => (0x09, next),
+		Some(b'v') => (0x0b, next),
+		Some(b'b') if class => (0x08, next),
+		Some(b'0')
+			if !next
+				.ascii(heap)
+				.is_some_and(|(digit, _)| digit.is_ascii_digit()) =>
+		{
+			(0, next)
+		}
+		Some(b'x') => hex(heap, next, 2)?,
+		Some(b'u') => match (unicode, next.ascii(heap)) {
+			(true, Some((b'{', digits))) => escaped_point(heap, digits)?,
+			_ => hex(heap, next, 4)?,
+		},
+		Some(b'c') => {
+			let (letter, after) = next.ascii(heap)?;
+			if !letter.is_ascii_alphabetic() {
+				return None;
+			}
+			(u32::from(letter % 32), after)
+		}
+		Some(b'0'..=b'9') => return None,
+		_ if !unicode
+			|| byte.is_some_and(|byte| {
+				b"^$\\.*+?()[]{}|/".contains(&byte) || class && byte == b'-'
+			}) =>
+		{
+			(symbol, next)
+		}
+		_ => return None,
+	};
+	Some((Character::literal(value), after))
+}
+
+fn class_character(
+	heap: &Heap<'_>,
+	position: Position,
+	unicode: bool,
+) -> Option<(Character, Position)> {
+	match position.read(heap, unicode)? {
+		(0x5c, next) => escape(heap, next, unicode, true),
+		(value, next) => Some((Character::literal(value), next)),
+	}
+}
+
+fn class_step(
+	heap: &mut Heap<'_>,
+	state: &mut Record,
+	position: Position,
+	unicode: bool,
+) -> Result<bool, MemoryError> {
+	if let Some((b']', next)) = position.ascii(heap) {
+		seek(state, next);
+		state.data[MODE] = PATTERN_BODY;
+		state.edges[CLASS_NODE] = Id::NONE;
+		return Ok(true);
+	}
+	let Some((first, next)) = class_character(heap, position, unicode) else {
+		return Ok(false);
+	};
+	let (end, after) = if let Some((b'-', end)) = next.ascii(heap)
+		&& end.chunk != Id::NONE
+		&& !matches!(end.ascii(heap), Some((b']', _)))
+	{
+		let Some((last, after)) = class_character(heap, end, unicode) else {
+			return Ok(false);
+		};
+		if !matches!(
+			(first.kind, last.kind),
+			(CharacterKind::Literal, CharacterKind::Literal)
+		) || first.value > last.value
+		{
+			return Ok(false);
+		}
+		(last.value, after)
+	} else {
+		(first.value, next)
+	};
+	let node = state.edges[CLASS_NODE];
+	let mut class = heap.read(node);
+	class.edges[ALTERNATE] =
+		heap.allocate(first.node(end, class.edges[ALTERNATE]))?;
+	heap.write(node, class);
+	seek(state, after);
+	Ok(true)
+}
+
+pub(super) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
+	let mut state = heap.read(id);
+	let program_id = state.edges[PROGRAM];
+	let mut program = heap.read(program_id);
+	let position = Position {
+		chunk: state.edges[INPUT],
+		offset: state.data[OFFSET],
+	};
+	let flags = program.data[PROGRAM_FLAGS];
+	let unicode = flags & UNICODE_MODE != 0;
+	if state.data[MODE] == FLAG_LIST {
+		if position.chunk == Id::NONE {
+			state.data[MODE] = PATTERN_BODY;
+			state.edges[INPUT] = heap.read(program.edges[PATTERN]).edges[0];
+		} else if let Some((byte, next)) = position.ascii(heap)
+			&& let Some(index) = FLAGS.iter().position(|&flag| flag == byte)
+		{
+			let flag = 1 << index;
+			if flags & flag != 0 || flag & UNICODE_MODE != 0 && unicode {
+				return Ok(Step::Invalid);
+			}
+			program.data[PROGRAM_FLAGS] |= flag;
+			heap.write(program_id, program);
+			seek(&mut state, next);
+		} else {
+			return Ok(Step::Invalid);
+		}
+	} else if state.data[MODE] == CHARACTER_CLASS {
+		if !class_step(heap, &mut state, position, unicode)? {
+			return Ok(Step::Invalid);
+		}
+	} else if state.data[MODE] != PATTERN_BODY {
+		if !quantifier_step(heap, &mut state, program, position)? {
+			return Ok(Step::Invalid);
+		}
+	} else if let Some((point, next)) = position.read(heap, unicode) {
+		if !pattern_step(heap, &mut state, program, point, next, unicode)? {
+			return Ok(Step::Invalid);
+		}
+	} else {
+		let group = heap.read(state.edges[GROUP]);
+		if group.edges[PARENT] != Id::NONE {
+			return Ok(Step::Invalid);
+		}
+		link(heap, group.edges[TAIL], group.edges[JOIN]);
+		program.data[PROGRAM_READY] = 1;
+		heap.write(program_id, program);
+		return Ok(Step::Done(program_id));
+	}
+	heap.write(id, state);
+	Ok(Step::Pending)
+}
+
+pub(super) fn valid(heap: &Heap<'_>, record: Record) -> bool {
+	match record.kind {
+		Kind::RegExpCompile => {
+			let position = Position {
+				chunk: record.edges[INPUT],
+				offset: record.data[OFFSET],
+			};
+			is(heap, record.edges[PROGRAM], Kind::RegExpProgram)
+				&& position.valid(heap)
+				&& is(heap, record.edges[GROUP], Kind::RegExpGroup)
+				&& record.edges[4] == Id::NONE
+				&& record.data[DIGITS] <= 1
+				&& record.data[MODE] <= QUANTIFIER_MAX
+				&& if record.data[MODE] == CHARACTER_CLASS {
+					heap.get(record.edges[CLASS_NODE]).is_some_and(|node| {
+						node.kind == Kind::RegExpInstruction
+							&& node.data[0] == Op::Class as u8
+					})
+				} else {
+					record.edges[CLASS_NODE] == Id::NONE
+				}
+		}
+		Kind::RegExpGroup => {
+			optional(heap, record.edges[PARENT], Kind::RegExpGroup)
+				&& record.edges[CHOICE..=TAIL]
+					.iter()
+					.all(|&id| is(heap, id, Kind::RegExpInstruction))
+				&& optional(
+					heap,
+					record.edges[LAST_ATOM],
+					Kind::RegExpInstruction,
+				)
+				&& record.word(LAST_CAPTURES) < heap.end()
+		}
+		_ => false,
+	}
+}
+
+fn quantifier_step(
+	heap: &mut Heap<'_>,
+	state: &mut Record,
+	program: Record,
+	position: Position,
+) -> Result<bool, MemoryError> {
+	let Some((byte, next)) = position.ascii(heap) else {
+		return Ok(false);
+	};
+	let minimum = state.data[MODE] == QUANTIFIER_MIN;
+	match byte {
+		b'0'..=b'9' => {
+			let field = if minimum { MINIMUM } else { MAXIMUM };
+			let count = state
+				.word(field)
+				.saturating_mul(10)
+				.saturating_add(u32::from(byte - b'0'));
+			state.set_word(field, count);
+			state.data[DIGITS] = 1;
+		}
+		b',' if minimum && state.data[DIGITS] != 0 => {
+			state.data[MODE] = QUANTIFIER_MAX;
+			state.data[DIGITS] = 0;
+		}
+		b'}' if !minimum || state.data[DIGITS] != 0 => {
+			let min = state.word(MINIMUM);
+			let max = if minimum {
+				min
+			} else if state.data[DIGITS] == 0 {
+				u32::MAX
+			} else {
+				state.word(MAXIMUM)
+			};
+			return repeat(heap, state, program, next, min, max);
+		}
+		_ => return Ok(false),
+	}
+	seek(state, next);
+	Ok(true)
+}
+
+fn pattern_step(
+	heap: &mut Heap<'_>,
+	state: &mut Record,
+	program: Record,
+	point: u32,
+	mut next: Position,
+	unicode: bool,
+) -> Result<bool, MemoryError> {
+	match u8::try_from(point).ok() {
+		Some(b'|') => choice(heap, state.edges[GROUP])?,
+		Some(b'(') => {
+			let capturing = if let Some((b'?', prefix)) = next.ascii(heap) {
+				let Some((b':', body)) = prefix.ascii(heap) else {
+					return Ok(false);
+				};
+				next = body;
+				false
+			} else {
+				true
+			};
+			open_group(heap, state, program, capturing)?;
+		}
+		Some(b')') => {
+			let group = heap.read(state.edges[GROUP]);
+			if group.edges[PARENT] == Id::NONE {
+				return Ok(false);
+			}
+			link(heap, group.edges[TAIL], group.edges[JOIN]);
+			state.edges[GROUP] = group.edges[PARENT];
+		}
+		Some(byte @ (b'*' | b'+' | b'?')) => {
+			let minimum = u32::from(byte == b'+');
+			let maximum = if byte == b'?' { 1 } else { u32::MAX };
+			return repeat(heap, state, program, next, minimum, maximum);
+		}
+		Some(b'{') => {
+			if heap.read(state.edges[GROUP]).edges[LAST_ATOM] == Id::NONE {
+				return Ok(false);
+			}
+			state.data[MODE] = QUANTIFIER_MIN;
+			state.data[DIGITS] = 0;
+			state.set_word(MINIMUM, 0);
+			state.set_word(MAXIMUM, 0);
+		}
+		Some(b'[') => {
+			let mut node = Op::Class.instruction();
+			if let Some((b'^', after)) = next.ascii(heap) {
+				node.data[NEGATED] = 1;
+				next = after;
+			}
+			state.edges[CLASS_NODE] = atom(heap, *state, program, node, true)?;
+			state.data[MODE] = CHARACTER_CLASS;
+		}
+		Some(b'.') => {
+			atom(heap, *state, program, Op::Any.instruction(), true)?;
+		}
+		Some(b'^' | b'$') => {
+			let assertion = if point == u32::from(b'^') {
+				Op::LineStart
+			} else {
+				Op::LineEnd
+			};
+			atom(heap, *state, program, assertion.instruction(), false)?;
+		}
+		Some(b'\\')
+			if let Some((boundary @ (b'b' | b'B'), after)) =
+				next.ascii(heap) =>
+		{
+			let mut node = Op::WordBoundary.instruction();
+			node.data[NEGATED] = u8::from(boundary == b'B');
+			atom(heap, *state, program, node, false)?;
+			next = after;
+		}
+		Some(b']' | b'}') if unicode => return Ok(false),
+		byte => {
+			let character = if byte == Some(b'\\') {
+				let Some((character, after)) =
+					escape(heap, next, unicode, false)
+				else {
+					return Ok(false);
+				};
+				next = after;
+				character
+			} else {
+				Character::literal(point)
+			};
+			let node = if matches!(character.kind, CharacterKind::Literal) {
+				let mut node = Op::Character.instruction();
+				node.set_word(ARGUMENT, character.value);
+				node
+			} else {
+				heap.require(3)?;
+				let mut node = Op::Class.instruction();
+				node.edges[ALTERNATE] =
+					heap.allocate(character.node(0, Id::NONE))?;
+				node
+			};
+			atom(heap, *state, program, node, true)?;
+		}
+	}
+	seek(state, next);
+	Ok(true)
+}

@@ -64,6 +64,7 @@ mod promise;
 mod property_definition;
 mod property_keys;
 mod reaction;
+mod regexp;
 mod string_assembly;
 mod string_index;
 mod string_raw;
@@ -303,7 +304,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 211;
+const VERSION: u32 = 212;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -733,6 +734,18 @@ impl<'mem> Interpreter<'mem> {
 					Kind::PrivateCompile
 					| Kind::PrivateContext
 					| Kind::PrivateCheck => compiler::valid_private(&heap, record),
+					Kind::RegExpProgram
+					| Kind::RegExpCompile
+					| Kind::RegExpGroup
+					| Kind::RegExpInstruction
+					| Kind::RegExpRange
+					| Kind::RegExpMatch
+					| Kind::RegExpPosition
+					| Kind::RegExpIteration
+					| Kind::RegExpCapture
+					| Kind::RegExpResult
+					| Kind::RegExpOperation
+					| Kind::RegExpInstance => regexp::valid(&heap, record),
 					Kind::Global | Kind::Native => native::valid(&heap, record),
 					Kind::ModuleGraph
 					| Kind::Module
