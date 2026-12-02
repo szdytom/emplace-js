@@ -48,6 +48,11 @@ struct HarnessHelper {
 
 const ADDITIONAL_HELPERS: &[HarnessHelper] = &[
 	HarnessHelper {
+		option: "bigint-typed-arrays",
+		file: "testBigIntTypedArray.js",
+		bindings: &["TypedArray", "testWithBigIntTypedArrayConstructors"],
+	},
+	HarnessHelper {
 		option: "hex-strings",
 		file: "decimalToHexString.js",
 		bindings: &["decimalToHexString", "decimalToPercentHexString"],
@@ -250,7 +255,11 @@ fn install_assertions(
 	if includes.nans {
 		names.push("NaNs");
 	}
-	names.extend(includes.helpers().flat_map(|helper| helper.bindings));
+	for &name in includes.helpers().flat_map(|helper| helper.bindings) {
+		if !names.contains(&name) {
+			names.push(name);
+		}
+	}
 	source.push_str("export {");
 	source.push_str(&names.join(", "));
 	source.push_str("};\n");

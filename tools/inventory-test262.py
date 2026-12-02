@@ -44,6 +44,7 @@ HARNESS_OPTIONS = {
     "asyncHelpers.js": "async-helpers",
     "detachArrayBuffer.js": "detach-buffer",
     "testTypedArray.js": "typed-arrays",
+    "testBigIntTypedArray.js": "bigint-typed-arrays",
     "byteConversionValues.js": "byte-conversions",
     "nans.js": "nans",
     "decimalToHexString.js": "hex-strings",

@@ -68,9 +68,10 @@ request `asyncHelpers.js` can call `asyncTest` and
 The runner provides `$262.detachArrayBuffer` through the interpreter's
 buffer transfer operation and loads the pinned detachment helper for
 cases that request it. [Pinned detachment helper](https://github.com/tc39/test262/blob/6a73fa8f114611269ce4442e8f19a31239cb3827/harness/detachArrayBuffer.js)
-The runner loads the pinned helpers for numeric typed-array
+The runner loads the pinned helpers for Number and BigInt typed-array
 constructors, byte conversion cases, and NaN samples when requested.
 [Typed-array helper](https://github.com/tc39/test262/blob/6a73fa8f114611269ce4442e8f19a31239cb3827/harness/testTypedArray.js),
+[BigInt typed-array helper](https://github.com/tc39/test262/blob/6a73fa8f114611269ce4442e8f19a31239cb3827/harness/testBigIntTypedArray.js),
 [byte conversion values](https://github.com/tc39/test262/blob/6a73fa8f114611269ce4442e8f19a31239cb3827/harness/byteConversionValues.js),
 [NaN samples](https://github.com/tc39/test262/blob/6a73fa8f114611269ce4442e8f19a31239cb3827/harness/nans.js)
 Cases requesting decimal-to-hex formatting, promise comparisons, iterator
