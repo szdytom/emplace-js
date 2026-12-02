@@ -244,6 +244,9 @@ pub(crate) enum Kind {
 	BuiltinRegistry = 216,
 	PromiseSpecies = 217,
 	PromiseFinallyContext = 218,
+	RegExpSetCompile = 219,
+	RegExpSetExpression = 220,
+	RegExpSetMatch = 221,
 }
 
 impl Kind {
@@ -467,6 +470,9 @@ impl Kind {
 			216 => Self::BuiltinRegistry,
 			217 => Self::PromiseSpecies,
 			218 => Self::PromiseFinallyContext,
+			219 => Self::RegExpSetCompile,
+			220 => Self::RegExpSetExpression,
+			221 => Self::RegExpSetMatch,
 			_ => return None,
 		})
 	}

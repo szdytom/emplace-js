@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 265 |
+| 8 | 4 | Format version, currently 266 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -210,7 +210,7 @@ All payload integers are unsigned unless otherwise specified.
 | 176 | RegExp instruction | Next instruction, optional alternate instruction or class range list or lookahead end, preceding unvalidated backreference, unresolved reference name or disjunction join, preceding alternative separator | Operation at 0, negated or lazy flag at 1, effective `i`, `m`, and `s` flags at 2, 32-bit character, capture number, or repetition minimum at 4. A repetition also records its maximum at 8 and the capture interval to clear at 12 and 16. A separator records the capture counts before the disjunction and at the separator at 4 and 8. The join records the final capture number at 20. |
 | 177 | RegExp class range | Next range | Character kind at 0, negation at 1, 32-bit inclusive range endpoints at 4 and 8, or a Unicode 16.0.0 property table index at 4 |
 | 178 | RegExp match | Program, input text, candidate start chunk, active match position, first saved alternative | Phase at 0, candidate chunk offset at 1, 32-bit candidate index, previous input point, and requested start index at 4, 8, and 12 |
-| 179 | RegExp match position | Instruction, input chunk, capture history, containing repetition or assertion, optional class range or backreference scan cursor or next saved alternative | Input offset at 0, scan state at 1, assertion fallback flag at 3, 32-bit code unit index and previous input point at 4 and 8. Backreference scans retain the capture end or the remaining code unit count at 12, and their text cursor offset at 2. |
+| 179 | RegExp match position | Instruction, input chunk, capture history, containing repetition or assertion, optional class range, set match frame, backreference scan cursor, or next saved alternative | Input offset at 0, scan state at 1, assertion fallback flag at 3, 32-bit code unit index and previous input point at 4 and 8. Backreference scans retain the capture end or the remaining code unit count at 12, and their text cursor offset at 2. |
 | 180 | RegExp repetition | Containing repetition or assertion, repetition instruction | 32-bit iteration count and start index at 4 and 8 |
 | 181 | RegExp capture event | Previous event, input chunk when opening a capture | Event kind at 0, opening input offset at 1, 32-bit group number or first group to clear at 4, and 32-bit input position or exclusive group bound at 8 |
 | 182 | RegExp result construction | Result array, optional indices array, capture event cursor or named capture or update, optional text writer or result item cursor, input chunk or indices item cursor | Phase at 0, source offset at 1, and 32-bit capture number, capture start and end, and input cursor index at 4, 8, 12, and 16 |
@@ -250,6 +250,9 @@ All payload integers are unsigned unless otherwise specified.
 | 216 | Builtin registry | Optional builtin function list, optional Math, JSON, and Reflect objects, optional source for the shared function name property key | |
 | 217 | Promise species preparation | Receiver operand, optional constructor operand, optional result capability | Phase at 0 and finally flag at 1 |
 | 218 | Promise finally callback context | Optional species constructor operand, callable operand | |
+| 219 | RegExp Unicode set compiler | Optional containing set frame, partial set expression, root class instruction if this is the outermost frame | Expression mode at 0, pending operator operand at 1, nested complement flag at 2 |
+| 220 | RegExp Unicode set expression | Left and right operands, each a set expression, a character range list, or empty | Operation at 0 with union (2), intersection (3), subtraction (4), or complement (5) |
+| 221 | RegExp Unicode set match frame | Optional parent frame, current set expression, optional range cursor | Operand selection or application phase at 0 and Boolean result at 1 |
 
 ## Evaluation state
 

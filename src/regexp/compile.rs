@@ -441,6 +441,32 @@ fn class_character(
 	}
 }
 
+pub(super) fn class_range(
+	heap: &Heap<'_>,
+	position: Position,
+	flags: u8,
+) -> Option<(Character, Option<u32>, Position)> {
+	let (first, next) = class_character(heap, position, flags)?;
+	let (end, after) = if let Some((b'-', end)) = next.ascii(heap)
+		&& end.chunk != Id::NONE
+		&& !end.ascii(heap).is_some_and(|(byte, _)| {
+			byte == b']' || byte == b'-' && flags & UNICODE_SETS != 0
+		}) {
+		let (last, after) = class_character(heap, end, flags)?;
+		if !matches!(
+			(first.kind, last.kind),
+			(CharacterKind::Literal, CharacterKind::Literal)
+		) || first.value > last.value
+		{
+			return None;
+		}
+		(Some(last.value), after)
+	} else {
+		(None, next)
+	};
+	Some((first, end, after))
+}
+
 fn class_step(
 	heap: &mut Heap<'_>,
 	state: &mut Record,
@@ -453,31 +479,14 @@ fn class_step(
 		state.edges[CLASS_NODE] = Id::NONE;
 		return Ok(true);
 	}
-	let Some((first, next)) = class_character(heap, position, flags) else {
+	let Some((first, end, after)) = class_range(heap, position, flags) else {
 		return Ok(false);
-	};
-	let (end, after) = if let Some((b'-', end)) = next.ascii(heap)
-		&& end.chunk != Id::NONE
-		&& !matches!(end.ascii(heap), Some((b']', _)))
-	{
-		let Some((last, after)) = class_character(heap, end, flags) else {
-			return Ok(false);
-		};
-		if !matches!(
-			(first.kind, last.kind),
-			(CharacterKind::Literal, CharacterKind::Literal)
-		) || first.value > last.value
-		{
-			return Ok(false);
-		}
-		(last.value, after)
-	} else {
-		(first.value, next)
 	};
 	let node = state.edges[CLASS_NODE];
 	let mut class = heap.read(node);
-	class.edges[ALTERNATE] =
-		heap.allocate(first.node(end, class.edges[ALTERNATE]))?;
+	class.edges[ALTERNATE] = heap.allocate(
+		first.node(end.unwrap_or(first.value), class.edges[ALTERNATE]),
+	)?;
 	heap.write(node, class);
 	seek(state, after);
 	Ok(true)
@@ -518,7 +527,25 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			return Ok(Step::Invalid);
 		}
 	} else if state.data[MODE] == CHARACTER_CLASS {
-		if !class_step(heap, &mut state, position, flags)? {
+		if flags & UNICODE_SETS != 0 {
+			match class_set::compile(
+				heap,
+				state.edges[CLASS_NODE],
+				position,
+				flags,
+			)? {
+				class_set::Compile::Advance { frame, input } => {
+					state.edges[CLASS_NODE] = frame;
+					seek(&mut state, input);
+				}
+				class_set::Compile::Close(input) => {
+					state.edges[CLASS_NODE] = Id::NONE;
+					state.data[MODE] = PATTERN_BODY;
+					seek(&mut state, input);
+				}
+				class_set::Compile::Invalid => return Ok(Step::Invalid),
+			}
+		} else if !class_step(heap, &mut state, position, flags)? {
 			return Ok(Step::Invalid);
 		}
 	} else if state.data[MODE] == DECIMAL_ESCAPE {
@@ -595,11 +622,24 @@ pub(super) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& (record.data[MODE] != DECIMAL_ESCAPE
 					|| record.word(MINIMUM) != 0)
 				&& match record.data[MODE] {
-					CHARACTER_CLASS => instruction_is(
-						heap,
-						record.edges[CLASS_NODE],
-						Op::Class,
-					),
+					CHARACTER_CLASS => {
+						if heap.read(record.edges[PROGRAM]).data[PROGRAM_FLAGS]
+							& UNICODE_SETS
+							!= 0
+						{
+							is(
+								heap,
+								record.edges[CLASS_NODE],
+								Kind::RegExpSetCompile,
+							)
+						} else {
+							instruction_is(
+								heap,
+								record.edges[CLASS_NODE],
+								Op::Class,
+							)
+						}
+					}
 					CAPTURE_IDENTIFIER..=CHECK_CAPTURE_NAME => {
 						names::has_parser(heap, record.edges[CLASS_NODE])
 					}
@@ -996,7 +1036,14 @@ fn pattern_step(
 				node.data[NEGATED] = 1;
 				next = after;
 			}
-			state.edges[CLASS_NODE] = atom(heap, *state, program, node, true)?;
+			let sets = program.data[PROGRAM_FLAGS] & UNICODE_SETS != 0;
+			heap.require(2 + u32::from(sets))?;
+			let class = atom(heap, *state, program, node, true)?;
+			state.edges[CLASS_NODE] = if sets {
+				class_set::start(heap, class, Id::NONE, false)?
+			} else {
+				class
+			};
 			state.data[MODE] = CHARACTER_CLASS;
 		}
 		Some(b'.') => {

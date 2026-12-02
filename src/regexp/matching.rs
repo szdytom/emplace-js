@@ -30,6 +30,7 @@ const CLASS_RANGES: u8 = 1;
 const REFERENCE_END: u8 = 2;
 const REFERENCE_START: u8 = 3;
 const REFERENCE_TEXT: u8 = 4;
+const CLASS_SET: u8 = 5;
 
 const REPEAT_PARENT: usize = 0;
 const REPEAT_INSTRUCTION: usize = 1;
@@ -175,7 +176,7 @@ fn in_range(point: u32, first: u32, last: u32, flags: u8) -> bool {
 		})
 }
 
-fn range_matches(range: Record, point: u32, flags: u8) -> bool {
+pub(super) fn range_matches(range: Record, point: u32, flags: u8) -> bool {
 	let negated = range.data[NEGATED] != 0;
 	let matched = match range.data[0] {
 		value if value == CharacterKind::Literal as u8 => {
@@ -492,9 +493,22 @@ pub(super) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			point.is_some_and(|point| flags & DOT_ALL != 0 || !line(point))
 		}
 		Op::Class => {
-			let Some(matched) =
+			let matched = if node.data[CLASS_SET_NODE] == 0 {
 				class_step(heap, &mut position, node, point, flags)
-			else {
+			} else if let Some(point) = point {
+				position.data[SCAN] = CLASS_SET;
+				class_set::match_step(
+					heap,
+					&mut position.edges[SCAN_OR_NEXT_CHOICE],
+					node.edges[ALTERNATE],
+					point,
+					flags,
+				)?
+				.map(|included| included != (node.data[NEGATED] != 0))
+			} else {
+				Some(false)
+			};
+			let Some(matched) = matched else {
 				heap.write(current, position);
 				return Ok(Step::Pending);
 			};
@@ -675,6 +689,17 @@ pub(super) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							&& record.edges[SCAN_OR_NEXT_CHOICE] != Id::NONE
 							&& reference_cursor(record).valid(heap)
 							&& record.word(REFERENCE_COUNT) != 0
+					}
+					CLASS_SET => {
+						is(
+							heap,
+							record.edges[SCAN_OR_NEXT_CHOICE],
+							Kind::RegExpSetMatch,
+						) && heap.get(instruction).is_some_and(|node| {
+							node.kind == Kind::RegExpInstruction
+								&& node.data[0] == Op::Class as u8
+								&& node.data[CLASS_SET_NODE] == 1
+						})
 					}
 					_ => false,
 				}

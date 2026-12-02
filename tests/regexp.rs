@@ -49,6 +49,49 @@ fn regexp_unicode_properties_and_simple_case_folds_survive_snapshots() {
 }
 
 #[test]
+fn regexp_unicode_set_operators_resume_nested_classes_and_backtracking() {
+	let mut memory = vec![0; 256 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(r#"
+		const consonants = /[[a-z]--[aeiou]]+/v;
+		if (consonants.exec('aeu green')[0] !== 'gr') throw 1;
+		const letters = /[\p{Letter}&&[^\p{ASCII}]]+/v;
+		if (letters.exec('xπ漢2')[0] !== 'π漢' || letters.test('abc123')) throw 2;
+		if (!/^[a-z&&b]$/u.test('&') ||
+		    /[[\p{ASCII}&&\p{Letter}]--[a-z]]/vi.test('A')) throw 3;
+		const remaining = /[[A-Z]--[B-D]--[X-Z]]+/v;
+		if (remaining.exec('BCWZ')[0] !== 'W') throw 4;
+		if (!/^[[a&&a][b--c]d]+$/v.test('abbaad') ||
+		    !/^[^[a&&b]]$/v.test('\n') || /[^[]]/v.test('')) throw 5;
+		if (!/^([[a-z]--[m-z]]+)([a-c])$/v.test('abc')) throw 6;
+		const match = /[[\u{1F600}-\u{1F602}]--[\u{1F601}]]/dv.exec('😁😂');
+		if (match[0] !== '😂' || match.indices[0][0] !== 2 || match.indices[0][1] !== 4) throw 7;
+		for (const pattern of ['[a-z&&a]', '[a&&b-z]', '[a&&b--c]', '[ab&&a]',
+		                       '[a&&bc]', '[a&&]', '[&&a]', '[a&&&]', '[[a]', '[a--]']) {
+			try { new RegExp(pattern, 'v'); throw 8; }
+			catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+		}
+		throw 42;
+	"#).unwrap();
+	for _ in 0..2000 {
+		let status = interpreter.step(17);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &image).unwrap();
+	}
+	panic!("Unicode set matching did not finish");
+}
+
+#[test]
 fn regexp_match_all_iterator_preserves_species_and_abrupt_completion() {
 	let mut memory = vec![0; 512 * 1024];
 	let mut destination = vec![0; memory.len()];

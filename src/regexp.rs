@@ -1,3 +1,4 @@
+mod class_set;
 mod compile;
 pub(crate) mod derived;
 mod escape;
@@ -57,6 +58,7 @@ const FIRST_CAPTURE: usize = 12;
 const END_CAPTURE: usize = 16;
 const NEGATED: usize = 1;
 const LOCAL_FLAGS: usize = 2;
+const CLASS_SET_NODE: usize = 3;
 
 const INSTANCE_PROGRAM: usize = 0;
 const LAST_INDEX: usize = 1;
@@ -374,11 +376,19 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						record.edges[NEXT] == Id::NONE
 							&& record.edges[ALTERNATE] == Id::NONE
 					}
-					Op::Class => optional(
-						heap,
-						record.edges[ALTERNATE],
-						Kind::RegExpRange,
-					),
+					Op::Class => match record.data[CLASS_SET_NODE] {
+						0 => optional(
+							heap,
+							record.edges[ALTERNATE],
+							Kind::RegExpRange,
+						),
+						1 => is(
+							heap,
+							record.edges[ALTERNATE],
+							Kind::RegExpSetExpression,
+						),
+						_ => false,
+					},
 					Op::Choice | Op::Repeat => {
 						is(heap, record.edges[NEXT], Kind::RegExpInstruction)
 							&& is(
@@ -429,6 +439,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& record.edges[1..].iter().all(|&edge| edge == Id::NONE)
 		}
 		Kind::RegExpCompile | Kind::RegExpGroup => compile::valid(heap, record),
+		Kind::RegExpSetCompile
+		| Kind::RegExpSetExpression
+		| Kind::RegExpSetMatch => class_set::valid(heap, record),
 		Kind::RegExpMatch
 		| Kind::RegExpPosition
 		| Kind::RegExpIteration
