@@ -134,9 +134,10 @@ pub(crate) fn start(
 			ESCAPE_START
 		}
 		Builtin::RegExpToString => READ_SOURCE,
-		Builtin::RegExpSearch | Builtin::StringSearchRegExp => {
-			super::search::entry(builtin)
-		}
+		Builtin::RegExpSearch
+		| Builtin::StringSearchRegExp
+		| Builtin::StringMatchRegExp => super::search::entry(builtin),
+		Builtin::RegExpMatch => super::symbol_match::ENTRY,
 		_ => unreachable!(),
 	};
 	heap.allocate(state)
@@ -181,8 +182,11 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 	let second = state.edges[SECOND];
 	let cursor = state.edges[CURSOR];
 	let builtin = Builtin::decode(state.data[BUILTIN]).unwrap();
+	if builtin == Builtin::RegExpMatch {
+		return super::symbol_match::step(heap, id, state);
+	}
 	if super::search::supports(builtin) {
-		return super::search::step(heap, id, state);
+		return super::search::step(heap, id, state, builtin);
 	}
 	let test = builtin == Builtin::RegExpTest;
 	let instance = backing(heap, first);
@@ -285,12 +289,12 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			let flags = program.data[PROGRAM_FLAGS];
 			let update = flags & (GLOBAL | STICKY) != 0;
 			if cursor == Id::NONE {
-				let seek = if update { state.word(START) } else { 0 };
-				if seek > heap.read(second).word(0) {
+				let seek = if update { state.number(START) } else { 0 };
+				if seek > u64::from(heap.read(second).word(0)) {
 					miss(heap, first, instance, flags, test)
 				} else {
 					state.edges[CURSOR] =
-						matching::start(heap, program_id, second, seek)?;
+						matching::start(heap, program_id, second, seek as u32)?;
 					Step::Pending
 				}
 			} else {
@@ -482,6 +486,10 @@ fn source_step(
 pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) {
 	let mut state = heap.read(id);
 	let builtin = Builtin::decode(state.data[BUILTIN]).unwrap();
+	if builtin == Builtin::RegExpMatch {
+		super::symbol_match::receive(heap, id, state, slot);
+		return;
+	}
 	if super::search::supports(builtin) {
 		super::search::receive(heap, id, state, slot);
 		return;
@@ -571,7 +579,7 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) {
 		}
 		INDEX_NUMBER => {
 			let number = Value::decode(&value).unwrap().numeric();
-			state.set_word(START, number as u32);
+			state.set_number(START, crate::apply_arguments::to_length(number));
 			MATCH
 		}
 		FLAGS_PROPERTIES => {
@@ -610,6 +618,9 @@ pub(super) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 	else {
 		return false;
 	};
+	if builtin == Builtin::RegExpMatch {
+		return super::symbol_match::valid(heap, state);
+	}
 	if super::search::supports(builtin) {
 		return super::search::valid(heap, state, builtin);
 	}

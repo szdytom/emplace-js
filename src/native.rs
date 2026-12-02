@@ -3250,7 +3250,9 @@ pub(crate) fn step<C>(
 			| Builtin::RegExpEscape
 			| Builtin::RegExpToString
 			| Builtin::RegExpSearch
-			| Builtin::StringSearchRegExp) => {
+			| Builtin::StringSearchRegExp
+			| Builtin::RegExpMatch
+			| Builtin::StringMatchRegExp) => {
 				let cursor = frame.edges[NAME_CURSOR];
 				let outcome = if cursor == Id::NONE {
 					Outcome::StartRegExp {

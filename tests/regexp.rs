@@ -353,6 +353,104 @@ fn regexp_search_resumes_symbol_dispatch_and_index_restoration() {
 }
 
 #[test]
+fn regexp_symbol_match_resumes_global_results_and_unicode_index_advance() {
+	let source = r#"
+		const nonGlobal = 'abba'.match(/(b+)/d);
+		if (nonGlobal[1] !== 'bb' || nonGlobal.index !== 1 || nonGlobal.indices[1][1] !== 3) throw 1;
+		const global = /a/g;
+		global.lastIndex = 20;
+		const results = 'banana'.match(global);
+		if (results.length !== 3 || results[2] !== 'a' || results.index !== undefined ||
+		    global.lastIndex !== 0 || 'abc'.match('z') !== null ||
+		    'a'.match()[0] !== '') throw 2;
+		if ('😀x'.match(/(?:)/gu).length !== 3 ||
+		    '😀x'.match(/(?:)/gv).length !== 3 ||
+		    '😀x'.match(/(?:)/g).length !== 4) throw 3;
+		const match = RegExp.prototype[Symbol.match];
+		let events = '';
+		let calls = 0;
+		let current;
+		const receiver = {
+			get flags() {
+				events += 'flags;';
+				return { toString() { events += 'flagText;'; return 'arbitrarygv'; } };
+			},
+			get lastIndex() {
+				events += 'lastIndex;';
+				return { valueOf() { events += 'number;'; return current; } };
+			},
+			set lastIndex(index) {
+				events += 'set' + index + ';';
+				current = index;
+			},
+			get exec() {
+				events += 'exec;';
+				return function (value) {
+					if (this !== receiver || value !== '😀') throw 4;
+					events += 'call;';
+					if (calls++ === 0) {
+						if (current !== 0) throw 5;
+						return { get 0() {
+							events += 'zero;';
+							return { toString() { events += 'text;'; return ''; } };
+						} };
+					}
+					if (current !== 2) throw 6;
+					return calls === 2 ? {0: 31} : null;
+				};
+			},
+		};
+		const input = { toString() { events += 'input;'; return '😀'; } };
+		const custom = match.call(receiver, input);
+		if (custom.length !== 2 || custom[0] !== '' || custom[1] !== '31' ||
+		    events !== 'input;flags;flagText;set0;exec;call;zero;text;lastIndex;number;set2;exec;call;exec;call;') throw 7;
+		let maximum = 0;
+		const large = {
+			flags: 'ug',
+			get lastIndex() { return maximum; },
+			set lastIndex(value) { maximum = value; },
+			exec() {
+				if (maximum === 0) { maximum = 9007199254740991; return {0: ''}; }
+				if (maximum !== 9007199254740992) throw 8;
+				return null;
+			},
+		};
+		if (match.call(large, '😀').length !== 1) throw 9;
+		const marker = {};
+		if (match.call({ flags: 'u', get lastIndex() { throw 10; },
+		    exec() { return marker; }}, '') !== marker) throw 11;
+		const hook = { [Symbol.match](value) {
+			if (value !== input || this !== hook) throw 12;
+			return marker;
+		} };
+		if (String.prototype.match.call(input, hook) !== marker) throw 13;
+		throw 42;
+	"#;
+	let mut memory = vec![0; 384 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..2800 {
+		let status = interpreter.step(13);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter =
+			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("RegExp symbol match evaluation did not finish");
+}
+
+#[test]
 fn regexp_literals_keep_lexical_context_and_resume_compilation() {
 	let source = r##"
 		const re = /['"#`{}()[\]]+/g;

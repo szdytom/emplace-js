@@ -28,7 +28,12 @@ const STRING_CALL_CREATED: u8 = 13;
 const DONE: u8 = 14;
 
 pub(super) fn supports(builtin: Builtin) -> bool {
-	matches!(builtin, Builtin::RegExpSearch | Builtin::StringSearchRegExp)
+	matches!(
+		builtin,
+		Builtin::RegExpSearch
+			| Builtin::StringSearchRegExp
+			| Builtin::StringMatchRegExp
+	)
 }
 
 pub(super) fn entry(builtin: Builtin) -> u8 {
@@ -43,11 +48,17 @@ pub(super) fn step(
 	heap: &mut Heap<'_>,
 	id: Id,
 	mut state: Record,
+	builtin: Builtin,
 ) -> Result<Step, MemoryError> {
 	let receiver = operand(heap, state.edges[RECEIVER]);
 	let input = state.edges[INPUT];
 	let saved = state.edges[SAVED];
 	let result = operand(heap, state.edges[RESULT]);
+	let hook = if builtin == Builtin::StringMatchRegExp {
+		symbol::MATCH
+	} else {
+		symbol::SEARCH
+	};
 	let request = match state.data[MODE] {
 		REGEXP_INPUT => {
 			if coercion::is_primitive(receiver) {
@@ -94,7 +105,7 @@ pub(super) fn step(
 				state.data[MODE] = STRING_INPUT;
 				Step::Pending
 			} else {
-				Step::ReadSymbol(regexp, symbol::SEARCH)
+				Step::ReadSymbol(regexp, hook)
 			}
 		}
 		STRING_INPUT => Step::Convert(Instruction::ToString, receiver),
@@ -103,7 +114,7 @@ pub(super) fn step(
 			Record::new(Kind::Operand),
 			operand(heap, input),
 		),
-		STRING_INVOKE => Step::ReadSymbol(operand(heap, input), symbol::SEARCH),
+		STRING_INVOKE => Step::ReadSymbol(operand(heap, input), hook),
 		STRING_CALL | STRING_CALL_CREATED => {
 			if intrinsic::callable(result) {
 				let argument = if state.data[MODE] == STRING_CALL {
@@ -195,7 +206,10 @@ pub(super) fn valid(heap: &Heap<'_>, state: Record, builtin: Builtin) -> bool {
 			|| mode == COMPARE && equality::valid_cursor(heap, comparison))
 		&& match (builtin, mode) {
 			(Builtin::RegExpSearch, REGEXP_INPUT)
-			| (Builtin::StringSearchRegExp, STRING_LOOKUP | STRING_INPUT) => {
+			| (
+				Builtin::StringSearchRegExp | Builtin::StringMatchRegExp,
+				STRING_LOOKUP | STRING_INPUT,
+			) => {
 				optional(heap, input, Kind::Operand)
 					&& saved == Id::NONE
 					&& result == Id::NONE
@@ -217,13 +231,16 @@ pub(super) fn valid(heap: &Heap<'_>, state: Record, builtin: Builtin) -> bool {
 			(Builtin::RegExpSearch, COMPARE | RESTORE | READ_RESULT | DONE) => {
 				operand(input) && operand(saved) && operand(result)
 			}
-			(Builtin::StringSearchRegExp, STRING_CREATE | STRING_INVOKE) => {
+			(
+				Builtin::StringSearchRegExp | Builtin::StringMatchRegExp,
+				STRING_CREATE | STRING_INVOKE,
+			) => {
 				optional(heap, input, Kind::Operand)
 					&& is(heap, saved, Kind::Text)
 					&& result == Id::NONE
 			}
 			(
-				Builtin::StringSearchRegExp,
+				Builtin::StringSearchRegExp | Builtin::StringMatchRegExp,
 				STRING_CALL | STRING_CALL_CREATED | DONE,
 			) => {
 				operand(input)

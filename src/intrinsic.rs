@@ -260,6 +260,8 @@ pub(crate) enum Builtin {
 	StringFromCodePoint,
 	RegExpSearch,
 	StringSearchRegExp,
+	RegExpMatch,
+	StringMatchRegExp,
 }
 
 impl Builtin {
@@ -496,6 +498,8 @@ impl Builtin {
 			229 => Self::StringFromCodePoint,
 			230 => Self::RegExpSearch,
 			231 => Self::StringSearchRegExp,
+			232 => Self::RegExpMatch,
+			233 => Self::StringMatchRegExp,
 			_ => return None,
 		})
 	}
@@ -529,6 +533,8 @@ impl Builtin {
 				| Self::RegExpToString
 				| Self::RegExpSearch
 				| Self::StringSearchRegExp
+				| Self::RegExpMatch
+				| Self::StringMatchRegExp
 		)
 	}
 
@@ -574,6 +580,8 @@ impl Builtin {
 				| Self::RegExpToString
 				| Self::RegExpSearch
 				| Self::StringSearchRegExp
+				| Self::RegExpMatch
+				| Self::StringMatchRegExp
 				| Self::NumberValueOf
 				| Self::NumberToString
 				| Self::NumberToLocaleString
@@ -757,6 +765,8 @@ impl Builtin {
 			Self::StringFromCodePoint => ("fromCodePoint", 1.0),
 			Self::RegExpSearch => ("[Symbol.search]", 1.0),
 			Self::StringSearchRegExp => ("search", 1.0),
+			Self::RegExpMatch => ("[Symbol.match]", 1.0),
+			Self::StringMatchRegExp => ("match", 1.0),
 			Self::NumberValueOf => ("valueOf", 0.0),
 			Self::NumberToString => ("toString", 1.0),
 			Self::NumberToLocaleString => ("toLocaleString", 0.0),
