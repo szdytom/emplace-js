@@ -3,9 +3,13 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { Script, SourceTextModule, createContext } from 'node:vm';
 
-const [filename, harnessDirectory, ...includes] = process.argv.slice(2);
+const [filename, harnessDirectory, ...requested] = process.argv.slice(2);
+const asynchronous = requested[0] === '--async';
+const includes = asynchronous ? requested.slice(1) : requested;
 const source = readFileSync(filename, 'utf8');
-const harness = ['sta.js', 'assert.js', ...includes]
+const harnessFiles = ['sta.js', 'assert.js'];
+if (asynchronous) harnessFiles.push('doneprintHandle.js');
+const harness = [...harnessFiles, ...includes]
   .map(name => readFileSync(join(harnessDirectory, name), 'utf8'))
   .join('\n');
 const setup = new Script(harness, { filename: 'test262-harness.js' });
@@ -18,7 +22,7 @@ const traceSetup = new Script(`
         return apply(target, receiver, args);
       }
     });
-    for (const key of ['sameValue', 'notSameValue', 'throws', 'compareArray', 'compareIterator']) {
+    for (const key of ['sameValue', 'notSameValue', 'throws', 'throwsAsync', 'compareArray', 'compareIterator']) {
       if (typeof assert[key] === 'function') assert[key] = track(key, assert[key]);
     }
     assert = track('assert', assert);
@@ -48,8 +52,14 @@ async function run(module, traced) {
   const assertions = [];
   const identities = new Map();
   let traceOverflow = false;
+  let done;
   rejection = false;
   try {
+    if (asynchronous) {
+      context.print = message => {
+        done = done === undefined && message === 'Test262:AsyncTestComplete';
+      };
+    }
     setup.runInContext(context, options);
     if (traced) {
       context.$referenceTrace = (name, args) => {
@@ -75,6 +85,9 @@ async function run(module, traced) {
     }
     await new Promise(resolve => setImmediate(resolve));
     if (rejection) return { result: 'unhandled-rejection' };
+    if (asynchronous && done !== true) {
+      return { result: done === undefined ? 'async-incomplete' : 'async-failure' };
+    }
     if (traceOverflow) return { result: 'assertion-limit' };
     return { result: 'complete', assertions };
   } catch (error) {

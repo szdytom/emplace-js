@@ -202,15 +202,16 @@ def check_source(engine, file, content, metadata, harness_directory):
 def check_script_reference(node, file, source, metadata, harness_directory):
     flags = set(metadata.get("flags", ()))
     includes = metadata.get("includes", ())
-    if (flags & {"raw", "async"} or metadata.get("negative")
+    if ("raw" in flags or metadata.get("negative")
             or not set(includes) <= HARNESS_OPTIONS.keys()
-            or "detachArrayBuffer.js" in includes or "asyncHelpers.js" in includes
+            or "detachArrayBuffer.js" in includes
             or ADDITIONAL_HARNESS.search(source) or REFERENCE_DYNAMIC_IMPORT.search(source)):
         return None
+    async_option = ["--async"] if "async" in flags else []
     try:
         reference = subprocess.run(
             [node, "--experimental-vm-modules", REFERENCE_DRIVER, file,
-             harness_directory, *includes],
+             harness_directory, *async_option, *includes],
             check=False, capture_output=True, text=True, timeout=3,
             env={**os.environ, "TZ": "UTC"},
         )

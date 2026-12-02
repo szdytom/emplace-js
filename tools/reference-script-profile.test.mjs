@@ -17,10 +17,15 @@ test('Script evidence preserves observable assertions before probing Modules', (
       assert.sameValue = (a, b) => assert(Object.is(a, b));
       assert.notSameValue = (a, b) => assert(!Object.is(a, b));
     `);
-    const probe = text => {
+    writeFileSync(join(directory, 'doneprintHandle.js'), `
+      function $DONE(error) {
+        print(error ? 'Test262:AsyncTestFailure' : 'Test262:AsyncTestComplete');
+      }
+    `);
+    const probe = (text, ...options) => {
       writeFileSync(source, text);
       return JSON.parse(execFileSync(process.execPath, [
-        '--experimental-vm-modules', '--no-warnings', driver, source, directory,
+        '--experimental-vm-modules', '--no-warnings', driver, source, directory, ...options,
       ], { encoding: 'utf8', timeout: 3000 }));
     };
 
@@ -33,6 +38,19 @@ test('Script evidence preserves observable assertions before probing Modules', (
     equal(probe('if (this === globalThis) assert(true);').assertions, 'differ');
     equal(probe('const number = 42;').assertions, 'none');
     equal(probe('assert.sameValue(this === globalThis ? 1 : 2, this === globalThis ? 1 : 2);').assertions, 'differ');
+
+    deepStrictEqual(probe('Promise.resolve(1).then(n => assert.sameValue(n, 1)).then($DONE, $DONE);', '--async'), {
+      script: 'complete', module: 'complete', assertions: 'match', assertion_count: 2,
+    });
+    deepStrictEqual(probe('assert(true); if (this === globalThis) $DONE();', '--async'), {
+      script: 'complete', module: 'async-incomplete',
+    });
+    deepStrictEqual(probe('assert(true); $DONE(); $DONE();', '--async'), {
+      script: 'async-failure', module: 'async-failure',
+    });
+    deepStrictEqual(probe('Promise.resolve().then(() => $DONE(new Test262Error()));', '--async'), {
+      script: 'async-failure', module: 'async-failure',
+    });
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

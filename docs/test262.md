@@ -173,14 +173,17 @@ Script probe failures](test262-script-probe-failures.tsv)
 
 Use `--script-reference-node "$(command -v node)"` with the probe command
 to run additional Script candidates when their assertions survive Module
-entry. The reference driver tries synchronous positive cases that use
+entry. The reference driver tries positive cases that use
 the supported harness and do not need host hooks or import loading. It
 runs each source under strict Script and Module semantics in Node.js,
 then repeats both runs and compares the observed assertion traces.
+Asynchronous cases must also signal successful completion exactly once
+through the pinned completion handler in every reference run.
 Matching nonempty traces allow the original source to run against Emplace
 JS. The manifest records the reference outcome for each attempted case.
-The run above used Node.js v24.22.2 with `--jobs 8` and admitted 4,332
-additional probes. Emplace JS passed 3,918 of these and failed 414.
+The run above used the synchronous reference checks in Node.js v24.22.2
+with `--jobs 8` and admitted 4,332 additional probes. Emplace JS passed
+3,918 of these and failed 414.
 The reference check left 682 attempted cases pending because one run did not complete,
 the tests recorded no assertions, or their assertion traces differed.
 [Node.js VM documentation](https://nodejs.org/download/release/v24.0.0/docs/api/vm.html)
