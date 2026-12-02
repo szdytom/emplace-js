@@ -125,6 +125,7 @@ LEADING_SCRIPT_TRIVIA = re.compile(
 REFERENCE_DRIVER = Path(__file__).with_name("reference-script-profile.mjs")
 REFERENCE_DYNAMIC_IMPORT = re.compile(r"\bimport\s*\(")
 DYNAMIC_IMPORT_VALID_DIR = ("language", "expressions", "dynamic-import", "syntax", "valid")
+DYNAMIC_IMPORT_INVALID_DIR = ("language", "expressions", "dynamic-import", "syntax", "invalid")
 DYNAMIC_IMPORT_USAGE_DIR = ("language", "expressions", "dynamic-import", "usage")
 SCRIPT_ENTRY_CASES = frozenset(f"language/{name}" for name in (
     "expressions/await/await-BindingIdentifier-in-global.js",
@@ -147,6 +148,11 @@ SCRIPT_ENTRY_CASES = frozenset(f"language/{name}" for name in (
     "expressions/object/method-definition/static-init-await-reference-accessor.js",
     "expressions/object/method-definition/static-init-await-reference-generator.js",
     "expressions/object/method-definition/static-init-await-reference-normal.js",
+    "global-code/decl-lex-restricted-global.js",
+    "global-code/script-decl-func-dups.js",
+    "global-code/script-decl-lex-lex.js",
+    "global-code/script-decl-lex-var.js",
+    "global-code/script-decl-var-collision.js",
     "statements/class/class-name-ident-await.js",
     "statements/class/static-init-await-binding-valid.js",
     "statements/const/static-init-await-binding-valid.js",
@@ -288,6 +294,12 @@ def check_script_reference(node, file, source, metadata, harness_directory):
         return None
     if parse_negative:
         options = ["--parse-negative"]
+        features = set(metadata.get("features", ()))
+        if (file.parts[-6:-1] == DYNAMIC_IMPORT_INVALID_DIR
+                and file.name.endswith("-typeof-import.js")
+                and flags == {"generated"} and "dynamic-import" in features
+                and features <= {"dynamic-import", "async-iteration"}):
+            options.append("--missing-import-arguments")
     elif parse_positive:
         options = ["--parse-positive"]
     elif (negative

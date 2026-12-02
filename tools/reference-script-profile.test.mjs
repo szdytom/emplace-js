@@ -67,6 +67,12 @@ test('Script evidence preserves observable assertions before probing Modules', (
     deepStrictEqual(probe('import.meta = 0;', '--parse-negative'), {
       script: 'SyntaxError', module: 'SyntaxError', syntax: 'differ',
     });
+    deepStrictEqual(probe('const f = () => typeof import;', '--parse-negative', '--missing-import-arguments'), {
+      script: 'SyntaxError', module: 'SyntaxError', syntax: 'match', syntax_control: 'parsed',
+    });
+    deepStrictEqual(probe('let await; typeof import;', '--parse-negative', '--missing-import-arguments'), {
+      script: 'SyntaxError', module: 'SyntaxError', syntax: 'differ', syntax_control: 'rejected',
+    });
     deepStrictEqual(probe('var await;', '--parse-negative'), {
       script: 'parsed', module: 'SyntaxError', syntax: 'differ',
     });

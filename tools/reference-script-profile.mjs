@@ -12,12 +12,13 @@ const includes = requested.filter(option => !option.startsWith('--'));
 const source = readFileSync(filename, 'utf8');
 const hashbang = /^#![^\n\r\u2028\u2029]*/.exec(source)?.[0].length ?? 0;
 const strictDirective = '\n"use strict";\n';
-const strictScript = source.slice(0, hashbang) + strictDirective + source.slice(hashbang);
+const makeStrictScript = input => input.slice(0, hashbang) + strictDirective + input.slice(hashbang);
+const strictScript = makeStrictScript(source);
 if (requested[0] === '--parse-negative' || requested[0] === '--parse-positive') {
-  const parse = module => {
+  const parse = (module, input = source) => {
     try {
-      if (module) new SourceTextModule(source, { identifier: filename });
-      else new Script(strictScript, { filename });
+      if (module) new SourceTextModule(input, { identifier: filename });
+      else new Script(makeStrictScript(input), { filename });
       return { name: 'parsed' };
     } catch (error) {
       return { name: error.name, message: error.message };
@@ -26,13 +27,22 @@ if (requested[0] === '--parse-negative' || requested[0] === '--parse-positive') 
   const script = parse(false);
   const module = parse(true);
   const positive = requested[0] === '--parse-positive';
+  const bothReject = script.name === 'SyntaxError' && module.name === 'SyntaxError';
+  const useImportControl = requested.includes('--missing-import-arguments');
+  const missingArguments = /\btypeof\s+import(?=\s*[;})])/g;
+  const checkImport = bothReject && useImportControl
+    && [...source.matchAll(missingArguments)].length === 1;
+  const corrected = checkImport ? source.replace(missingArguments, "typeof import('./control.js')") : null;
+  const controlParses = checkImport && parse(false, corrected).name === 'parsed'
+    && parse(true, corrected).name === 'parsed';
   const matched = positive ? script.name === 'parsed' && module.name === 'parsed'
-    : script.name === 'SyntaxError' && module.name === 'SyntaxError' && script.message === module.message;
+    : bothReject && (useImportControl ? controlParses : script.message === module.message);
   const evidence = {
     script: script.name,
     module: module.name,
     [positive ? 'syntax_positive' : 'syntax']: matched ? 'match' : 'differ',
   };
+  if (checkImport) evidence.syntax_control = controlParses ? 'parsed' : 'rejected';
   await new Promise(resolve => process.stdout.write(`${JSON.stringify(evidence)}\n`, resolve));
   process.exit(0);
 }

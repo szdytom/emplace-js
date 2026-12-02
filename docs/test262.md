@@ -19,13 +19,13 @@ python3 tools/inventory-test262.py test262-checkout --manifest /tmp/emplace-test
 | Disposition | Files | Meaning |
 | --- | ---: | --- |
 | Module candidates | 684 | Declared module tests remaining after the explicit exclusions |
-| Script candidates | 37,836 | Tests whose behavior needs review before adapting to strict module entry |
+| Script candidates | 37,831 | Tests whose behavior needs review before adapting to strict module entry |
 | Annex B | 1,162 | Dedicated directories or metadata for deferred legacy web features |
 | ECMA-402 | 1,584 | Dedicated directory or explicit internationalization metadata |
 | Shared memory | 603 | SharedArrayBuffer or Atomics directory or feature metadata |
 | Beyond ES2025 | 5,349 | Later feature metadata or an identified ES2026 behavior change |
 | Requires non-strict code | 3,047 | The suite marks these tests `noStrict` |
-| Requires Script entry | 68 | Dynamic import and grammar cases that depend on Script semantics |
+| Requires Script entry | 73 | Dynamic import, grammar, and global declaration cases that depend on Script semantics |
 | Requires multiple realms | 162 | Realm tests that call the `$262.createRealm()` host hook |
 | Harness self-tests | 116 | Tests of the Test262 harness rather than language conformance |
 | Fixtures | 231 | Dependency files marked `_FIXTURE` by the suite |
@@ -41,7 +41,9 @@ require duplicate top-level `var` and function declarations, one test
 that starts as a Script and imports the same source as a Module, and 30
 grammar tests that exercise `await` as an identifier or label. The scope
 review moved 47 pending candidates into this group and preserved every
-previously run case.
+previously run case. It also identified five tests of global declaration
+instantiation. These exercise declaration collisions with existing global
+bindings or duplicate global function declarations across Script entries.
 
 The realm cases compare values, constructors, prototypes, errors, or
 evaluation environments from distinct realms in one JavaScript program.
@@ -241,7 +243,10 @@ the comparison under `guard_coverage`. [V8 code coverage](https://v8.dev/blog/ja
 For parse-negative cases with the early-error sentinel, the reference
 driver compares the parser diagnostics without evaluating the source.
 It probes the Module conversion when both parsers report the same syntax
-error.
+error. For the generated cases testing `typeof import` with missing
+arguments, the reference driver also checks that adding an argument list
+makes both programs parse. All 19 applicable cases passed against the
+interpreter. The probes execute the original negative source.
 For generated positive dynamic import syntax tests, the current driver
 checks that both reference parsers accept the source. The Emplace JS
 probe then runs the original source through Module entry.
