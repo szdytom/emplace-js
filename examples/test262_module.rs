@@ -128,6 +128,26 @@ const ADDITIONAL_HELPERS: &[HarnessHelper] = &[
 			"TestIterationAndResize",
 		],
 	},
+	HarnessHelper {
+		option: "regexp-utils",
+		file: "regExpUtils.js",
+		bindings: &[
+			"buildString",
+			"testPropertyEscapes",
+			"testPropertyOfStrings",
+			"testExtendedCharacterClass",
+			"matchValidator",
+		],
+	},
+	HarnessHelper {
+		option: "native-function-matcher",
+		file: "nativeFunctionMatcher.js",
+		bindings: &[
+			"assertToStringOrNativeFunction",
+			"assertNativeFunction",
+			"validateNativeFunctionSource",
+		],
+	},
 ];
 const DETACH_HOST: &str = r#"
 	const detachApply = Reflect.apply;

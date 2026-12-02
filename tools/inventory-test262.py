@@ -71,6 +71,8 @@ HARNESS_OPTIONS = {
     "dateConstants.js": "date-constants",
     "tcoHelper.js": "tail-call-limit",
     "resizableArrayBufferUtils.js": "resizable-array-buffer",
+    "regExpUtils.js": "regexp-utils",
+    "nativeFunctionMatcher.js": "native-function-matcher",
 }
 RUNTIME_ERROR_TYPES = {"RangeError", "ReferenceError", "TypeError"}
 RESOURCE_LIMITS = {"work-limit", "memory-exhausted"}
