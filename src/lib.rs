@@ -75,6 +75,7 @@ mod string_index;
 mod string_raw;
 mod string_search;
 mod string_split;
+mod string_unicode;
 mod symbol;
 mod syntax;
 mod template;
@@ -309,7 +310,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 233;
+const VERSION: u32 = 234;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -836,6 +837,7 @@ impl<'mem> Interpreter<'mem> {
 					| Kind::TextCompare
 					| Kind::TextAccess => text::valid(&heap, record),
 					Kind::StringIndex => string_index::valid(&heap, record),
+					Kind::StringUnicode => string_unicode::valid(&heap, record),
 					Kind::StringSearch => string_search::valid(&heap, record),
 					Kind::TextMatch => text_match::valid(&heap, record),
 					Kind::StringSplit => string_split::valid(&heap, record),

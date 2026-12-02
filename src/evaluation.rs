@@ -6972,6 +6972,40 @@ fn invoke<C>(
 				}
 			}
 		}
+		Outcome::StartStringUnicode { receiver, repair } => {
+			let state = crate::string_unicode::start(heap, receiver, repair)?;
+			native::set_builtin_cursor(heap, frame, state);
+			return Ok(work);
+		}
+		Outcome::StepStringUnicode(state) => {
+			use crate::string_unicode::{self, Step};
+			match string_unicode::step(heap, state)? {
+				Step::Pending => return Ok(work),
+				Step::Convert(receiver) => {
+					let mut resume = Record::new(Kind::Instruction);
+					resume.data[0] = Op::StringUnicodeValue as u8;
+					resume.edges[1] = frame;
+					resume.edges[2] = state;
+					request_conversion(
+						heap,
+						job,
+						resume,
+						Op::ToString,
+						receiver,
+					)?;
+					return Ok(work);
+				}
+				Step::Done(value) => {
+					job.edges[STACK] = native::push_operand(
+						heap,
+						frame,
+						job.edges[STACK],
+						value,
+					);
+					job.edges[ACTIVE] = instruction.edges[0];
+				}
+			}
+		}
 		Outcome::StartStringAssembly {
 			method,
 			receiver,
@@ -10146,6 +10180,16 @@ fn execute(
 		Op::StringSearchValue => {
 			let result = heap.read(job.edges[STACK]);
 			crate::string_search::receive(heap, instruction.edges[2], result);
+			job.edges[STACK] = result.edges[0];
+			job.edges[NATIVE] = instruction.edges[1];
+		}
+		Op::StringUnicodeValue => {
+			let result = heap.read(job.edges[STACK]);
+			crate::string_unicode::receive(
+				heap,
+				instruction.edges[2],
+				result.edges[1],
+			);
 			job.edges[STACK] = result.edges[0];
 			job.edges[NATIVE] = instruction.edges[1];
 		}

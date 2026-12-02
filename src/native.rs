@@ -678,6 +678,11 @@ pub(crate) enum Outcome {
 		arguments: Id,
 	},
 	StepStringAssembly(Id),
+	StartStringUnicode {
+		receiver: Id,
+		repair: bool,
+	},
+	StepStringUnicode(Id),
 	StartStringRaw(Id),
 	StepStringRaw(Id),
 	StartStringCodeUnits {
@@ -1577,6 +1582,24 @@ pub(crate) fn step<C>(
 							receiver,
 							argument: arguments,
 						}
+					},
+					1,
+				);
+			}
+			method @ (Builtin::StringIsWellFormed
+			| Builtin::StringToWellFormed) => {
+				let cursor = frame.edges[NAME_CURSOR];
+				if cursor != Id::NONE {
+					return (Outcome::StepStringUnicode(cursor), 1);
+				}
+				let receiver = frame.edges[GLOBAL];
+				if heap.get(receiver).is_none_or(object::is_nullish) {
+					return (Outcome::NotCallable, 1);
+				}
+				return (
+					Outcome::StartStringUnicode {
+						receiver,
+						repair: method == Builtin::StringToWellFormed,
 					},
 					1,
 				);
@@ -5174,6 +5197,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							record.edges[NAME_CURSOR],
 							Kind::StringAssembly,
 						)
+					}
+					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::StringIsWellFormed | Builtin::StringToWellFormed)) => {
+						optional(record.edges[NAME_CURSOR], Kind::StringUnicode)
 					}
 					INVOKE_BUILTIN
 						if matches!(

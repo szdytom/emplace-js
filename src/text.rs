@@ -775,17 +775,33 @@ pub(crate) fn access(heap: &mut Heap<'_>, id: Id) -> Option<u16> {
 
 pub(crate) fn access_code_point(heap: &mut Heap<'_>, id: Id) -> Option<u32> {
 	let (first, next, offset) = access_unit(heap, id)?;
+	Some(combine_surrogates(heap, first, next, offset).0)
+}
+
+pub(crate) fn read_point(heap: &Heap<'_>, id: Id, offset: u8) -> (u32, Id, u8) {
+	let (first, next, offset) = read_unit(heap, id, offset);
+	combine_surrogates(heap, first, next, offset)
+}
+
+fn combine_surrogates(
+	heap: &Heap<'_>,
+	first: u16,
+	next: Id,
+	offset: u8,
+) -> (u32, Id, u8) {
 	if (0xd800..=0xdbff).contains(&first) && next != Id::NONE {
-		let (second, _, _) = read_unit(heap, next, offset);
+		let (second, after, after_offset) = read_unit(heap, next, offset);
 		if (0xdc00..=0xdfff).contains(&second) {
-			return Some(
+			return (
 				0x10000
 					+ (u32::from(first - 0xd800) << 10)
 					+ u32::from(second - 0xdc00),
+				after,
+				after_offset,
 			);
 		}
 	}
-	Some(u32::from(first))
+	(u32::from(first), next, offset)
 }
 
 fn access_unit(heap: &mut Heap<'_>, id: Id) -> Option<(u16, Id, u8)> {

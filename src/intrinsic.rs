@@ -283,6 +283,8 @@ pub(crate) enum Builtin {
 	ArrayFlatMap,
 	StringPadStart,
 	StringPadEnd,
+	StringIsWellFormed,
+	StringToWellFormed,
 }
 
 impl Builtin {
@@ -540,6 +542,8 @@ impl Builtin {
 			250 => Self::ArrayFlatMap,
 			251 => Self::StringPadStart,
 			252 => Self::StringPadEnd,
+			253 => Self::StringIsWellFormed,
+			254 => Self::StringToWellFormed,
 			_ => return None,
 		})
 	}
@@ -686,6 +690,8 @@ impl Builtin {
 				| Self::TypedArrayReorder
 				| Self::ArrayFlat
 				| Self::ArrayFlatMap
+				| Self::StringIsWellFormed
+				| Self::StringToWellFormed
 				| Self::Species
 				| Self::TypedArrayGetter
 				| Self::TypedArrayJoin
@@ -939,6 +945,8 @@ impl Builtin {
 			Self::StringRepeat => ("repeat", 1.0),
 			Self::StringPadStart => ("padStart", 1.0),
 			Self::StringPadEnd => ("padEnd", 1.0),
+			Self::StringIsWellFormed => ("isWellFormed", 0.0),
+			Self::StringToWellFormed => ("toWellFormed", 0.0),
 			Self::StringTrim => ("trim", 0.0),
 			Self::StringTrimStart => ("trimStart", 0.0),
 			Self::StringTrimEnd => ("trimEnd", 0.0),

@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 233 |
+| 8 | 4 | Format version, currently 234 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -222,6 +222,7 @@ All payload integers are unsigned unless otherwise specified.
 | 188 | Array merge | Unprocessed items, left run, right run or split cursor, merged list head and tail | Phase at 0. The 32-bit total count, run width, unprocessed count, left count, right count, and remaining split count are at 4 through 24. |
 | 189 | Array flattening | Current source cursor, arguments, array output cursor, pending operand | Phase and mapper flag at 0 and 1 |
 | 190 | Array flattening source | Parent source cursor, source operand | 64-bit captured source length and index at 0 and 8, remaining depth as binary64 at 16 |
+| 191 | String well-formedness | Receiver operand or converted string, source chunk cursor, optional output writer | Phase, repair flag, and source byte offset at 0 through 2 |
 
 ## Evaluation state
 

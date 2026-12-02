@@ -216,6 +216,7 @@ pub(crate) enum Kind {
 	ArrayMerge = 188,
 	ArrayFlatten = 189,
 	ArrayFlattenSource = 190,
+	StringUnicode = 191,
 }
 
 impl Kind {
@@ -411,6 +412,7 @@ impl Kind {
 			188 => Self::ArrayMerge,
 			189 => Self::ArrayFlatten,
 			190 => Self::ArrayFlattenSource,
+			191 => Self::StringUnicode,
 			_ => return None,
 		})
 	}

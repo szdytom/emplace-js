@@ -351,6 +351,52 @@ fn string_padding_resumes_ordered_coercion_and_utf16_copying() {
 }
 
 #[test]
+fn well_formed_strings_detect_and_repair_unpaired_surrogates_across_snapshots()
+{
+	let mut memory = vec![0; 192 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(r#"
+		const prefix = 'abcdefghijklmnop💩'.repeat(19);
+		const paired = '\uD800\uDC00';
+		const malformed = prefix + '\uD800' + paired + '\uDC00' + 'z\uDFFF';
+		const repaired = prefix + '\uFFFD' + paired + '\uFFFDz\uFFFD';
+		let calls = 0;
+		const wrapper = {toString() { ++calls; return malformed; }};
+		if (String.prototype.isWellFormed.call(wrapper) ||
+		    String.prototype.toWellFormed.call(wrapper) !== repaired ||
+		    calls !== 2 || !repaired.isWellFormed() || repaired.toWellFormed() !== repaired)
+		    throw 1;
+		if ('\uD800'.isWellFormed() || '\uDC00'.isWellFormed() ||
+		    !paired.isWellFormed() || !''.isWellFormed() || ''.toWellFormed() !== '' ||
+		    String.prototype.toWellFormed.call(42) !== '42') throw 2;
+		try { String.prototype.toWellFormed.call(null); throw 3; }
+		catch (e) { if (!(e instanceof TypeError)) throw e; }
+		try { String.prototype.isWellFormed.call(Symbol()); throw 4; }
+		catch (e) { if (!(e instanceof TypeError)) throw e; }
+		throw 42;
+	"#).unwrap();
+	for boundary in 0..1800 {
+		let status = interpreter.step(23);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("string well-formedness did not finish");
+}
+
+#[test]
 fn repeated_and_concatenated_text_keeps_its_output_after_restoration() {
 	let prefix = "x😀α".repeat(32);
 	let source = format!(
