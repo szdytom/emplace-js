@@ -362,10 +362,11 @@ pub(crate) enum Op {
 	ProxyPrototypeWalk,
 	ProxyPropertyTest,
 	ProxyDescriptor,
+	ProxySet,
 }
 
 impl Op {
-	const ALL: [Self; 235] = [
+	const ALL: [Self; 236] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -601,6 +602,7 @@ impl Op {
 		Self::ProxyPrototypeWalk,
 		Self::ProxyPropertyTest,
 		Self::ProxyDescriptor,
+		Self::ProxySet,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -7336,6 +7338,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					}
 					Some(Op::ProxyDescriptor) => {
 						crate::proxy::descriptor::valid_resume(heap, record)
+					}
+					Some(Op::ProxySet) => {
+						crate::proxy::set::Phase::decode(record.data[1])
+							.is_some()
+							&& is(record.edges[2], Kind::ProxySet)
 					}
 					Some(
 						op @ (Op::ProxyPrototypeTrap

@@ -1508,8 +1508,10 @@ fn advance<C>(
 					assign_array_length(heap, job, instruction, target, rhs)?;
 				} else if object::stores_properties(target)
 					|| op == Op::SetProperty
-						&& (target.data[0] == intrinsic::BIGINT
-							|| crate::boolean::primitive(target).is_some())
+						&& (matches!(
+							target.data[0],
+							intrinsic::BIGINT | intrinsic::PROXY
+						) || crate::boolean::primitive(target).is_some())
 				{
 					object_property(
 						heap,
@@ -2229,7 +2231,7 @@ fn index_property(
 		);
 	}
 	let named_properties = (object::stores_properties(base) && !typed_numeric)
-		|| !write && base.data[0] == intrinsic::PROXY
+		|| op != Op::DefineIndex && base.data[0] == intrinsic::PROXY
 		|| op == Op::SetIndex
 			&& (base.data[0] == intrinsic::BIGINT
 				|| crate::boolean::primitive(base).is_some());
@@ -2937,6 +2939,120 @@ fn proxy_property_test(
 	)
 }
 
+fn start_proxy_set(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	next: Id,
+	proxy: Record,
+	operands: [Record; 3],
+	assignment: bool,
+) -> Result<(), MemoryError> {
+	let Some((target, handler)) = crate::proxy::parts(heap, proxy) else {
+		raise_runtime(heap, job, TYPE);
+		return Ok(());
+	};
+	heap.require(8)?;
+	let mut resume = Record::new(Kind::Instruction);
+	resume.data[0] = Op::ProxySet as u8;
+	resume.edges[0] = next;
+	resume.edges[2] =
+		crate::proxy::set::start(heap, target, operands, assignment)?;
+	let resume = heap.allocate(resume)?;
+	schedule_named_read(heap, job, resume, handler, "set")
+}
+
+fn finish_proxy_set(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	instruction: Record,
+	success: bool,
+) {
+	if let Some(mut result) =
+		crate::proxy::set::result(heap, instruction.edges[2], success)
+	{
+		let slot = job.edges[STACK];
+		result.edges[0] = heap.read(slot).edges[0];
+		heap.write(slot, result);
+		job.edges[ACTIVE] = instruction.edges[0];
+	} else {
+		raise_runtime(heap, job, TYPE);
+	}
+}
+
+fn proxy_set_step(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	instruction: Record,
+) -> Result<(), MemoryError> {
+	use crate::proxy::set::{self, Invariant, Phase};
+	let slot = job.edges[STACK];
+	let value = heap.read(slot);
+	let args = set::arguments(heap, instruction.edges[2]);
+	let mut resume = instruction;
+	match Phase::decode(instruction.data[1]).unwrap() {
+		Phase::Trap if object::is_nullish(value) => {
+			resume.data[1] = Phase::Forwarded as u8;
+			request_proxy_builtin(
+				heap,
+				job,
+				resume,
+				value.edges[0],
+				intrinsic::Builtin::ReflectSet,
+				&args,
+			)?;
+		}
+		Phase::Trap => {
+			heap.require(6)?;
+			resume.data[1] = Phase::Result as u8;
+			let resume = heap.allocate(resume)?;
+			let mut stack = slot;
+			for mut argument in args {
+				argument.edges[0] = stack;
+				stack = heap.allocate(argument)?;
+			}
+			install_accessor_call(heap, job, stack, resume, 4)?;
+		}
+		Phase::Result if truthy(heap, &value) => {
+			resume.data[1] = Phase::Descriptor as u8;
+			request_proxy_builtin(
+				heap,
+				job,
+				resume,
+				value.edges[0],
+				intrinsic::Builtin::ReflectGetOwnPropertyDescriptor,
+				&args[..2],
+			)?;
+		}
+		Phase::Result | Phase::Forwarded => {
+			let success = truthy(heap, &value);
+			finish_proxy_set(heap, job, instruction, success);
+		}
+		Phase::Descriptor => match set::invariant(heap, value) {
+			Invariant::None => finish_proxy_set(heap, job, instruction, true),
+			Invariant::MissingSetter => raise_runtime(heap, job, TYPE),
+			Invariant::FixedData(old) => {
+				resume.data[1] = Phase::Compare as u8;
+				request_proxy_builtin(
+					heap,
+					job,
+					resume,
+					value.edges[0],
+					intrinsic::Builtin::ObjectIs,
+					&[old, args[2]],
+				)?;
+			}
+		},
+		Phase::Compare => {
+			if truthy(heap, &value) {
+				finish_proxy_set(heap, job, instruction, true);
+			} else {
+				raise_runtime(heap, job, TYPE);
+			}
+		}
+	}
+	Ok(())
+}
+
 fn start_proxy_descriptor(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
@@ -2971,7 +3087,7 @@ fn finish_proxy_descriptor(
 	job.edges[ACTIVE] = instruction.edges[0];
 }
 
-fn request_descriptor_method(
+fn request_proxy_builtin(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
 	resume: Record,
@@ -3010,7 +3126,7 @@ fn request_descriptor_field(
 		resume.data[1] = Phase::FieldValue as u8;
 		intrinsic::Builtin::ReflectGet
 	};
-	request_descriptor_method(heap, job, resume, rest, method, &[receiver, key])
+	request_proxy_builtin(heap, job, resume, rest, method, &[receiver, key])
 }
 
 fn proxy_descriptor_step(
@@ -3040,7 +3156,7 @@ fn proxy_descriptor_step(
 			Compatibility::Invalid => raise_runtime(heap, job, TYPE),
 			Compatibility::Compare(left, right) => {
 				resume.data[1] = Phase::Compare as u8;
-				request_descriptor_method(
+				request_proxy_builtin(
 					heap,
 					job,
 					resume,
@@ -3058,7 +3174,7 @@ fn proxy_descriptor_step(
 	match phase {
 		Phase::Trap if object::is_nullish(value) => {
 			resume.data[1] = Phase::Forwarded as u8;
-			request_descriptor_method(
+			request_proxy_builtin(
 				heap,
 				job,
 				resume,
@@ -3088,7 +3204,7 @@ fn proxy_descriptor_step(
 			heap.require(6)?;
 			descriptor::save(heap, state, slot, true);
 			resume.data[1] = Phase::Current as u8;
-			request_descriptor_method(
+			request_proxy_builtin(
 				heap,
 				job,
 				resume,
@@ -3112,7 +3228,7 @@ fn proxy_descriptor_step(
 			heap.require(5)?;
 			descriptor::save(heap, state, slot, false);
 			resume.data[1] = Phase::Extensible as u8;
-			request_descriptor_method(
+			request_proxy_builtin(
 				heap,
 				job,
 				resume,
@@ -3769,13 +3885,16 @@ fn object_property(
 	let frame = job.edges[NATIVE];
 	let read = matches!(op, Op::GetProperty | Op::GetIndex);
 	let assignment = matches!(op, Op::SetProperty | Op::SetIndex);
-	if read && target.data[0] == intrinsic::PROXY {
+	if (read || assignment) && target.data[0] == intrinsic::PROXY {
 		if private {
 			raise_runtime(heap, job, TYPE);
 			return Ok(());
 		}
+		let input = heap.read(job.edges[STACK]);
 		let key = if op == Op::GetIndex {
-			heap.read(job.edges[STACK])
+			input
+		} else if op == Op::SetIndex {
+			heap.read(input.edges[0])
 		} else {
 			let Some(key) =
 				named_property_operand(heap, job, key.name().unwrap())?
@@ -3785,6 +3904,16 @@ fn object_property(
 			key
 		};
 		job.edges[STACK] = target.edges[0];
+		if assignment {
+			return start_proxy_set(
+				heap,
+				job,
+				instruction.edges[0],
+				target,
+				[key, input, receiver],
+				true,
+			);
+		}
 		return start_proxy_get(
 			heap,
 			job,
@@ -4097,6 +4226,16 @@ fn set_super_property(
 			raise_runtime(heap, job, TYPE);
 			return Ok(());
 		};
+		if target.kind == Kind::Proxy {
+			return object_property(
+				heap,
+				job,
+				reference_id,
+				instruction,
+				Op::decode(instruction.data[0]).unwrap(),
+				key,
+			);
+		}
 		let writable = if let Some(writable) =
 			virtual_property_writable(heap, target, key)
 		{
@@ -7146,6 +7285,17 @@ fn invoke<C>(
 			let value = heap
 				.get(value)
 				.unwrap_or_else(|| Record::new(Kind::Operand));
+			if target.data[0] == intrinsic::PROXY {
+				start_proxy_set(
+					heap,
+					job,
+					instruction.edges[0],
+					target,
+					[operand, value, receiver],
+					false,
+				)?;
+				return Ok(work);
+			}
 			let ok = 'assignment: {
 				if !check_receiver {
 					if target.data[0] == intrinsic::MODULE_NAMESPACE {
@@ -12594,6 +12744,7 @@ fn execute(
 			}
 			return Ok(());
 		}
+		Op::ProxySet => return proxy_set_step(heap, job, instruction),
 		Op::ProxyDescriptor => {
 			return proxy_descriptor_step(heap, job, instruction);
 		}
@@ -14335,6 +14486,26 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 										Kind::TextBuilder,
 									) && heap
 										.get(record.edges[STACK])
+										.is_some_and(|input| {
+											input.data[0] == intrinsic::PROXY
+												|| input.kind
+													== Kind::SuperReference
+													&& is(
+														input.edges[1],
+														Kind::Proxy,
+													)
+										})
+								}
+								Some(Op::SetProperty)
+									if is(
+										record.edges[NATIVE],
+										Kind::TextBuilder,
+									) =>
+								{
+									heap.get(record.edges[STACK])
+										.and_then(|value| {
+											heap.get(value.edges[0])
+										})
 										.is_some_and(|input| {
 											input.data[0] == intrinsic::PROXY
 												|| input.kind
