@@ -199,6 +199,50 @@ fn regexp_decimal_backreferences_resume_capture_lookup_and_comparison() {
 }
 
 #[test]
+fn regexp_lookahead_restores_input_and_preserves_the_correct_captures() {
+	let source = r#"
+		const atomic = /(?=(a+))a*b\1/d.exec('baabac');
+		if (atomic.index !== 2 || atomic[0] !== 'aba' || atomic[1] !== 'a' ||
+		    atomic.indices[1][0] !== 2) throw 1;
+		const negative = /^(?!(a+)b)\1a+$/d.exec('aaaa');
+		if (negative[0] !== 'aaaa' || negative[1] !== undefined ||
+		    negative.indices[1] !== undefined || /^(?!a)./.test('a')) throw 2;
+		const nested = /^(?=(?:a(?=b)|ac))a[bc]$/;
+		if (!nested.test('ab') || !nested.test('ac') || nested.test('aa') ||
+		    !/^(?!a(?!b))..$/.test('ab') || /^(?!a(?!b))..$/.test('ac')) throw 3;
+		const inside = /^(?=(a)*b)\1+b$/d.exec('aaab');
+		const outside = /^(?:(?=(a))a)+$/d.exec('aaa');
+		if (inside.indices[1][0] !== 2 || outside.indices[1][0] !== 2 ||
+		    /^(?:(?=(a))b|a)$/d.exec('a')[1] !== undefined) throw 4;
+		const empty = new RegExp('(?:(?=a)|(?=b))', 'dgy');
+		if (empty.exec('b').indices[0][1] !== 0 || empty.lastIndex !== 0) throw 5;
+		throw 42;
+	"#;
+	let mut memory = vec![0; 192 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..2500 {
+		let status = interpreter.step(5);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter =
+			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("RegExp lookahead evaluation did not finish");
+}
+
+#[test]
 fn regexp_literals_keep_lexical_context_and_resume_compilation() {
 	let source = r##"
 		const re = /['"#`{}()[\]]+/g;
@@ -258,6 +302,8 @@ fn invalid_regexp_literals_are_early_errors() {
 		"const re = /a/gg;",
 		"const re = /a/uπ;",
 		"const re = /a/uv;",
+		"const re = /(?=a)+/u;",
+		"const re = /(?!a)?/v;",
 		"const re = /a\nb/;",
 		"const re = /a\\\nb/;",
 		"const re = /[a/;",

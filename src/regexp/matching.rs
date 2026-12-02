@@ -17,11 +17,12 @@ const MATCH: u8 = 1;
 const INSTRUCTION: usize = 0;
 const INPUT_CHUNK: usize = 1;
 const CAPTURES: usize = 2;
-const REPEATS: usize = 3;
+const CONTROL: usize = 3;
 const SCAN_OR_NEXT_CHOICE: usize = 4;
 const OFFSET: usize = 0;
 const SCAN: usize = 1;
 const REFERENCE_OFFSET: usize = 2;
+const ASSERTION_FAILED: usize = 3;
 const INDEX: usize = 4;
 const PREVIOUS: usize = 8;
 const REFERENCE_COUNT: usize = 12;
@@ -329,6 +330,26 @@ fn fail(
 	Step::Pending
 }
 
+fn finish_lookahead(
+	heap: &Heap<'_>,
+	matcher: &mut Record,
+	position: &mut Record,
+	negated: bool,
+) -> bool {
+	let body_matched = position.data[ASSERTION_FAILED] == 0;
+	if body_matched {
+		let captures = position.edges[CAPTURES];
+		*position = heap.read(position.edges[CONTROL]);
+		matcher.edges[CHOICES] = position.edges[SCAN_OR_NEXT_CHOICE];
+		position.edges[SCAN_OR_NEXT_CHOICE] = Id::NONE;
+		if !negated {
+			position.edges[CAPTURES] = captures;
+		}
+	}
+	position.data[ASSERTION_FAILED] = 0;
+	body_matched != negated
+}
+
 fn capture_event(
 	heap: &mut Heap<'_>,
 	position: Record,
@@ -356,15 +377,16 @@ fn repeat(
 	node: Record,
 ) -> Result<(), MemoryError> {
 	let instruction = position.edges[INSTRUCTION];
-	let active = position.edges[REPEATS];
-	let current = heap
-		.get(active)
-		.filter(|state| state.edges[REPEAT_INSTRUCTION] == instruction);
+	let active = position.edges[CONTROL];
+	let current = heap.get(active).filter(|state| {
+		state.kind == Kind::RegExpIteration
+			&& state.edges[REPEAT_INSTRUCTION] == instruction
+	});
 	let count = current.map_or(0, |state| state.word(ITERATIONS));
 	let parent = current.map_or(active, |state| state.edges[REPEAT_PARENT]);
 	let mut exit = *position;
 	exit.edges[INSTRUCTION] = node.edges[ALTERNATE];
-	exit.edges[REPEATS] = parent;
+	exit.edges[CONTROL] = parent;
 	if count == node.word(LIMIT) {
 		*position = exit;
 		return Ok(());
@@ -380,7 +402,7 @@ fn repeat(
 	iteration.edges[REPEAT_INSTRUCTION] = instruction;
 	iteration.set_word(ITERATIONS, count + 1);
 	iteration.set_word(ITERATION_START, position.word(INDEX));
-	body.edges[REPEATS] = heap.allocate(iteration)?;
+	body.edges[CONTROL] = heap.allocate(iteration)?;
 	body.edges[INSTRUCTION] = node.edges[NEXT];
 	if clear {
 		body.edges[CAPTURES] =
@@ -444,6 +466,20 @@ pub(super) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			choose(heap, &mut matcher, alternative)?;
 			true
 		}
+		Op::LookAhead => {
+			let mut failure = position;
+			failure.edges[INSTRUCTION] = node.edges[ALTERNATE];
+			failure.data[ASSERTION_FAILED] = 1;
+			choose(heap, &mut matcher, failure)?;
+			position.edges[CONTROL] = matcher.edges[CHOICES];
+			true
+		}
+		Op::LookAheadEnd => finish_lookahead(
+			heap,
+			&mut matcher,
+			&mut position,
+			node.data[NEGATED] != 0,
+		),
 		Op::Character => point.is_some_and(|point| {
 			canonical(point, flags) == canonical(node.word(ARGUMENT), flags)
 		}),
@@ -506,7 +542,7 @@ pub(super) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			return Ok(Step::Pending);
 		}
 		Op::RepeatEnd => {
-			let repeat = heap.read(position.edges[REPEATS]);
+			let repeat = heap.read(position.edges[CONTROL]);
 			let start = heap.read(node.edges[NEXT]);
 			position.word(INDEX) != repeat.word(ITERATION_START)
 				|| repeat.word(ITERATIONS) <= start.word(ARGUMENT)
@@ -558,6 +594,17 @@ pub(super) fn capture(
 	(part, event.edges[0])
 }
 
+fn optional_control(heap: &Heap<'_>, id: Id) -> bool {
+	optional(heap, id, Kind::RegExpIteration) || assertion_marker(heap, id)
+}
+
+fn assertion_marker(heap: &Heap<'_>, id: Id) -> bool {
+	heap.get(id).is_some_and(|position| {
+		position.kind == Kind::RegExpPosition
+			&& position.data[ASSERTION_FAILED] == 1
+	})
+}
+
 pub(super) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	match record.kind {
 		Kind::RegExpMatch => {
@@ -587,10 +634,18 @@ pub(super) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				})
 		}
 		Kind::RegExpPosition => {
-			optional(heap, record.edges[INSTRUCTION], Kind::RegExpInstruction)
+			let instruction = record.edges[INSTRUCTION];
+			let control = record.edges[CONTROL];
+			let look_end = instruction_is(heap, instruction, Op::LookAheadEnd);
+			optional(heap, instruction, Kind::RegExpInstruction)
 				&& input_cursor(record).valid(heap)
 				&& optional(heap, record.edges[CAPTURES], Kind::RegExpCapture)
-				&& optional(heap, record.edges[REPEATS], Kind::RegExpIteration)
+				&& optional_control(heap, control)
+				&& match record.data[ASSERTION_FAILED] {
+					0 => !look_end || assertion_marker(heap, control),
+					1 => look_end && record.data[SCAN] == 0,
+					_ => false,
+				}
 				&& match record.data[SCAN] {
 					0 => optional(
 						heap,
@@ -603,7 +658,7 @@ pub(super) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						Kind::RegExpRange,
 					),
 					REFERENCE_END | REFERENCE_START => {
-						is_backreference(heap, record.edges[INSTRUCTION])
+						instruction_is(heap, instruction, Op::Backreference)
 							&& optional(
 								heap,
 								record.edges[SCAN_OR_NEXT_CHOICE],
@@ -611,7 +666,7 @@ pub(super) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							)
 					}
 					REFERENCE_TEXT => {
-						is_backreference(heap, record.edges[INSTRUCTION])
+						instruction_is(heap, instruction, Op::Backreference)
 							&& record.edges[SCAN_OR_NEXT_CHOICE] != Id::NONE
 							&& reference_cursor(record).valid(heap)
 							&& record.word(REFERENCE_COUNT) != 0
@@ -620,7 +675,7 @@ pub(super) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				}
 		}
 		Kind::RegExpIteration => {
-			optional(heap, record.edges[REPEAT_PARENT], Kind::RegExpIteration)
+			optional_control(heap, record.edges[REPEAT_PARENT])
 				&& heap.get(record.edges[REPEAT_INSTRUCTION]).is_some_and(
 					|instruction| {
 						instruction.kind == Kind::RegExpInstruction

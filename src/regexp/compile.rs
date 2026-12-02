@@ -29,6 +29,12 @@ const SET_SYNTAX: &[u8] = b"()[]{}/-\\|";
 const SET_RESERVED: &[u8] = b"&-!#%,:;<=>@`~";
 const SET_RESERVED_PAIRS: &[u8] = b"&!#$%*+,.:;<=>?@^`~";
 
+enum GroupKind {
+	Capture,
+	Plain,
+	LookAhead { negated: bool },
+}
+
 pub(crate) enum Step {
 	Pending,
 	Invalid,
@@ -122,31 +128,44 @@ fn open_group(
 	heap: &mut Heap<'_>,
 	state: &mut Record,
 	mut program: Record,
-	capturing: bool,
+	kind: GroupKind,
 ) -> Result<(), MemoryError> {
-	heap.require(4 + u32::from(capturing))?;
+	heap.require(4 + u32::from(matches!(kind, GroupKind::Capture)))?;
 	let parent_id = state.edges[GROUP];
 	let mut parent = heap.read(parent_id);
 	let captures = program.word(CAPTURE_COUNT);
-	let start = begin_atom(heap, &mut parent, captures)?;
-	let entry = heap.allocate(Op::Next.instruction())?;
-	let join = if capturing {
-		let capture = captures + 1;
-		let mut head = Op::CaptureStart.instruction();
-		head.edges[NEXT] = entry;
-		head.set_word(ARGUMENT, capture);
-		let head = heap.allocate(head)?;
-		link(heap, start, head);
-		program.set_word(CAPTURE_COUNT, capture);
-		heap.write(state.edges[PROGRAM], program);
-		let mut tail = Op::CaptureEnd.instruction();
-		tail.set_word(ARGUMENT, capture);
-		tail
+	let start = if matches!(kind, GroupKind::LookAhead { .. }) {
+		parent.edges[LAST_ATOM] = Id::NONE;
+		parent.edges[TAIL]
 	} else {
-		link(heap, start, entry);
-		Op::Next.instruction()
+		begin_atom(heap, &mut parent, captures)?
 	};
-	let join = heap.allocate(join)?;
+	let entry = heap.allocate(Op::Next.instruction())?;
+	let (join, body) = match kind {
+		GroupKind::Capture => {
+			let capture = captures + 1;
+			let mut head = Op::CaptureStart.instruction();
+			head.edges[NEXT] = entry;
+			head.set_word(ARGUMENT, capture);
+			let head = heap.allocate(head)?;
+			program.set_word(CAPTURE_COUNT, capture);
+			heap.write(state.edges[PROGRAM], program);
+			let mut tail = Op::CaptureEnd.instruction();
+			tail.set_word(ARGUMENT, capture);
+			(heap.allocate(tail)?, head)
+		}
+		GroupKind::Plain => (heap.allocate(Op::Next.instruction())?, entry),
+		GroupKind::LookAhead { negated } => {
+			let mut tail = Op::LookAheadEnd.instruction();
+			tail.data[NEGATED] = u8::from(negated);
+			let tail = heap.allocate(tail)?;
+			let mut head = Op::LookAhead.instruction();
+			head.edges[NEXT] = entry;
+			head.edges[ALTERNATE] = tail;
+			(tail, heap.allocate(head)?)
+		}
+	};
+	link(heap, start, body);
 	parent.edges[TAIL] = join;
 	heap.write(parent_id, parent);
 	let mut group = Record::new(Kind::RegExpGroup);
@@ -435,7 +454,11 @@ pub(super) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& position.valid(heap)
 				&& is(heap, record.edges[GROUP], Kind::RegExpGroup)
 				&& (record.edges[REFERENCES] == Id::NONE
-					|| is_backreference(heap, record.edges[REFERENCES]))
+					|| instruction_is(
+						heap,
+						record.edges[REFERENCES],
+						Op::Backreference,
+					))
 				&& record.data[DIGITS] <= 1
 				&& record.data[MODE] <= DECIMAL_ESCAPE
 				&& (record.data[MODE] != DECIMAL_ESCAPE
@@ -542,16 +565,22 @@ fn pattern_step(
 	match u8::try_from(point).ok() {
 		Some(b'|') => choice(heap, state.edges[GROUP])?,
 		Some(b'(') => {
-			let capturing = if let Some((b'?', prefix)) = next.ascii(heap) {
-				let Some((b':', body)) = prefix.ascii(heap) else {
+			let kind = if let Some((b'?', prefix)) = next.ascii(heap) {
+				let Some((marker, body)) = prefix.ascii(heap) else {
 					return Ok(false);
 				};
 				next = body;
-				false
+				match marker {
+					b':' => GroupKind::Plain,
+					b'=' | b'!' => GroupKind::LookAhead {
+						negated: marker == b'!',
+					},
+					_ => return Ok(false),
+				}
 			} else {
-				true
+				GroupKind::Capture
 			};
-			open_group(heap, state, program, capturing)?;
+			open_group(heap, state, program, kind)?;
 		}
 		Some(b')') => {
 			let group = heap.read(state.edges[GROUP]);

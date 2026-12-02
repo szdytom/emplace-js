@@ -284,9 +284,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& optional(heap, record.edges[NEXT], Kind::RegExpInstruction)
 				&& (record.edges[PREVIOUS_REFERENCE] == Id::NONE
 					|| op == Op::Backreference
-						&& is_backreference(
+						&& instruction_is(
 							heap,
 							record.edges[PREVIOUS_REFERENCE],
+							Op::Backreference,
 						))
 				&& record.data[NEGATED] <= 1
 				&& match op {
@@ -320,6 +321,14 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Op::Backreference => {
 						record.word(ARGUMENT) != 0
 							&& record.edges[ALTERNATE] == Id::NONE
+					}
+					Op::LookAhead => {
+						is(heap, record.edges[NEXT], Kind::RegExpInstruction)
+							&& instruction_is(
+								heap,
+								record.edges[ALTERNATE],
+								Op::LookAheadEnd,
+							)
 					}
 					_ => record.edges[ALTERNATE] == Id::NONE,
 				}
@@ -360,10 +369,12 @@ enum Op {
 	RepeatEnd,
 	Accept,
 	Backreference,
+	LookAhead,
+	LookAheadEnd,
 }
 
 impl Op {
-	const ALL: [Self; 14] = [
+	const ALL: [Self; 16] = [
 		Self::Next,
 		Self::Choice,
 		Self::Character,
@@ -378,6 +389,8 @@ impl Op {
 		Self::RepeatEnd,
 		Self::Accept,
 		Self::Backreference,
+		Self::LookAhead,
+		Self::LookAheadEnd,
 	];
 
 	fn decode(value: u8) -> Option<Self> {
@@ -391,10 +404,9 @@ impl Op {
 	}
 }
 
-fn is_backreference(heap: &Heap<'_>, id: Id) -> bool {
+fn instruction_is(heap: &Heap<'_>, id: Id, op: Op) -> bool {
 	heap.get(id).is_some_and(|record| {
-		record.kind == Kind::RegExpInstruction
-			&& record.data[0] == Op::Backreference as u8
+		record.kind == Kind::RegExpInstruction && record.data[0] == op as u8
 	})
 }
 
