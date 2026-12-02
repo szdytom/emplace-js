@@ -359,10 +359,11 @@ pub(crate) enum Op {
 	ProxyPrototypeExtensible,
 	ProxyPrototypeInvariant,
 	ProxyPrototypeForwarded,
+	ProxyPrototypeWalk,
 }
 
 impl Op {
-	const ALL: [Self; 232] = [
+	const ALL: [Self; 233] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -595,6 +596,7 @@ impl Op {
 		Self::ProxyPrototypeExtensible,
 		Self::ProxyPrototypeInvariant,
 		Self::ProxyPrototypeForwarded,
+		Self::ProxyPrototypeWalk,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -7776,6 +7778,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					)
 				) {
 					is(record.edges[1], Kind::Native)
+				} else if record.data[0] == Op::ProxyPrototypeWalk as u8 {
+					crate::object::from_id(heap, record.edges[1]).is_some()
 				} else if record.data[0] == Op::PromiseInvokeThen as u8 {
 					is(record.edges[1], Kind::Operand)
 				} else if matches!(

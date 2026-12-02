@@ -5978,6 +5978,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								heap,
 								record.edges[NAME_CURSOR],
 							)
+							|| builtin == Some(Builtin::ObjectIsPrototypeOf)
+								&& is(record.edges[NAME_CURSOR], Kind::Proxy)
 					}
 					INVOKE_BUILTIN if builtin == Some(Builtin::ErrorConstructor) => {
 						crate::error::Class::decode(record.data[BUILTIN_DIRECT]).is_some()

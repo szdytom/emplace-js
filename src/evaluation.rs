@@ -5604,7 +5604,8 @@ fn instance_of(
 	}
 	let found = if crate::coercion::is_primitive(left) {
 		false
-	} else if let Some(result) = intrinsic::builtin_instance(heap, left, right)
+	} else if left.data[0] != intrinsic::PROXY
+		&& let Some(result) = intrinsic::builtin_instance(heap, left, right)
 	{
 		result
 	} else {
@@ -5656,14 +5657,28 @@ fn instance_of(
 			raise_runtime(heap, job, TYPE);
 			return Ok(());
 		};
-		if object::stores_properties(left) && requested != Id::NONE {
+		if (object::stores_properties(left) || left.data[0] == intrinsic::PROXY)
+			&& requested != Id::NONE
+		{
 			let cursor = job.edges[NATIVE];
-			let owner = heap.read(if cursor == Id::NONE {
+			let owner = if cursor == Id::NONE {
 				left.edges[1]
 			} else {
 				cursor
-			});
-			let next = object::prototype(heap, owner)?;
+			};
+			let object = heap.read(owner);
+			if object.kind == Kind::Proxy {
+				let proxy = object::from_id(heap, owner).unwrap();
+				return start_proxy_prototype_walk(
+					heap,
+					job,
+					instruction.edges[0],
+					requested,
+					proxy,
+					left.edges[0],
+				);
+			}
+			let next = object::prototype(heap, object)?;
 			if next != Id::NONE && next != requested {
 				job.edges[NATIVE] = next;
 				return Ok(());
@@ -5678,6 +5693,30 @@ fn instance_of(
 	job.edges[ACTIVE] = instruction.edges[0];
 	job.edges[NATIVE] = Id::NONE;
 	Ok(())
+}
+
+fn start_proxy_prototype_walk(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	next: Id,
+	requested: Id,
+	owner: Record,
+	rest: Id,
+) -> Result<(), MemoryError> {
+	heap.require(5)?;
+	let mut resume = Record::new(Kind::Instruction);
+	resume.data[0] = Op::ProxyPrototypeWalk as u8;
+	resume.edges[0] = next;
+	resume.edges[1] = requested;
+	job.edges[STACK] = rest;
+	call_with_arguments_to(
+		heap,
+		job,
+		resume,
+		intrinsic::callable_value(intrinsic::Builtin::ReflectGetPrototypeOf),
+		Record::new(Kind::Operand),
+		&[owner],
+	)
 }
 
 fn namespace_property(
@@ -6354,6 +6393,18 @@ fn invoke<C>(
 				if let Some(requested) = object::operand_id(receiver) {
 					let current =
 						object::from_id(heap, cursor).unwrap_or(candidate);
+					if current.data[0] == intrinsic::PROXY {
+						let rest = job.edges[STACK];
+						start_proxy_prototype_walk(
+							heap,
+							job,
+							instruction.edges[0],
+							requested,
+							current,
+							rest,
+						)?;
+						return Ok(work);
+					}
 					if let Some(parent) =
 						object::operand_prototype(heap, current, false)?
 						&& parent != Id::NONE
@@ -12190,6 +12241,36 @@ fn execute(
 			}
 			return Ok(());
 		}
+		Op::ProxyPrototypeWalk => {
+			let slot = job.edges[STACK];
+			let current = heap.read(slot);
+			let requested = instruction.edges[1];
+			if crate::class::is_null(current) {
+				write_scalar(
+					heap,
+					slot,
+					current.edges[0],
+					Value::Boolean(false),
+				);
+			} else if object::operand_id(current) == Some(requested) {
+				write_scalar(
+					heap,
+					slot,
+					current.edges[0],
+					Value::Boolean(true),
+				);
+			} else {
+				start_proxy_prototype_walk(
+					heap,
+					job,
+					next,
+					requested,
+					current,
+					current.edges[0],
+				)?;
+				return Ok(());
+			}
+		}
 		Op::ProxyPrototypeForwarded => {
 			use crate::proxy::prototype::{self, Operation};
 			if prototype::operation(heap, instruction.edges[2])
@@ -13849,10 +13930,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 									heap,
 									record.edges[NATIVE],
 								),
-								Some(Op::InstanceOf) => object::property_owner(
-									heap,
-									record.edges[NATIVE],
-								),
+								Some(Op::InstanceOf) => {
+									object::property_owner(
+										heap,
+										record.edges[NATIVE],
+									) || is(record.edges[NATIVE], Kind::Proxy)
+								}
 								Some(Op::BigIntLiteral) => {
 									is(record.edges[NATIVE], Kind::BigIntParse)
 								}

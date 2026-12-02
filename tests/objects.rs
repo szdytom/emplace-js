@@ -3108,6 +3108,57 @@ fn proxy_prototype_traps_preserve_forwarding_and_invariants_across_snapshots() {
 }
 
 #[test]
+fn proxy_prototype_walk_resumes_and_propagates_trap_errors() {
+	let mut memory = vec![0; 256 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter
+		.start_module(
+			r#"
+		const check = (ok, stage) => { if (!ok) throw stage; };
+		function Constructor() {}
+		const desired = Constructor.prototype;
+		const target = {};
+		let trace = '';
+		const outer = new Proxy(target, { getPrototypeOf() {
+			trace += 'o';
+			return inner;
+		}});
+		const inner = new Proxy({}, { getPrototypeOf() {
+			trace += 'i';
+			return Object.create(desired);
+		}});
+		check(outer instanceof Constructor, 1);
+		check(desired.isPrototypeOf(outer), 2);
+		check(!(outer instanceof Array), 3);
+		check(trace === 'oioioi', 4);
+		Object.preventExtensions(target);
+		try { outer instanceof Constructor; throw 5; }
+		catch (error) { check(error instanceof TypeError, 6); }
+		try { desired.isPrototypeOf(outer); throw 7; }
+		catch (error) { check(error instanceof TypeError, 8); }
+		const detached = new Proxy({}, { getPrototypeOf() { return null; } });
+		check(!(detached instanceof Object), 9);
+		throw 42;
+	"#,
+		)
+		.unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for _ in 0..1500 {
+		let status = interpreter.step(23);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &image).unwrap();
+	}
+	panic!("Proxy prototype walk did not finish");
+}
+
+#[test]
 fn sealing_and_freezing_update_own_descriptors_across_snapshots() {
 	let mut memory = [0; 96 * 1024];
 	let mut destination = [0; 96 * 1024];
