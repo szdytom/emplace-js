@@ -147,10 +147,10 @@ def disposition(path, metadata, source):
             or path.parts[:3] == ("language", "statements", "labeled")
             and path.name in {"value-await-non-module.js", "value-await-non-module-escaped.js"}):
         return "excluded:requires-script-entry"
-    if "realm" in path.name.lower() and CREATE_REALM_HOOK.search(source):
-        return "excluded:requires-multiple-realms"
     if group == "harness":
         return "excluded:harness-self-test"
+    if "realm" in path.name.lower() and CREATE_REALM_HOOK.search(source):
+        return "excluded:requires-multiple-realms"
     if "module" in flags:
         return "candidate:module"
     return "candidate:script-profile-review"
