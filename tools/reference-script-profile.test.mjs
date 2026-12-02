@@ -38,6 +38,7 @@ test('Script evidence preserves observable assertions before probing Modules', (
     equal(probe('if (this === globalThis) assert(true);').assertions, 'differ');
     equal(probe('const number = 42;').assertions, 'none');
     equal(probe('assert.sameValue(this === globalThis ? 1 : 2, this === globalThis ? 1 : 2);').assertions, 'differ');
+    equal(probe('assert(true, String(this)); assert.sameValue(42, 42, String(this));').assertions, 'match');
 
     deepStrictEqual(probe('Promise.resolve(1).then(n => assert.sameValue(n, 1)).then($DONE, $DONE);', '--async'), {
       script: 'complete', module: 'complete', assertions: 'match', assertion_count: 2,

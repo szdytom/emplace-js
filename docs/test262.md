@@ -179,6 +179,7 @@ entry. The reference driver tries positive cases that use
 the supported harness and do not need additional host hooks. It
 runs each source under strict Script and Module semantics in Node.js,
 then repeats both runs and compares the observed assertion traces.
+The traces record the arguments under test and omit diagnostic messages.
 Asynchronous cases must also signal successful completion exactly once
 through the pinned completion handler in every reference run.
 Dynamic imports can load same-directory fixtures with the same

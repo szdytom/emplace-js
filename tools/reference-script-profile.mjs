@@ -178,7 +178,8 @@ async function run(module, traced) {
           traceOverflow = true;
         } else {
           const assertion = [name];
-          for (let index = 0; index < args.length; index++) {
+          const operands = name === 'assert' ? 1 : 2;
+          for (let index = 0; index < Math.min(args.length, operands); index++) {
             assertion.push(reportValue(identities, args[index]));
           }
           assertions.push(assertion);
