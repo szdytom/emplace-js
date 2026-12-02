@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 230 |
+| 8 | 4 | Format version, currently 231 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -220,6 +220,8 @@ All payload integers are unsigned unless otherwise specified.
 | 186 | Array or typed array reversal, copy, splice, or shift | Receiver operand, arguments or output array or removed value, pending length or element or lower value, upper value or insertion count cursor, replacement operand or remaining inserted values | Built-in and phase at 0 and 1, splice applied and typed-array flags at 2 and 3. The 64-bit captured length, current index or insertion count, replacement or splice start index, and deletion count or final length are at 4, 12, 20, and 28. During typed replacement conversion, offset 20 holds the binary64 bits of the proposed index. |
 | 187 | Array sort | Receiver operand, comparator, item list or merge cursor, pending length or left text or indexed item cursor or typed output, item list tail or right text or pending comparison or comparison cursor or array output | Phase, copy flag and typed-array flag at 0 through 2, 64-bit captured length and index at 8 and 16, 32-bit collected item count at 24, 64-bit source array revision at 28 |
 | 188 | Array merge | Unprocessed items, left run, right run or split cursor, merged list head and tail | Phase at 0. The 32-bit total count, run width, unprocessed count, left count, right count, and remaining split count are at 4 through 24. |
+| 189 | Array flattening | Current source cursor, arguments, array output cursor, pending operand | Phase and mapper flag at 0 and 1 |
+| 190 | Array flattening source | Parent source cursor, source operand | 64-bit captured source length and index at 0 and 8, remaining depth as binary64 at 16 |
 
 ## Evaluation state
 

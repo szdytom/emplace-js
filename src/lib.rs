@@ -8,6 +8,7 @@ mod apply_arguments;
 mod array;
 mod array_build;
 mod array_concat;
+mod array_flatten;
 mod array_join;
 mod array_length;
 mod array_mutation;
@@ -308,7 +309,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 230;
+const VERSION: u32 = 231;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -675,6 +676,9 @@ impl<'mem> Interpreter<'mem> {
 					Kind::ArrayReorder => array_reorder::valid(&heap, record),
 					Kind::ArraySort | Kind::ArrayMerge => {
 						array_sort::valid(&heap, record)
+					}
+					Kind::ArrayFlatten | Kind::ArrayFlattenSource => {
+						array_flatten::valid(&heap, record)
 					}
 					Kind::BigInt
 					| Kind::BigIntLimbs

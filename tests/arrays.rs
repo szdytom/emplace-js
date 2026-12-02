@@ -309,6 +309,72 @@ fn array_sort_updates_indexed_cursors_after_guest_callbacks() {
 }
 
 #[test]
+fn array_flat_flattens_nested_sources_across_snapshots() {
+	let source = r#"
+		const inner = [1, , [2, [3]]];
+		const values = [, inner, 4];
+		const shallow = values.flat();
+		if (shallow.length !== 3 || shallow[0] !== 1 ||
+		    shallow[1] !== inner[2] || shallow[2] !== 4) throw 1;
+		const keep = values.flat(-1);
+		if (keep.length !== 2 || keep[0] !== inner || keep[1] !== 4) throw 2;
+		let reads = '';
+		const proto = {get 0() { reads += 'g'; return values; }};
+		const generic = Object.create(proto);
+		Object.defineProperty(generic, 'length', {get() { reads += 'l'; return 2; }});
+		const flat = Array.prototype.flat.call(generic, {
+			valueOf() { reads += 'd'; return Infinity; }
+		});
+		if (reads !== 'ldg' || flat.join(',') !== '1,2,3,4') throw 3;
+		const cycle = [];
+		cycle[0] = cycle;
+		if (cycle.flat(20)[0] !== cycle) throw 4;
+		throw 42;
+	"#;
+	check_traversal_snapshots(source, "array flattening");
+}
+
+#[test]
+fn array_flat_map_preserves_species_and_mapper_order_across_snapshots() {
+	let source = r#"
+		let trace = '';
+		const target = Object.create({set 0(value) { throw 1; }});
+		const values = [11, , 20];
+		Object.defineProperty(values, 'constructor', {
+			get() {
+				trace += 'c';
+				return {get [Symbol.species]() {
+					trace += 's';
+					return function (length) {
+						if (length !== 0) throw 2;
+						trace += 'n';
+						return target;
+					};
+				}};
+			}
+		});
+		const result = values.flatMap(function (value, index, source) {
+			if (this !== target || source !== values) throw 3;
+			trace += index;
+			if (index === 0) {
+				delete values[2];
+				values[3] = 100;
+				return [value, , [12]];
+			}
+			throw 4;
+		}, target);
+		if (result !== target || trace !== 'csn0' || target[0] !== 11 ||
+		    target[1][0] !== 12 || '2' in target || 'length' in target) throw 5;
+		try {
+			Array.prototype.flatMap.call({get length() { throw 19; }}, null);
+			throw 6;
+		} catch (e) { if (e !== 19) throw e; }
+		throw 42;
+	"#;
+	check_traversal_snapshots(source, "array mapped flattening");
+}
+
+#[test]
 fn array_at_uses_captured_length_and_reads_one_live_property() {
 	let source = r#"
 		const at = Array.prototype.at;

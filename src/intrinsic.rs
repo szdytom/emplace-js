@@ -277,6 +277,8 @@ pub(crate) enum Builtin {
 	TypedArraySort,
 	TypedArrayToSorted,
 	TypedArrayReorder,
+	ArrayFlat,
+	ArrayFlatMap,
 }
 
 impl Builtin {
@@ -530,6 +532,8 @@ impl Builtin {
 			246 => Self::TypedArraySort,
 			247 => Self::TypedArrayToSorted,
 			248 => Self::TypedArrayReorder,
+			249 => Self::ArrayFlat,
+			250 => Self::ArrayFlatMap,
 			_ => return None,
 		})
 	}
@@ -664,6 +668,8 @@ impl Builtin {
 				| Self::TypedArraySort
 				| Self::TypedArrayToSorted
 				| Self::TypedArrayReorder
+				| Self::ArrayFlat
+				| Self::ArrayFlatMap
 				| Self::Species
 				| Self::TypedArrayGetter
 				| Self::TypedArrayJoin
@@ -942,6 +948,8 @@ impl Builtin {
 			Self::ArrayUnshift => ("unshift", 1.0),
 			Self::ArraySort | Self::TypedArraySort => ("sort", 1.0),
 			Self::ArrayToSorted | Self::TypedArrayToSorted => ("toSorted", 1.0),
+			Self::ArrayFlat => ("flat", 0.0),
+			Self::ArrayFlatMap => ("flatMap", 1.0),
 			Self::ArrayCopyWithin => ("copyWithin", 2.0),
 			Self::TypedArrayIntrinsic => ("TypedArray", 0.0),
 			Self::Species => ("get [Symbol.species]", 0.0),

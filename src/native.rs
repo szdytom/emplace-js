@@ -572,6 +572,12 @@ pub(crate) enum Outcome {
 		arguments: Id,
 	},
 	StepArrayConcat(Id),
+	StartArrayFlatten {
+		receiver: Record,
+		arguments: Id,
+		mapped: bool,
+	},
+	StepArrayFlatten(Id),
 	StartArrayBuild {
 		constructor: Id,
 		arguments: Id,
@@ -2593,6 +2599,26 @@ pub(crate) fn step<C>(
 					.get(frame.edges[GLOBAL])
 					.unwrap_or_else(|| Record::new(Kind::Operand));
 				return (Outcome::ArrayToString(receiver), 1);
+			}
+			builtin @ (Builtin::ArrayFlat | Builtin::ArrayFlatMap) => {
+				let cursor = frame.edges[NAME_CURSOR];
+				if cursor != Id::NONE {
+					return (Outcome::StepArrayFlatten(cursor), 1);
+				}
+				let Some(receiver) = heap
+					.get(frame.edges[GLOBAL])
+					.filter(|&value| !object::is_nullish(value))
+				else {
+					return (Outcome::NotCallable, 1);
+				};
+				return (
+					Outcome::StartArrayFlatten {
+						receiver,
+						arguments: frame.edges[ARGUMENTS],
+						mapped: builtin == Builtin::ArrayFlatMap,
+					},
+					1,
+				);
 			}
 			Builtin::ArrayConcat => {
 				let cursor = frame.edges[NAME_CURSOR];
@@ -5085,6 +5111,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						if matches!(builtin, Some(Builtin::ArrayConcat)) =>
 					{
 						optional(record.edges[NAME_CURSOR], Kind::ArrayConcat)
+					}
+					INVOKE_BUILTIN
+						if matches!(builtin, Some(Builtin::ArrayFlat | Builtin::ArrayFlatMap)) =>
+					{
+						optional(record.edges[NAME_CURSOR], Kind::ArrayFlatten)
 					}
 					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::ArrayFrom | Builtin::ArrayOf)) => {
 						optional(record.edges[NAME_CURSOR], Kind::ArrayBuild)

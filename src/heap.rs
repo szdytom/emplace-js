@@ -214,6 +214,8 @@ pub(crate) enum Kind {
 	ArrayReorder = 186,
 	ArraySort = 187,
 	ArrayMerge = 188,
+	ArrayFlatten = 189,
+	ArrayFlattenSource = 190,
 }
 
 impl Kind {
@@ -407,6 +409,8 @@ impl Kind {
 			186 => Self::ArrayReorder,
 			187 => Self::ArraySort,
 			188 => Self::ArrayMerge,
+			189 => Self::ArrayFlatten,
+			190 => Self::ArrayFlattenSource,
 			_ => return None,
 		})
 	}

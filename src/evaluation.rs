@@ -6841,6 +6841,65 @@ fn invoke<C>(
 				}
 			}
 		}
+		Outcome::StartArrayFlatten {
+			receiver,
+			arguments,
+			mapped,
+		} => {
+			let cursor =
+				crate::array_flatten::start(heap, receiver, arguments, mapped)?;
+			native::set_builtin_cursor(heap, frame, cursor);
+			return Ok(work);
+		}
+		Outcome::StepArrayFlatten(cursor) => {
+			use crate::array_flatten::{self, Step};
+			let mut resume = Record::new(Kind::Instruction);
+			resume.data[0] = Op::ArrayFlattenValue as u8;
+			resume.edges[1] = frame;
+			resume.edges[2] = cursor;
+			match array_flatten::step(heap, cursor)? {
+				Step::Pending => return Ok(work),
+				Step::ConvertNumber { cursor, value } => {
+					request_property_number(heap, job, frame, cursor, value)?;
+					return Ok(work);
+				}
+				Step::Request(request) => {
+					request_array_like(
+						heap,
+						job,
+						frame,
+						cursor,
+						Op::ArrayFlattenValue,
+						request,
+					)?;
+					return Ok(work);
+				}
+				Step::Construct(function) => {
+					construct_with_length(heap, job, resume, function, 0)?;
+					return Ok(work);
+				}
+				Step::Map {
+					function,
+					receiver,
+					arguments,
+				} => {
+					call_with_arguments(
+						heap, job, resume, function, receiver, &arguments,
+					)?;
+					return Ok(work);
+				}
+				Step::Done(value) => {
+					job.edges[STACK] = native::push_operand(
+						heap,
+						frame,
+						job.edges[STACK],
+						value,
+					);
+					job.edges[ACTIVE] = instruction.edges[0];
+				}
+				Step::Type => raise_runtime(heap, job, TYPE),
+			}
+		}
 		Outcome::StepArrayConcat(cursor) => {
 			use crate::array_concat::{self, Step};
 			match array_concat::step(heap, cursor)? {
@@ -9805,6 +9864,14 @@ fn execute(
 		}
 		Op::ArrayTraversalResult => {
 			job.edges[STACK] = crate::array_traversal::receive(
+				heap,
+				instruction.edges[2],
+				job.edges[STACK],
+			);
+			job.edges[NATIVE] = instruction.edges[1];
+		}
+		Op::ArrayFlattenValue => {
+			job.edges[STACK] = crate::array_flatten::receive(
 				heap,
 				instruction.edges[2],
 				job.edges[STACK],
