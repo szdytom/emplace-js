@@ -616,6 +616,14 @@ pub(crate) enum Outcome {
 		receiver: Id,
 		cursor: Id,
 	},
+	ReflectSet {
+		target: Id,
+		key: Id,
+		receiver: Id,
+		value: Id,
+		cursor: Id,
+		check_receiver: bool,
+	},
 	StartPropertyKeys {
 		input: Record,
 		mode: property_keys::Mode,
@@ -2167,6 +2175,48 @@ pub(crate) fn step<C>(
 							receiver
 						},
 						cursor: frame.edges[NAME_CURSOR],
+					},
+					1,
+				);
+			}
+			Builtin::ReflectSet => {
+				let cursor = frame.edges[NAME_CURSOR];
+				if heap
+					.get(cursor)
+					.is_some_and(|state| state.kind == Kind::PropertyDefinition)
+				{
+					return (
+						Outcome::StepPropertyDefinition {
+							state: cursor,
+							reflect: true,
+						},
+						1,
+					);
+				}
+				let target = frame.edges[ARGUMENTS];
+				let argument =
+					heap.get(target).map_or(Id::NONE, |value| value.edges[0]);
+				let value =
+					heap.get(argument).map_or(Id::NONE, |value| value.edges[0]);
+				let receiver =
+					heap.get(value).map_or(Id::NONE, |value| value.edges[0]);
+				let key = if frame.edges[GLOBAL_CURSOR] == Id::NONE {
+					argument
+				} else {
+					frame.edges[GLOBAL_CURSOR]
+				};
+				return (
+					Outcome::ReflectSet {
+						target,
+						key,
+						receiver: if receiver == Id::NONE {
+							target
+						} else {
+							receiver
+						},
+						value,
+						cursor,
+						check_receiver: frame.data[LOOKUP_GLOBALS] != 0,
 					},
 					1,
 				);
@@ -4959,6 +5009,13 @@ pub(crate) fn set_builtin_cursor(heap: &mut Heap<'_>, frame: Id, cursor: Id) {
 	heap.write(frame, record);
 }
 
+pub(crate) fn begin_reflect_receiver_lookup(heap: &mut Heap<'_>, frame: Id) {
+	let mut native = heap.read(frame);
+	native.edges[NAME_CURSOR] = Id::NONE;
+	native.data[LOOKUP_GLOBALS] = 1;
+	heap.write(frame, native);
+}
+
 pub(crate) fn set_number_cursor(heap: &mut Heap<'_>, frame: Id, cursor: Id) {
 	let mut record = heap.read(frame);
 	let slot = if frame_builtin(record)
@@ -5116,6 +5173,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							Builtin::ObjectHasOwn
 								| Builtin::ReflectHas
 								| Builtin::ReflectGet
+								| Builtin::ReflectSet
 								| Builtin::ObjectGetOwnPropertyDescriptor
 								| Builtin::ReflectGetOwnPropertyDescriptor
 								| Builtin::ReflectDeleteProperty
@@ -5677,6 +5735,13 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								record.edges[NAME_CURSOR],
 							)
 							|| is(record.edges[NAME_CURSOR], Kind::TextAccess)
+					}
+					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::ReflectSet)) => {
+						record.data[LOOKUP_GLOBALS] <= 1
+							&& (record.edges[NAME_CURSOR] == Id::NONE
+								|| evaluation::valid_property_cursor(heap, record.edges[NAME_CURSOR])
+								|| is(record.edges[NAME_CURSOR], Kind::TextAccess)
+								|| is(record.edges[NAME_CURSOR], Kind::PropertyDefinition))
 					}
 					INVOKE_BUILTIN
 						if matches!(

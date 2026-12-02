@@ -7,6 +7,74 @@ use emplace_js::{
 };
 
 #[test]
+fn reflect_set_resumes_setters_and_reports_rejected_writes() {
+	let mut memory = vec![0; 384 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(r#"
+		const symbol = Symbol();
+		let trace = '';
+		const key = { [Symbol.toPrimitive](hint) {
+			if (hint !== 'string') throw 1;
+			trace += 'key';
+			return symbol;
+		}};
+		const parent = {
+			set [symbol](v) { trace += '/set'; this.result = v; return false; },
+			get getterOnly() { throw 2; },
+		};
+		const target = Object.create(parent);
+		const receiver = {};
+		if (!Reflect.set(target, key, 42, receiver) || trace !== 'key/set' ||
+		    receiver.result !== 42 || Object.hasOwn(target, 'result') ||
+		    Reflect.set(target, 'getterOnly', 4)) throw 3;
+		const data = {};
+		Object.defineProperty(data, 'hidden', {value: 1, writable: true});
+		if (!Reflect.set(data, 'hidden', 2) ||
+		    Object.getOwnPropertyDescriptor(data, 'hidden').enumerable ||
+		    Reflect.set(data, 'hidden', 3, undefined) ||
+		    !Reflect.set(data, 'hidden', 4, receiver) ||
+		    !Object.getOwnPropertyDescriptor(receiver, 'hidden').enumerable) throw 4;
+		Object.defineProperty(receiver, 'accessor', {set(v) {throw 5;}});
+		if (Reflect.set(data, 'accessor', 7, receiver) ||
+		    Reflect.set(data, 'absent', 8, Object.preventExtensions({}))) throw 6;
+		const a = [1, 2, 3];
+		Object.defineProperty(a, '1', {configurable: false});
+		if (Reflect.set(a, 'length', 0) || a.length !== 2 || a[2] !== undefined) throw 7;
+		const view = new Uint8Array([5]);
+		const number = {valueOf() {trace += '/number'; return 258;}};
+		if (!Reflect.set(view, '0', number) || view[0] !== 2 ||
+		    !Reflect.set(view, '-0', number) || trace !== 'key/set/number/number' ||
+		    !Reflect.set(view, '900', number, receiver) || receiver['900'] !== undefined ||
+		    !Reflect.set(view, '0', number, receiver) || receiver[0] !== number ||
+		    trace !== 'key/set/number/number') throw 8;
+		try { Reflect.set(view, '-0', Symbol()); throw 9; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		function Example() {}
+		if (!Reflect.set(Example, 'prototype', receiver) || Example.prototype !== receiver) throw 10;
+		throw receiver.result;
+	"#).unwrap();
+	for boundary in 0..1500 {
+		let status = interpreter.step(29);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter =
+			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}");
+			});
+	}
+	panic!("reflective property write did not finish");
+}
+
+#[test]
 fn reflect_get_resumes_property_key_coercion_and_preserves_the_receiver() {
 	let mut memory = vec![0; 256 * 1024];
 	let mut destination = vec![0; memory.len()];

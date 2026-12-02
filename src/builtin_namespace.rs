@@ -31,6 +31,7 @@ const REFLECT_METHODS: &[(&str, Builtin)] = &[
 	("isExtensible", Builtin::ReflectIsExtensible),
 	("ownKeys", Builtin::ReflectOwnKeys),
 	("preventExtensions", Builtin::ReflectPreventExtensions),
+	("set", Builtin::ReflectSet),
 	("setPrototypeOf", Builtin::ReflectSetPrototypeOf),
 ];
 

@@ -65,7 +65,17 @@ pub(crate) fn start_data(
 	heap: &mut Heap<'_>,
 	target: Id,
 	key: Id,
+	value: Record,
+) -> Result<Id, MemoryError> {
+	start_assignment(heap, target, key, value, true)
+}
+
+pub(crate) fn start_assignment(
+	heap: &mut Heap<'_>,
+	target: Id,
+	key: Id,
 	mut value: Record,
+	create: bool,
 ) -> Result<Id, MemoryError> {
 	heap.require(2)?;
 	value.edges[0] = Id::NONE;
@@ -74,15 +84,36 @@ pub(crate) fn start_data(
 	state.edges[TARGET] = target;
 	state.edges[KEY] = key;
 	state.edges[NEW_VALUE] = heap.allocate(value)?;
-	state.data[PRESENT] = DATA_FIELDS | object::DATA_ATTRIBUTES;
-	state.data[ATTRIBUTES] =
-		if definition_key(heap, key).unwrap().is_private(heap) {
-			object::WRITABLE
-		} else {
-			object::DATA_ATTRIBUTES
-		};
+	state.data[PRESENT] = HAS_VALUE;
+	if create {
+		state.data[PRESENT] |= object::DATA_ATTRIBUTES;
+		state.data[ATTRIBUTES] =
+			if definition_key(heap, key).unwrap().is_private(heap) {
+				object::WRITABLE
+			} else {
+				object::DATA_ATTRIBUTES
+			};
+	}
 	state.data[FIELD] = DESCRIPTOR_FIELDS.len() as u8;
 	heap.allocate(state)
+}
+
+pub(crate) fn start_typed_assignment(
+	heap: &mut Heap<'_>,
+	target: Id,
+	key: Id,
+	value: Record,
+) -> Result<Id, MemoryError> {
+	let index = definition_key(heap, key)
+		.unwrap()
+		.name()
+		.and_then(|name| text::index_name(heap, name));
+	let id = start_assignment(heap, target, key, value, false)?;
+	let mut state = heap.read(id);
+	state.set_word(NUMERIC_INDEX, index.unwrap_or(u32::MAX));
+	state.data[0] = TYPED_CONVERSION;
+	heap.write(id, state);
+	Ok(id)
 }
 
 fn definition_key(heap: &Heap<'_>, id: Id) -> Option<PropertyKey> {
@@ -382,8 +413,12 @@ fn write_typed_index(
 ) -> Result<Step, MemoryError> {
 	let cursor = state.edges[CURSOR];
 	if cursor == Id::NONE {
+		let index = state.word(NUMERIC_INDEX);
+		if index == u32::MAX {
+			return Ok(Step::Done(true));
+		}
 		let mut key = Record::new(Kind::Operand);
-		Value::Number(f64::from(state.word(NUMERIC_INDEX))).encode(&mut key);
+		Value::Number(f64::from(index)).encode(&mut key);
 		let access = buffer::start_access(heap, state.edges[TARGET], key)?;
 		state.edges[CURSOR] = access;
 		return Ok(if access == Id::NONE {
@@ -806,8 +841,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					&& record.edges[OWNER] == Id::NONE
 					&& definition_key(heap, record.edges[KEY])
 						.and_then(PropertyKey::name)
-						.and_then(|name| text::index_name(heap, name))
-						== Some(record.word(NUMERIC_INDEX))
+						.is_some_and(|name| {
+							text::canonical_numeric_name(heap, name)
+								&& text::index_name(heap, name)
+									.unwrap_or(u32::MAX)
+									== record.word(NUMERIC_INDEX)
+						})
 					&& (record.edges[CURSOR] == Id::NONE
 						|| record.data[0] == TYPED_WRITE
 							&& is(record.edges[CURSOR], Kind::ByteAccess))

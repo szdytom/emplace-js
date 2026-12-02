@@ -3519,16 +3519,29 @@ fn call_getter(
 fn call_setter(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
+	setter: Record,
+	receiver: Record,
+	value: Record,
+	next: Id,
+) -> Result<(), MemoryError> {
+	call_setter_returning(heap, job, setter, receiver, value, value, next)
+}
+
+fn call_setter_returning(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
 	mut setter: Record,
 	receiver: Record,
 	mut value: Record,
+	mut result: Record,
 	next: Id,
 ) -> Result<(), MemoryError> {
 	heap.require(6)?;
 	attach_receiver(heap, &mut setter, receiver)?;
 	intrinsic::detach_receiver(&mut value);
-	value.edges[0] = receiver.edges[0];
-	setter.edges[0] = heap.allocate(value)?;
+	intrinsic::detach_receiver(&mut result);
+	result.edges[0] = receiver.edges[0];
+	setter.edges[0] = heap.allocate(result)?;
 	value.edges[0] = heap.allocate(setter)?;
 	let stack = heap.allocate(value)?;
 	let mut drop_result = Record::new(Kind::Instruction);
@@ -6192,6 +6205,150 @@ fn invoke<C>(
 			intrinsic::detach_receiver(&mut value);
 			job.edges[STACK] =
 				native::push_operand(heap, frame, job.edges[STACK], value);
+			job.edges[ACTIVE] = instruction.edges[0];
+		}
+		Outcome::ReflectSet {
+			target,
+			key,
+			receiver,
+			value,
+			mut cursor,
+			check_receiver,
+		} => {
+			use crate::property_definition;
+			let Some(target) = heap
+				.get(target)
+				.filter(|value| !crate::coercion::is_primitive(*value))
+			else {
+				raise_runtime(heap, job, TYPE);
+				return Ok(work);
+			};
+			let Some(operand) = heap.get(key) else {
+				prepare_undefined_key(heap, frame)?;
+				return Ok(work);
+			};
+			let Some(property_key) = PropertyKey::from_operand(heap, operand)
+			else {
+				convert_native_key(heap, job, frame, key, operand, cursor)?;
+				return Ok(work);
+			};
+			let mut receiver = heap.read(receiver);
+			let value = heap
+				.get(value)
+				.unwrap_or_else(|| Record::new(Kind::Operand));
+			let ok = 'assignment: {
+				if !check_receiver {
+					if target.data[0] == intrinsic::MODULE_NAMESPACE {
+						break 'assignment false;
+					}
+					if target.data[0] == intrinsic::TYPED_ARRAY
+						&& let Some(name) = property_key.name()
+						&& text::canonical_numeric_name(heap, name)
+					{
+						if same_value(&target, &receiver) {
+							let state =
+								property_definition::start_typed_assignment(
+									heap,
+									target.edges[1],
+									operand.edges[1],
+									value,
+								)?;
+							native::set_builtin_cursor(heap, frame, state);
+							return Ok(work);
+						}
+						if text::index_name(heap, name).is_none_or(|index| {
+							index
+								>= buffer::element_count(
+									heap,
+									heap.read(target.edges[1]),
+								)
+						}) {
+							break 'assignment true;
+						}
+					}
+				} else {
+					receiver =
+						intrinsic::materialize_method_owner(heap, receiver)?;
+					if !object::stores_properties(receiver)
+						&& receiver.data[0] != intrinsic::MODULE_NAMESPACE
+					{
+						break 'assignment false;
+					}
+				}
+				let object = if check_receiver { receiver } else { target };
+				let exists = match has_property(
+					heap,
+					object,
+					operand,
+					&mut cursor,
+					check_receiver,
+					true,
+				)? {
+					PropertyPresence::Pending => {
+						native::set_builtin_cursor(heap, frame, cursor);
+						return Ok(work);
+					}
+					PropertyPresence::Absent => false,
+					PropertyPresence::Uninitialized => {
+						raise_runtime(heap, job, REFERENCE);
+						return Ok(work);
+					}
+					PropertyPresence::Present(property, flags) => {
+						if let Some(accessor) = object::accessor(property) {
+							if !check_receiver
+								&& let Some(setter) = object::accessor_method(
+									heap, accessor, true,
+								) {
+								let mut success = Record::new(Kind::Operand);
+								Value::Boolean(true).encode(&mut success);
+								receiver.edges[0] = job.edges[STACK];
+								call_setter_returning(
+									heap,
+									job,
+									setter,
+									receiver,
+									value,
+									success,
+									instruction.edges[0],
+								)?;
+								return Ok(work);
+							}
+							break 'assignment false;
+						}
+						if flags & object::WRITABLE == 0 {
+							break 'assignment false;
+						}
+						true
+					}
+				};
+				if !check_receiver {
+					native::begin_reflect_receiver_lookup(heap, frame);
+					return Ok(work);
+				}
+				let id = receiver.edges[1];
+				if receiver.data[0] == intrinsic::SCRIPT_FUNCTION
+					&& lexical::has_own_prototype(heap.read(id))
+					&& property_key.matches(heap, b"prototype")
+				{
+					object::assign_function_prototype(heap, id, value)?;
+					break 'assignment true;
+				}
+				let state = property_definition::start_assignment(
+					heap,
+					id,
+					operand.edges[1],
+					value,
+					!exists,
+				)?;
+				native::set_builtin_cursor(heap, frame, state);
+				return Ok(work);
+			};
+			job.edges[STACK] = native::push_result(
+				heap,
+				frame,
+				job.edges[STACK],
+				Value::Boolean(ok),
+			);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
 		Outcome::DeleteProperty {

@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 252 |
+| 8 | 4 | Format version, currently 253 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -258,6 +258,11 @@ Subsequent changes use the ordinary object snapshot records.
 `Reflect.get` retains the target, property key and explicit receiver in
 the native argument chain. It uses the ordinary property search cursor
 and passes the original receiver when invoking an accessor.
+`Reflect.set` uses the native frame's lookup flag to distinguish the
+target descriptor from the receiver's own descriptor. The receiver's
+write uses the property definition record. For direct typed array writes,
+the index field may be `u32::MAX` to represent an invalid integer index
+whose input still needs conversion before assignment completes.
 
 Error construction retains the newly allocated object through message
 conversion and cause lookup. AggregateError then consumes its iterable
