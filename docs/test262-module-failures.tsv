@@ -1,2 +1,1 @@
 file	harness	expected	actual
-built-ins/Proxy/preventExtensions/trap-is-undefined-target-is-proxy.js	assertions	complete	runtime:ReferenceError
