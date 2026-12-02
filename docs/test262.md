@@ -181,6 +181,10 @@ Asynchronous cases must also signal successful completion exactly once
 through the pinned completion handler in every reference run.
 Matching nonempty traces allow the original source to run against Emplace
 JS. The manifest records the reference outcome for each attempted case.
+For parse-negative cases with the early-error sentinel, the reference
+driver compares the parser diagnostics without evaluating the source.
+It probes the Module conversion when both parsers report the same syntax
+error.
 The run above used Node.js v24.22.2 with `--jobs 8` and admitted 6,763
 additional probes. Emplace JS passed 6,287 of these and failed 476.
 The reference check left 704 attempted cases pending because one run did not complete,

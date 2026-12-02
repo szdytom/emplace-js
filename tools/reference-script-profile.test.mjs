@@ -51,6 +51,15 @@ test('Script evidence preserves observable assertions before probing Modules', (
     deepStrictEqual(probe('Promise.resolve().then(() => $DONE(new Test262Error()));', '--async'), {
       script: 'async-failure', module: 'async-failure',
     });
+    deepStrictEqual(probe('#!/usr/bin/env node\nlet eval = 0;', '--parse-negative'), {
+      script: 'SyntaxError', module: 'SyntaxError', syntax: 'match',
+    });
+    deepStrictEqual(probe('import.meta = 0;', '--parse-negative'), {
+      script: 'SyntaxError', module: 'SyntaxError', syntax: 'differ',
+    });
+    deepStrictEqual(probe('var await;', '--parse-negative'), {
+      script: 'parsed', module: 'SyntaxError', syntax: 'differ',
+    });
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

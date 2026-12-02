@@ -7,6 +7,27 @@ const [filename, harnessDirectory, ...requested] = process.argv.slice(2);
 const asynchronous = requested[0] === '--async';
 const includes = asynchronous ? requested.slice(1) : requested;
 const source = readFileSync(filename, 'utf8');
+const hashbang = /^#![^\n\r\u2028\u2029]*/.exec(source)?.[0].length ?? 0;
+const strictScript = source.slice(0, hashbang) + '\n"use strict";\n' + source.slice(hashbang);
+if (requested[0] === '--parse-negative') {
+  const parse = module => {
+    try {
+      if (module) new SourceTextModule(source, { identifier: filename });
+      else new Script(strictScript, { filename });
+      return { name: 'parsed' };
+    } catch (error) {
+      return { name: error.name, message: error.message };
+    }
+  };
+  const script = parse(false);
+  const module = parse(true);
+  const matched = script.name === 'SyntaxError' && module.name === 'SyntaxError'
+    && script.message === module.message;
+  const evidence = { script: script.name, module: module.name, syntax: matched ? 'match' : 'differ' };
+  await new Promise(resolve => process.stdout.write(`${JSON.stringify(evidence)}\n`, resolve));
+  process.exit(0);
+}
+
 const harnessFiles = ['sta.js', 'assert.js'];
 if (asynchronous) harnessFiles.push('doneprintHandle.js');
 const harness = [...harnessFiles, ...includes]
@@ -81,7 +102,7 @@ async function run(module, traced) {
       await entry.link(() => { throw new Error('Unexpected module dependency'); });
       await entry.evaluate(options);
     } else {
-      new Script(`"use strict";\n${source}`, { filename }).runInContext(context, options);
+      new Script(strictScript, { filename }).runInContext(context, options);
     }
     await new Promise(resolve => setImmediate(resolve));
     if (rejection) return { result: 'unhandled-rejection' };

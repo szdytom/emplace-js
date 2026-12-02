@@ -202,16 +202,24 @@ def check_source(engine, file, content, metadata, harness_directory):
 def check_script_reference(node, file, source, metadata, harness_directory):
     flags = set(metadata.get("flags", ()))
     includes = metadata.get("includes", ())
-    if ("raw" in flags or metadata.get("negative")
+    negative = metadata.get("negative", {})
+    parse_negative = (negative.get("phase") == "parse" and negative.get("type") == "SyntaxError"
+                      and DO_NOT_EVALUATE.search(source))
+    if "raw" in flags:
+        return None
+    if parse_negative:
+        options = ["--parse-negative"]
+    elif (negative
             or not set(includes) <= HARNESS_OPTIONS.keys()
             or "detachArrayBuffer.js" in includes
             or ADDITIONAL_HARNESS.search(source) or REFERENCE_DYNAMIC_IMPORT.search(source)):
         return None
-    async_option = ["--async"] if "async" in flags else []
+    else:
+        options = (["--async"] if "async" in flags else []) + list(includes)
     try:
         reference = subprocess.run(
             [node, "--experimental-vm-modules", REFERENCE_DRIVER, file,
-             harness_directory, *async_option, *includes],
+             harness_directory, *options],
             check=False, capture_output=True, text=True, timeout=3,
             env={**os.environ, "TZ": "UTC"},
         )
@@ -230,7 +238,8 @@ def check_script_probe(engine, file, content, metadata, harness_directory, refer
     if SCRIPT_CONTEXT.search(source, LEADING_SCRIPT_TRIVIA.match(source).end()):
         reference = (check_script_reference(reference_node, file, source, metadata, harness_directory)
                      if reference_node else None)
-        if reference and reference.get("assertions") == "match":
+        if reference and (reference.get("assertions") == "match"
+                          or reference.get("syntax") == "match"):
             check = check_source(engine, file, content, metadata, harness_directory)
         else:
             check = {"result": "unrun", "reason": "requires-script-context-review"}
@@ -346,7 +355,9 @@ def main():
                         counter[entry[field]["result"]] += 1
                 probe = entry.get("script_probe", entry.get("expression_probe", {}))
                 if (reference := probe.get("script_reference")) is not None:
-                    reference_checks[reference.get("assertions") or reference.get("result")
+                    syntax = reference.get("syntax")
+                    reference_checks[reference.get("assertions") or (f"syntax:{syntax}" if syntax else None)
+                                     or reference.get("result")
                                      or "reference-did-not-complete"] += 1
                 if manifest:
                     print(json.dumps(entry), file=manifest)
