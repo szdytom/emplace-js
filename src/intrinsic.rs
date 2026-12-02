@@ -274,6 +274,8 @@ pub(crate) enum Builtin {
 	ArrayUnshift,
 	ArraySort,
 	ArrayToSorted,
+	TypedArraySort,
+	TypedArrayToSorted,
 }
 
 impl Builtin {
@@ -524,6 +526,8 @@ impl Builtin {
 			243 => Self::ArrayUnshift,
 			244 => Self::ArraySort,
 			245 => Self::ArrayToSorted,
+			246 => Self::TypedArraySort,
+			247 => Self::TypedArrayToSorted,
 			_ => return None,
 		})
 	}
@@ -655,6 +659,8 @@ impl Builtin {
 				| Self::ArrayUnshift
 				| Self::ArraySort
 				| Self::ArrayToSorted
+				| Self::TypedArraySort
+				| Self::TypedArrayToSorted
 				| Self::Species
 				| Self::TypedArrayGetter
 				| Self::TypedArrayJoin
@@ -931,8 +937,8 @@ impl Builtin {
 			Self::ArraySplice => ("splice", 2.0),
 			Self::ArrayShift => ("shift", 0.0),
 			Self::ArrayUnshift => ("unshift", 1.0),
-			Self::ArraySort => ("sort", 1.0),
-			Self::ArrayToSorted => ("toSorted", 1.0),
+			Self::ArraySort | Self::TypedArraySort => ("sort", 1.0),
+			Self::ArrayToSorted | Self::TypedArrayToSorted => ("toSorted", 1.0),
 			Self::ArrayCopyWithin => ("copyWithin", 2.0),
 			Self::TypedArrayIntrinsic => ("TypedArray", 0.0),
 			Self::Species => ("get [Symbol.species]", 0.0),

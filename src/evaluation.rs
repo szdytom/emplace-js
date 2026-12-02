@@ -6770,9 +6770,11 @@ fn invoke<C>(
 			receiver,
 			comparator,
 			copy,
+			typed,
 		} => {
-			let state =
-				crate::array_sort::start(heap, receiver, comparator, copy)?;
+			let state = crate::array_sort::start(
+				heap, receiver, comparator, copy, typed,
+			)?;
 			native::set_builtin_cursor(heap, frame, state);
 			return Ok(work);
 		}
@@ -6810,6 +6812,10 @@ fn invoke<C>(
 						Record::new(Kind::Operand),
 						&arguments,
 					)?;
+					return Ok(work);
+				}
+				Step::ConstructOutput { function, length } => {
+					construct_with_length(heap, job, resume, function, length)?;
 					return Ok(work);
 				}
 				Step::Pending => return Ok(work),

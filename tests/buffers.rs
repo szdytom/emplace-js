@@ -1079,6 +1079,97 @@ fn typed_array_copy_within_moves_raw_bytes_in_both_directions() {
 }
 
 #[test]
+fn typed_array_sort_orders_numbers_and_bigints_without_reading_length() {
+	let mut bytes = vec![0; 160 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter
+		.start_module(
+			"
+		const values = new Float64Array([NaN, 10, 0, -0, 2, -Infinity, Infinity]);
+		Object.defineProperty(values, 'length', {get() { throw 1; }});
+		if (values.sort() !== values || values[0] !== -Infinity ||
+		    !Object.is(values[1], -0) || !Object.is(values[2], 0) ||
+		    values[3] !== 2 || values[4] !== 10 || values[5] !== Infinity ||
+		    !Number.isNaN(values[6])) throw 2;
+		const signed = new BigInt64Array([10n, -1n, 2n, -0x8000000000000000n]);
+		signed.sort();
+		if (signed[0] !== -0x8000000000000000n || signed[1] !== -1n ||
+		    signed[2] !== 2n || signed[3] !== 10n) throw 3;
+		const unsigned = new BigUint64Array([0xffffffffffffffffn, 10n, 2n]);
+		const copy = unsigned.toSorted();
+		if (!(copy instanceof BigUint64Array) || copy === unsigned ||
+		    copy[0] !== 2n || copy[1] !== 10n || copy[2] !== unsigned[0]) throw 4;
+		try { signed.sort(() => 1n); throw 5; }
+		catch (e) { if (!(e instanceof TypeError)) throw e; }
+		try { values.sort.call([]); throw 6; }
+		catch (e) { if (!(e instanceof TypeError)) throw e; }
+		throw 42;
+	",
+		)
+		.unwrap();
+	assert_eq!(
+		drive(&mut interpreter, 3),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
+fn typed_array_sort_resumes_after_comparators_change_the_source_buffer() {
+	let mut bytes = vec![0; 160 * 1024];
+	let mut destination = vec![0; bytes.len()];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter
+		.start_module(
+			"
+		const buffer = new ArrayBuffer(4, {maxByteLength: 8});
+		const live = new Uint8Array(buffer);
+		live.set([22, 9, 23, 6]);
+		let calls = 0;
+		const result = live.sort((a, b) => {
+			if (++calls === 1) buffer.resize(2);
+			return a % 2 - b % 2;
+		});
+		if (result !== live || live.length !== 2 || live[0] !== 22 ||
+		    live[1] !== 6 || calls < 2) throw 1;
+		class Child extends Uint8Array {}
+		const detached = new Child([10, 7, 2]);
+		Object.defineProperty(detached, 'constructor', {get() { throw 2; }});
+		calls = 0;
+		const copy = detached.toSorted(function (a, b) {
+			if (this !== undefined) throw 3;
+			if (++calls === 1) detached.buffer.transfer();
+			return {valueOf() { return a - b; }};
+		});
+		if (Object.getPrototypeOf(copy) !== Uint8Array.prototype ||
+		    detached.length !== 0 || copy.length !== 3 || copy[0] !== 2 ||
+		    copy[1] !== 7 || copy[2] !== 10) throw 4;
+		const empty = new Uint8Array(0).toSorted();
+		if (!(empty instanceof Uint8Array) || empty.length !== 0) throw 5;
+		throw 42;
+	",
+		)
+		.unwrap();
+	for boundary in 0..1500 {
+		let status = interpreter.step(29);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut bytes, &mut destination);
+		interpreter =
+			Interpreter::restore(&mut bytes, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("typed array sort did not finish");
+}
+
+#[test]
 fn a_buffer_builder_can_be_moved_and_restored_mid_allocation() {
 	let mut small = [0; 64 * 220];
 	let mut medium = [0; 64 * 244];

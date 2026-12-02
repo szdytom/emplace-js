@@ -1,9 +1,14 @@
 mod merge;
 
+use core::cmp::Ordering;
+
 use crate::apply_arguments::{Request, to_length};
 use crate::compiler::Op;
 use crate::heap::{Heap, Id, Kind, Record};
-use crate::{MemoryError, Value, array, coercion, intrinsic, object, text};
+use crate::{
+	MemoryError, Value, array, buffer, coercion, intrinsic, object, text,
+	typed_array,
+};
 
 const RECEIVER: usize = 0;
 const COMPARATOR: usize = 1;
@@ -12,6 +17,7 @@ const VALUE: usize = 3;
 const EXTRA: usize = 4;
 const PHASE: usize = 0;
 const COPY: usize = 1;
+const TYPED: usize = 2;
 const LENGTH: usize = 8;
 const INDEX: usize = 16;
 const COUNT: usize = 24;
@@ -40,6 +46,10 @@ pub(crate) enum Step {
 		function: Record,
 		arguments: [Record; 2],
 	},
+	ConstructOutput {
+		function: Record,
+		length: u64,
+	},
 	Done(Record),
 	Range,
 }
@@ -59,6 +69,7 @@ pub(crate) fn start(
 	mut receiver: Record,
 	comparator: Id,
 	copy: bool,
+	typed: bool,
 ) -> Result<Id, MemoryError> {
 	let slots = object::wrapper_slots(heap, receiver);
 	heap.require(2 + slots)?;
@@ -69,16 +80,63 @@ pub(crate) fn start(
 	intrinsic::detach_receiver(&mut receiver);
 	let mut state = Record::new(Kind::ArraySort);
 	state.data[COPY] = u8::from(copy);
+	state.data[TYPED] = u8::from(typed);
+	if typed {
+		let length = buffer::element_count(heap, heap.read(receiver.edges[1]));
+		state.set_number(LENGTH, u64::from(length));
+		state.data[PHASE] = if copy { ALLOCATE_OUTPUT } else { CHECK_LENGTH };
+	}
 	state.edges[RECEIVER] = heap.allocate(receiver)?;
 	state.edges[COMPARATOR] = comparator;
 	heap.allocate(state)
 }
 
 fn next_element(state: Record) -> u8 {
-	if state.data[COPY] == 0 {
+	if state.data[COPY] == 0 && state.data[TYPED] == 0 {
 		PRESENT
 	} else {
 		ELEMENT
+	}
+}
+
+fn number_order(left: Record, right: Record) -> Ordering {
+	let left = Value::decode(&left).unwrap().numeric();
+	let right = Value::decode(&right).unwrap().numeric();
+	match (left.is_nan(), right.is_nan()) {
+		(true, true) => Ordering::Equal,
+		(true, false) => Ordering::Greater,
+		(false, true) => Ordering::Less,
+		(false, false) => left.total_cmp(&right),
+	}
+}
+
+fn compare(
+	heap: &mut Heap<'_>,
+	state: &mut Record,
+	items: Id,
+	receiver: Record,
+) {
+	let [left, right] = merge::pair(heap, items);
+	let left_undefined = undefined(left);
+	let right_undefined = undefined(right);
+	if left_undefined || right_undefined {
+		merge::choose(heap, items, !left_undefined || right_undefined);
+	} else if !heap.get(state.edges[COMPARATOR]).is_none_or(undefined) {
+		state.data[PHASE] = CALL_COMPARE;
+	} else if state.data[TYPED] == 0 {
+		state.data[PHASE] = LEFT_TEXT;
+	} else if left.data[0] == intrinsic::BIGINT {
+		let element = buffer::element_type(heap.read(receiver.edges[1]));
+		let left = buffer::converted_bits(heap, left);
+		let right = buffer::converted_bits(heap, right);
+		let take_left = if element == buffer::Element::BigI64 {
+			(left as i64) <= (right as i64)
+		} else {
+			left <= right
+		};
+		merge::choose(heap, items, take_left);
+	} else {
+		merge::choose(heap, items, number_order(left, right).is_le());
 	}
 }
 
@@ -132,9 +190,11 @@ fn finish_sort(
 ) {
 	state.edges[ITEMS] = head;
 	state.edges[EXTRA] = Id::NONE;
-	state.edges[VALUE] = Id::NONE;
 	state.set_number(INDEX, 0);
-	state.data[PHASE] = if state.data[COPY] != 0 {
+	if state.data[TYPED] == 0 {
+		state.edges[VALUE] = Id::NONE;
+	}
+	state.data[PHASE] = if state.data[COPY] != 0 && state.data[TYPED] == 0 {
 		ALLOCATE_OUTPUT
 	} else {
 		reset_array_cursor(heap, state, receiver);
@@ -151,11 +211,13 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 	let items = state.edges[ITEMS];
 	let extra = state.edges[EXTRA];
 	let copy = state.data[COPY] != 0;
+	let typed = state.data[TYPED] != 0;
 	let step = match phase {
 		READ_LENGTH => Step::Request(Request::Length(receiver)),
-		CONVERT_LENGTH | CONVERT_COMPARISON => {
+		CONVERT_LENGTH => {
 			Step::Convert(Op::Positive, heap.read(state.edges[VALUE]))
 		}
+		CONVERT_COMPARISON => Step::Convert(Op::Positive, heap.read(extra)),
 		CHECK_LENGTH => {
 			if copy && length > u64::from(u32::MAX) {
 				return Ok(Step::Range);
@@ -169,7 +231,9 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			if count > 1 {
 				state.edges[ITEMS] = merge::start(heap, items, count)?;
 				state.edges[EXTRA] = Id::NONE;
-				state.edges[VALUE] = Id::NONE;
+				if !typed {
+					state.edges[VALUE] = Id::NONE;
+				}
 				state.data[PHASE] = SORT;
 			} else {
 				finish_sort(heap, &mut state, items, receiver);
@@ -203,19 +267,7 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 					finish_sort(heap, &mut state, head, receiver)
 				}
 				merge::Step::Compare => {
-					let [left, right] = merge::pair(heap, items).map(undefined);
-					if left || right {
-						merge::choose(heap, items, !left || right);
-					} else {
-						state.data[PHASE] = if heap
-							.get(state.edges[COMPARATOR])
-							.is_none_or(undefined)
-						{
-							LEFT_TEXT
-						} else {
-							CALL_COMPARE
-						};
-					}
+					compare(heap, &mut state, items, receiver)
 				}
 			}
 			Step::Pending
@@ -244,6 +296,14 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			}
 			Step::Pending
 		}
+		ALLOCATE_OUTPUT if typed => {
+			let element = buffer::element_type(heap.read(receiver.edges[1]));
+			let id = typed_array::constructor(heap, Some(element))?;
+			Step::ConstructOutput {
+				function: object::from_id(heap, id).unwrap(),
+				length,
+			}
+		}
 		ALLOCATE_OUTPUT => {
 			state.edges[EXTRA] = array::allocate(heap, 0)?;
 			state.data[PHASE] = WRITE;
@@ -251,12 +311,13 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 		}
 		WRITE if index == length => {
 			return Ok(Step::Done(if copy {
-				object::from_id(heap, extra).unwrap()
+				let output = if typed { state.edges[VALUE] } else { extra };
+				object::from_id(heap, output).unwrap()
 			} else {
 				receiver
 			}));
 		}
-		WRITE if copy => {
+		WRITE if copy && !typed => {
 			let item = heap.read(items);
 			array::append(heap, extra, Some(item))?;
 			state.edges[ITEMS] = item.edges[0];
@@ -279,7 +340,11 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 						Step::Pending
 					}
 					_ => Step::Request(Request::SetElement {
-						receiver,
+						receiver: if copy {
+							object::from_id(heap, state.edges[VALUE]).unwrap()
+						} else {
+							receiver
+						},
 						index,
 						value,
 					}),
@@ -311,13 +376,13 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
 	let mut value = heap.read(slot);
 	let rest = value.edges[0];
 	state.data[PHASE] = match phase {
-		READ_LENGTH | CALL_COMPARE => {
+		READ_LENGTH => {
 			state.edges[VALUE] = slot;
-			if phase == READ_LENGTH {
-				CONVERT_LENGTH
-			} else {
-				CONVERT_COMPARISON
-			}
+			CONVERT_LENGTH
+		}
+		CALL_COMPARE => {
+			state.edges[EXTRA] = slot;
+			CONVERT_COMPARISON
 		}
 		CONVERT_LENGTH => {
 			state.edges[VALUE] = Id::NONE;
@@ -347,7 +412,7 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
 				state.edges[ITEMS],
 				number.is_nan() || number <= 0.0,
 			);
-			state.edges[VALUE] = Id::NONE;
+			state.edges[EXTRA] = Id::NONE;
 			SORT
 		}
 		LEFT_TEXT => {
@@ -357,6 +422,10 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
 		RIGHT_TEXT => {
 			state.edges[EXTRA] = value.edges[1];
 			START_TEXT_COMPARISON
+		}
+		ALLOCATE_OUTPUT => {
+			state.edges[VALUE] = value.edges[1];
+			CHECK_LENGTH
 		}
 		WRITE => {
 			if let Some(item) = heap.get(state.edges[ITEMS]) {
@@ -381,19 +450,30 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 	let index = state.number(INDEX);
 	let count = state.word(COUNT);
 	let copy = state.data[COPY] != 0;
+	let typed = state.data[TYPED] != 0;
 	let kind =
 		|id, kind| heap.get(id).is_some_and(|record| record.kind == kind);
 	let optional_operand = |id| id == Id::NONE || kind(id, Kind::Operand);
+	let saved_output = || {
+		if typed && copy {
+			kind(value, Kind::TypedArray)
+		} else {
+			value == Id::NONE
+		}
+	};
 	let array_cursor = || {
-		value == Id::NONE
+		saved_output()
 			|| kind(value, Kind::ArrayItem)
 				&& heap.read(receiver).data[0] == intrinsic::ARRAY
 	};
 	heap.get(receiver).is_some_and(|receiver| {
-		receiver.kind == Kind::Operand && !coercion::is_primitive(receiver)
+		receiver.kind == Kind::Operand
+			&& !coercion::is_primitive(receiver)
+			&& (!typed || receiver.data[0] == intrinsic::TYPED_ARRAY)
 	}) && optional_operand(comparator)
 		&& valid_comparator(heap, comparator)
 		&& state.data[COPY] <= 1
+		&& state.data[TYPED] <= 1
 		&& length <= crate::array_output::MAX_LENGTH
 		&& index <= length
 		&& u64::from(count) <= length
@@ -401,14 +481,16 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 		&& match phase {
 			READ_LENGTH | CONVERT_LENGTH | CHECK_LENGTH => {
 				index == 0
+					&& (!typed || phase == CHECK_LENGTH)
 					&& count == 0
 					&& items == Id::NONE
 					&& extra == Id::NONE
 					&& (phase == CONVERT_LENGTH && kind(value, Kind::Operand)
-						|| phase != CONVERT_LENGTH && value == Id::NONE)
+						|| phase != CONVERT_LENGTH && saved_output())
 			}
 			PRESENT | ELEMENT => {
 				array_cursor()
+					&& (!typed || phase == ELEMENT && u64::from(count) == index)
 					&& optional_operand(items)
 					&& optional_operand(extra)
 					&& (items == Id::NONE) == (count == 0)
@@ -422,31 +504,48 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 					&& (phase == SORT || merge::comparing(heap, items))
 					&& match phase {
 						RIGHT_TEXT => {
-							kind(value, Kind::Text) && extra == Id::NONE
+							!typed
+								&& kind(value, Kind::Text)
+								&& extra == Id::NONE
 						}
 						START_TEXT_COMPARISON => {
-							kind(value, Kind::Text) && kind(extra, Kind::Text)
+							!typed
+								&& kind(value, Kind::Text)
+								&& kind(extra, Kind::Text)
 						}
 						COMPARE_TEXT => {
-							value == Id::NONE && kind(extra, Kind::TextCompare)
+							!typed
+								&& value == Id::NONE
+								&& kind(extra, Kind::TextCompare)
 						}
 						CONVERT_COMPARISON => {
-							kind(value, Kind::Operand) && extra == Id::NONE
+							saved_output() && kind(extra, Kind::Operand)
 						}
-						_ => value == Id::NONE && extra == Id::NONE,
+						LEFT_TEXT => {
+							!typed && value == Id::NONE && extra == Id::NONE
+						}
+						_ => saved_output() && extra == Id::NONE,
 					}
 			}
-			ALLOCATE_OUTPUT | WRITE => {
+			ALLOCATE_OUTPUT => {
+				optional_operand(items)
+					&& copy
+					&& index == 0
+					&& extra == Id::NONE
+					&& value == Id::NONE
+					&& if typed {
+						count == 0 && items == Id::NONE
+					} else {
+						u64::from(count) == length
+							&& (items == Id::NONE) == (count == 0)
+					}
+			}
+			WRITE => {
 				optional_operand(items)
 					&& (items == Id::NONE) == (index >= u64::from(count))
-					&& if phase == ALLOCATE_OUTPUT {
-						copy && index == 0
-							&& extra == Id::NONE
-							&& value == Id::NONE
-					} else if copy {
-						kind(extra, Kind::Array)
-							&& count as u64 == length
-							&& value == Id::NONE
+					&& (!copy || u64::from(count) == length)
+					&& if copy && !typed {
+						kind(extra, Kind::Array) && value == Id::NONE
 					} else {
 						extra == Id::NONE && array_cursor()
 					}

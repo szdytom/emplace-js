@@ -595,6 +595,7 @@ pub(crate) enum Outcome {
 		receiver: Record,
 		comparator: Id,
 		copy: bool,
+		typed: bool,
 	},
 	StepArraySort(Id),
 	StartCollection {
@@ -2683,7 +2684,10 @@ pub(crate) fn step<C>(
 					1,
 				);
 			}
-			builtin @ (Builtin::ArraySort | Builtin::ArrayToSorted) => {
+			builtin @ (Builtin::ArraySort
+			| Builtin::ArrayToSorted
+			| Builtin::TypedArraySort
+			| Builtin::TypedArrayToSorted) => {
 				let cursor = frame.edges[NAME_CURSOR];
 				if cursor != Id::NONE {
 					return (Outcome::StepArraySort(cursor), 1);
@@ -2692,16 +2696,28 @@ pub(crate) fn step<C>(
 				let receiver = heap
 					.get(frame.edges[GLOBAL])
 					.unwrap_or_else(|| Record::new(Kind::Operand));
+				let typed = matches!(
+					builtin,
+					Builtin::TypedArraySort | Builtin::TypedArrayToSorted
+				);
 				if !crate::array_sort::valid_comparator(heap, comparator)
-					|| object::is_nullish(receiver)
-				{
+					|| if typed {
+						!crate::typed_array::in_bounds_receiver(heap, receiver)
+					} else {
+						object::is_nullish(receiver)
+					} {
 					return (Outcome::NotCallable, 1);
 				}
 				return (
 					Outcome::StartArraySort {
 						receiver,
 						comparator,
-						copy: builtin == Builtin::ArrayToSorted,
+						copy: matches!(
+							builtin,
+							Builtin::ArrayToSorted
+								| Builtin::TypedArrayToSorted
+						),
+						typed,
 					},
 					1,
 				);
@@ -5065,7 +5081,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					INVOKE_BUILTIN if builtin.is_some_and(crate::array_reorder::supports) => {
 						optional(record.edges[NAME_CURSOR], Kind::ArrayReorder)
 					}
-					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::ArraySort | Builtin::ArrayToSorted)) => {
+					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::ArraySort | Builtin::ArrayToSorted | Builtin::TypedArraySort | Builtin::TypedArrayToSorted)) => {
 						optional(record.edges[NAME_CURSOR], Kind::ArraySort)
 					}
 					INVOKE_BUILTIN
