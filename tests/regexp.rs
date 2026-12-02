@@ -546,6 +546,11 @@ fn regexp_literals_keep_lexical_context_and_resume_compilation() {
 		if (eval('/a+/.exec("baa")[0]') !== 'aa' || (`part ${/x/.test('x')}`) !== 'part true') throw 5;
 		if (!/[a-z\(\-\/\!]/v.test('-') || !/[(]/u.test('(') ||
 		    !/[&]/v.test('&')) throw 6;
+		if (!/^\uD83D\uDE00+$/u.test('😀😀') || /^\uD83D\uDE00+$/.test('😀😀') ||
+		    !/^[\uD83D\uDE00-\uD83D\uDE02]$/v.test('😁') ||
+		    /^[\uD83D\uDE00-\uD83D\uDE02]$/v.test('😃') ||
+		    !new RegExp('^\\uD83D\\uDE00$', 'u').test('😀') ||
+		    !/^\uD83D$/u.test('\uD83D') || /^\uD83D\u{DE00}$/u.test('😀')) throw 7;
 		throw 42;
 	"##;
 	let mut memory = vec![0; 192 * 1024];

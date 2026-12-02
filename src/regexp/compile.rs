@@ -255,6 +255,30 @@ fn escaped_point(
 	None
 }
 
+fn unicode_escape(
+	heap: &Heap<'_>,
+	position: Position,
+	unicode: bool,
+) -> Option<(u32, Position)> {
+	if unicode && let Some((b'{', digits)) = position.ascii(heap) {
+		return escaped_point(heap, digits);
+	}
+	let (first, next) = hex(heap, position, 4)?;
+	if unicode
+		&& (0xd800..=0xdbff).contains(&first)
+		&& let Some((b'\\', second_escape)) = next.ascii(heap)
+		&& let Some((b'u', digits)) = second_escape.ascii(heap)
+		&& let Some((second, after)) = hex(heap, digits, 4)
+		&& (0xdc00..=0xdfff).contains(&second)
+	{
+		return Some((
+			0x10000 + ((first - 0xd800) << 10) + second - 0xdc00,
+			after,
+		));
+	}
+	Some((first, next))
+}
+
 fn escape(
 	heap: &Heap<'_>,
 	position: Position,
@@ -295,10 +319,7 @@ fn escape(
 			(0, next)
 		}
 		Some(b'x') => hex(heap, next, 2)?,
-		Some(b'u') => match (unicode, next.ascii(heap)) {
-			(true, Some((b'{', digits))) => escaped_point(heap, digits)?,
-			_ => hex(heap, next, 4)?,
-		},
+		Some(b'u') => unicode_escape(heap, next, unicode)?,
 		Some(b'c') => {
 			let (letter, after) = next.ascii(heap)?;
 			if !letter.is_ascii_alphabetic() {
