@@ -1,6 +1,6 @@
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::intrinsic::{self, Builtin};
-use crate::{MemoryError, Value, coercion, object, text};
+use crate::{MemoryError, Value, coercion, object, symbol, text};
 
 const TARGET: usize = 0;
 const HANDLER: usize = 1;
@@ -76,6 +76,9 @@ pub(crate) fn create(
 	} else {
 		Id::NONE
 	};
+	// A proxy can observe these lookups before guest code reads the symbols.
+	symbol::well_known(heap, symbol::TO_PRIMITIVE)?;
+	symbol::well_known(heap, symbol::TO_STRING_TAG)?;
 	heap.require(if revocable { 10 } else { 3 })?;
 	intrinsic::detach_receiver(&mut target);
 	intrinsic::detach_receiver(&mut handler);

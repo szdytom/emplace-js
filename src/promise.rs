@@ -303,8 +303,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					|| is(record.edges[PROPERTIES], Kind::Property))
 				&& (record.edges[PROTOTYPE] == Id::NONE
 					|| record.data[CUSTOM_PROTOTYPE] == 1
-						&& object::from_id(heap, record.edges[PROTOTYPE])
-							.is_some_and(object::stores_properties))
+						&& object::valid_prototype(
+							heap,
+							record.edges[PROTOTYPE],
+						))
 				&& (match record.data[0] {
 					UNSETTLED => {
 						record.edges[0] == Id::NONE

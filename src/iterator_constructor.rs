@@ -245,7 +245,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				0 => record.edges[PROTOTYPE] == Id::NONE,
 				1 => {
 					iterator_protocol::ready(protocol)
-						&& object::property_owner(heap, record.edges[PROTOTYPE])
+						&& object::valid_prototype(
+							heap,
+							record.edges[PROTOTYPE],
+						)
 				}
 				_ => false,
 			}

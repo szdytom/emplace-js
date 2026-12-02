@@ -38,6 +38,11 @@ impl Hint {
 
 pub(crate) enum Step {
 	Pending,
+	ReadProxy {
+		target: Record,
+		key: Record,
+		receiver: Record,
+	},
 	Call {
 		callable: Record,
 		receiver: Record,
@@ -61,7 +66,10 @@ pub(crate) fn is_primitive(value: Record) -> bool {
 
 pub(crate) fn supports_object(value: Record) -> bool {
 	object::stores_properties(value)
-		|| value.data[0] == intrinsic::MODULE_NAMESPACE
+		|| matches!(
+			value.data[0],
+			intrinsic::MODULE_NAMESPACE | intrinsic::PROXY
+		)
 		|| intrinsic::callable(value)
 }
 
@@ -240,6 +248,11 @@ fn find_method(
 				true,
 			)? {
 				PropertyPresence::Pending => Step::Pending,
+				PropertyPresence::Proxy(proxy) => Step::ReadProxy {
+					target: object::from_id(heap, proxy).unwrap(),
+					key,
+					receiver,
+				},
 				PropertyPresence::Present(value, _) => {
 					read_method(heap, state, receiver, value)
 				}
@@ -276,6 +289,15 @@ fn find_method(
 	};
 	Ok(match search {
 		object::Search::Pending => Step::Pending,
+		object::Search::Proxy(proxy) => Step::ReadProxy {
+			target: object::from_id(heap, proxy).unwrap(),
+			key: if index == EXOTIC {
+				symbol::operand(state.edges[HOOK])
+			} else {
+				text::operand(text::ascii(heap, method)?)
+			},
+			receiver,
+		},
 		object::Search::Found(id) => {
 			read_method(heap, state, receiver, heap.read(id))
 		}

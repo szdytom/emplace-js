@@ -1658,7 +1658,7 @@ pub(crate) fn step<C>(
 				let (prototype, argument) = match heap
 					.get(frame.edges[ARGUMENTS])
 				{
-					Some(value) if object::stores_properties(value) => {
+					Some(value) if object::can_be_prototype(value) => {
 						(value.edges[1], value.edges[0])
 					}
 					Some(value)
@@ -4711,10 +4711,11 @@ fn set_prototype_step(
 		| intrinsic::ARRAY
 		| intrinsic::PROMISE
 		| intrinsic::ERROR_OBJECT
-		| intrinsic::ARRAY_BUFFER => {}
+		| intrinsic::ARRAY_BUFFER
+		| intrinsic::TYPED_ARRAY => {}
 		_ => return Outcome::NotCallable,
 	}
-	if !null && !object::stores_properties(prototype) {
+	if !null && !object::can_be_prototype(prototype) {
 		return Outcome::NotCallable;
 	}
 	let owner = target.edges[1];
@@ -5091,7 +5092,7 @@ pub(crate) fn receiver_with_prototype(
 	heap: &mut Heap<'_>,
 	prototype: Record,
 ) -> Result<Record, MemoryError> {
-	if object::stores_properties(prototype) {
+	if object::can_be_prototype(prototype) {
 		Ok(object::ordinary(object::with_prototype(
 			heap,
 			prototype.edges[1],
@@ -5971,12 +5972,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						) =>
 					{
 						record.edges[NAME_CURSOR] == Id::NONE
-							|| object::property_owner(
+							|| object::valid_prototype(
 								heap,
 								record.edges[NAME_CURSOR],
 							)
-							|| builtin == Some(Builtin::ObjectIsPrototypeOf)
-								&& is(record.edges[NAME_CURSOR], Kind::Proxy)
 					}
 					INVOKE_BUILTIN if builtin == Some(Builtin::ErrorConstructor) => {
 						crate::error::Class::decode(record.data[BUILTIN_DIRECT]).is_some()

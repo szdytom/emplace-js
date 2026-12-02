@@ -149,6 +149,7 @@ pub(crate) fn step(
 			state.edges[LOOKUP] = object::prepare_search(heap, visited, false)?;
 		} else {
 			match object::search(heap, cursor, name)? {
+				object::Search::Proxy(_) => unreachable!(),
 				object::Search::Pending => return Ok(Step::Pending),
 				object::Search::Found(_) => state.edges[KEYS] = next,
 				object::Search::Missing => state.data[PHASE] = VISIT,
@@ -180,6 +181,7 @@ pub(crate) fn step(
 		has_property(heap, owner, key, &mut cursor, true, false)?
 	};
 	let enumerable = match presence {
+		PropertyPresence::Proxy(_) => unreachable!(),
 		PropertyPresence::Pending => {
 			state.edges[LOOKUP] = cursor;
 			heap.write(id, state);

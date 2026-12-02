@@ -124,6 +124,7 @@ fn put_property(
 		object::PropertyKey::from_operand(heap, heap.read(state.edges[KEY]))
 			.unwrap();
 	let property = match object::search(heap, search, key)? {
+		object::Search::Proxy(_) => unreachable!(),
 		object::Search::Pending => return Ok(Step::Pending),
 		object::Search::Found(property) => property,
 		object::Search::Missing => Id::NONE,

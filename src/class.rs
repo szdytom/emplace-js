@@ -187,7 +187,7 @@ pub(crate) fn attach(
 ) -> Result<bool, MemoryError> {
 	let parent = if is_null(prototype) {
 		Id::NONE
-	} else if object::stores_properties(prototype) {
+	} else if object::can_be_prototype(prototype) {
 		prototype.edges[1]
 	} else {
 		return Ok(false);

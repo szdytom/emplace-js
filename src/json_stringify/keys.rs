@@ -84,6 +84,7 @@ pub(super) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 				let key = heap.read(state.edges[KEY]);
 				let name = linking::Name::from_text(heap, key).unwrap();
 				match object::search(heap, cursor, name)? {
+					object::Search::Proxy(_) => unreachable!(),
 					object::Search::Pending => return Ok(Step::Pending),
 					object::Search::Found(_) => {}
 					object::Search::Missing => {

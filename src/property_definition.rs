@@ -45,6 +45,7 @@ pub(crate) enum Step {
 	Pending,
 	Prepared,
 	ReadAccessor { getter: Record, receiver: Record },
+	ReadProxyField(Id),
 	ConvertNumber { cursor: Id, value: Record },
 	Done(bool),
 	Invalid,
@@ -247,6 +248,22 @@ pub(crate) fn receive_field(
 	Ok(accepted)
 }
 
+pub(crate) fn pending_field(heap: &Heap<'_>, id: Id) -> (&'static str, Record) {
+	let state = heap.read(id);
+	let (name, _) = DESCRIPTOR_FIELDS[usize::from(state.data[FIELD])];
+	(
+		core::str::from_utf8(name).unwrap(),
+		object::from_id(heap, state.edges[OWNER]).unwrap(),
+	)
+}
+
+pub(crate) fn skip_field(heap: &mut Heap<'_>, id: Id) {
+	let mut state = heap.read(id);
+	state.data[FIELD] += 1;
+	state.edges[CURSOR] = Id::NONE;
+	heap.write(id, state);
+}
+
 fn read_options(
 	heap: &mut Heap<'_>,
 	state: &mut Record,
@@ -264,6 +281,9 @@ fn read_options(
 		}
 		match object::search_known_name(heap, cursor, field_name)? {
 			object::Search::Pending => {}
+			object::Search::Proxy(proxy) => {
+				return Ok(Step::ReadProxyField(proxy));
+			}
 			object::Search::Missing => {
 				state.data[FIELD] += 1;
 				state.edges[CURSOR] = Id::NONE;
@@ -594,6 +614,7 @@ fn check_ordinary(
 	let cursor = state.edges[CURSOR];
 	let private = key.is_private(heap);
 	let property = match object::search(heap, cursor, key)? {
+		object::Search::Proxy(_) => unreachable!(),
 		object::Search::Pending => return Ok(Step::Pending),
 		object::Search::Missing
 			if !private

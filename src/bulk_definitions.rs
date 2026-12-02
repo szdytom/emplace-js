@@ -27,6 +27,10 @@ pub(crate) enum Step {
 		getter: Record,
 		receiver: Record,
 	},
+	ReadProxyField {
+		definition: Id,
+		proxy: Id,
+	},
 	ConvertNumber {
 		cursor: Id,
 		value: Record,
@@ -153,6 +157,9 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 						getter,
 						receiver,
 					};
+				}
+				property_definition::Step::ReadProxyField(proxy) => {
+					result = Step::ReadProxyField { definition, proxy };
 				}
 				property_definition::Step::Prepared => {
 					property_definition::link_prepared(

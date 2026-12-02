@@ -369,7 +369,7 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 			u32::from(state.data[TO_OFFSET]) == to_offset % buffer::PAGE
 		}
 		&& if building {
-			(prototype == Id::NONE || object::property_owner(heap, prototype))
+			(prototype == Id::NONE || object::valid_prototype(heap, prototype))
 				&& if phase == ALLOCATE {
 					optional(target, Kind::BufferBuilder)
 				} else {

@@ -7608,7 +7608,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						optional(record.edges[2], Kind::Instruction)
 					}
 					Some(Op::DescriptorField) => {
-						is(record.edges[2], Kind::PropertyDefinition)
+						record.data[1] <= 1
+							&& is(record.edges[2], Kind::PropertyDefinition)
 					}
 					Some(Op::ArrayLengthValue) => {
 						is(record.edges[2], Kind::ArrayLengthChange)

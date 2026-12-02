@@ -17,12 +17,20 @@ const FALLBACK: u8 = 2;
 
 pub(crate) enum Step {
 	Pending,
-	ReadGetter { getter: Record, receiver: Record },
+	ReadGetter {
+		getter: Record,
+		receiver: Record,
+	},
+	ReadProxy {
+		target: Record,
+		key: Record,
+		receiver: Record,
+	},
 	Done(Record),
 }
 
 pub(crate) fn can_lookup(input: Record) -> bool {
-	object::stores_properties(input)
+	object::can_be_prototype(input)
 		|| intrinsic::callable(input)
 		|| matches!(
 			input.data[0],
@@ -53,7 +61,7 @@ pub(crate) fn start(
 	} else {
 		input
 	};
-	let owner = if object::stores_properties(receiver) {
+	let owner = if object::can_be_prototype(receiver) {
 		receiver.edges[1]
 	} else {
 		object::function_prototype_intrinsic(heap)?
@@ -109,6 +117,13 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			let key = object::PropertyKey::Symbol(state.edges[KEY]);
 			match object::search(heap, state.edges[SEARCH], key)? {
 				object::Search::Pending => {}
+				object::Search::Proxy(proxy) => {
+					return Ok(Step::ReadProxy {
+						target: object::from_id(heap, proxy).unwrap(),
+						key: symbol::operand(state.edges[KEY]),
+						receiver,
+					});
+				}
 				object::Search::Missing => {
 					store_tag(heap, &mut state, Record::new(Kind::Operand))?;
 				}

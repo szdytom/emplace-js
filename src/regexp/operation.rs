@@ -629,7 +629,7 @@ pub(super) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 		|| state.data[CONSTRUCTING] > u8::from(builtin == Builtin::RegExp)
 		|| (state.edges[PROTOTYPE] != Id::NONE
 			&& (builtin != Builtin::RegExp
-				|| !object::property_owner(heap, state.edges[PROTOTYPE])))
+				|| !object::valid_prototype(heap, state.edges[PROTOTYPE])))
 	{
 		return false;
 	}

@@ -3171,6 +3171,25 @@ fn request_descriptor_field(
 	request_proxy_builtin(heap, job, resume, rest, method, &[receiver, key])
 }
 
+fn request_inherited_descriptor_field(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	frame: Id,
+	definition: Id,
+	proxy: Id,
+) -> Result<(), MemoryError> {
+	let (name, _) = crate::property_definition::pending_field(heap, definition);
+	let owner = object::from_id(heap, proxy).unwrap();
+	let mut resume = Record::new(Kind::Instruction);
+	resume.data[0] = Op::DescriptorField as u8;
+	resume.data[1] = 1;
+	resume.edges[0] = job.edges[ACTIVE];
+	resume.edges[1] = frame;
+	resume.edges[2] = definition;
+	let rest = job.edges[STACK];
+	request_descriptor_field(heap, job, resume, rest, (name, owner), true)
+}
+
 fn proxy_descriptor_step(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
@@ -4001,6 +4020,25 @@ fn array_index(
 			array::Search::Missing { .. } => {
 				match array::search_inherited(heap, frame, receiver)? {
 					object::Search::Pending => return Ok(()),
+					object::Search::Proxy(proxy) => {
+						let proxy = object::from_id(heap, proxy).unwrap();
+						let key = array::inherited_key(heap, frame);
+						job.edges[STACK] = base.edges[0];
+						return if write {
+							start_proxy_set(
+								heap,
+								job,
+								next,
+								proxy,
+								[key, value, base],
+								true,
+							)
+						} else {
+							start_proxy_get(
+								heap, job, next, proxy, key, base, true,
+							)
+						};
+					}
 					object::Search::Found(property) => {
 						Some(heap.read(property))
 					}
@@ -4446,6 +4484,41 @@ fn named_property_operand(
 	})
 }
 
+fn continue_at_proxy_prototype(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	op: Op,
+	proxy: Id,
+	mut receiver: Record,
+) -> Result<(), MemoryError> {
+	heap.require(2)?;
+	let rest = receiver.edges[0];
+	receiver.edges[0] = Id::NONE;
+	intrinsic::detach_receiver(&mut receiver);
+	let mut reference = Record::new(Kind::SuperReference);
+	reference.edges[0] = rest;
+	reference.edges[1] = proxy;
+	reference.edges[2] = heap.allocate(receiver)?;
+	let reference = heap.allocate(reference)?;
+	let top = job.edges[STACK];
+	match op {
+		Op::GetProperty => job.edges[STACK] = reference,
+		Op::GetIndex | Op::SetProperty | Op::SetIndex => {
+			let slot = if op == Op::SetIndex {
+				heap.read(top).edges[0]
+			} else {
+				top
+			};
+			let mut operand = heap.read(slot);
+			operand.edges[0] = reference;
+			heap.write(slot, operand);
+		}
+		_ => unreachable!(),
+	}
+	job.edges[NATIVE] = Id::NONE;
+	Ok(())
+}
+
 fn object_property(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
@@ -4629,6 +4702,13 @@ fn object_property(
 	} else {
 		match object::search(heap, frame, key)? {
 			object::Search::Pending => return Ok(()),
+			object::Search::Proxy(proxy) => {
+				let mut receiver = receiver;
+				receiver.edges[0] = target.edges[0];
+				return continue_at_proxy_prototype(
+					heap, job, op, proxy, receiver,
+				);
+			}
 			object::Search::Found(id) => id,
 			object::Search::Missing => Id::NONE,
 		}
@@ -4831,6 +4911,17 @@ fn set_super_property(
 		} else {
 			match object::search(heap, frame, key)? {
 				object::Search::Pending => return Ok(()),
+				object::Search::Proxy(proxy) => {
+					let mut receiver = receiver;
+					receiver.edges[0] = reference.edges[0];
+					return continue_at_proxy_prototype(
+						heap,
+						job,
+						Op::decode(instruction.data[0]).unwrap(),
+						proxy,
+						receiver,
+					);
+				}
 				object::Search::Missing => true,
 				object::Search::Found(id) => {
 					let property = heap.read(id);
@@ -5109,6 +5200,27 @@ fn continue_coercion(
 	use crate::coercion::Step;
 	match crate::coercion::step(heap, state)? {
 		Step::Pending => {}
+		Step::ReadProxy {
+			target,
+			key,
+			receiver,
+		} => {
+			let mut resume = Record::new(Kind::Instruction);
+			resume.data[0] = Op::CoercionResult as u8;
+			resume.data[1] = 1;
+			resume.edges[0] = job.edges[ACTIVE];
+			resume.edges[1] = frame;
+			resume.edges[2] = state;
+			let rest = job.edges[STACK];
+			request_proxy_builtin(
+				heap,
+				job,
+				resume,
+				rest,
+				intrinsic::Builtin::ReflectGet,
+				&[target, key, receiver],
+			)?;
+		}
 		Step::Done(value) => return Ok(Some(value)),
 		Step::Invalid => raise_runtime(heap, job, TYPE),
 		Step::Uninitialized => raise_runtime(heap, job, REFERENCE),
@@ -5690,6 +5802,7 @@ fn set_iterator_property(
 		object::search_known_name(heap, cursor, b"constructor")?
 	};
 	match search {
+		object::Search::Proxy(_) => unreachable!(),
 		object::Search::Pending => return Ok(()),
 		object::Search::Missing if object::is_extensible(heap.read(owner)) => {
 			if let Some(key) = key {
@@ -5924,6 +6037,7 @@ fn initialize_class_elements(
 			state.edges[4] = object::prepare_search(heap, receiver_id, false)?;
 		} else {
 			match object::search(heap, search, key)? {
+				object::Search::Proxy(_) => unreachable!(),
 				object::Search::Pending => return Ok(()),
 				object::Search::Found(_) => {
 					raise_runtime(heap, job, TYPE);
@@ -6086,6 +6200,7 @@ fn define_class_method(
 		return Ok(());
 	}
 	let property = match object::search(heap, search, property_key)? {
+		object::Search::Proxy(_) => unreachable!(),
 		object::Search::Pending => return Ok(()),
 		object::Search::Found(property) => property,
 		object::Search::Missing => Id::NONE,
@@ -6276,6 +6391,7 @@ fn delete_own_property(
 				return Ok(None);
 			}
 			match object::search(heap, *cursor, key)? {
+				object::Search::Proxy(_) => unreachable!(),
 				object::Search::Pending => None,
 				object::Search::Missing => Some(true),
 				object::Search::Found(property) => {
@@ -6427,6 +6543,18 @@ fn property_membership(
 		false,
 	)? {
 		PropertyPresence::Pending => return Ok(()),
+		PropertyPresence::Proxy(proxy) => {
+			let proxy = object::from_id(heap, proxy).unwrap();
+			job.edges[STACK] = key.edges[0];
+			return start_proxy_property_test(
+				heap,
+				job,
+				instruction.edges[0],
+				proxy,
+				key,
+				crate::proxy::property::Test::Has,
+			);
+		}
 		PropertyPresence::Absent => false,
 		PropertyPresence::Present(..) => true,
 		PropertyPresence::Uninitialized => unreachable!(),
@@ -6439,6 +6567,7 @@ fn property_membership(
 
 pub(crate) enum PropertyPresence {
 	Pending,
+	Proxy(Id),
 	Absent,
 	Present(Record, u8),
 	Uninitialized,
@@ -6461,12 +6590,15 @@ pub(crate) fn has_property(
 	own: bool,
 	describe: bool,
 ) -> Result<PropertyPresence, MemoryError> {
-	use PropertyPresence::{Absent, Pending, Present, Uninitialized};
+	use PropertyPresence::{Absent, Pending, Present, Proxy, Uninitialized};
 	let owner = intrinsic::materialize_method_owner(heap, owner)?;
 	let property_key = PropertyKey::from_operand(heap, key).unwrap();
 	let own = own || property_key.is_private(heap);
 	let name = property_key.name();
 	let target = owner.edges[1];
+	if !own && owner.data[0] == intrinsic::PROXY {
+		return Ok(Proxy(target));
+	}
 	let empty = Record::new(Kind::Operand);
 	let is_array = owner.data[0] == intrinsic::ARRAY;
 	if owner.data[0] == intrinsic::TYPED_ARRAY
@@ -6508,6 +6640,7 @@ pub(crate) fn has_property(
 				match array::search_inherited(heap, *cursor, heap.read(target))?
 				{
 					object::Search::Pending => return Ok(Pending),
+					object::Search::Proxy(proxy) => return Ok(Proxy(proxy)),
 					object::Search::Missing => return Ok(Absent),
 					object::Search::Found(slot) => slot,
 				}
@@ -6577,6 +6710,7 @@ pub(crate) fn has_property(
 			}
 			match object::search(heap, *cursor, property_key)? {
 				object::Search::Pending => Pending,
+				object::Search::Proxy(proxy) => Proxy(proxy),
 				object::Search::Found(id) => {
 					property_presence(heap.read(id), describe)
 				}
@@ -6683,6 +6817,7 @@ pub(crate) fn has_property(
 			} else {
 				match object::search(heap, *cursor, property_key)? {
 					object::Search::Pending => Pending,
+					object::Search::Proxy(proxy) => Proxy(proxy),
 					object::Search::Missing => Absent,
 					object::Search::Found(id) => {
 						property_presence(heap.read(id), describe)
@@ -7413,6 +7548,30 @@ fn invoke<C>(
 			match iterator_object::next(heap, input, string)? {
 				Step::Pending => return Ok(work),
 				Step::Invalid => raise_runtime(heap, job, TYPE),
+				Step::ReadProxyValue {
+					target,
+					key,
+					receiver,
+					iterator,
+					index,
+				} => {
+					let rest =
+						guard_array_iterator(heap, job.edges[STACK], iterator)?;
+					let mut resume = Record::new(Kind::Instruction);
+					resume.data[0] = Op::ArrayIteratorValue as u8;
+					resume.edges[0] = instruction.edges[0];
+					resume.edges[1] = frame;
+					resume.set_number(8, u64::from(index));
+					request_proxy_builtin(
+						heap,
+						job,
+						resume,
+						rest,
+						intrinsic::Builtin::ReflectGet,
+						&[target, key, receiver],
+					)?;
+					return Ok(work);
+				}
 				Step::ReadGetter {
 					getter,
 					mut receiver,
@@ -7736,6 +7895,18 @@ fn invoke<C>(
 					native::set_builtin_cursor(heap, frame, cursor);
 					return Ok(work);
 				}
+				PropertyPresence::Proxy(proxy) => {
+					let proxy = object::from_id(heap, proxy).unwrap();
+					start_proxy_property_test(
+						heap,
+						job,
+						instruction.edges[0],
+						proxy,
+						key,
+						crate::proxy::property::Test::Has,
+					)?;
+					return Ok(work);
+				}
 				PropertyPresence::Present(value, flags) if describe => {
 					object::descriptor_object(heap, value, flags)?
 				}
@@ -7811,6 +7982,20 @@ fn invoke<C>(
 			)? {
 				PropertyPresence::Pending => {
 					native::set_builtin_cursor(heap, frame, cursor);
+					return Ok(work);
+				}
+				PropertyPresence::Proxy(proxy) => {
+					let proxy = object::from_id(heap, proxy).unwrap();
+					let receiver = heap.read(receiver);
+					start_proxy_get(
+						heap,
+						job,
+						instruction.edges[0],
+						proxy,
+						operand,
+						receiver,
+						false,
+					)?;
 					return Ok(work);
 				}
 				PropertyPresence::Present(value, _) => value,
@@ -7941,6 +8126,18 @@ fn invoke<C>(
 						return Ok(work);
 					}
 					PropertyPresence::Absent => false,
+					PropertyPresence::Proxy(proxy) => {
+						let proxy = object::from_id(heap, proxy).unwrap();
+						start_proxy_set(
+							heap,
+							job,
+							instruction.edges[0],
+							proxy,
+							[operand, value, receiver],
+							false,
+						)?;
+						return Ok(work);
+					}
 					PropertyPresence::Uninitialized => {
 						raise_runtime(heap, job, REFERENCE);
 						return Ok(work);
@@ -8161,6 +8358,12 @@ fn invoke<C>(
 					call_and_resume(heap, job, resume, getter, receiver, None)?;
 					return Ok(work);
 				}
+				Step::ReadProxyField { definition, proxy } => {
+					request_inherited_descriptor_field(
+						heap, job, frame, definition, proxy,
+					)?;
+					return Ok(work);
+				}
 				Step::ConvertNumber { cursor, value } => {
 					request_property_number(heap, job, frame, cursor, value)?;
 					return Ok(work);
@@ -8183,6 +8386,12 @@ fn invoke<C>(
 			use crate::property_definition::{self, Step};
 			match property_definition::step(heap, state)? {
 				Step::Pending => return Ok(work),
+				Step::ReadProxyField(proxy) => {
+					request_inherited_descriptor_field(
+						heap, job, frame, state, proxy,
+					)?;
+					return Ok(work);
+				}
 				Step::ReadAccessor { getter, receiver } => {
 					let mut resume = Record::new(Kind::Instruction);
 					resume.data[0] = Op::DescriptorField as u8;
@@ -8327,6 +8536,27 @@ fn invoke<C>(
 			} else {
 				match object_tag::step(heap, cursor)? {
 					Step::Pending => return Ok(work),
+					Step::ReadProxy {
+						target,
+						key,
+						receiver,
+					} => {
+						let mut resume = Record::new(Kind::Instruction);
+						resume.data[0] = Op::ObjectTagResult as u8;
+						resume.edges[0] = job.edges[ACTIVE];
+						resume.edges[1] = frame;
+						resume.edges[2] = cursor;
+						let rest = job.edges[STACK];
+						request_proxy_builtin(
+							heap,
+							job,
+							resume,
+							rest,
+							intrinsic::Builtin::ReflectGet,
+							&[target, key, receiver],
+						)?;
+						return Ok(work);
+					}
 					Step::ReadGetter { getter, receiver } => {
 						let mut resume = Record::new(Kind::Instruction);
 						resume.data[0] = Op::ObjectTagResult as u8;
@@ -11625,6 +11855,7 @@ fn global_property(
 ) -> Result<bool, MemoryError> {
 	let name = linking::Name::from_instruction(instruction);
 	let existing = match object::search(heap, search, name)? {
+		object::Search::Proxy(_) => unreachable!(),
 		object::Search::Pending => return Ok(false),
 		object::Search::Found(property) => Some(property),
 		object::Search::Missing => None,
@@ -12547,11 +12778,27 @@ fn execute(
 			heap.write(id, value);
 		}
 		Op::DescriptorField => {
+			use crate::property_definition;
 			let value = heap.read(job.edges[STACK]);
-			if !crate::property_definition::receive_field(
-				heap,
-				instruction.edges[2],
-				value,
+			let definition = instruction.edges[2];
+			if instruction.data[1] != 0 {
+				if truthy(heap, &value) {
+					let field =
+						property_definition::pending_field(heap, definition);
+					let mut resume = instruction;
+					resume.data[1] = 0;
+					return request_descriptor_field(
+						heap,
+						job,
+						resume,
+						value.edges[0],
+						field,
+						false,
+					);
+				}
+				property_definition::skip_field(heap, definition);
+			} else if !property_definition::receive_field(
+				heap, definition, value,
 			)? {
 				raise_runtime(heap, job, TYPE);
 				return Ok(());
@@ -14014,7 +14261,8 @@ fn execute(
 						)?;
 						return Ok(());
 					}
-					crate::iteration::Step::ReadGetter { .. } => unreachable!(),
+					crate::iteration::Step::ReadGetter { .. }
+					| crate::iteration::Step::ReadProxyValue { .. } => unreachable!(),
 				}
 			}
 		}
@@ -14531,6 +14779,7 @@ fn execute(
 					return Ok(());
 				}
 				match object::search(heap, cursor, key)? {
+					object::Search::Proxy(_) => unreachable!(),
 					object::Search::Pending => return Ok(()),
 					object::Search::Found(_) => {}
 					object::Search::Missing => {

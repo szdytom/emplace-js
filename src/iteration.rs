@@ -117,7 +117,15 @@ pub(crate) enum Step {
 	Pending,
 	Done,
 	Value(Id),
-	ReadGetter { getter: Record, receiver: Record },
+	ReadGetter {
+		getter: Record,
+		receiver: Record,
+	},
+	ReadProxyValue {
+		target: Record,
+		key: Record,
+		receiver: Record,
+	},
 	Proxy(crate::for_in::Request),
 	Uninitialized,
 }
@@ -202,6 +210,16 @@ pub(crate) fn step(
 			} else if lookup != Id::NONE {
 				match array::search_inherited(heap, lookup, source)? {
 					object::Search::Pending => return Ok(Step::Pending),
+					object::Search::Proxy(proxy) => {
+						entry.set_word(INDEX, index + 1);
+						entry.edges[LOOKUP] = Id::NONE;
+						heap.write(id, entry);
+						return Ok(Step::ReadProxyValue {
+							target: object::from_id(heap, proxy).unwrap(),
+							key: array::inherited_key(heap, lookup),
+							receiver: object::from_id(heap, source_id).unwrap(),
+						});
+					}
 					object::Search::Found(property) => {
 						Some(heap.read(property))
 					}

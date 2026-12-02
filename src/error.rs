@@ -198,7 +198,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		|| record.data[object::NON_EXTENSIBLE] > 1
 		|| (record.edges[PROTOTYPE] != Id::NONE
 			&& (record.data[PROTOTYPE_OVERRIDE] == 0
-				|| !object::property_owner(heap, record.edges[PROTOTYPE])))
+				|| !object::valid_prototype(heap, record.edges[PROTOTYPE])))
 		|| (record.edges[PROPERTIES] != Id::NONE
 			&& !heap
 				.get(record.edges[PROPERTIES])

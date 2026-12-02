@@ -137,6 +137,7 @@ pub(crate) const DATA_ATTRIBUTES: u8 = WRITABLE | ENUMERABLE | CONFIGURABLE;
 pub(crate) enum Search {
 	Pending,
 	Found(Id),
+	Proxy(Id),
 	Missing,
 }
 
@@ -1643,7 +1644,7 @@ pub(crate) fn known_prototype(heap: &Heap<'_>, object: Record) -> Id {
 fn class_parent(heap: &Heap<'_>, function: Record) -> Option<Id> {
 	let heritage = crate::class::heritage(heap, function)?;
 	let superclass = crate::class::superclass(heap, heritage);
-	stores_properties(superclass).then_some(superclass.edges[1])
+	can_be_prototype(superclass).then_some(superclass.edges[1])
 }
 
 pub(crate) fn array_index_prototype(heap: &Heap<'_>, owner: Record) -> Id {
@@ -1887,7 +1888,7 @@ pub(crate) fn valid_builtin(heap: &Heap<'_>, record: Record) -> bool {
 		&& (record.edges[BUILTIN_NEXT] == Id::NONE
 			|| kind(record.edges[BUILTIN_NEXT], Kind::BuiltinObject))
 		&& if record.data[NULL_PROTOTYPE] == 0 {
-			property_owner(heap, parent)
+			valid_prototype(heap, parent)
 		} else {
 			record.data[NULL_PROTOTYPE] == 1 && parent == Id::NONE
 		}
@@ -2027,6 +2028,16 @@ pub(crate) fn property_owner(heap: &Heap<'_>, id: Id) -> bool {
 		.is_some_and(|entry| property_slot(&entry).is_some())
 }
 
+pub(crate) fn can_be_prototype(value: Record) -> bool {
+	value.data[0] == intrinsic::PROXY || stores_properties(value)
+}
+
+pub(crate) fn valid_prototype(heap: &Heap<'_>, id: Id) -> bool {
+	heap.get(id).is_some_and(|entry| {
+		entry.kind == Kind::Proxy || property_slot(&entry).is_some()
+	})
+}
+
 pub(crate) fn first_property(object: Record) -> Id {
 	property_slot(&object).map_or(Id::NONE, |slot| object.edges[slot])
 }
@@ -2126,7 +2137,9 @@ pub(crate) fn prepare_search(
 	let mut search = Record::new(Kind::PropertySearch);
 	let record = heap.read(object);
 	search.edges[CANDIDATE] = first_property(record);
-	if inherit && property_slot(&record).is_some() {
+	if inherit
+		&& (record.kind == Kind::Proxy || property_slot(&record).is_some())
+	{
 		search_at_owner(&mut search, object, record);
 	}
 	heap.allocate(search)
@@ -2242,11 +2255,18 @@ fn search_prototype(
 	let Some(owner) = heap.get(search.edges[PROTOTYPE_OWNER]) else {
 		return Ok(Search::Missing);
 	};
+	if owner.kind == Kind::Proxy {
+		return Ok(Search::Proxy(search.edges[PROTOTYPE_OWNER]));
+	}
 	let parent = prototype(heap, owner)?;
-	crate::builtin_namespace::populate(heap, parent)?;
 	let Some(record) = heap.get(parent) else {
 		return Ok(Search::Missing);
 	};
+	if record.kind == Kind::Proxy {
+		return Ok(Search::Proxy(parent));
+	}
+	crate::builtin_namespace::populate(heap, parent)?;
+	let record = heap.read(parent);
 	search_at_owner(&mut search, parent, record);
 	heap.write(id, search);
 	Ok(Search::Pending)
@@ -2508,7 +2528,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							)))
 				&& optional(record.edges[PROPERTIES], Kind::Property)
 				&& (record.edges[PROTOTYPE] == Id::NONE
-					|| property_owner(heap, record.edges[PROTOTYPE]))
+					|| valid_prototype(heap, record.edges[PROTOTYPE]))
 				&& (record.data[NULL_PROTOTYPE] == 0
 					|| record.edges[PROTOTYPE] == Id::NONE)
 				&& match record.data[BOXED] {
@@ -2573,7 +2593,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				},
 			) && optional(record.edges[PREVIOUS_PROPERTY], Kind::Property)
 				&& (record.edges[PROTOTYPE_OWNER] == Id::NONE
-					|| property_owner(heap, record.edges[PROTOTYPE_OWNER]))
+					|| valid_prototype(heap, record.edges[PROTOTYPE_OWNER]))
 				&& match record.data[0] {
 					0 => {
 						record.edges[LEFT] == Id::NONE

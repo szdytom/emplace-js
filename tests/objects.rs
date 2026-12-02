@@ -3582,6 +3582,95 @@ fn for_in_resumes_proxy_own_keys_and_walks_proxy_prototypes() {
 }
 
 #[test]
+fn inherited_proxy_operations_preserve_the_receiver_across_snapshots() {
+	let mut memory = vec![0; 512 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(r#"
+		const check = (ok, stage) => { if (!ok) throw stage; };
+		let symbolReads = 0;
+		const cold = Object.create(new Proxy({}, {
+			get(_, key) {
+				check(typeof key === 'symbol', 22);
+				return ++symbolReads === 1 ? () => 'cold' : 'Cold';
+			}
+		}));
+		check(String(cold) === 'cold', 23);
+		check(Object.prototype.toString.call(cold) === '[object Cold]' && symbolReads === 2, 24);
+		const target = {};
+		const calls = [];
+		const handler = {
+		  get(object, key, receiver) {
+		    check(object === target && this === handler, 1);
+		    calls.push([key, receiver]);
+		    if (key === Symbol.toPrimitive) return function (hint) {
+		      check(this === child && hint === 'string', 2);
+		      return 'converted';
+		    };
+		    if (key === Symbol.toStringTag) return 'Inherited';
+		    if (key === 'method') return function () { return this; };
+		    if (key === '0') return receiver;
+		    if (key === 'value') return 42;
+		  },
+		  has(object, key) {
+		    check(object === target && this === handler, 3);
+		    return key === 'value' || key === '0';
+		  },
+		  set(object, key, value, receiver) {
+		    check(object === target && this === handler, 4);
+		    calls.push([key, receiver]);
+		    return Reflect.set(object, key, value, receiver);
+		  }
+		};
+		const proxy = new Proxy(target, handler);
+		const child = Object.create(proxy);
+		const explicit = {};
+		check(Object.getPrototypeOf(child) === proxy, 5);
+		check(child.value === 42 && child['value'] === 42 && child.method() === child, 6);
+		check(Reflect.get(child, '0', explicit) === explicit && child[0] === child, 7);
+		check('value' in child && Reflect.has(child, 0) && !('absent' in child), 8);
+		child.named = 11;
+		child[1] = 12;
+		check(Reflect.set(child, 'isExplicit', 13, explicit), 9);
+		check(child.named === 11 && child[1] === 12 && explicit.isExplicit === 13, 10);
+		check(calls[0][1] === child && calls[3][1] === explicit, 11);
+		check(String(child) === 'converted', 12);
+		check(Object.prototype.toString.call(child) === '[object Inherited]', 13);
+		const array = new Array(1);
+		check(Object.setPrototypeOf(array, proxy) === array, 14);
+		check(array[0] === array && 0 in array, 15);
+		check(Array.prototype.values.call(array).next().value === array, 16);
+		const otherKinds = [new ArrayBuffer(8), new Uint8Array(4), Promise.resolve(0)];
+		for (const value of otherKinds) {
+		  check(Object.setPrototypeOf(value, proxy) === value, 20);
+		  check(value.value === 42 && Object.getPrototypeOf(value) === proxy, 21);
+		}
+		const descriptor = Object.create(proxy);
+		const result = Object.defineProperty({}, 'value', descriptor);
+		check(result.value === 42, 17);
+		const revocable = Proxy.revocable({}, {});
+		const revokedChild = Object.create(revocable.proxy);
+		revocable.revoke();
+		try { revokedChild.value; throw 18; }
+		catch (error) { check(error instanceof TypeError, 19); }
+		throw 42;
+	"#).unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for _ in 0..2200 {
+		let status = interpreter.step(31);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &image).unwrap();
+	}
+	panic!("Inherited Proxy operations did not finish");
+}
+
+#[test]
 fn sealing_and_freezing_update_own_descriptors_across_snapshots() {
 	let mut memory = [0; 96 * 1024];
 	let mut destination = [0; 96 * 1024];

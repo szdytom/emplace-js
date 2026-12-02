@@ -359,6 +359,10 @@ pub(crate) fn search_inherited(
 	}
 }
 
+pub(crate) fn inherited_key(heap: &Heap<'_>, cursor: Id) -> Record {
+	text::operand(heap.read(cursor).edges[INHERITED_KEY])
+}
+
 pub(crate) fn put(
 	heap: &mut Heap<'_>,
 	array: Id,
@@ -416,7 +420,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& record.data[CUSTOM_PROTOTYPE] <= 1
 				&& (record.edges[PROTOTYPE] == Id::NONE
 					|| record.data[CUSTOM_PROTOTYPE] == 1
-						&& object::property_owner(
+						&& object::valid_prototype(
 							heap,
 							record.edges[PROTOTYPE],
 						))

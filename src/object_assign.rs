@@ -149,6 +149,7 @@ fn exclude_key(
 	let (next, _, key) = array::indexed_item(item);
 	let key = object::PropertyKey::from_operand(heap, key).unwrap();
 	match object::search(heap, cursor, key)? {
+		object::Search::Proxy(_) => unreachable!(),
 		object::Search::Pending => {}
 		object::Search::Found(_) => {
 			state.edges[KEYS] = next;

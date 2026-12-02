@@ -43,6 +43,13 @@ pub(crate) enum Step {
 		iterator: Id,
 		index: u32,
 	},
+	ReadProxyValue {
+		target: Record,
+		key: Record,
+		receiver: Record,
+		iterator: Id,
+		index: u32,
+	},
 	ReadLength {
 		iterator: Id,
 		receiver: Record,
@@ -219,6 +226,21 @@ pub(crate) fn next(
 			heap.write(object, record);
 			return Ok(Step::ReadGetter {
 				getter,
+				receiver,
+				iterator: object,
+				index,
+			});
+		}
+		iteration::Step::ReadProxyValue {
+			target,
+			key,
+			receiver,
+		} => {
+			record.data[RUNNING] = 1;
+			heap.write(object, record);
+			return Ok(Step::ReadProxyValue {
+				target,
+				key,
 				receiver,
 				iterator: object,
 				index,

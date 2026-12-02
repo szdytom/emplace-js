@@ -1042,7 +1042,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& record.data[CUSTOM_PROTOTYPE] <= 1
 				&& (record.edges[PROTOTYPE] == Id::NONE
 					|| record.data[CUSTOM_PROTOTYPE] != 0
-						&& crate::object::property_owner(
+						&& crate::object::valid_prototype(
 							heap,
 							record.edges[PROTOTYPE],
 						))
@@ -1061,7 +1061,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				} else {
 					Element::decode(record.data[ELEMENT]).is_some()
 						&& (record.edges[1] == Id::NONE
-							|| crate::object::property_owner(
+							|| crate::object::valid_prototype(
 								heap,
 								record.edges[1],
 							))
@@ -1155,7 +1155,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				buffer.kind == Kind::ArrayBuffer
 					&& allocated(buffer)
 					&& match record.data[VIEW_NULL_PROTOTYPE] {
-						0 => crate::object::property_owner(
+						0 => crate::object::valid_prototype(
 							heap,
 							record.edges[VIEW_PROTOTYPE],
 						),
