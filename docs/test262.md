@@ -141,7 +141,7 @@ The inventory tool accepts `--jobs N` to run separate cases concurrently
 and writes the manifest in path order.
 
 The standard and extended diagnostic covers all 684 module candidates
-using interpreter and inventory runner commit `523dc91`.
+using interpreter and inventory runner commit `b33e668`.
 
 | Check | Passed | Failed |
 | --- | ---: | ---: |
@@ -199,8 +199,8 @@ interpreter and runner commits as the module checks.
 
 | Script probe outcome | Cases |
 | --- | ---: |
-| Passed | 35,552 |
-| Failed | 1,828 |
+| Passed | 35,627 |
+| Failed | 1,753 |
 | Unrun pending Script context review | 446 |
 | Unrun pending runtime harness support | 10 |
 
@@ -209,14 +209,13 @@ extended resource limits. The manifest retains the harness and
 expected and actual outcomes for each case. [Individual
 Script probe failures](test262-script-probe-failures.tsv)
 
-Compared with `5189ad3`, the Script diagnostic recovered 72 failures
-and passed 20 previously unrun cases. Four previously unrun cases
-failed, and one prior pass regressed when construction used a Proxy
-revoked during `newTarget.prototype` lookup. The module diagnostic
-passed all five previously unrun cases and retained its 679 passes.
+Compared with `523dc91`, the Script diagnostic recovered 75 failures
+and retained all 35,552 prior passes. The recovered cases include a
+constructor Proxy revoked during `newTarget.prototype` lookup. All 684
+module checks and the set of admitted probes were preserved.
 
 The extended work limit was reached by 431 generated RegExp code-point
-property probes. In total, 531 distinct cases reached an extended
+property probes. In total, 530 distinct cases reached an extended
 resource limit.
 
 Use `--script-reference-node "$(command -v node)"` with the probe command
@@ -247,7 +246,7 @@ For generated positive dynamic import syntax tests, the current driver
 checks that both reference parsers accept the source. The Emplace JS
 probe then runs the original source through Module entry.
 The run above used Node.js v24.22.2 with `--jobs 8`. Assertion matching
-admitted 7,084 probes. Emplace JS passed 6,707 of these and failed 377.
+admitted 7,084 probes. Emplace JS passed 6,721 of these and failed 363.
 Failure-branch coverage admitted 296 additional cases. Emplace JS passed
 269 of these and failed 27.
 All 835 matched early-error probes and all 76 matched positive syntax
