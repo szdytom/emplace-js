@@ -1757,6 +1757,9 @@ pub(crate) fn valid_builtin(heap: &Heap<'_>, record: Record) -> bool {
 			record.edges[BUILTIN_INSTANCE] == Id::NONE
 		}
 		&& match builtin_code(record) {
+			Some(intrinsic::Builtin::PromiseCapabilityExecutor) => {
+				kind(record.edges[INTERNAL], Kind::PromiseCapability)
+			}
 			Some(intrinsic::Builtin::Iterator) => {
 				kind(record.edges[INTERNAL], Kind::IteratorHelperPrototypes)
 			}

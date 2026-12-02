@@ -1,7 +1,9 @@
+pub(crate) mod capability;
+pub(crate) mod statics;
+
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::{
-	Interpreter, MemoryError, Value, evaluation, intrinsic, linking, module,
-	object, syntax,
+	Interpreter, MemoryError, Value, evaluation, intrinsic, module, object,
 };
 
 const PENDING_HOST: usize = 4;
@@ -11,6 +13,7 @@ pub(crate) const UNSETTLED: u8 = 0;
 pub(crate) const FULFILLED: u8 = 1;
 pub(crate) const REJECTED: u8 = 2;
 const RESOLVING: usize = 4;
+const RESULT_BUILTIN_HIGH: usize = 24;
 
 /// Identifies a host completion within an interpreter and its snapshots.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -150,6 +153,7 @@ pub(crate) fn result(promise: Record) -> Record {
 	value.data[0] = promise.data[2];
 	value.data[1] = promise.data[3];
 	value.data[3] = promise.data[6];
+	value.data[4] = promise.data[RESULT_BUILTIN_HIGH];
 	value.data[7..24].copy_from_slice(&promise.data[7..24]);
 	value.edges[1] = promise.edges[0];
 	value
@@ -192,45 +196,9 @@ pub(crate) fn resolving_function(
 	id: Id,
 	function: intrinsic::Builtin,
 ) -> Record {
-	let mut value = Record::new(Kind::Operand);
-	value.data[0] = intrinsic::BUILTIN_FUNCTION;
-	value.data[1] = function as u8;
+	let mut value = intrinsic::callable_value(function);
 	value.edges[1] = id;
 	value
-}
-
-pub(crate) fn with_resolvers(
-	heap: &mut Heap<'_>,
-) -> Result<Record, MemoryError> {
-	heap.require(9)?;
-	let promise = heap.allocate(Record::new(Kind::Promise))?;
-	let resolver = resolver(heap, promise)?;
-	let object = heap.allocate(Record::new(Kind::Object))?;
-	for (name, value) in [
-		("promise", operand(promise)),
-		(
-			"resolve",
-			resolving_function(
-				resolver,
-				intrinsic::Builtin::PromiseResolveFunction,
-			),
-		),
-		(
-			"reject",
-			resolving_function(
-				resolver,
-				intrinsic::Builtin::PromiseRejectFunction,
-			),
-		),
-	] {
-		let key = linking::Name {
-			cursor: syntax::store_source(heap, name, 0)?,
-			offset: 0,
-			length: name.len() as u32,
-		};
-		object::set_property(heap, object, Id::NONE, key, value)?;
-	}
-	Ok(object::ordinary(object))
 }
 
 fn publish_result(heap: &mut Heap<'_>, id: Id, mut result: Record) {
@@ -261,6 +229,7 @@ pub(crate) fn settle_value(
 	promise.data[2] = value.data[0];
 	promise.data[3] = value.data[1];
 	promise.data[6] = value.data[3];
+	promise.data[RESULT_BUILTIN_HIGH] = value.data[4];
 	promise.data[7..24].copy_from_slice(&value.data[7..24]);
 	promise.edges[0] = value.edges[1];
 	publish_result(heap, id, promise);

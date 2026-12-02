@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 245 |
+| 8 | 4 | Format version, currently 246 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -55,7 +55,7 @@ All payload integers are unsigned unless otherwise specified.
 | 21 | Import | Next static import or dynamic thenable lookup, decoded specifier string or attribute list, resolved evaluation, referring code, import names or dynamic promise | Import state at 0, unsupported attribute rejection flag at 1, evaluation back edge at 25, star re-export at 26 |
 | 22 | Load queues | First pending node, last pending node, first ready node, last ready node | |
 | 23 | Load node | Next node, import | |
-| 24 | Promise | Settled value reference, first pending reaction, last pending reaction, first own property, custom prototype | State at 0, rejection phase at 1, encoded value or error payload, custom prototype flag at 25, non-extensible flag at 31 |
+| 24 | Promise | Settled value reference, first pending reaction, last pending reaction, first own property, custom prototype | State at 0, rejection phase at 1, encoded value or error payload, high byte of a settled built-in function identifier at 24, custom prototype flag at 25, non-extensible flag at 31 |
 | 25 | Module task | Current evaluation, static dependency stack or suspended caller, dynamic import, promise reaction, async result promise or async generator state, next parked task, kept-object list | Task type at 0, with evaluation (0), cleanup (1), promise reaction (2), async function or generator (3), and detached module evaluation (4) |
 | 26 | Host completion | Next completion, pending promise | 64-bit completion ID at 0 |
 | 27 | Compiler context | Code instance, current lexical scope instruction, pending constructor body tokens, scope being checked for a declaration, optional private name compilation state | Compilation mode at 0 |
@@ -241,6 +241,8 @@ All payload integers are unsigned unless otherwise specified.
 | 207 | String match-all dispatch | Receiver operand or source text, pattern operand, optional flag text or scan cursor or hook or result operand | Phase and flag string offset at 0 and 1 |
 | 208 | Error stringification | Receiver operand, name operand or converted string, optional message operand or converted string, optional output writer | Phase at 0 |
 | 209 | Error initialization | Error object, optional message operand or text, optional options operand, optional aggregate input operand or iterator, optional cause operand or errors array | Phase at 0 |
+| 210 | Promise capability | Constructor operand, optional constructed promise operand, optional resolve and reject operands, optional executor function | |
+| 211 | Promise static operation | Constructor operand, optional input operand, optional promise capability | Phase and method at 0 and 1 |
 
 ## Evaluation state
 
@@ -251,6 +253,8 @@ into the errors array one element at a time.
 The Promise constructor uses the realm's built-in function registry.
 A promise constructed with a different new target records the target's
 instance prototype before invoking the executor.
+The static resolve, reject, and withResolvers methods preserve the
+constructor and the resolving functions across custom constructor calls.
 
 A Date parser or single-value constructor retains its converted operand in
 the native frame. Calendar construction uses the Date calendar record for

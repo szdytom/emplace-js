@@ -296,6 +296,7 @@ pub(crate) enum Builtin {
 	RegExpIteratorNext,
 	StringMatchAll,
 	ErrorToString,
+	PromiseCapabilityExecutor,
 }
 
 impl Builtin {
@@ -567,6 +568,7 @@ impl Builtin {
 			264 => Self::RegExpIteratorNext,
 			265 => Self::StringMatchAll,
 			266 => Self::ErrorToString,
+			267 => Self::PromiseCapabilityExecutor,
 			_ => return None,
 		})
 	}
@@ -636,6 +638,9 @@ impl Builtin {
 				| Self::PromiseThen
 				| Self::PromiseCatch
 				| Self::PromiseFinally
+				| Self::PromiseResolve
+				| Self::PromiseReject
+				| Self::PromiseWithResolvers
 				| Self::ArrayJoin
 				| Self::ArrayToString
 				| Self::SymbolToString
@@ -939,6 +944,7 @@ impl Builtin {
 			Self::PromiseResolve => ("resolve", 1.0),
 			Self::PromiseTry => ("try", 1.0),
 			Self::PromiseWithResolvers => ("withResolvers", 0.0),
+			Self::PromiseCapabilityExecutor => ("", 2.0),
 			Self::ObjectValues => ("values", 1.0),
 			Self::ObjectEntries => ("entries", 1.0),
 			Self::ObjectDefineProperties => ("defineProperties", 2.0),
@@ -1850,6 +1856,9 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 							.is_some()
 				}
 				Some(Builtin::TypedArrayIntrinsic) => {
+					backed && operand.edges[2] == Id::NONE
+				}
+				Some(Builtin::PromiseCapabilityExecutor) => {
 					backed && operand.edges[2] == Id::NONE
 				}
 				Some(Builtin::MathNumeric) => {

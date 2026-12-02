@@ -852,13 +852,19 @@ pub(crate) enum Outcome {
 		target: Id,
 		value: Record,
 	},
-	PromiseResult {
+	StartPromiseStatic {
+		method: crate::promise::statics::Method,
+		constructor: Id,
+		input: Id,
+	},
+	StepPromiseStatic(Id),
+	PromiseDefaultResult {
 		value: Record,
 		reject: bool,
 	},
 	ContinueThenable {
 		lookup: Id,
-		resolver: Id,
+		return_promise: bool,
 	},
 	PromiseReaction {
 		origin: Id,
@@ -874,7 +880,6 @@ pub(crate) enum Outcome {
 		callback: Record,
 		arguments: Id,
 	},
-	PromiseWithResolvers,
 	StartCombinator {
 		input: Record,
 		mode: crate::combinator::Mode,
@@ -1067,6 +1072,10 @@ pub(crate) fn step<C>(
 							| Builtin::PromiseRejectFunction
 					) {
 						frame.edges[GLOBAL] = function.edges[1];
+					} else if method == Builtin::PromiseCapabilityExecutor {
+						frame.edges[GLOBAL] = heap
+							.read(function.edges[1])
+							.edges[object::INTERNAL];
 					} else if method.object_receiver()
 						|| matches!(
 							method,
@@ -1270,9 +1279,6 @@ pub(crate) fn step<C>(
 					1,
 				);
 			}
-			Builtin::PromiseWithResolvers => {
-				return (Outcome::PromiseWithResolvers, 1);
-			}
 			Builtin::PromiseTry => {
 				let callback = heap
 					.get(frame.edges[ARGUMENTS])
@@ -1320,7 +1326,7 @@ pub(crate) fn step<C>(
 					return (
 						Outcome::ContinueThenable {
 							lookup: frame.edges[NAME_CURSOR],
-							resolver: frame.edges[GLOBAL],
+							return_promise: false,
 						},
 						1,
 					);
@@ -1340,25 +1346,62 @@ pub(crate) fn step<C>(
 					1,
 				);
 			}
-			method @ (Builtin::PromiseResolve | Builtin::PromiseReject) => {
-				if frame.edges[NAME_CURSOR] != Id::NONE {
-					return (
-						Outcome::ContinueThenable {
-							lookup: frame.edges[NAME_CURSOR],
-							resolver: Id::NONE,
-						},
-						1,
-					);
-				}
+			method @ (Builtin::PromiseResolve
+			| Builtin::PromiseReject
+			| Builtin::PromiseWithResolvers) => {
+				use crate::promise::statics::Method;
+				let constructor = frame.edges[GLOBAL];
+				let cursor = frame.edges[NAME_CURSOR];
+				let input = frame.edges[ARGUMENTS];
 				let value = heap
-					.get(frame.edges[ARGUMENTS])
+					.get(input)
 					.unwrap_or_else(|| Record::new(Kind::Operand));
-				let reject = matches!(method, Builtin::PromiseReject);
-				let outcome = if !reject && value.data[0] == intrinsic::PROMISE
+				let outcome = if cursor != Id::NONE {
+					if heap.read(cursor).kind == Kind::ThenableLookup {
+						Outcome::ContinueThenable {
+							lookup: cursor,
+							return_promise: true,
+						}
+					} else {
+						Outcome::StepPromiseStatic(cursor)
+					}
+				} else if heap
+					.get(constructor)
+					.is_none_or(crate::coercion::is_primitive)
 				{
-					Outcome::Resolved(value)
+					Outcome::NotCallable
+				} else if intrinsic::is_promise_constructor(
+					heap.read(constructor),
+				) && (method == Builtin::PromiseReject
+					|| method == Builtin::PromiseResolve
+						&& value.data[0] != intrinsic::PROMISE)
+				{
+					Outcome::PromiseDefaultResult {
+						value,
+						reject: method == Builtin::PromiseReject,
+					}
 				} else {
-					Outcome::PromiseResult { value, reject }
+					Outcome::StartPromiseStatic {
+						method: match method {
+							Builtin::PromiseResolve => Method::Resolve,
+							Builtin::PromiseReject => Method::Reject,
+							_ => Method::WithResolvers,
+						},
+						constructor,
+						input,
+					}
+				};
+				return (outcome, 1);
+			}
+			Builtin::PromiseCapabilityExecutor => {
+				let outcome = if crate::promise::capability::assign(
+					heap,
+					frame.edges[GLOBAL],
+					frame.edges[ARGUMENTS],
+				) {
+					Outcome::Return(Value::Undefined)
+				} else {
+					Outcome::NotCallable
 				};
 				return (outcome, 1);
 			}
@@ -5085,6 +5128,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							record.edges[GLOBAL] == Id::NONE
 								|| record.data[CONSTRUCT] == 1
 									&& object::valid_constructor_reference(heap, record.edges[GLOBAL])
+						} else if phase == INVOKE_BUILTIN && builtin == Some(Builtin::PromiseCapabilityExecutor) {
+							is(record.edges[GLOBAL], Kind::PromiseCapability)
 						} else if phase == INVOKE_BUILTIN {
 							record.edges[GLOBAL] == Id::NONE
 								|| is(record.edges[GLOBAL], Kind::Weak)
@@ -5601,19 +5646,13 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						crate::error::Class::decode(record.data[BUILTIN_DIRECT]).is_some()
 							&& optional(record.edges[NAME_CURSOR], Kind::ErrorInit)
 					}
-					INVOKE_BUILTIN
-						if matches!(
-							builtin,
-							Some(
-								Builtin::PromiseResolve
-									| Builtin::PromiseResolveFunction
-							)
-						) =>
-					{
-						optional(
-							record.edges[NAME_CURSOR],
-							Kind::ThenableLookup,
-						)
+					INVOKE_BUILTIN if builtin == Some(Builtin::PromiseResolveFunction) => {
+						optional(record.edges[NAME_CURSOR], Kind::ThenableLookup)
+					}
+					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::PromiseResolve | Builtin::PromiseReject | Builtin::PromiseWithResolvers)) => {
+						optional(record.edges[NAME_CURSOR], Kind::PromiseStatic)
+							|| builtin == Some(Builtin::PromiseResolve)
+								&& is(record.edges[NAME_CURSOR], Kind::ThenableLookup)
 					}
 					INVOKE_BUILTIN
 						if matches!(builtin, Some(Builtin::TypedArray)) =>

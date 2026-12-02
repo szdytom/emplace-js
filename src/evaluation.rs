@@ -8226,7 +8226,72 @@ fn invoke<C>(
 			);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
-		Outcome::PromiseResult { value, reject } => {
+		Outcome::StartPromiseStatic {
+			method,
+			constructor,
+			input,
+		} => {
+			let state =
+				promise::statics::start(heap, method, constructor, input)?;
+			native::set_builtin_cursor(heap, frame, state);
+			return Ok(work);
+		}
+		Outcome::StepPromiseStatic(state) => {
+			use promise::statics::{self, Step};
+			let mut resume = Record::new(Kind::Instruction);
+			resume.data[0] = Op::PromiseStaticValue as u8;
+			resume.edges[1] = frame;
+			resume.edges[2] = state;
+			match statics::step(heap, state)? {
+				Step::Pending => return Ok(work),
+				Step::Read(request) => {
+					request_array_like(
+						heap,
+						job,
+						frame,
+						state,
+						Op::PromiseStaticValue,
+						request,
+					)?;
+					return Ok(work);
+				}
+				Step::Construct {
+					constructor,
+					executor,
+				} => {
+					construct_with_arguments(
+						heap,
+						job,
+						resume,
+						constructor,
+						&[executor],
+					)?;
+					return Ok(work);
+				}
+				Step::Settle { method, argument } => {
+					call_with_arguments(
+						heap,
+						job,
+						resume,
+						method,
+						Record::new(Kind::Operand),
+						&[argument],
+					)?;
+					return Ok(work);
+				}
+				Step::Done(value) => {
+					job.edges[STACK] = native::push_operand(
+						heap,
+						frame,
+						job.edges[STACK],
+						value,
+					);
+					job.edges[ACTIVE] = instruction.edges[0];
+				}
+				Step::Type => raise_runtime(heap, job, TYPE),
+			}
+		}
+		Outcome::PromiseDefaultResult { value, reject } => {
 			if !reject
 				&& let Some((receiver, property)) = thenable::probe(heap, value)
 			{
@@ -8244,20 +8309,23 @@ fn invoke<C>(
 			);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
-		Outcome::ContinueThenable { lookup, resolver } => {
+		Outcome::ContinueThenable {
+			lookup,
+			return_promise,
+		} => {
 			let progress = thenable::step(heap, lookup)?;
 			let Some(target) =
 				drive_thenable(heap, job, frame, lookup, progress)?
 			else {
 				return Ok(work);
 			};
-			let operand = if resolver == Id::NONE {
+			let value = if return_promise {
 				promise::operand(target)
 			} else {
 				Record::new(Kind::Operand)
 			};
 			job.edges[STACK] =
-				native::push_operand(heap, frame, job.edges[STACK], operand);
+				native::push_operand(heap, frame, job.edges[STACK], value);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
 		Outcome::PromiseReaction {
@@ -8314,12 +8382,6 @@ fn invoke<C>(
 			job.edges[STACK] = heap.allocate(promise_callback(callback))?;
 			job.edges[NATIVE] = native::start_with_arguments(heap, arguments)?;
 			return Ok(work);
-		}
-		Outcome::PromiseWithResolvers => {
-			let value = promise::with_resolvers(heap)?;
-			job.edges[STACK] =
-				native::push_operand(heap, frame, job.edges[STACK], value);
-			job.edges[ACTIVE] = instruction.edges[0];
 		}
 		Outcome::StartCombinator { input, mode } => {
 			match crate::combinator::start(heap, input, mode)? {
@@ -10633,6 +10695,14 @@ fn execute(
 		}
 		Op::ErrorInitValue => {
 			job.edges[STACK] = error::init::receive(
+				heap,
+				instruction.edges[2],
+				job.edges[STACK],
+			);
+			job.edges[NATIVE] = instruction.edges[1];
+		}
+		Op::PromiseStaticValue => {
+			job.edges[STACK] = promise::statics::receive(
 				heap,
 				instruction.edges[2],
 				job.edges[STACK],

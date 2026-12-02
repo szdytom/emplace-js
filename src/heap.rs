@@ -235,6 +235,8 @@ pub(crate) enum Kind {
 	StringMatchAll = 207,
 	ErrorString = 208,
 	ErrorInit = 209,
+	PromiseCapability = 210,
+	PromiseStatic = 211,
 }
 
 impl Kind {
@@ -449,6 +451,8 @@ impl Kind {
 			207 => Self::StringMatchAll,
 			208 => Self::ErrorString,
 			209 => Self::ErrorInit,
+			210 => Self::PromiseCapability,
+			211 => Self::PromiseStatic,
 			_ => return None,
 		})
 	}

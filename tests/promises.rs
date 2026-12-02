@@ -1,6 +1,56 @@
 use emplace_js::{Interpreter, ScriptError, StepStatus, Value};
 
 #[test]
+fn promise_statics_resume_custom_constructors_and_settlement_functions() {
+	assert_snapshot_result(
+		r#"
+		const reason = {};
+		let calls = '';
+		function Factory(executor) {
+			if (new.target !== Factory || executor.name !== '' || executor.length !== 2) throw 1;
+			calls += 'c';
+			const target = this;
+			executor(undefined, undefined);
+			executor(function (value) {
+				if (this !== undefined) throw 2;
+				calls += 's';
+				target.value = value;
+			}, function (value) {
+				if (this !== undefined) throw 3;
+				calls += 'r';
+				target.value = value;
+			});
+			try { executor(() => {}, () => {}); throw 4; }
+			catch (error) { if (!(error instanceof TypeError)) throw error; }
+		}
+		const resolved = Promise.resolve.call(Factory, 20);
+		const rejected = Promise.reject.call(Factory, reason);
+		if (!(resolved instanceof Factory) || resolved.value !== 20 ||
+		    !(rejected instanceof Factory) || rejected.value !== reason || calls !== 'cscr') throw 5;
+		const capability = Promise.withResolvers.call(Factory);
+		if (!(capability.promise instanceof Factory) || calls !== 'cscrc' ||
+		    Object.keys(capability).join(',') !== 'promise,resolve,reject') throw 6;
+		const resolve = capability.resolve;
+		resolve(22);
+		if (calls !== 'cscrcs' || capability.promise.value !== 22) throw 7;
+		const promise = Promise.resolve(1);
+		Object.defineProperty(promise, 'constructor', {get() { calls += 'g'; return Factory; }});
+		if (Promise.resolve.call(Factory, promise) !== promise || calls !== 'cscrcsg') throw 8;
+		try { Promise.withResolvers.call(() => {}); throw 9; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+
+		const wide = String.prototype.toWellFormed;
+		if (await Promise.resolve(wide) !== wide) throw 10;
+		try { await Promise.reject(wide); throw 11; }
+		catch (error) { if (error !== wide) throw error; }
+		throw resolved.value + capability.promise.value;
+		"#,
+		512 * 1024,
+		31,
+	);
+}
+
+#[test]
 fn promise_constructor_preserves_descriptors_species_and_subclass_prototypes() {
 	assert_snapshot_result(
 		r#"
