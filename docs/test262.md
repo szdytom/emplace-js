@@ -100,6 +100,8 @@ or work exhaustion, the Python runner retries once with `--extended`,
 which uses 8 MiB and up to 20 million work units. It records the first
 attempt's outcome as `initial_actual` in the manifest. A ten-second
 timeout applies to each attempt.
+The inventory tool accepts `--jobs N` to run separate cases concurrently
+and writes the manifest in path order.
 
 The diagnostic covers 658 module checks using interpreter commit
 `76b9f67` and inventory runner commit `01105a3`.

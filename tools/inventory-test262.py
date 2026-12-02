@@ -3,6 +3,8 @@
 
 import argparse
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -237,6 +239,52 @@ def check_script_probe(engine, file, content, metadata, harness_directory, refer
     return check_source(engine, file, content, metadata, harness_directory)
 
 
+def inspect_file(file, root, args, harness_directory):
+    path = file.relative_to(root)
+    entry = {"file": path.as_posix(), "disposition": "fixture", "flags": [], "features": []}
+    if "_FIXTURE" in path.name:
+        return entry
+    content = file.read_text(encoding="utf-8")
+    match = FRONTMATTER.search(content)
+    if match is None:
+        raise ValueError(f"missing frontmatter in {path}")
+    metadata = yaml.safe_load(match[1])
+    status = disposition(path, metadata)
+    entry.update(disposition=status, flags=metadata.get("flags", []),
+                 features=metadata.get("features", []))
+    if args.engine and status == "candidate:module":
+        entry["module_check"] = check_source(args.engine, file, content, metadata, harness_directory)
+    expression = (
+        args.expression_probes
+        and len(path.parts) >= 4
+        and path.parts[:2] == ("language", "expressions")
+        and path.parts[2] in EXPRESSION_GROUPS
+    )
+    if status == "candidate:script-profile-review" and (expression or args.script_probes):
+        check = check_script_probe(args.engine, file, content, metadata, harness_directory,
+                                   args.script_reference_node)
+        if expression:
+            entry["expression_probe"] = check
+        if args.script_probes:
+            entry["script_probe"] = check
+    return entry
+
+
+def inspect_files(root, args, harness_directory):
+    files = sorted(root.rglob("*.js"))
+
+    def inspect(file):
+        return inspect_file(file, root, args, harness_directory)
+
+    if args.jobs == 1:
+        yield from map(inspect, files)
+        return
+    with ThreadPoolExecutor(max_workers=args.jobs) as executor:
+        batch_size = args.jobs * 32
+        for start in range(0, len(files), batch_size):
+            yield from executor.map(inspect, files[start:start + batch_size])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("checkout", type=Path)
@@ -248,7 +296,11 @@ def main():
                         help="probe Script candidates using the strict Module entry point")
     parser.add_argument("--script-reference-node", type=Path,
                         help="use a Node.js executable to compare strict Script and Module assertions")
+    parser.add_argument("--jobs", type=int, default=1,
+                        help="maximum number of cases to inspect concurrently")
     args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error("--jobs must be positive")
     if (args.expression_probes or args.script_probes) and not args.engine:
         parser.error("Script probes require --engine")
     reference_version = None
@@ -281,54 +333,24 @@ def main():
     expression_checks = Counter()
     script_checks = Counter()
     reference_checks = Counter()
-    manifest = args.manifest.open("w", encoding="utf-8") if args.manifest else None
+    checks = {"module_check": module_checks, "expression_probe": expression_checks,
+              "script_probe": script_checks}
+    destination = args.manifest.open("w", encoding="utf-8") if args.manifest else nullcontext()
     try:
-        for file in sorted(root.rglob("*.js")):
-            path = file.relative_to(root)
-            features, flags = [], []
-            if "_FIXTURE" in path.name:
-                status = "fixture"
-            else:
-                content = file.read_text(encoding="utf-8")
-                match = FRONTMATTER.search(content)
-                if match is None:
-                    parser.error(f"missing frontmatter in {path}")
-                metadata = yaml.safe_load(match[1])
-                status = disposition(path, metadata)
-                features = metadata.get("features", [])
-                flags = metadata.get("flags", [])
-            counts[status] += 1
-            if manifest:
-                entry = {
-                    "file": path.as_posix(), "disposition": status,
-                    "flags": flags, "features": features,
-                }
-                if args.engine and status == "candidate:module":
-                    check = check_source(args.engine, file, content, metadata, harness_directory)
-                    entry["module_check"] = check
-                    module_checks[check["result"]] += 1
-                expression = (
-                    args.expression_probes
-                    and len(path.parts) >= 4
-                    and path.parts[:2] == ("language", "expressions")
-                    and path.parts[2] in EXPRESSION_GROUPS
-                )
-                if status == "candidate:script-profile-review" and (expression or args.script_probes):
-                    check = check_script_probe(args.engine, file, content, metadata, harness_directory,
-                                               args.script_reference_node)
-                    if (reference := check.get("script_reference")) is not None:
-                        reference_checks[reference.get("assertions") or reference.get("result")
-                                         or "reference-did-not-complete"] += 1
-                    if expression:
-                        entry["expression_probe"] = check
-                        expression_checks[check["result"]] += 1
-                    if args.script_probes:
-                        entry["script_probe"] = check
-                        script_checks[check["result"]] += 1
-                print(json.dumps(entry), file=manifest)
-    finally:
-        if manifest:
-            manifest.close()
+        with destination as manifest:
+            for entry in inspect_files(root, args, harness_directory):
+                counts[entry["disposition"]] += 1
+                for field, counter in checks.items():
+                    if field in entry:
+                        counter[entry[field]["result"]] += 1
+                probe = entry.get("script_probe", entry.get("expression_probe", {}))
+                if (reference := probe.get("script_reference")) is not None:
+                    reference_checks[reference.get("assertions") or reference.get("result")
+                                     or "reference-did-not-complete"] += 1
+                if manifest:
+                    print(json.dumps(entry), file=manifest)
+    except ValueError as error:
+        parser.error(str(error))
     summary = {"revision": revision, "files": sum(counts.values()), "counts": counts}
     if args.engine:
         summary["module_checks"] = module_checks
