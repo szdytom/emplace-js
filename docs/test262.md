@@ -94,9 +94,12 @@ through the strict-only dynamic function API.
 The runner also checks synchronous runtime negatives for `RangeError`,
 `ReferenceError`, and `TypeError`. It compares the uncaught error class
 against the test metadata.
-The example uses 2 MiB of interpreter memory and up to two million
-logical work units per case. The Python runner imposes a ten-second
-timeout.
+The example starts with 2 MiB of interpreter memory and up to two
+million logical work units per case. If the interpreter reports memory
+or work exhaustion, the Python runner retries once with `--extended`,
+which uses 8 MiB and up to 20 million work units. It records the first
+attempt's outcome as `initial_actual` in the manifest. A ten-second
+timeout applies to each attempt.
 
 The diagnostic covers 658 module checks using interpreter commit
 `76b9f67` and inventory runner commit `01105a3`.

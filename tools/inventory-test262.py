@@ -71,6 +71,7 @@ HARNESS_OPTIONS = {
     "resizableArrayBufferUtils.js": "resizable-array-buffer",
 }
 RUNTIME_ERROR_TYPES = {"RangeError", "ReferenceError", "TypeError"}
+RESOURCE_LIMITS = {"work-limit", "memory-exhausted"}
 EXPRESSION_GROUPS = frozenset({
     "addition",
     "bitwise-and",
@@ -135,6 +136,16 @@ def disposition(path, metadata):
     return "candidate:script-profile-review"
 
 
+def run_source(command):
+    try:
+        completed = subprocess.run(command, check=False, capture_output=True, text=True, timeout=10)
+    except subprocess.TimeoutExpired:
+        return "runner-timeout", None
+    if completed.returncode != 0:
+        return "runner-error", completed.stderr.strip()
+    return completed.stdout.strip(), None
+
+
 def check_source(engine, file, content, metadata, harness_directory):
     flags = metadata.get("flags", ())
     negative = metadata.get("negative", {})
@@ -173,18 +184,16 @@ def check_source(engine, file, content, metadata, harness_directory):
     else:
         return {"result": "unrun", "reason": "requires-runtime-harness"}
 
-    try:
-        completed = subprocess.run([engine, harness, file, harness_directory], check=False, capture_output=True, text=True, timeout=10)
-    except subprocess.TimeoutExpired:
-        actual = "runner-timeout"
-    else:
-        if completed.returncode == 0:
-            actual = completed.stdout.strip()
-        else:
-            actual = "runner-error"
+    command = [engine, harness, file, harness_directory]
+    initial, diagnostic = run_source(command)
+    actual = initial
+    if initial in RESOURCE_LIMITS:
+        actual, diagnostic = run_source([*command, "--extended"])
     check = {"result": "pass" if actual == expected else "fail", "expected": expected, "actual": actual, "harness": harness}
-    if actual == "runner-error":
-        check["diagnostic"] = completed.stderr.strip()
+    if initial in RESOURCE_LIMITS:
+        check["initial_actual"] = initial
+    if diagnostic is not None:
+        check["diagnostic"] = diagnostic
     return check
 
 

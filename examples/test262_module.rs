@@ -9,6 +9,22 @@ use emplace_js::{
 
 const ENTRY: ModuleId = ModuleId(1);
 const HARNESS: ModuleId = ModuleId(0);
+const STEP_WORK: u64 = 1000;
+const STANDARD_LIMITS: Limits = Limits {
+	memory: 2 * 1024 * 1024,
+	ticks: 2000,
+};
+const EXTENDED_LIMITS: Limits = Limits {
+	memory: 8 * 1024 * 1024,
+	ticks: 20_000,
+};
+
+#[derive(Clone, Copy)]
+struct Limits {
+	memory: usize,
+	ticks: u32,
+}
+
 const PROPERTY_HELPERS: &[&str] = &[
 	"verifyProperty",
 	"verifyCallableProperty",
@@ -323,8 +339,9 @@ fn drive(
 	harness: Harness,
 	harness_directory: &Path,
 	includes: Includes,
+	limits: Limits,
 ) -> Result<&'static str, Box<dyn std::error::Error>> {
-	let mut bytes = vec![0; 2 * 1024 * 1024];
+	let mut bytes = vec![0; limits.memory];
 	let mut interpreter = Interpreter::new(&mut bytes)
 		.map_err(|error| format!("setup failed: {error:?}"))?;
 	if matches!(harness, Harness::EarlyError) {
@@ -358,8 +375,8 @@ fn drive(
 	let mut requested = false;
 	let mut signals = Signals::default();
 
-	for _ in 0..2000 {
-		let outcome = interpreter.step_with(1000, &mut signals, &BINDINGS);
+	for _ in 0..limits.ticks {
+		let outcome = interpreter.step_with(STEP_WORK, &mut signals, &BINDINGS);
 		if signals.sentinel {
 			return Ok("evaluated-sentinel");
 		}
@@ -431,13 +448,18 @@ fn drive(
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-	let [harness, entry, directory] =
+	let [harness, entry, directory, mode @ ..] =
 		&std::env::args_os().skip(1).collect::<Vec<_>>()[..]
 	else {
 		return Err(
-			"expected a harness mode, test path, and Test262 harness directory"
+			"expected a harness mode, test path, Test262 harness directory, and optional --extended"
 				.into(),
 		);
+	};
+	let limits = match mode {
+		[] => STANDARD_LIMITS,
+		[flag] if flag == "--extended" => EXTENDED_LIMITS,
+		_ => return Err("unknown resource limit option".into()),
 	};
 	let mut mode = harness.to_str().ok_or("unknown harness mode")?.split('+');
 	let main = mode.next().unwrap();
@@ -479,6 +501,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 			harness,
 			Path::new(directory),
 			includes,
+			limits,
 		)?
 	);
 	Ok(())
@@ -644,16 +667,28 @@ mod tests {
 		] {
 			std::fs::write(&entry, source).unwrap();
 			assert_eq!(
-				drive(&entry, harness, &directory, Includes::default())
-					.unwrap(),
+				drive(
+					&entry,
+					harness,
+					&directory,
+					Includes::default(),
+					STANDARD_LIMITS
+				)
+				.unwrap(),
 				expected
 			);
 		}
 		std::fs::write(&entry, "throw new Test262Error('test failure');")
 			.unwrap();
 		assert_ne!(
-			drive(&entry, Harness::Assertions, &directory, Includes::default())
-				.unwrap(),
+			drive(
+				&entry,
+				Harness::Assertions,
+				&directory,
+				Includes::default(),
+				STANDARD_LIMITS
+			)
+			.unwrap(),
 			"complete"
 		);
 		let property_helper = directory.join("propertyHelper.js");
@@ -677,7 +712,8 @@ mod tests {
 					Includes {
 						property_helper: true,
 						..Includes::default()
-					}
+					},
+					STANDARD_LIMITS
 				)
 				.unwrap(),
 				expected
@@ -699,7 +735,8 @@ mod tests {
 					Includes {
 						async_helpers: true,
 						..Includes::default()
-					}
+					},
+					STANDARD_LIMITS
 				)
 				.unwrap(),
 				expected
@@ -726,7 +763,8 @@ mod tests {
 				Includes {
 					detach_buffer: true,
 					..Includes::default()
-				}
+				},
+				STANDARD_LIMITS
 			)
 			.unwrap(),
 			"complete"
@@ -751,7 +789,14 @@ mod tests {
 		includes.enable_additional("compare-iterator").unwrap();
 		assert!(includes.enable_additional("compare-iterator").is_err());
 		assert_eq!(
-			drive(&entry, Harness::Assertions, &directory, includes).unwrap(),
+			drive(
+				&entry,
+				Harness::Assertions,
+				&directory,
+				includes,
+				STANDARD_LIMITS
+			)
+			.unwrap(),
 			"complete"
 		);
 		std::fs::write(
@@ -786,7 +831,44 @@ mod tests {
 			.enable_additional("resizable-array-buffer")
 			.unwrap();
 		assert_eq!(
-			drive(&entry, Harness::Assertions, &directory, includes).unwrap(),
+			drive(
+				&entry,
+				Harness::Assertions,
+				&directory,
+				includes,
+				STANDARD_LIMITS
+			)
+			.unwrap(),
+			"complete"
+		);
+		std::fs::write(
+			&entry,
+			"let count = 0; while (count < 1000) count++; assert.sameValue(count, 1000);",
+		).unwrap();
+		let short = Limits {
+			ticks: 1,
+			..STANDARD_LIMITS
+		};
+		assert_eq!(
+			drive(
+				&entry,
+				Harness::Assertions,
+				&directory,
+				Includes::default(),
+				short
+			)
+			.unwrap(),
+			"work-limit"
+		);
+		assert_eq!(
+			drive(
+				&entry,
+				Harness::Assertions,
+				&directory,
+				Includes::default(),
+				EXTENDED_LIMITS
+			)
+			.unwrap(),
 			"complete"
 		);
 		std::fs::remove_dir_all(directory).unwrap();
