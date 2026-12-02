@@ -57,7 +57,8 @@ python3 tools/inventory-test262.py test262-checkout \
 
 The driver supplies unmodified module sources and same-directory
 fixtures, including JSON loaded with the `type: "json"` attribute.
-Early-error cases use `$DONOTEVALUATE()`. For assertion checks, the
+Early-error cases use `$DONOTEVALUATE()` or the legacy thrown-message
+sentinel in raw cases. For assertion checks, the
 driver loads the pinned `assert.js` and installs its `assert` binding
 through the Rust embedding API. [Pinned assertion harness](https://github.com/tc39/test262/blob/6a73fa8f114611269ce4442e8f19a31239cb3827/harness/assert.js)
 

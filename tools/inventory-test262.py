@@ -48,6 +48,9 @@ LATER_REGEXP_PROTOCOL_CASES = frozenset(
 )
 ANNEX_B_FEATURES = frozenset({"IsHTMLDDA", "__getter__", "__setter__"})
 DO_NOT_EVALUATE = re.compile(r"(?m)^\s*\$DONOTEVALUATE\s*\(\s*\)")
+RAW_DO_NOT_EVALUATE = re.compile(
+    r"""(?m)^\s*throw\s+(["'])Test262: This statement should not be evaluated\.\1\s*;"""
+)
 ASSERTION_PROPERTIES = re.compile(r"\bassert\s*\.\s*([A-Za-z_$][\w$]*)")
 ADDITIONAL_HARNESS = re.compile(r"\$262\b|\$DONOTEVALUATE\b|\bprint\b")
 DETACH_HOOK = re.compile(r"\$262\s*\.\s*detachArrayBuffer\b")
@@ -170,7 +173,8 @@ def check_source(engine, file, content, metadata, harness_directory, exhaustive=
     detach = "detachArrayBuffer.js" in includes or bool(DETACH_HOOK.search(source))
     async_completion = bool(ASYNC_DONE.search(source) or
                             "asyncHelpers.js" in includes and ASYNC_TEST.search(source))
-    if phase in {"parse", "resolution"} and DO_NOT_EVALUATE.search(source):
+    sentinel = DO_NOT_EVALUATE.search(source) or "raw" in flags and RAW_DO_NOT_EVALUATE.search(source)
+    if phase in {"parse", "resolution"} and sentinel:
         expected = f"{phase}:{negative['type']}"
         harness = "early-error"
     elif "raw" in flags and "async" not in flags and not negative and not includes:
