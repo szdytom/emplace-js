@@ -1644,8 +1644,18 @@ impl Compiler<'_, '_> {
 		if !derived {
 			self.expect(Token::LeftBrace)?;
 		}
-		self.heap
-			.require(7 + 4 * u32::from(name.is_some()) + u32::from(derived))?;
+		let inferred_name = if task.data[CLASS_DECLARATION] != 0
+			&& task.data[DEFAULT_EXPORT] != 0
+		{
+			Some(Name::from_declaration(self.heap.read(task.edges[1])))
+		} else {
+			name
+		};
+		self.heap.require(
+			7 + u32::from(name.is_some())
+				+ 3 * u32::from(inferred_name.is_some())
+				+ u32::from(derived),
+		)?;
 		let mut exit = Record::new(Kind::Instruction);
 		exit.data[0] = Op::ReturnUndefined as u8;
 		let exit = self.heap.allocate(exit)?;
@@ -1715,7 +1725,7 @@ impl Compiler<'_, '_> {
 			self.enter_private_scope()?;
 			self.replace(id, task, Task::ClassBody, arg);
 		}
-		if let Some(name) = name {
+		if let Some(name) = inferred_name {
 			self.schedule_function_name(creation, name, b"")?;
 		}
 		Ok(())
@@ -4353,7 +4363,11 @@ impl Compiler<'_, '_> {
 			Task::ModuleExport if symbol == Token::Default => {
 				task.data[DEFAULT_EXPORT] = 1;
 				let following = self.heap.read(token.edges[0]);
-				let function = if following.data[0] == Token::Function as u8 {
+				let class = following.data[0] == Token::Class as u8;
+				let declaration = if class {
+					task.data[CLASS_DECLARATION] = 1;
+					Some((following, 0))
+				} else if following.data[0] == Token::Function as u8 {
 					Some((following, lexical::HOISTED_FUNCTION))
 				} else {
 					self.async_function_after(following).map(|function| {
@@ -4363,13 +4377,14 @@ impl Compiler<'_, '_> {
 						)
 					})
 				};
-				if let Some((keyword, flags)) = function
+				if let Some((keyword, flags)) = declaration
 					&& let first = self.heap.read(keyword.edges[0])
-					&& let name = if first.data[0] == Token::Multiply as u8 {
-						first.edges[0]
-					} else {
-						keyword.edges[0]
-					}
+					&& let name =
+						if !class && first.data[0] == Token::Multiply as u8 {
+							first.edges[0]
+						} else {
+							keyword.edges[0]
+						}
 					&& self.heap.read(name).data[0] == Token::Name as u8
 				{
 					let exported = self.state.edges[TOKEN];
@@ -4380,9 +4395,11 @@ impl Compiler<'_, '_> {
 					return Ok(());
 				}
 				let flags = lexical::EXPORTED
-					| function.map_or(lexical::CONSTANT, |(_, flags)| flags);
+					| declaration
+						.filter(|_| !class)
+						.map_or(lexical::CONSTANT, |(_, flags)| flags);
 				self.declare_name(id, task, token, flags)?;
-				if let Some((keyword, _)) = function {
+				if let Some((keyword, _)) = declaration {
 					self.consume(keyword);
 				}
 			}
@@ -4829,13 +4846,10 @@ impl Compiler<'_, '_> {
 				self.replace(id, task, Task::FunctionStart, 0);
 			}
 			Task::DeclarationValue if task.data[CLASS_DECLARATION] != 0 => {
-				let declaration = self.heap.read(task.edges[1]);
-				let name = crate::linking::Name {
-					cursor: declaration.edges[1],
-					offset: declaration.data[1],
-					length: declaration.word(4),
-				};
-				self.begin_class(id, task, 0, Some(name))?;
+				let name = (task.data[DEFAULT_EXPORT] == 0).then(|| {
+					Name::from_declaration(self.heap.read(task.edges[1]))
+				});
+				self.begin_class(id, task, 0, name)?;
 			}
 			Task::DeclarationValue if task.data[DEFAULT_EXPORT] != 0 => {
 				self.push(Task::Expression, 0)?;

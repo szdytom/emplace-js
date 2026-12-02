@@ -1688,6 +1688,64 @@ fn named_and_namespace_reexports_forward_values_without_local_bindings() {
 }
 
 #[test]
+fn default_class_declarations_complete_at_the_closing_brace() {
+	let mut memory = [0; 96 * 1024];
+	let mut other = [0; 96 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter
+		.start_named_module(
+			ModuleId(1),
+			"
+			import Anonymous from './anonymous.js';
+			import Named, { replace } from './named.js';
+			const original = Named;
+			if (Anonymous.name !== 'default' || Anonymous.display !== 'default' ||
+				original.name !== 'Named' || original.self() !== original) throw 900;
+			replace();
+			if (original.self() !== original) throw 901;
+			throw Named;
+			",
+		)
+		.unwrap();
+	let status = loop {
+		match interpreter.step(11) {
+			StepStatus::BudgetExhausted => {
+				let mut snapshot = vec![0; interpreter.snapshot_size()];
+				interpreter.capture(&mut snapshot).unwrap();
+				core::mem::swap(&mut memory, &mut other);
+				interpreter =
+					Interpreter::restore(&mut memory, &snapshot).unwrap();
+			}
+			StepStatus::WaitingForModule(request) => {
+				let specifier = interpreter
+					.pending_module_load()
+					.unwrap()
+					.specifier_bytes()
+					.collect::<Vec<_>>();
+				let (module, source) = match specifier.as_slice() {
+					b"./anonymous.js" => (
+						ModuleId(2),
+						"export default class { static display = this.name; } if (false) throw 902;",
+					),
+					b"./named.js" => (
+						ModuleId(3),
+						"export default class Named { static self() { return Named; } } if (typeof Named !== 'function') throw 903;
+						export function replace() { Named = 42; }",
+					),
+					_ => panic!("unexpected dependency"),
+				};
+				interpreter.provide_module(request, module, source).unwrap();
+			}
+			status => break status,
+		}
+	};
+	assert_eq!(
+		status,
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
 fn linking_loads_the_graph_before_running_any_module_body() {
 	let mut memory = [0; 32 * 1024];
 	let mut other = [0; 32 * 1024];
