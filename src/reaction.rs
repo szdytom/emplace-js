@@ -17,6 +17,7 @@ const FORWARD: u8 = 2;
 const ADOPT: u8 = 3;
 const FINALLY: u8 = 4;
 const AFTER_FINALLY: u8 = 5;
+const THEN_CAPABILITY: u8 = 6;
 const THENABLE: u8 = 7;
 
 pub(crate) fn reserve_queue(
@@ -88,6 +89,7 @@ pub(crate) fn then(
 	origin: Id,
 	args: Id,
 	method: intrinsic::Builtin,
+	capability: Id,
 ) -> Result<Id, MemoryError> {
 	let first = heap.get(args);
 	let second = first.and_then(|value| heap.get(value.edges[0]));
@@ -98,11 +100,19 @@ pub(crate) fn then(
 	};
 	reserve_queue(
 		heap,
-		2 + u32::from(fulfilled.is_some()) + u32::from(rejected.is_some()),
+		1 + u32::from(capability == Id::NONE)
+			+ u32::from(fulfilled.is_some())
+			+ u32::from(rejected.is_some()),
 	)?;
-	let child = heap.allocate(Record::new(Kind::Promise))?;
+	let child = if capability == Id::NONE {
+		heap.allocate(Record::new(Kind::Promise))?
+	} else {
+		capability
+	};
 	let mut reaction = Record::new(Kind::Reaction);
-	if matches!(method, intrinsic::Builtin::PromiseFinally)
+	if capability != Id::NONE {
+		reaction.data[0] = THEN_CAPABILITY;
+	} else if matches!(method, intrinsic::Builtin::PromiseFinally)
 		&& fulfilled.is_some()
 	{
 		reaction.data[0] = FINALLY;
@@ -118,6 +128,11 @@ pub(crate) fn then(
 	let id = heap.allocate(reaction)?;
 	attach(heap, id, origin);
 	Ok(child)
+}
+
+pub(crate) fn capability(heap: &Heap<'_>, id: Id) -> Option<Id> {
+	let reaction = heap.read(id);
+	(reaction.data[0] == THEN_CAPABILITY).then_some(reaction.edges[TARGET])
 }
 
 pub(crate) fn wait(
@@ -235,6 +250,9 @@ pub(crate) fn enqueue_thenable(
 
 pub(crate) fn fail(heap: &mut Heap<'_>, reaction: Id, job: Record) {
 	let reaction = heap.read(reaction);
+	if reaction.data[0] == THEN_CAPABILITY {
+		return;
+	}
 	let target = reaction.edges[TARGET];
 	if reaction.data[0] == THENABLE {
 		let resolver = reaction.edges[ON_REJECTED];
@@ -318,7 +336,7 @@ pub(crate) fn run_ready(
 			module::activate_reaction(heap, graph, job, head_id)?;
 			pop(heap, queue, reaction);
 		}
-		THEN | FINALLY => {
+		THEN | FINALLY | THEN_CAPABILITY => {
 			let origin = heap.read(reaction.edges[ORIGIN]);
 			let finally = reaction.data[0] == FINALLY;
 			let callback = if finally || origin.data[0] == promise::FULFILLED {
@@ -326,11 +344,21 @@ pub(crate) fn run_ready(
 			} else {
 				ON_REJECTED
 			};
-			if let Some(callable) = heap.get(reaction.edges[callback]) {
+			let callable = heap.get(reaction.edges[callback]);
+			let capability = capability(heap, head_id);
+			if callable.is_none() && capability.is_none() {
+				pop(heap, queue, reaction);
+				promise::forward(heap, target, origin);
+			} else {
+				let fulfilled = origin.data[0] == promise::FULFILLED;
 				let error = !finally
-					&& origin.data[0] == promise::REJECTED
+					&& !fulfilled
 					&& origin.data[1] != evaluation::THROW;
-				heap.require(5 + u32::from(!finally) + u32::from(error))?;
+				heap.require(
+					5 + u32::from(!finally)
+						+ u32::from(error)
+						+ u32::from(callable.is_some() && capability.is_some()),
+				)?;
 				let argument = if finally {
 					None
 				} else if error {
@@ -342,14 +370,23 @@ pub(crate) fn run_ready(
 				} else {
 					Some(promise::result(origin))
 				};
-				let job = evaluation::allocate_reaction_job(
-					heap, code, callable, argument,
-				)?;
+				let job = if let Some(callable) = callable {
+					evaluation::allocate_reaction_job(
+						heap, code, callable, argument, capability,
+					)?
+				} else {
+					let settle = promise::capability::settlement(
+						heap, target, !fulfilled,
+					);
+					evaluation::allocate_settlement_job(
+						heap,
+						code,
+						settle,
+						argument.unwrap(),
+					)?
+				};
 				module::activate_reaction(heap, graph, job, head_id)?;
 				pop(heap, queue, reaction);
-			} else {
-				pop(heap, queue, reaction);
-				promise::forward(heap, target, origin);
 			}
 		}
 		_ => unreachable!(),
@@ -385,9 +422,20 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				} else {
 					matches!(
 						record.data[0],
-						THEN | FORWARD | ADOPT | FINALLY | AFTER_FINALLY
+						THEN | FORWARD
+							| ADOPT
+							| FINALLY
+							| AFTER_FINALLY
+							| THEN_CAPABILITY
 					) && is(record.edges[ORIGIN], Kind::Promise)
-						&& is(record.edges[TARGET], Kind::Promise)
+						&& is(
+							record.edges[TARGET],
+							if record.data[0] == THEN_CAPABILITY {
+								Kind::PromiseCapability
+							} else {
+								Kind::Promise
+							},
+						)
 				}
 				&& if record.data[0] == AFTER_FINALLY {
 					is(record.edges[ON_FULFILLED], Kind::Promise)

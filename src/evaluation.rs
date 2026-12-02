@@ -78,6 +78,7 @@ const REGEXP_ITERATOR_HANDLER: u8 = 12;
 const PROMISE_REJECTION_HANDLER: u8 = 13;
 const IMPORT_REJECTION_HANDLER: u8 = 14;
 const LABEL_HANDLER: u8 = 15;
+const REACTION_REJECTION_HANDLER: u8 = 16;
 const BINDING_COMPLETE: u8 = 0;
 const HANDLER_RESULT: usize = 1;
 const SWITCH_MATCHED: usize = 1;
@@ -377,7 +378,7 @@ pub(crate) fn allocate_cleanup_job(
 	callback: Record,
 	held: Record,
 ) -> Result<Id, MemoryError> {
-	allocate_callback_job(heap, code, callback, Some(held), Id::NONE)
+	allocate_callback_job(heap, code, callback, Some(held), Id::NONE, Id::NONE)
 }
 
 pub(crate) fn allocate_reaction_job(
@@ -385,11 +386,38 @@ pub(crate) fn allocate_reaction_job(
 	code: Id,
 	callback: Record,
 	input: Option<Record>,
+	capability: Option<Id>,
 ) -> Result<Id, MemoryError> {
 	let mut completion = Record::new(Kind::Instruction);
 	completion.data[0] = Op::ReactionResult as u8;
 	let end = heap.allocate(completion)?;
-	allocate_callback_job(heap, code, callback, input, end)
+	let guard = if let Some(capability) = capability {
+		let mut guard = Record::new(Kind::Handler);
+		guard.data[0] = REACTION_REJECTION_HANDLER;
+		guard.edges[1] = end;
+		guard.edges[2] = capability;
+		heap.allocate(guard)?
+	} else {
+		Id::NONE
+	};
+	allocate_callback_job(heap, code, callback, input, end, guard)
+}
+
+pub(crate) fn allocate_settlement_job(
+	heap: &mut Heap<'_>,
+	code: Id,
+	mut callback: Record,
+	argument: Record,
+) -> Result<Id, MemoryError> {
+	intrinsic::detach_receiver(&mut callback);
+	allocate_callback_job(
+		heap,
+		code,
+		callback,
+		Some(argument),
+		Id::NONE,
+		Id::NONE,
+	)
 }
 
 fn allocate_callback_job(
@@ -398,6 +426,7 @@ fn allocate_callback_job(
 	mut callback: Record,
 	held: Option<Record>,
 	next: Id,
+	rest: Id,
 ) -> Result<Id, MemoryError> {
 	let mut instruction = Record::new(Kind::Instruction);
 	instruction.edges[0] = next;
@@ -408,7 +437,7 @@ fn allocate_callback_job(
 	job.data[0] = RUN;
 	job.edges[CODE] = code;
 	job.edges[ACTIVE] = heap.allocate(instruction)?;
-	callback.edges[0] = Id::NONE;
+	callback.edges[0] = rest;
 	let callback = heap.allocate(callback)?;
 	job.edges[STACK] = if let Some(mut held) = held {
 		held.edges[0] = callback;
@@ -1030,6 +1059,22 @@ fn unwind(heap: &mut Heap<'_>, job: &mut Record) -> Result<(), MemoryError> {
 			}
 			return Ok(());
 		}
+		if entry.data[0] == REACTION_REJECTION_HANDLER {
+			if catchable(completion) {
+				heap.require(5)?;
+				let reason = materialize_error(heap, job)?;
+				invoke_reaction_settlement(
+					heap,
+					job,
+					entry.edges[2],
+					heap.read(reason),
+					true,
+				)?;
+			} else {
+				job.edges[STACK] = entry.edges[0];
+			}
+			return Ok(());
+		}
 		if entry.data[0] == ARRAY_JOIN_HANDLER {
 			array::set_joining(heap, entry.edges[1], false);
 			job.edges[STACK] = entry.edges[0];
@@ -1375,6 +1420,14 @@ fn advance<C>(
 			if op == Op::ReactionResult {
 				let id = job.edges[STACK];
 				let value = heap.read(id);
+				if let Some(capability) =
+					reaction::capability(heap, task.edges[module::TASK_IMPORT])
+				{
+					invoke_reaction_settlement(
+						heap, job, capability, value, false,
+					)?;
+					return Ok(1);
+				}
 				let progress = reaction::complete(
 					heap,
 					task.edges[module::TASK_IMPORT],
@@ -1541,6 +1594,27 @@ fn advance<C>(
 		_ => unreachable!(),
 	}
 	Ok(1)
+}
+
+fn invoke_reaction_settlement(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	capability: Id,
+	mut argument: Record,
+	rejected: bool,
+) -> Result<(), MemoryError> {
+	heap.require(3)?;
+	let mut callback =
+		promise::capability::settlement(heap, capability, rejected);
+	intrinsic::detach_receiver(&mut callback);
+	intrinsic::detach_receiver(&mut argument);
+	callback.edges[0] = Id::NONE;
+	argument.edges[0] = heap.allocate(callback)?;
+	let stack = heap.allocate(argument)?;
+	install_call(heap, job, stack, Id::NONE, 1, Op::Call)?;
+	job.data[0] = RUN;
+	job.data[EXCEPTION] = 0;
+	Ok(())
 }
 
 fn numeric_operator(op: Op) -> Option<bool> {
@@ -8875,12 +8949,81 @@ fn invoke<C>(
 				native::push_operand(heap, frame, job.edges[STACK], value);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
+		Outcome::StartPromiseThen(receiver) => {
+			let state = promise::then::start(heap, receiver)?;
+			native::set_builtin_cursor(heap, frame, state);
+			return Ok(work);
+		}
+		Outcome::StepPromiseThen {
+			state,
+			origin,
+			arguments,
+		} => {
+			use promise::then::Step;
+			match promise::then::step(heap, state)? {
+				Step::Pending => return Ok(work),
+				Step::Read(request) => {
+					request_array_like(
+						heap,
+						job,
+						frame,
+						state,
+						Op::PromiseThenValue,
+						request,
+					)?;
+					return Ok(work);
+				}
+				Step::Construct {
+					constructor,
+					executor,
+				} => {
+					let mut resume = Record::new(Kind::Instruction);
+					resume.data[0] = Op::PromiseThenValue as u8;
+					resume.edges[1] = frame;
+					resume.edges[2] = state;
+					construct_with_arguments(
+						heap,
+						job,
+						resume,
+						constructor,
+						&[executor],
+					)?;
+					return Ok(work);
+				}
+				Step::Type => {
+					raise_runtime(heap, job, TYPE);
+					return Ok(work);
+				}
+				Step::Ready(capability) => {
+					let target = reaction::then(
+						heap,
+						origin,
+						arguments,
+						intrinsic::Builtin::PromiseThen,
+						capability,
+					)?;
+					let result = if capability == Id::NONE {
+						promise::operand(target)
+					} else {
+						promise::capability::promise(heap, capability)
+					};
+					job.edges[STACK] = native::push_operand(
+						heap,
+						frame,
+						job.edges[STACK],
+						result,
+					);
+					job.edges[ACTIVE] = instruction.edges[0];
+				}
+			}
+		}
 		Outcome::PromiseReaction {
 			origin,
 			arguments,
 			method,
 		} => {
-			let target = reaction::then(heap, origin, arguments, method)?;
+			let target =
+				reaction::then(heap, origin, arguments, method, Id::NONE)?;
 			job.edges[STACK] = native::push_operand(
 				heap,
 				frame,
@@ -11240,6 +11383,14 @@ fn execute(
 			);
 			job.edges[NATIVE] = instruction.edges[1];
 		}
+		Op::PromiseThenValue => {
+			job.edges[STACK] = promise::then::receive(
+				heap,
+				instruction.edges[2],
+				job.edges[STACK],
+			);
+			job.edges[NATIVE] = instruction.edges[1];
+		}
 		Op::PromiseStaticValue => {
 			job.edges[STACK] = promise::statics::receive(
 				heap,
@@ -13264,6 +13415,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						is(record.edges[2], Kind::PromiseStatic)
 							|| is(record.edges[2], Kind::PromiseCombinator)
 					}
+					REACTION_REJECTION_HANDLER => {
+						is(record.edges[2], Kind::PromiseCapability)
+					}
 					IMPORT_REJECTION_HANDLER => {
 						let slot = record.edges[2];
 						is(slot, Kind::Operand)
@@ -13290,6 +13444,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					| REGEXP_ITERATOR_HANDLER
 					| IMPORT_REJECTION_HANDLER
 					| LABEL_HANDLER
+					| REACTION_REJECTION_HANDLER
 					| ASYNC_FROM_SYNC_HANDLER => record.edges[3] == Id::NONE,
 					THENABLE_GETTER_HANDLER => {
 						is(record.edges[3], Kind::ThenableLookup)

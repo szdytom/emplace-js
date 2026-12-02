@@ -873,6 +873,12 @@ pub(crate) enum Outcome {
 		input: Id,
 	},
 	StepPromiseStatic(Id),
+	StartPromiseThen(Id),
+	StepPromiseThen {
+		state: Id,
+		origin: Id,
+		arguments: Id,
+	},
 	PromiseDefaultResult {
 		value: Record,
 		reject: bool,
@@ -1435,17 +1441,34 @@ pub(crate) fn step<C>(
 				return (Outcome::PromiseCatch { receiver, callback }, 1);
 			}
 			method @ (Builtin::PromiseThen | Builtin::PromiseFinally) => {
+				let this = frame.edges[GLOBAL];
 				let Some(receiver) = heap
-					.get(frame.edges[GLOBAL])
+					.get(this)
 					.filter(|receiver| receiver.data[0] == intrinsic::PROMISE)
 				else {
 					return (Outcome::NotCallable, 1);
 				};
+				let state = frame.edges[NAME_CURSOR];
 				return (
-					Outcome::PromiseReaction {
-						origin: receiver.edges[1],
-						arguments: frame.edges[ARGUMENTS],
-						method,
+					if method == Builtin::PromiseFinally
+						|| state == Id::NONE
+							&& object::promise_uses_default_species(
+								heap,
+								heap.read(receiver.edges[1]),
+							) {
+						Outcome::PromiseReaction {
+							origin: receiver.edges[1],
+							arguments: frame.edges[ARGUMENTS],
+							method,
+						}
+					} else if state == Id::NONE {
+						Outcome::StartPromiseThen(this)
+					} else {
+						Outcome::StepPromiseThen {
+							state,
+							origin: receiver.edges[1],
+							arguments: frame.edges[ARGUMENTS],
+						}
 					},
 					1,
 				);
@@ -5625,6 +5648,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						if matches!(builtin, Some(Builtin::ObjectToString)) =>
 					{
 						optional(record.edges[NAME_CURSOR], Kind::ObjectTag)
+					}
+					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::PromiseThen)) => {
+						optional(record.edges[NAME_CURSOR], Kind::PromiseThen)
 					}
 					INVOKE_BUILTIN
 						if matches!(builtin, Some(Builtin::ObjectAssign)) =>

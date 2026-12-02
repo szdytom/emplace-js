@@ -1,5 +1,6 @@
 pub(crate) mod capability;
 pub(crate) mod statics;
+pub(crate) mod then;
 
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::{

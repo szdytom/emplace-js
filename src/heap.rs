@@ -242,6 +242,7 @@ pub(crate) enum Kind {
 	WeakKeyBranch = 214,
 	WeakKeyEntry = 215,
 	BuiltinRegistry = 216,
+	PromiseThen = 217,
 }
 
 impl Kind {
@@ -463,6 +464,7 @@ impl Kind {
 			214 => Self::WeakKeyBranch,
 			215 => Self::WeakKeyEntry,
 			216 => Self::BuiltinRegistry,
+			217 => Self::PromiseThen,
 			_ => return None,
 		})
 	}

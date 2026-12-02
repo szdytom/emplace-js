@@ -778,6 +778,40 @@ pub(crate) fn promise_constructor(
 	Ok(constructor)
 }
 
+pub(crate) fn promise_uses_default_species(
+	heap: &Heap<'_>,
+	promise: Record,
+) -> bool {
+	use crate::intrinsic::Builtin;
+	if first_property(promise) != Id::NONE
+		|| crate::promise::prototype_override(promise).is_some()
+	{
+		return false;
+	}
+	let prototype = extra_intrinsic(heap, PROMISE_PROTOTYPE);
+	if let Some(prototype) = heap.get(prototype)
+		&& !heap.get(first_property(prototype)).is_some_and(|property| {
+			property_key(property).matches(heap, b"constructor")
+				&& accessor(property).is_none()
+				&& intrinsic::is_promise_constructor(operand(property))
+		}) {
+		return false;
+	}
+	let constructor = find_builtin(heap, Builtin::PromiseConstructor, 0);
+	let Some(constructor) = heap.get(constructor) else {
+		return true;
+	};
+	let Some(head) = heap.get(first_property(constructor)) else {
+		return false;
+	};
+	let species = heap.get(head.edges[LAST_PROPERTY]).unwrap_or(head);
+	property_key(species).is_well_known(heap, crate::symbol::SPECIES)
+		&& accessor(species)
+			.and_then(|pair| accessor_method(heap, pair, false))
+			.and_then(Builtin::from_operand)
+			== Some(Builtin::Species)
+}
+
 fn realm_extras(heap: &Heap<'_>) -> Id {
 	heap.get(heap.realm())
 		.map_or(Id::NONE, |realm| realm.edges[REALM_EXTRAS])

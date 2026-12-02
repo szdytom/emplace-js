@@ -1,6 +1,61 @@
 use emplace_js::{Interpreter, ScriptError, StepStatus, Value};
 
 #[test]
+fn promise_then_uses_species_and_settles_its_capability_after_restoration() {
+	assert_snapshot_result(
+		r#"
+		const marker = {};
+		const child = {};
+		let order = '';
+		function Species(executor) {
+			order += 'n';
+			executor(
+				value => { order += 'f'; child.value = value; },
+				reason => { order += 'r'; child.reason = reason; }
+			);
+			return child;
+		}
+		const parent = Promise.resolve(40);
+		const constructor = {
+			get [Symbol.species]() {
+				if (this !== constructor) throw 1;
+				order += 's';
+				return Species;
+			}
+		};
+		Object.defineProperty(parent, 'constructor', {
+			get() { if (this !== parent) throw 2; order += 'c'; return constructor; }
+		});
+		const result = parent.then(value => { order += 'h'; return value + 2; });
+		if (result !== child || order !== 'csn') throw 3;
+		await 0;
+		if (child.value !== 42 || order !== 'csnhf') throw 4;
+		parent.then(() => { throw marker; });
+		await 0;
+		if (child.reason !== marker || order !== 'csnhfcsnr') throw 5;
+		const rejection = Promise.reject(marker);
+		rejection.constructor = constructor;
+		if (rejection.then() !== child) throw 6;
+		await 0;
+		if (child.reason !== marker || order !== 'csnhfcsnrsnr') throw 7;
+		const poisoned = Promise.resolve(0);
+		Object.defineProperty(poisoned, 'constructor', { get() { throw marker; } });
+		try { poisoned.then(); throw 8; }
+		catch (error) { if (error !== marker) throw error; }
+		const speciesDescriptor = Object.getOwnPropertyDescriptor(Promise, Symbol.species);
+		Object.defineProperty(Promise, Symbol.species, {value: Species, configurable: true});
+		if (Promise.resolve(42).then() !== child) throw 9;
+		Object.defineProperty(Promise, Symbol.species, speciesDescriptor);
+		await 0;
+		if (order !== 'csnhfcsnrsnrnf') throw 10;
+		throw child.value;
+		"#,
+		384 * 1024,
+		23,
+	);
+}
+
+#[test]
 fn promise_resolving_functions_keep_independent_descriptors_across_snapshots() {
 	assert_snapshot_result(
 		r#"

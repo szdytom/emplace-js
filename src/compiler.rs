@@ -339,10 +339,11 @@ pub(crate) enum Op {
 	ImportSpecifierValue,
 	ImportWithValue,
 	EnterLabel,
+	PromiseThenValue,
 }
 
 impl Op {
-	const ALL: [Self; 212] = [
+	const ALL: [Self; 213] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -555,6 +556,7 @@ impl Op {
 		Self::ImportSpecifierValue,
 		Self::ImportWithValue,
 		Self::EnterLabel,
+		Self::PromiseThenValue,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -7234,6 +7236,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::PromiseStaticValue | Op::PromiseTryResult) => {
 						is(record.edges[2], Kind::PromiseStatic)
 					}
+					Some(Op::PromiseThenValue) => {
+						is(record.edges[2], Kind::PromiseThen)
+					}
 					Some(Op::PromiseCombinatorValue) => {
 						is(record.edges[2], Kind::PromiseCombinator)
 					}
@@ -7605,6 +7610,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							| Op::ErrorStringValue
 							| Op::ErrorInitValue
 							| Op::PromiseStaticValue
+							| Op::PromiseThenValue
 							| Op::PromiseTryResult
 							| Op::PromiseCombinatorValue
 							| Op::PromiseElementValue
