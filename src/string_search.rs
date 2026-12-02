@@ -199,11 +199,16 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, value: Record) {
 			state.data[PHASE] = MATCH_PROPERTY;
 		}
 		MATCH_PROPERTY => {
-			state.data[PHASE] = if evaluation::truthy(heap, &value) {
-				INVALID
+			let is_regexp = if value.data[0] == intrinsic::PRIMITIVE
+				&& Value::decode(&value) == Some(Value::Undefined)
+			{
+				let needle = get_argument(heap, state.edges[NEEDLE]);
+				crate::regexp::backing(heap, needle).is_some()
 			} else {
-				CONVERT_NEEDLE
+				evaluation::truthy(heap, &value)
 			};
+			state.data[PHASE] =
+				if is_regexp { INVALID } else { CONVERT_NEEDLE };
 		}
 		CONVERT_NEEDLE => {
 			state.edges[NEEDLE] = value.edges[1];

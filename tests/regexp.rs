@@ -1,6 +1,33 @@
 use emplace_js::{Interpreter, ScriptError, StepStatus, Value};
 
 #[test]
+fn string_predicates_use_regexp_slots_when_symbol_match_is_undefined() {
+	let source = r#"
+		const pattern = /needle/;
+		pattern[Symbol.match] = undefined;
+		for (const method of ['startsWith', 'endsWith', 'includes']) {
+			try { '/needle/'[method](pattern); throw 1; }
+			catch (error) { if (!(error instanceof TypeError)) throw error; }
+		}
+		pattern[Symbol.match] = false;
+		if (!'/needle/'.includes(pattern)) throw 2;
+		if (!'undefined'.startsWith({ [Symbol.match]: undefined,
+		    toString() { return 'undefined'; }})) throw 3;
+		throw 42;
+	"#;
+	let mut memory = vec![0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	let status = (0..800)
+		.map(|_| interpreter.step(19))
+		.find(|&status| status != StepStatus::BudgetExhausted);
+	assert_eq!(
+		status,
+		Some(StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))))
+	);
+}
+
+#[test]
 fn regexp_and_bigint_typed_arrays_share_a_snapshot_realm() {
 	let source = r#"
 		globalThis.pattern = /a/;
