@@ -1500,7 +1500,7 @@ pub(crate) fn math_argument_chunk(
 	while work < MATH_ARGUMENT_CHUNK && next != Id::NONE {
 		let argument = heap.read(next);
 		let value = object::unbox_boolean(heap, argument);
-		if matches!(value.data[0], TEXT | SYMBOL)
+		if matches!(value.data[0], TEXT | SYMBOL | BIGINT)
 			|| object::stores_properties(value)
 		{
 			break;

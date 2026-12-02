@@ -817,3 +817,31 @@ fn bigint_values_compare_by_magnitude_in_collections_and_descriptors() {
 	}
 	panic!("BigInt equality did not finish");
 }
+
+#[test]
+fn bigint_json_hooks_run_before_rejecting_unconverted_values() {
+	let source = r#"
+		for (const value of [42n, Object(42n), [42n], {value: 42n}]) {
+			try { JSON.stringify(value); throw 1; }
+			catch (error) { if (!(error instanceof TypeError)) throw error; }
+		}
+		if (JSON.stringify(42n, (key, value) => String(value)) !== '"42"' ||
+		    JSON.stringify({n: 42n}, (key, value) => key === 'n' ? Number(value) : value) !== '{"n":42}') throw 2;
+		let keys = '';
+		BigInt.prototype.toJSON = function (key) {
+			keys += key + ';';
+			return Number(this.valueOf());
+		};
+		if (JSON.stringify([42n, Object(42n)]) !== '[42,42]' ||
+		    JSON.stringify({n: 42n}) !== '{"n":42}' || keys !== '0;1;n;') throw 3;
+		for (const aggregate of [Math.max, Math.min, Math.hypot]) {
+			try { aggregate(NaN, 42n); throw 4; }
+			catch (error) { if (!(error instanceof TypeError)) throw error; }
+		}
+		throw Number(JSON.stringify(42n));
+	"#;
+	let mut memory = vec![0; 256 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	assert_eq!(drive(&mut interpreter), number(42.0));
+}

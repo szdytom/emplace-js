@@ -7213,7 +7213,7 @@ fn invoke<C>(
 					request_conversion(heap, job, resume, op, value)?;
 					return Ok(work);
 				}
-				crate::json_stringify::Step::Circular => {
+				crate::json_stringify::Step::TypeError => {
 					raise_runtime(heap, job, TYPE)
 				}
 				crate::json_stringify::Step::Done(result) => {

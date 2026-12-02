@@ -62,7 +62,7 @@ pub(crate) enum Step {
 		value: Record,
 		numeric: bool,
 	},
-	Circular,
+	TypeError,
 	Done(Record),
 }
 
@@ -296,7 +296,9 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			}));
 		}
 		GET_HOOK => {
-			if !crate::coercion::is_primitive(value) {
+			if !crate::coercion::is_primitive(value)
+				|| value.data[0] == intrinsic::BIGINT
+			{
 				return Ok(Step::Read(Request::Named {
 					receiver: value,
 					name: "toJSON",
@@ -418,6 +420,9 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			} else {
 				value
 			};
+			if scalar.data[0] == intrinsic::BIGINT {
+				return Ok(Step::TypeError);
+			}
 			if scalar.data[0] == intrinsic::TEXT {
 				text::write_ascii(heap, writer, b"\"")?;
 				start_quote(heap, &mut entry, scalar, QUOTED_STRING);
@@ -447,7 +452,7 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 					object::operand_id(heap.read(ancestor.edges[VALUE]))
 						== Some(value)
 				}) {
-					return Ok(Step::Circular);
+					return Ok(Step::TypeError);
 				}
 				entry.edges[CURSOR] = ancestor.edges[PARENT];
 			} else if value.data[0] == intrinsic::ARRAY {
