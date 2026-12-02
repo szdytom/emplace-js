@@ -289,6 +289,8 @@ pub(crate) enum Builtin {
 	StringToUpperCase,
 	StringToLocaleLowerCase,
 	StringToLocaleUpperCase,
+	StringReplace,
+	StringReplaceAll,
 }
 
 impl Builtin {
@@ -552,6 +554,8 @@ impl Builtin {
 			256 => Self::StringToUpperCase,
 			257 => Self::StringToLocaleLowerCase,
 			258 => Self::StringToLocaleUpperCase,
+			259 => Self::StringReplace,
+			260 => Self::StringReplaceAll,
 			_ => return None,
 		})
 	}
@@ -704,6 +708,8 @@ impl Builtin {
 				| Self::StringToUpperCase
 				| Self::StringToLocaleLowerCase
 				| Self::StringToLocaleUpperCase
+				| Self::StringReplace
+				| Self::StringReplaceAll
 				| Self::Species
 				| Self::TypedArrayGetter
 				| Self::TypedArrayJoin
@@ -963,6 +969,8 @@ impl Builtin {
 			Self::StringToUpperCase => ("toUpperCase", 0.0),
 			Self::StringToLocaleLowerCase => ("toLocaleLowerCase", 0.0),
 			Self::StringToLocaleUpperCase => ("toLocaleUpperCase", 0.0),
+			Self::StringReplace => ("replace", 2.0),
+			Self::StringReplaceAll => ("replaceAll", 2.0),
 			Self::StringTrim => ("trim", 0.0),
 			Self::StringTrimStart => ("trimStart", 0.0),
 			Self::StringTrimEnd => ("trimEnd", 0.0),

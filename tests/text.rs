@@ -441,6 +441,99 @@ fn unicode_case_mapping_resumes_expansions_and_final_sigma_lookahead() {
 }
 
 #[test]
+fn string_replacement_preserves_code_units_templates_and_callback_results() {
+	let mut memory = vec![0; 192 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(r#"
+		if ('abc'.replace('b', "[$`][$&][$'] [$$][$1][$<x>]") !== "a[a][b][c] [$][$1][$<x>]c" ||
+		    'aaa'.replaceAll('aa', 'X') !== 'Xa' || 'aaa'.replace('a', 'X') !== 'Xaa' ||
+		    '😀'.replaceAll('', '|') !== '|\uD83D|\uDE00|' ||
+		    ''.replaceAll('', '$&!') !== '!') throw 1;
+		let trace = '';
+		const input = 'a猫😀a猫';
+		const result = input.replaceAll('a', function (match, index, original) {
+			if (this !== undefined || match !== 'a' || original !== input) throw 2;
+			trace += 'c' + index;
+			return {toString() {
+				trace += 's' + index;
+				return 'x'.replace('x', index);
+			}};
+		});
+		if (result !== '0猫😀4猫' || trace !== 'c0s0c4s4') throw 3;
+		const absent = 'abc'.replace('x', {toString() { trace += 'n'; return 'value'; }});
+		if (absent !== 'abc' || trace !== 'c0s0c4s4n' ||
+		    'undefined'.replace() !== 'undefined') throw 4;
+		throw 42;
+	"#).unwrap();
+	for boundary in 0..1800 {
+		let status = interpreter.step(23);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("string replacement did not finish");
+}
+
+#[test]
+fn string_replace_dispatches_symbol_hooks_before_receiver_coercion() {
+	let mut memory = [0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module("
+		let trace = '';
+		const receiver = {toString() { throw 1; }};
+		const token = {};
+		const result = {};
+		const search = {
+			get [Symbol.match]() { trace += 'm'; return true; },
+			get flags() {
+				trace += 'f';
+				return {toString() {trace += 'g'; return 'ig';}};
+			},
+			get [Symbol.replace]() {
+				trace += 'h';
+				return function (value, replacement) {
+					trace += 'c';
+					if (this !== search || value !== receiver || replacement !== token) throw 2;
+					return result;
+				};
+			},
+		};
+		if (String.prototype.replaceAll.call(receiver, search, token) !== result ||
+		    trace !== 'mfghc' ||
+		    String.prototype.replace.call(receiver, search, token) !== result ||
+		    trace !== 'mfghchc') throw 3;
+		Number.prototype[Symbol.replace] = function (value, replacement) {
+			if (this !== 7 || value !== receiver || replacement !== token) throw 4;
+			return result;
+		};
+		if (String.prototype.replace.call(receiver, 7, token) !== result) throw 5;
+		try {
+			'x'.replaceAll({[Symbol.match]: true, flags: 'i', get [Symbol.replace]() { throw 6; }});
+			throw 7;
+		} catch (error) { if (!(error instanceof TypeError)) throw error; }
+		try { 'x'.replace({[Symbol.replace]: 3}); throw 8; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		throw 42;
+	").unwrap();
+	assert_eq!(
+		drive(&mut interpreter),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
 fn repeated_and_concatenated_text_keeps_its_output_after_restoration() {
 	let prefix = "x😀α".repeat(32);
 	let source = format!(

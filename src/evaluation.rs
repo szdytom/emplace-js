@@ -7011,6 +7011,76 @@ fn invoke<C>(
 				}
 			}
 		}
+		Outcome::StartStringReplace {
+			receiver,
+			arguments,
+			all,
+		} => {
+			let state =
+				crate::string_replace::start(heap, receiver, arguments, all)?;
+			native::set_builtin_cursor(heap, frame, state);
+			return Ok(work);
+		}
+		Outcome::StepStringReplace(state) => {
+			use crate::string_replace::{self, Step};
+			let mut resume = Record::new(Kind::Instruction);
+			resume.data[0] = Op::StringReplaceValue as u8;
+			resume.edges[1] = frame;
+			resume.edges[2] = state;
+			match string_replace::step(heap, state)? {
+				Step::Pending => return Ok(work),
+				Step::Request(request) => {
+					request_array_like(
+						heap,
+						job,
+						frame,
+						state,
+						Op::StringReplaceValue,
+						request,
+					)?;
+					return Ok(work);
+				}
+				Step::Convert(value) => {
+					request_conversion(heap, job, resume, Op::ToString, value)?;
+					return Ok(work);
+				}
+				Step::CallHook {
+					function,
+					receiver,
+					arguments,
+				} => {
+					call_with_arguments(
+						heap, job, resume, function, receiver, &arguments,
+					)?;
+					return Ok(work);
+				}
+				Step::CallReplacer {
+					function,
+					arguments,
+				} => {
+					call_with_arguments(
+						heap,
+						job,
+						resume,
+						function,
+						Record::new(Kind::Operand),
+						&arguments,
+					)?;
+					return Ok(work);
+				}
+				Step::Done(value) => {
+					job.edges[STACK] = native::push_operand(
+						heap,
+						frame,
+						job.edges[STACK],
+						value,
+					);
+					job.edges[ACTIVE] = instruction.edges[0];
+				}
+				Step::Type => raise_runtime(heap, job, TYPE),
+				Step::Range => raise_runtime(heap, job, RANGE),
+			}
+		}
 		Outcome::StartStringUnicode { receiver, mode } => {
 			let state = crate::string_unicode::start(heap, receiver, mode)?;
 			native::set_builtin_cursor(heap, frame, state);
@@ -10221,6 +10291,14 @@ fn execute(
 			let result = heap.read(job.edges[STACK]);
 			crate::string_search::receive(heap, instruction.edges[2], result);
 			job.edges[STACK] = result.edges[0];
+			job.edges[NATIVE] = instruction.edges[1];
+		}
+		Op::StringReplaceValue => {
+			job.edges[STACK] = crate::string_replace::receive(
+				heap,
+				instruction.edges[2],
+				job.edges[STACK],
+			);
 			job.edges[NATIVE] = instruction.edges[1];
 		}
 		Op::StringUnicodeValue => {

@@ -64,6 +64,8 @@ const STRING_METHODS: &[(&str, intrinsic::Builtin)] = &[
 	("toWellFormed", intrinsic::Builtin::StringToWellFormed),
 	("toLowerCase", intrinsic::Builtin::StringToLowerCase),
 	("toUpperCase", intrinsic::Builtin::StringToUpperCase),
+	("replace", intrinsic::Builtin::StringReplace),
+	("replaceAll", intrinsic::Builtin::StringReplaceAll),
 	(
 		"toLocaleLowerCase",
 		intrinsic::Builtin::StringToLocaleLowerCase,

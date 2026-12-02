@@ -217,6 +217,8 @@ pub(crate) enum Kind {
 	ArrayFlatten = 189,
 	ArrayFlattenSource = 190,
 	StringUnicode = 191,
+	StringReplace = 192,
+	StringReplaceLiteral = 193,
 }
 
 impl Kind {
@@ -413,6 +415,8 @@ impl Kind {
 			189 => Self::ArrayFlatten,
 			190 => Self::ArrayFlattenSource,
 			191 => Self::StringUnicode,
+			192 => Self::StringReplace,
+			193 => Self::StringReplaceLiteral,
 			_ => return None,
 		})
 	}

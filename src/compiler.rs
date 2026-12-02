@@ -328,10 +328,11 @@ pub(crate) enum Op {
 	ArraySortValue,
 	ArrayFlattenValue,
 	StringUnicodeValue,
+	StringReplaceValue,
 }
 
 impl Op {
-	const ALL: [Self; 201] = [
+	const ALL: [Self; 202] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -533,6 +534,7 @@ impl Op {
 		Self::ArraySortValue,
 		Self::ArrayFlattenValue,
 		Self::StringUnicodeValue,
+		Self::StringReplaceValue,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -7021,6 +7023,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::StringUnicodeValue) => {
 						is(record.edges[2], Kind::StringUnicode)
 					}
+					Some(Op::StringReplaceValue) => {
+						is(record.edges[2], Kind::StringReplace)
+					}
 					Some(Op::IteratorConsumerValue) => {
 						is(record.edges[2], Kind::IteratorConsumer)
 					}
@@ -7350,6 +7355,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							| Op::ArraySortValue
 							| Op::ArrayFlattenValue
 							| Op::StringUnicodeValue
+							| Op::StringReplaceValue
 							| Op::BuiltinInputValue
 							| Op::StringRawValue
 							| Op::StringAssemblyValue

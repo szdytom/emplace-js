@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 236 |
+| 8 | 4 | Format version, currently 237 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -223,6 +223,8 @@ All payload integers are unsigned unless otherwise specified.
 | 189 | Array flattening | Current source cursor, arguments, array output cursor, pending operand | Phase and mapper flag at 0 and 1 |
 | 190 | Array flattening source | Parent source cursor, source operand | 64-bit captured source length and index at 0 and 8, remaining depth as binary64 at 16 |
 | 191 | String well-formedness or case conversion | Receiver operand or converted string, source chunk cursor, optional output writer, optional final sigma lookahead | Phase, operation mode, source byte offset, preceding cased flag, and lookahead byte offset at 0 through 4 |
+| 192 | String replacement | Receiver operand or input text, search operand or search text, replacement operand or text, pending flags or method operand or flag cursor or literal replacement state | Phase, replace-all flag, flag string byte offset at 0 through 2 |
+| 193 | Literal replacement state | Match cursor, output writer, input chunk, template chunk, pending result or substitution chunk | Phase, input, template and substitution byte offsets, match and stop flags at 0 through 5. The 32-bit source position, match position, next empty match position and substitution units remaining are at 8, 12, 16 and 20. |
 
 ## Evaluation state
 

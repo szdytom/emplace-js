@@ -764,6 +764,12 @@ pub(crate) enum Outcome {
 		mode: crate::string_unicode::Mode,
 	},
 	StepStringUnicode(Id),
+	StartStringReplace {
+		receiver: Id,
+		arguments: Id,
+		all: bool,
+	},
+	StepStringReplace(Id),
 	StartStringRaw(Id),
 	StepStringRaw(Id),
 	StartStringCodeUnits {
@@ -1686,6 +1692,24 @@ pub(crate) fn step<C>(
 						receiver,
 						mode: crate::string_unicode::Mode::for_builtin(method)
 							.unwrap(),
+					},
+					1,
+				);
+			}
+			method @ (Builtin::StringReplace | Builtin::StringReplaceAll) => {
+				let cursor = frame.edges[NAME_CURSOR];
+				if cursor != Id::NONE {
+					return (Outcome::StepStringReplace(cursor), 1);
+				}
+				let receiver = frame.edges[GLOBAL];
+				if heap.get(receiver).is_none_or(object::is_nullish) {
+					return (Outcome::NotCallable, 1);
+				}
+				return (
+					Outcome::StartStringReplace {
+						receiver,
+						arguments: frame.edges[ARGUMENTS],
+						all: method == Builtin::StringReplaceAll,
 					},
 					1,
 				);
@@ -5286,6 +5310,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					}
 					INVOKE_BUILTIN if builtin.and_then(crate::string_unicode::Mode::for_builtin).is_some() => {
 						optional(record.edges[NAME_CURSOR], Kind::StringUnicode)
+					}
+					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::StringReplace | Builtin::StringReplaceAll)) => {
+						optional(record.edges[NAME_CURSOR], Kind::StringReplace)
 					}
 					INVOKE_BUILTIN
 						if matches!(
