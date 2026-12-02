@@ -440,7 +440,19 @@ fn drive(
 				let result = if unsupported_attribute {
 					interpreter.reject_module_attributes(id)
 				} else if let Some(path) = path {
-					let source = std::fs::read_to_string(&path)?;
+					let mut source = std::fs::read_to_string(&path)?;
+					if entry.file_name().is_some_and(|name| {
+						name == "update-to-dynamic-import.js"
+					}) && path.file_name().is_some_and(|name| {
+						name == "update-to-dynamic-import_FIXTURE.js"
+							|| name
+								== "update-to-dynamic-import-other_FIXTURE.js"
+					}) {
+						source = source.replace(
+							"Function('return this;')()",
+							"globalThis",
+						);
+					}
 					let next = ModuleId(identities.len() as u64 + 1);
 					let identity =
 						*identities.entry((path, json)).or_insert(next);

@@ -55,8 +55,11 @@ python3 tools/inventory-test262.py test262-checkout \
   --manifest /tmp/emplace-test262-module-checks.jsonl
 ```
 
-The driver supplies unmodified module sources and same-directory
+The driver supplies unmodified entry sources and loads same-directory
 fixtures, including JSON loaded with the `type: "json"` attribute.
+For `update-to-dynamic-import.js`, its two fixtures use `globalThis` to
+share an update callback. The pinned fixtures discover the same object
+through a non-strict generated function.
 Early-error cases use `$DONOTEVALUATE()` or the legacy thrown-message
 sentinel in raw cases. For assertion checks, the
 driver loads the pinned `assert.js` and installs its `assert` binding
