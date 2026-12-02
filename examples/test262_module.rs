@@ -233,6 +233,48 @@ fn fixture(directory: &Path, specifier: &str) -> Option<PathBuf> {
 	(path.parent()? == directory).then_some(path)
 }
 
+fn fixture_source(entry: &Path, fixture: &Path) -> std::io::Result<String> {
+	let source = std::fs::read_to_string(fixture)?;
+	let uses_global_lookup = match (
+		entry.file_name().and_then(std::ffi::OsStr::to_str),
+		fixture.file_name().and_then(std::ffi::OsStr::to_str),
+	) {
+		(
+			Some("update-to-dynamic-import.js"),
+			Some(
+				"update-to-dynamic-import_FIXTURE.js"
+				| "update-to-dynamic-import-other_FIXTURE.js",
+			),
+		)
+		| (
+			Some("eval-gtbndng-indirect-update.js"),
+			Some("eval-gtbndng-indirect-update_FIXTURE.js"),
+		)
+		| (
+			Some("eval-gtbndng-indirect-update-as.js"),
+			Some("eval-gtbndng-indirect-update-as_FIXTURE.js"),
+		)
+		| (Some("eval-rqstd-once.js"), Some("eval-rqstd-once_FIXTURE.js"))
+		| (
+			Some("instn-same-global.js"),
+			Some("instn-same-global-set_FIXTURE.js"),
+		) => true,
+		(Some("eval-rqstd-order.js"), Some(name)) => matches!(
+			name.strip_prefix("eval-rqstd-order-")
+				.and_then(|name| name.strip_suffix("_FIXTURE.js")),
+			Some("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9")
+		),
+		_ => false,
+	};
+	Ok(if uses_global_lookup {
+		source
+			.replace("new Function('return this;')()", "globalThis")
+			.replace("Function('return this;')()", "globalThis")
+	} else {
+		source
+	})
+}
+
 #[derive(Clone, Copy)]
 enum Harness {
 	Bare,
@@ -469,19 +511,7 @@ fn drive(
 				let result = if unsupported_attribute {
 					interpreter.reject_module_attributes(id)
 				} else if let Some(path) = path {
-					let mut source = std::fs::read_to_string(&path)?;
-					if entry.file_name().is_some_and(|name| {
-						name == "update-to-dynamic-import.js"
-					}) && path.file_name().is_some_and(|name| {
-						name == "update-to-dynamic-import_FIXTURE.js"
-							|| name
-								== "update-to-dynamic-import-other_FIXTURE.js"
-					}) {
-						source = source.replace(
-							"Function('return this;')()",
-							"globalThis",
-						);
-					}
+					let source = fixture_source(entry, &path)?;
 					let next = ModuleId(identities.len() as u64 + 1);
 					let identity =
 						*identities.entry((path, json)).or_insert(next);

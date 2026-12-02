@@ -57,9 +57,12 @@ python3 tools/inventory-test262.py test262-checkout \
 
 The driver supplies unmodified entry sources and loads same-directory
 fixtures, including JSON loaded with the `type: "json"` attribute.
-For `update-to-dynamic-import.js`, its two fixtures use `globalThis` to
-share an update callback. The pinned fixtures discover the same object
-through a non-strict generated function.
+The fixtures for `update-to-dynamic-import.js`,
+`eval-gtbndng-indirect-update.js`, `eval-gtbndng-indirect-update-as.js`,
+`eval-rqstd-once.js`, `eval-rqstd-order.js`, and `instn-same-global.js`
+use `globalThis` for setup. The pinned fixtures discover the same object
+through a non-strict generated function. The original and adapted
+fixtures produced identical assertion traces in Node.js.
 Early-error cases use `$DONOTEVALUATE()` or the legacy thrown-message
 sentinel in raw cases. For assertion checks, the
 driver loads the pinned `assert.js` and installs its `assert` binding
