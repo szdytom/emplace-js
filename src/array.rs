@@ -287,7 +287,14 @@ pub(crate) fn start_search(
 	index: u32,
 ) -> Result<Id, MemoryError> {
 	let mut search = Record::new(Kind::ArraySearch);
-	search.edges[0] = heap.read(id).edges[HEAD];
+	let array = heap.read(id);
+	let tail = array.edges[TAIL];
+	search.edges[0] =
+		if heap.get(tail).is_some_and(|item| item.word(INDEX) <= index) {
+			tail
+		} else {
+			array.edges[HEAD]
+		};
 	search.set_word(0, index);
 	heap.allocate(search)
 }

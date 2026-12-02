@@ -26,6 +26,29 @@ fn check_traversal_snapshots(source: &str, scenario: &str) {
 }
 
 #[test]
+fn sequential_index_writes_finish_with_linear_work() {
+	let mut memory = vec![0; 512 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter
+		.start_module(
+			"const values = [];
+			for (let index = 0; index < 2000; index++) values[index * 2] = index;
+			if (values.length !== 3999 || values[3998] !== 1999 ||
+			    values[100] !== 50 || 3997 in values) throw 1;
+			let writes = 0;
+			Object.setPrototypeOf(values, {set 4000(value) { writes += value; }});
+			values[4000] = 42;
+			if (values.length !== 3999 || Object.hasOwn(values, 4000)) throw 2;
+			throw writes;",
+		)
+		.unwrap();
+	assert_eq!(
+		interpreter.step(400_000),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
 fn array_reversal_and_copy_keep_property_order_and_holes_across_snapshots() {
 	let source = r#"
 		const array = [, 2, , 4];
