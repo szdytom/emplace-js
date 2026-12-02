@@ -304,13 +304,14 @@ pub(crate) fn run_ready(
 			promise::forward(heap, target, origin);
 		}
 		THENABLE => {
-			heap.require(11)?;
+			let prototype = crate::object::function_prototype_intrinsic(heap)?;
+			heap.require(13)?;
 			let resolver = promise::resolver(heap, target)?;
 			let receiver =
 				crate::object::from_id(heap, reaction.edges[ORIGIN]).unwrap();
 			let callback = heap.read(reaction.edges[ON_FULFILLED]);
 			let job = evaluation::allocate_thenable_job(
-				heap, code, callback, receiver, resolver,
+				heap, code, callback, receiver, resolver, prototype,
 			)?;
 			reaction.edges[ON_REJECTED] = resolver;
 			heap.write(head_id, reaction);

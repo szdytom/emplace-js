@@ -43,6 +43,7 @@ const BUILTIN_NEXT: usize = 1;
 const BUILTIN_INSTANCE: usize = 3;
 const BUILTIN_CODE: usize = 4;
 const BUILTIN_VARIANT: usize = 6;
+const BUILTIN_LAZY_METADATA: usize = 7;
 const OBJECT_PROTOTYPE_SLOTS: u32 = 14;
 const STRING_METHODS: &[(&str, intrinsic::Builtin)] = &[
 	("constructor", intrinsic::Builtin::String),
@@ -1098,16 +1099,9 @@ pub(crate) fn add_species_getter(
 }
 
 pub(crate) fn backed_builtin(value: Record) -> bool {
-	use crate::intrinsic::Builtin;
 	value.edges[1] != Id::NONE
-		&& Builtin::from_operand(value).is_some_and(|builtin| {
-			!matches!(
-				builtin,
-				Builtin::BoundFunction
-					| Builtin::PromiseResolveFunction
-					| Builtin::PromiseRejectFunction
-			)
-		})
+		&& intrinsic::Builtin::from_operand(value)
+			.is_some_and(|builtin| builtin != intrinsic::Builtin::BoundFunction)
 }
 
 fn builtin_code(record: Record) -> Option<intrinsic::Builtin> {
@@ -1153,6 +1147,41 @@ pub(crate) fn allocate_builtin(
 	record.edges[PROTOTYPE] = prototype;
 	record.edges[BUILTIN_INSTANCE] = instance_prototype;
 	heap.allocate(record)
+}
+
+pub(crate) fn allocate_builtin_closure(
+	heap: &mut Heap<'_>,
+	builtin: intrinsic::Builtin,
+	prototype: Id,
+	context: Id,
+) -> Result<Record, MemoryError> {
+	let id = allocate_builtin(heap, builtin, 0, prototype, Id::NONE)?;
+	let mut record = heap.read(id);
+	record.edges[INTERNAL] = context;
+	record.data[BUILTIN_LAZY_METADATA] = 1;
+	heap.write(id, record);
+	Ok(from_id(heap, id).unwrap())
+}
+
+pub(crate) fn materialize_builtin_closure(
+	heap: &mut Heap<'_>,
+	id: Id,
+) -> Result<(), MemoryError> {
+	let record = heap.read(id);
+	if record.data[BUILTIN_LAZY_METADATA] == 0 {
+		return Ok(());
+	}
+	let (name, length) = builtin_code(record).unwrap().signature(0).unwrap();
+	heap.require(5)?;
+	let mut arity = Record::new(Kind::Operand);
+	Value::Number(length).encode(&mut arity);
+	add_intrinsic_property(heap, id, "length", arity, CONFIGURABLE)?;
+	let name = crate::text::operand(crate::text::ascii(heap, name)?);
+	add_intrinsic_property(heap, id, "name", name, CONFIGURABLE)?;
+	let mut record = heap.read(id);
+	record.data[BUILTIN_LAZY_METADATA] = 0;
+	heap.write(id, record);
+	Ok(())
 }
 
 pub(crate) fn publish_builtin(
@@ -1706,7 +1735,7 @@ fn valid_builtin_list(heap: &Heap<'_>, head: Id) -> bool {
 		let Some(code) = builtin_code(record) else {
 			return false;
 		};
-		if limit == 0 {
+		if limit == 0 || code.closure_context().is_some() {
 			return false;
 		}
 		limit -= 1;
@@ -1731,7 +1760,11 @@ pub(crate) fn valid_builtin(heap: &Heap<'_>, record: Record) -> bool {
 		|id, expected| heap.get(id).is_some_and(|value| value.kind == expected);
 	let parent = record.edges[PROTOTYPE];
 	let constructor = valid_constructor_variant(record);
+	let closure =
+		builtin_code(record).and_then(intrinsic::Builtin::closure_context);
+	let lazy = record.data[BUILTIN_LAZY_METADATA];
 	(constructor
+		|| closure.is_some()
 		|| builtin_code(record).is_some_and(|code| {
 			intrinsic::method_metadata(heap, code, record.data[BUILTIN_VARIANT])
 				.is_some()
@@ -1757,13 +1790,11 @@ pub(crate) fn valid_builtin(heap: &Heap<'_>, record: Record) -> bool {
 			record.edges[BUILTIN_INSTANCE] == Id::NONE
 		}
 		&& match builtin_code(record) {
-			Some(intrinsic::Builtin::PromiseCapabilityExecutor) => {
-				kind(record.edges[INTERNAL], Kind::PromiseCapability)
+			Some(_) if let Some(context) = closure => {
+				kind(record.edges[INTERNAL], context)
+					&& record.edges[BUILTIN_NEXT] == Id::NONE
+					&& record.data[BUILTIN_VARIANT] == 0
 			}
-			Some(
-				intrinsic::Builtin::PromiseElementResolve
-				| intrinsic::Builtin::PromiseElementReject,
-			) => kind(record.edges[INTERNAL], Kind::PromiseCombinatorElement),
 			Some(intrinsic::Builtin::Iterator) => {
 				kind(record.edges[INTERNAL], Kind::IteratorHelperPrototypes)
 			}
@@ -1777,6 +1808,11 @@ pub(crate) fn valid_builtin(heap: &Heap<'_>, record: Record) -> bool {
 			}
 			_ => record.edges[INTERNAL] == Id::NONE,
 		}
+		&& (lazy == 0
+			|| lazy == 1
+				&& closure.is_some()
+				&& record.edges[PROPERTIES] == Id::NONE
+				&& record.data[NON_EXTENSIBLE] == 0)
 		&& record.data[NON_EXTENSIBLE] <= 1
 }
 

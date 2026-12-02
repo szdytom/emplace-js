@@ -316,28 +316,26 @@ fn handlers(
 		let prototype = object::function_prototype_intrinsic(heap)?;
 		let count = if mode == Mode::AllSettled { 2 } else { 1 };
 		// Also reserve the call to `.then` so allocated closures survive a retry.
-		heap.require(1 + 6 * count + 6)?;
+		heap.require(1 + count + 6)?;
 		let mut element = Record::new(Kind::PromiseCombinatorElement);
 		element.edges[GROUP] = id;
 		element.edges[POSITION] =
 			array::last_item(heap.read(group.edges[VALUES]));
 		let element = heap.allocate(element)?;
 		if mode != Mode::Any {
-			resolve = capability::builtin_function(
+			resolve = object::allocate_builtin_closure(
 				heap,
 				Builtin::PromiseElementResolve,
 				prototype,
 				element,
-				1.0,
 			)?;
 		}
 		if mode != Mode::All {
-			reject = capability::builtin_function(
+			reject = object::allocate_builtin_closure(
 				heap,
 				Builtin::PromiseElementReject,
 				prototype,
 				element,
-				1.0,
 			)?;
 		}
 	}

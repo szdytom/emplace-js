@@ -139,14 +139,11 @@ fn materialize_target(
 	let Some(value) = heap.get(target) else {
 		return Ok(false);
 	};
-	if value.edges[1] != Id::NONE {
+	let resolved = intrinsic::materialize_method_owner(heap, value)?;
+	if resolved.edges[1] == value.edges[1] {
 		return Ok(false);
 	}
-	let value = intrinsic::materialize_method_owner(heap, value)?;
-	if value.edges[1] == Id::NONE {
-		return Ok(false);
-	}
-	heap.write(target, value);
+	heap.write(target, resolved);
 	Ok(true)
 }
 
@@ -1068,18 +1065,7 @@ pub(crate) fn step<C>(
 							| Builtin::RegExp
 					) {
 						frame.data[BUILTIN_DIRECT] = function.data[3];
-					} else if matches!(
-						method,
-						Builtin::PromiseResolveFunction
-							| Builtin::PromiseRejectFunction
-					) {
-						frame.edges[GLOBAL] = function.edges[1];
-					} else if matches!(
-						method,
-						Builtin::PromiseCapabilityExecutor
-							| Builtin::PromiseElementResolve
-							| Builtin::PromiseElementReject
-					) {
+					} else if method.closure_context().is_some() {
 						frame.edges[GLOBAL] = heap
 							.read(function.edges[1])
 							.edges[object::INTERNAL];

@@ -192,13 +192,25 @@ pub(crate) fn claim_resolver(heap: &mut Heap<'_>, resolver: Id) {
 	heap.write(resolver, cell);
 }
 
-pub(crate) fn resolving_function(
-	id: Id,
-	function: intrinsic::Builtin,
-) -> Record {
-	let mut value = intrinsic::callable_value(function);
-	value.edges[1] = id;
-	value
+pub(crate) fn resolving_functions(
+	heap: &mut Heap<'_>,
+	resolver: Id,
+	prototype: Id,
+) -> Result<[Record; 2], MemoryError> {
+	use intrinsic::Builtin;
+	let resolve = object::allocate_builtin_closure(
+		heap,
+		Builtin::PromiseResolveFunction,
+		prototype,
+		resolver,
+	)?;
+	let reject = object::allocate_builtin_closure(
+		heap,
+		Builtin::PromiseRejectFunction,
+		prototype,
+		resolver,
+	)?;
+	Ok([resolve, reject])
 }
 
 fn publish_result(heap: &mut Heap<'_>, id: Id, mut result: Record) {

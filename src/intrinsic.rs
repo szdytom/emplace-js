@@ -302,6 +302,20 @@ pub(crate) enum Builtin {
 }
 
 impl Builtin {
+	pub(crate) fn closure_context(self) -> Option<crate::heap::Kind> {
+		use crate::heap::Kind;
+		Some(match self {
+			Self::PromiseResolveFunction | Self::PromiseRejectFunction => {
+				Kind::PromiseResolver
+			}
+			Self::PromiseCapabilityExecutor => Kind::PromiseCapability,
+			Self::PromiseElementResolve | Self::PromiseElementReject => {
+				Kind::PromiseCombinatorElement
+			}
+			_ => return None,
+		})
+	}
+
 	pub(crate) fn decode(code: impl Into<u16>) -> Option<Self> {
 		Some(match code.into() {
 			1 => Self::Random,
@@ -830,7 +844,7 @@ impl Builtin {
 		})
 	}
 
-	fn signature(self, method: u8) -> Option<(&'static str, f64)> {
+	pub(crate) fn signature(self, method: u8) -> Option<(&'static str, f64)> {
 		Some(match self {
 			Self::MathNumeric => {
 				let (name, operation) = math::method(method)?;
@@ -954,9 +968,10 @@ impl Builtin {
 			Self::PromiseTry => ("try", 1.0),
 			Self::PromiseWithResolvers => ("withResolvers", 0.0),
 			Self::PromiseCapabilityExecutor => ("", 2.0),
-			Self::PromiseElementResolve | Self::PromiseElementReject => {
-				("", 1.0)
-			}
+			Self::PromiseElementResolve
+			| Self::PromiseElementReject
+			| Self::PromiseResolveFunction
+			| Self::PromiseRejectFunction => ("", 1.0),
 			Self::ObjectValues => ("values", 1.0),
 			Self::ObjectEntries => ("entries", 1.0),
 			Self::ObjectDefineProperties => ("defineProperties", 2.0),
@@ -1176,13 +1191,9 @@ pub(crate) fn method_metadata(
 	builtin: Builtin,
 	variant: u8,
 ) -> Option<(&'static str, f64)> {
-	if matches!(
-		builtin,
-		Builtin::Symbol
-			| Builtin::BoundFunction
-			| Builtin::PromiseResolveFunction
-			| Builtin::PromiseRejectFunction
-	) || constructable(heap, callable_value(builtin))
+	if matches!(builtin, Builtin::Symbol | Builtin::BoundFunction)
+		|| builtin.closure_context().is_some()
+		|| constructable(heap, callable_value(builtin))
 	{
 		return None;
 	}
@@ -1252,13 +1263,22 @@ pub(crate) fn materialize_method_owner(
 	mut value: Record,
 ) -> Result<Record, MemoryError> {
 	if value.kind == crate::heap::Kind::Operand
-		&& value.edges[1] == Id::NONE
 		&& let Some(builtin) = Builtin::from_operand(value)
-		&& let Some((name, length)) =
-			method_metadata(heap, builtin, value.data[3])
 	{
-		value.edges[1] =
-			object::builtin_method(heap, builtin, value.data[3], name, length)?;
+		if builtin.closure_context().is_some() {
+			object::materialize_builtin_closure(heap, value.edges[1])?;
+		} else if value.edges[1] == Id::NONE
+			&& let Some((name, length)) =
+				method_metadata(heap, builtin, value.data[3])
+		{
+			value.edges[1] = object::builtin_method(
+				heap,
+				builtin,
+				value.data[3],
+				name,
+				length,
+			)?;
+		}
 	}
 	Ok(value)
 }
@@ -1784,17 +1804,6 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 		BUILTIN_FUNCTION if is_bound(operand) => {
 			Some(crate::heap::Kind::BoundFunction)
 		}
-		BUILTIN_FUNCTION
-			if matches!(
-				Builtin::from_operand(operand),
-				Some(
-					Builtin::PromiseResolveFunction
-						| Builtin::PromiseRejectFunction
-				)
-			) =>
-		{
-			Some(crate::heap::Kind::PromiseResolver)
-		}
 		_ => None,
 	};
 	if let Some(kind) = target_kind {
@@ -1870,11 +1879,9 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 				Some(Builtin::TypedArrayIntrinsic) => {
 					backed && operand.edges[2] == Id::NONE
 				}
-				Some(
-					Builtin::PromiseCapabilityExecutor
-					| Builtin::PromiseElementResolve
-					| Builtin::PromiseElementReject,
-				) => backed && operand.edges[2] == Id::NONE,
+				Some(builtin) if builtin.closure_context().is_some() => {
+					backed && operand.edges[2] == Id::NONE
+				}
 				Some(Builtin::MathNumeric) => {
 					operand.edges[2] == Id::NONE
 						&& math::method(operand.data[3]).is_some()

@@ -1,6 +1,41 @@
 use emplace_js::{Interpreter, ScriptError, StepStatus, Value};
 
 #[test]
+fn promise_resolving_functions_keep_independent_descriptors_across_snapshots() {
+	assert_snapshot_result(
+		r#"
+		const {promise, resolve, reject} = Promise.withResolvers();
+		if (resolve === reject || Object.getPrototypeOf(resolve) !== Function.prototype ||
+		    Reflect.ownKeys(resolve).join(',') !== 'length,name' ||
+		    Object.hasOwn(resolve, 'prototype')) throw 1;
+		const length = Object.getOwnPropertyDescriptor(resolve, 'length');
+		const name = Object.getOwnPropertyDescriptor(resolve, 'name');
+		if (length.value !== 1 || length.enumerable || length.writable || !length.configurable ||
+		    name.value !== '' || name.enumerable || name.writable || !name.configurable) throw 2;
+		delete resolve.length;
+		resolve.extra = 20;
+		Object.defineProperty(reject, 'name', {value: 'failure'});
+		if (resolve.length !== 0 || resolve.name !== '' || reject.name !== 'failure' ||
+		    reject.length !== 1 || Object.hasOwn(reject, 'extra')) throw 3;
+		try { new resolve(); throw 4; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		const extra = new Promise(function (accept, refuse) {
+			if (accept === resolve || refuse === reject || accept.length !== 1 || refuse.name !== '') throw 5;
+			accept(resolve.extra);
+		});
+		resolve({then(accept, refuse) {
+			if (accept.length !== 1 || refuse.length !== 1) throw 6;
+			accept(22);
+		}});
+		reject(100);
+		throw await promise + await extra;
+		"#,
+		384 * 1024,
+		31,
+	);
+}
+
+#[test]
 fn promise_combinators_snapshot_custom_constructors_iterators_and_then() {
 	assert_snapshot_result(
 		r#"

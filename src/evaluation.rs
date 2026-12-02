@@ -423,15 +423,10 @@ pub(crate) fn allocate_thenable_job(
 	mut callback: Record,
 	receiver: Record,
 	resolver: Id,
+	prototype: Id,
 ) -> Result<Id, MemoryError> {
-	let reject = promise::resolving_function(
-		resolver,
-		intrinsic::Builtin::PromiseRejectFunction,
-	);
-	let mut resolve = promise::resolving_function(
-		resolver,
-		intrinsic::Builtin::PromiseResolveFunction,
-	);
+	let [mut resolve, reject] =
+		promise::resolving_functions(heap, resolver, prototype)?;
 	resolve.edges[0] = heap.allocate(reject)?;
 	let arguments = heap.allocate(resolve)?;
 	attach_receiver(heap, &mut callback, receiver)?;
@@ -5365,15 +5360,15 @@ fn property_owner_operand(
 	let original = heap.read(slot);
 	if original.kind != Kind::Operand
 		|| original.data[0] != intrinsic::BUILTIN_FUNCTION
-		|| original.edges[1] != Id::NONE
 	{
 		return Ok(original);
 	}
-	let call_reference = read.is_some_and(|instruction| {
-		named(heap, instruction, b"call")
-			|| named(heap, instruction, b"apply")
-			|| named(heap, instruction, b"bind")
-	});
+	let call_reference = original.edges[1] == Id::NONE
+		&& read.is_some_and(|instruction| {
+			named(heap, instruction, b"call")
+				|| named(heap, instruction, b"apply")
+				|| named(heap, instruction, b"bind")
+		});
 	let value = if call_reference {
 		intrinsic::materialize(heap, original)?
 	} else {
@@ -9715,22 +9710,17 @@ fn start_promise_executor(
 	owner: Id,
 	prototype: Option<Id>,
 ) -> Result<(), MemoryError> {
-	heap.require(8)?;
+	let function_prototype = object::function_prototype_intrinsic(heap)?;
+	heap.require(10)?;
 	let target =
 		install_promise_call(heap, job, owner, 2, Op::PromiseExecutorResult)?;
 	if let Some(prototype) = prototype {
 		object::set_prototype(heap, target, prototype);
 	}
 	let resolver = promise::resolver(heap, target)?;
-	let mut resolve = promise::resolving_function(
-		resolver,
-		intrinsic::Builtin::PromiseResolveFunction,
-	);
+	let [mut resolve, mut reject] =
+		promise::resolving_functions(heap, resolver, function_prototype)?;
 	resolve.edges[0] = heap.allocate(promise_callback(callback))?;
-	let mut reject = promise::resolving_function(
-		resolver,
-		intrinsic::Builtin::PromiseRejectFunction,
-	);
 	reject.edges[0] = heap.allocate(resolve)?;
 	job.edges[STACK] = heap.allocate(reject)?;
 	Ok(())

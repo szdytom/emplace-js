@@ -1,7 +1,7 @@
-use super::{operand, resolver, resolving_function};
+use super::{operand, resolver, resolving_functions};
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::intrinsic::{self, Builtin};
-use crate::{MemoryError, Value, object, text};
+use crate::{MemoryError, Value, object};
 
 const CONSTRUCTOR: usize = 0;
 const PROMISE: usize = 1;
@@ -29,47 +29,15 @@ pub(crate) fn start(
 }
 
 fn default(heap: &mut Heap<'_>, state: &mut Record) -> Result<(), MemoryError> {
-	heap.require(5)?;
+	let prototype = object::function_prototype_intrinsic(heap)?;
+	heap.require(7)?;
 	let promise = heap.allocate(Record::new(Kind::Promise))?;
 	let cell = resolver(heap, promise)?;
 	state.edges[PROMISE] = heap.allocate(operand(promise))?;
-	state.edges[RESOLVE] = heap
-		.allocate(resolving_function(cell, Builtin::PromiseResolveFunction))?;
-	state.edges[REJECT] = heap
-		.allocate(resolving_function(cell, Builtin::PromiseRejectFunction))?;
+	let [resolve, reject] = resolving_functions(heap, cell, prototype)?;
+	state.edges[RESOLVE] = heap.allocate(resolve)?;
+	state.edges[REJECT] = heap.allocate(reject)?;
 	Ok(())
-}
-
-pub(crate) fn builtin_function(
-	heap: &mut Heap<'_>,
-	builtin: Builtin,
-	prototype: Id,
-	internal: Id,
-	length: f64,
-) -> Result<Record, MemoryError> {
-	heap.require(6)?;
-	let id = object::allocate_builtin(heap, builtin, 0, prototype, Id::NONE)?;
-	let mut function = heap.read(id);
-	function.edges[object::INTERNAL] = internal;
-	heap.write(id, function);
-	let mut arity = Record::new(Kind::Operand);
-	Value::Number(length).encode(&mut arity);
-	object::add_intrinsic_property(
-		heap,
-		id,
-		"length",
-		arity,
-		object::CONFIGURABLE,
-	)?;
-	let name = text::operand(text::ascii(heap, "")?);
-	object::add_intrinsic_property(
-		heap,
-		id,
-		"name",
-		name,
-		object::CONFIGURABLE,
-	)?;
-	Ok(object::from_id(heap, id).unwrap())
 }
 
 pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
@@ -102,12 +70,11 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 		});
 	}
 	let prototype = object::function_prototype_intrinsic(heap)?;
-	state.edges[EXECUTOR] = builtin_function(
+	state.edges[EXECUTOR] = object::allocate_builtin_closure(
 		heap,
 		Builtin::PromiseCapabilityExecutor,
 		prototype,
 		id,
-		2.0,
 	)?
 	.edges[1];
 	heap.write(id, state);
