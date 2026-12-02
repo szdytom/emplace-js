@@ -254,6 +254,7 @@ pub(crate) enum Kind {
 	Proxy = 226,
 	ProxyRevoker = 227,
 	ProxyGet = 228,
+	ProxyCall = 229,
 }
 
 impl Kind {
@@ -487,6 +488,7 @@ impl Kind {
 			226 => Self::Proxy,
 			227 => Self::ProxyRevoker,
 			228 => Self::ProxyGet,
+			229 => Self::ProxyCall,
 			_ => return None,
 		})
 	}

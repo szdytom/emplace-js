@@ -425,6 +425,12 @@ pub(crate) enum Outcome {
 	CreateScriptReceiver {
 		derived: bool,
 	},
+	StartProxyCall {
+		function: Record,
+		arguments: Id,
+		new_target: Id,
+		construct: bool,
+	},
 	ConstructFromPrototype(Id),
 	Date {
 		time: f64,
@@ -1019,6 +1025,27 @@ pub(crate) fn step<C>(
 		GATHER => {
 			let function = heap.read(*stack);
 			*stack = function.edges[0];
+			if function.data[0] == intrinsic::PROXY {
+				let construct = frame.data[CONSTRUCT] != 0;
+				let supported = if construct {
+					intrinsic::constructable(heap, function)
+				} else {
+					intrinsic::callable(function)
+				};
+				return (
+					if supported {
+						Outcome::StartProxyCall {
+							function,
+							arguments: frame.edges[ARGUMENTS],
+							new_target: frame.edges[GLOBAL],
+							construct,
+						}
+					} else {
+						Outcome::NotCallable
+					},
+					1,
+				);
+			}
 			if frame.data[CONSTRUCT] != 0 && frame.edges[GLOBAL] != Id::NONE {
 				if Builtin::from_operand(function) == Some(Builtin::Object) {
 					frame.data[PHASE] = CREATE_OBJECT_RECEIVER;
@@ -4077,6 +4104,17 @@ pub(crate) fn step<C>(
 					);
 				}
 				let parent = crate::class::superclass(heap, heritage);
+				if parent.data[0] == intrinsic::PROXY {
+					return (
+						Outcome::StartProxyCall {
+							function: parent,
+							arguments: frame.edges[ARGUMENTS],
+							new_target: frame.edges[GLOBAL],
+							construct: true,
+						},
+						1,
+					);
+				}
 				if parent.data[0] == intrinsic::SCRIPT_FUNCTION {
 					frame.edges[NAME_CURSOR] = parent.edges[1];
 					heap.write(frame_id, frame);
@@ -4941,6 +4979,23 @@ fn dispatch_callable(
 	Ok(())
 }
 
+pub(crate) fn forward_proxy_call(
+	heap: &mut Heap<'_>,
+	frame_id: Id,
+	stack: &mut Id,
+	mut target: Record,
+	receiver: Id,
+	arguments: Id,
+) -> Result<(), MemoryError> {
+	let mut frame = heap.read(frame_id);
+	if frame.data[CONSTRUCT] != 0 {
+		frame.edges[GLOBAL] = receiver;
+	} else {
+		intrinsic::bind_explicit_receiver(heap, &mut target, receiver);
+	}
+	dispatch_callable(heap, frame_id, frame, stack, target, arguments)
+}
+
 pub(crate) fn step_bound_call(
 	heap: &mut Heap<'_>,
 	frame_id: Id,
@@ -4984,6 +5039,20 @@ pub(crate) fn create_script_receiver(
 	Ok(())
 }
 
+pub(crate) fn create_script_receiver_with_prototype(
+	heap: &mut Heap<'_>,
+	id: Id,
+	prototype: Record,
+) -> Result<(), MemoryError> {
+	heap.require(2)?;
+	let receiver = receiver_with_prototype(heap, prototype)?;
+	let mut frame = heap.read(id);
+	frame.edges[GLOBAL_CURSOR] = heap.allocate(receiver)?;
+	frame.data[PHASE] = INVOKE_SCRIPT;
+	heap.write(id, frame);
+	Ok(())
+}
+
 pub(crate) fn construct_receiver(
 	heap: &mut Heap<'_>,
 	target: Id,
@@ -4991,6 +5060,13 @@ pub(crate) fn construct_receiver(
 ) -> Result<Record, MemoryError> {
 	let prototype = object::constructor_prototype(heap, target)?;
 	heap.require(1 + reserve)?;
+	receiver_with_prototype(heap, prototype)
+}
+
+pub(crate) fn receiver_with_prototype(
+	heap: &mut Heap<'_>,
+	prototype: Record,
+) -> Result<Record, MemoryError> {
 	if object::stores_properties(prototype) {
 		Ok(object::ordinary(object::with_prototype(
 			heap,

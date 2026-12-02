@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 270 |
+| 8 | 4 | Format version, currently 271 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -260,6 +260,7 @@ All payload integers are unsigned unless otherwise specified.
 | 226 | Proxy | Target and handler operands, both absent after revocation | Callable and constructable flags at 0 |
 | 227 | Proxy revoker | Optional proxy retained until revocation | |
 | 228 | Proxy property read | Target, property key, receiver, optional trap result | Attach receiver flag at 0 |
+| 229 | Proxy invocation | Target operand, optional call receiver or construction target, next argument, optional trap argument array | Construction flag at 0 |
 
 ## Evaluation state
 
@@ -367,6 +368,11 @@ For a derived class, the function's prototype slot refers to the class
 heritage record. A script construction frame keeps its original
 constructor while it follows inherited default constructors. The
 original constructor supplies the new instance's prototype.
+A Proxy call retains its target and receiver while it reads the trap. A
+construction retains the original `newTarget` through each forwarded call.
+When a trap is present, the interpreter builds its argument array one
+element at a time. Script and Object construction with a Proxy `newTarget`
+save the constructor frame while reading that Proxy's `prototype`.
 Payload byte 1 marks a `Construct` instruction that passes its caller's
 construction target to `super()`. `BindSuperReceiver` initializes the
 derived constructor's receiver after the superclass returns. The constructor,

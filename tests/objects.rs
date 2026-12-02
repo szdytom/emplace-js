@@ -2902,6 +2902,104 @@ fn proxy_property_reads_preserve_receivers_and_enforce_target_invariants() {
 }
 
 #[test]
+fn proxy_calls_and_construction_resume_traps_and_keep_new_target() {
+	let mut memory = vec![0; 512 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(r#"
+		const assert = (result, code) => { if (!result) throw code; };
+		let events = '';
+		const receiver = { name: 'receiver' };
+		function target(...args) { return this.name + ':' + args.join(','); }
+		const application = {
+			get apply() {
+				events += 'g';
+				return function (original, actualThis, args) {
+					events += 'a';
+					assert(this === application && original === target && actualThis === receiver, 10);
+					assert(Array.isArray(args) && args.length === 30 && args[0] === 1 && args[29] === 30, 11);
+					return Reflect.apply(original, actualThis, args);
+				};
+			}
+		};
+		const callable = new Proxy(new Proxy(target, application), { apply: null });
+		receiver.invoke = callable;
+		const input = [
+			1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
+			11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+			21, 22, 23, 24, 25, 26, 27, 28, 29, 30
+		];
+		const expected = 'receiver:' + input.join(',');
+		assert(receiver.invoke(...input) === expected, 22);
+		assert(callable.call(receiver, ...input) === expected, 23);
+		assert(Reflect.apply(callable, receiver, input) === expected, 24);
+		let revocable;
+		const revokedHandler = { get apply() { events += 'r'; revocable.revoke(); } };
+		revocable = Proxy.revocable(target, revokedHandler);
+		assert(revocable.proxy.call(receiver, 6) === 'receiver:6', 28);
+		try { Reflect.apply(revocable.proxy, receiver, []); throw 1; }
+		catch (e) { assert(e instanceof TypeError, 30); }
+		const marker = {};
+		function Constructor(first) { this.first = first; this.calledWith = new.target; }
+		const construction = {
+			construct(original, args, newTarget) {
+				events += 'c';
+				assert(this === construction && original === Constructor, 36);
+				assert(Array.isArray(args) && args.join(',') === '8,9', 37);
+				assert(newTarget === Custom, 38);
+				return marker;
+			}
+		};
+		const constructing = new Proxy(Constructor, construction);
+		function Custom() {}
+		assert(Reflect.construct(constructing, [8, 9], Custom) === marker, 44);
+		const wrapping = new Proxy(Constructor, {
+			get(original, key, actualReceiver) {
+				events += 'p';
+				assert(original === Constructor && key === 'prototype' && actualReceiver === wrapping, 48);
+				return marker;
+			}
+		});
+		const output = new wrapping(42);
+		assert(output.first === 42 && output.calledWith === wrapping, 53);
+		assert(Object.getPrototypeOf(output) === marker, 54);
+		const fallback = Reflect.construct(new Proxy(new Proxy(Constructor, {}), {}), [7], Custom);
+		assert(fallback.first === 7 && fallback.calledWith === Custom, 56);
+		assert(Object.getPrototypeOf(fallback) === Custom.prototype, 57);
+		try { new (new Proxy(Constructor, { construct() { return 2; } }))(); throw 1; }
+		catch (e) { assert(e instanceof TypeError, 59); }
+		const failure = {};
+		try { new (new Proxy(Constructor, { get construct() { throw failure; } }))(); throw 1; }
+		catch (e) { assert(e === failure, 62); }
+		assert(events === 'gagagarcp', 63);
+		const tracked = new Proxy(Constructor, { construct(original, args, newTarget) {
+			assert(newTarget === Derived && args[0] === 4, 39);
+			return Reflect.construct(original, args, newTarget);
+		}});
+		class Derived extends tracked {}
+		const derived = new Derived(4);
+		assert(derived.first === 4 && derived.calledWith === Derived, 40);
+		assert(Object.getPrototypeOf(derived) === Derived.prototype, 41);
+		const object = Reflect.construct(Object, [], wrapping);
+		assert(Object.getPrototypeOf(object) === marker, 64);
+		throw 42;
+	"#).unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for _ in 0..2400 {
+		let status = interpreter.step(23);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &image).unwrap();
+	}
+	panic!("Proxy invocation did not finish");
+}
+
+#[test]
 fn sealing_and_freezing_update_own_descriptors_across_snapshots() {
 	let mut memory = [0; 96 * 1024];
 	let mut destination = [0; 96 * 1024];

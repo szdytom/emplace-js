@@ -1713,7 +1713,7 @@ pub(crate) fn bind_explicit_receiver(
 	target: &mut Record,
 	receiver: Id,
 ) {
-	if target.data[0] == SCRIPT_FUNCTION {
+	if matches!(target.data[0], SCRIPT_FUNCTION | PROXY) {
 		target.edges[SCRIPT_RECEIVER] = receiver;
 		return;
 	}

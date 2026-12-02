@@ -2524,6 +2524,29 @@ fn script_construction_prototype(
 	Ok(object::stores_properties(prototype).then_some(prototype.edges[1]))
 }
 
+fn read_proxy_construction_prototype(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	frame: Id,
+	target: Id,
+	script: bool,
+) -> Result<bool, MemoryError> {
+	let Some(proxy) = object::constructor_reference(heap, target)
+		.filter(|value| value.data[0] == intrinsic::PROXY)
+	else {
+		return Ok(false);
+	};
+	heap.require(4)?;
+	let mut resume = Record::new(Kind::Instruction);
+	resume.data[0] = Op::ProxyConstructionPrototype as u8;
+	resume.data[1] = u8::from(script);
+	resume.edges[0] = job.edges[ACTIVE];
+	resume.edges[1] = frame;
+	let resume = heap.allocate(resume)?;
+	schedule_named_read(heap, job, resume, proxy, "prototype")?;
+	Ok(true)
+}
+
 fn construct_date(
 	heap: &mut Heap<'_>,
 	frame: Id,
@@ -5977,7 +6000,49 @@ fn invoke<C>(
 			return Ok(work);
 		}
 		Outcome::CreateScriptReceiver { derived } => {
+			let target = native::construction_target(heap, frame);
+			if !derived
+				&& read_proxy_construction_prototype(
+					heap, job, frame, target, true,
+				)? {
+				return Ok(work);
+			}
 			native::create_script_receiver(heap, frame, derived)?;
+			return Ok(work);
+		}
+		Outcome::StartProxyCall {
+			function,
+			arguments,
+			new_target,
+			construct,
+		} => {
+			let Some((target, handler)) = crate::proxy::parts(heap, function)
+			else {
+				raise_runtime(heap, job, TYPE);
+				return Ok(work);
+			};
+			heap.require(6)?;
+			let receiver = if !construct {
+				function.edges[intrinsic::SCRIPT_RECEIVER]
+			} else if new_target != Id::NONE {
+				new_target
+			} else {
+				let mut function = function;
+				intrinsic::detach_receiver(&mut function);
+				function.edges[0] = Id::NONE;
+				heap.allocate(function)?
+			};
+			let mut resume = Record::new(Kind::Instruction);
+			resume.data[0] = Op::ProxyCallTrap as u8;
+			resume.data[1] = u8::from(construct);
+			resume.edges[0] = job.edges[ACTIVE];
+			resume.edges[1] = frame;
+			resume.edges[2] = crate::proxy::call::start(
+				heap, target, receiver, arguments, construct,
+			)?;
+			let resume = heap.allocate(resume)?;
+			let trap = if construct { "construct" } else { "apply" };
+			schedule_named_read(heap, job, resume, handler, trap)?;
 			return Ok(work);
 		}
 		Outcome::ResumeGenerator {
@@ -6059,6 +6124,11 @@ fn invoke<C>(
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
 		Outcome::ConstructFromPrototype(target) => {
+			if read_proxy_construction_prototype(
+				heap, job, frame, target, false,
+			)? {
+				return Ok(work);
+			}
 			let instance = native::construct_receiver(heap, target, 0)?;
 			job.edges[STACK] =
 				native::push_operand(heap, frame, job.edges[STACK], instance);
@@ -11941,6 +12011,82 @@ fn execute(
 				);
 			} else {
 				raise_runtime(heap, job, TYPE);
+			}
+			return Ok(());
+		}
+		Op::ProxyCallTrap => {
+			let trap = heap.read(job.edges[STACK]);
+			let state = instruction.edges[2];
+			if object::is_nullish(trap) {
+				let frame = instruction.edges[1];
+				let (target, receiver, arguments) =
+					crate::proxy::call::forward(heap, state);
+				let mut stack = trap.edges[0];
+				native::forward_proxy_call(
+					heap, frame, &mut stack, target, receiver, arguments,
+				)?;
+				job.edges[STACK] = stack;
+				job.edges[ACTIVE] = next;
+				job.edges[NATIVE] = frame;
+			} else if intrinsic::callable(trap) {
+				heap.require(2)?;
+				crate::proxy::call::begin_arguments(heap, state)?;
+				let mut resume = instruction;
+				resume.data[0] = Op::ProxyCallArguments as u8;
+				job.edges[ACTIVE] = heap.allocate(resume)?;
+			} else {
+				raise_runtime(heap, job, TYPE);
+			}
+			return Ok(());
+		}
+		Op::ProxyCallArguments => {
+			if let Some(arguments) =
+				crate::proxy::call::arguments_step(heap, instruction.edges[2])?
+			{
+				let mut continuation = heap.read(next).edges[0];
+				let construct = instruction.data[1] != 0;
+				heap.require(4 + u32::from(construct))?;
+				if construct {
+					let mut result = Record::new(Kind::Instruction);
+					result.data[0] = Op::ProxyCallResult as u8;
+					result.edges[0] = continuation;
+					continuation = heap.allocate(result)?;
+				}
+				let mut stack = job.edges[STACK];
+				for mut argument in arguments {
+					argument.edges[0] = stack;
+					stack = heap.allocate(argument)?;
+				}
+				install_accessor_call(heap, job, stack, continuation, 3)?;
+			}
+			return Ok(());
+		}
+		Op::ProxyCallResult => {
+			if crate::coercion::is_primitive(heap.read(job.edges[STACK])) {
+				raise_runtime(heap, job, TYPE);
+				return Ok(());
+			}
+		}
+		Op::ProxyConstructionPrototype => {
+			let frame = instruction.edges[1];
+			let prototype = heap.read(job.edges[STACK]);
+			if instruction.data[1] != 0 {
+				native::create_script_receiver_with_prototype(
+					heap, frame, prototype,
+				)?;
+				job.edges[STACK] = prototype.edges[0];
+				job.edges[ACTIVE] = next;
+				job.edges[NATIVE] = frame;
+			} else {
+				let instance =
+					native::receiver_with_prototype(heap, prototype)?;
+				job.edges[STACK] = native::push_operand(
+					heap,
+					frame,
+					prototype.edges[0],
+					instance,
+				);
+				job.edges[ACTIVE] = heap.read(next).edges[0];
 			}
 			return Ok(());
 		}

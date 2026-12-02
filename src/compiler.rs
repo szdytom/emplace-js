@@ -350,10 +350,14 @@ pub(crate) enum Op {
 	ProxyGetDescriptor,
 	ProxyGetCompare,
 	ProxyGetFinish,
+	ProxyCallTrap,
+	ProxyCallArguments,
+	ProxyCallResult,
+	ProxyConstructionPrototype,
 }
 
 impl Op {
-	const ALL: [Self; 223] = [
+	const ALL: [Self; 227] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -577,6 +581,10 @@ impl Op {
 		Self::ProxyGetDescriptor,
 		Self::ProxyGetCompare,
 		Self::ProxyGetFinish,
+		Self::ProxyCallTrap,
+		Self::ProxyCallArguments,
+		Self::ProxyCallResult,
+		Self::ProxyConstructionPrototype,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -7290,6 +7298,18 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						| Op::ProxyGetCompare
 						| Op::ProxyGetFinish,
 					) => is(record.edges[2], Kind::ProxyGet),
+					Some(op @ (Op::ProxyCallTrap | Op::ProxyCallArguments)) => {
+						record.data[1] <= 1
+							&& crate::proxy::call::valid_stage(
+								heap,
+								record.edges[2],
+								record.data[1],
+								op == Op::ProxyCallArguments,
+							)
+					}
+					Some(Op::ProxyConstructionPrototype) => {
+						record.data[1] <= 1 && record.edges[2] == Id::NONE
+					}
 					Some(
 						op @ (Op::ProxyExtensibilityTrap
 						| Op::ProxyExtensibilityResult
@@ -7719,6 +7739,15 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						|| record.data[0] == Op::ArrayLengthValue as u8
 							&& is(record.edges[1], Kind::ClassElementState)
 						|| record.edges[1] == record.edges[2]
+				} else if matches!(
+					Op::decode(record.data[0]),
+					Some(
+						Op::ProxyCallTrap
+							| Op::ProxyCallArguments
+							| Op::ProxyConstructionPrototype
+					)
+				) {
+					is(record.edges[1], Kind::Native)
 				} else if record.data[0] == Op::PromiseInvokeThen as u8 {
 					is(record.edges[1], Kind::Operand)
 				} else if matches!(
