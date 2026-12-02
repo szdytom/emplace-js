@@ -62,6 +62,16 @@ const STRING_METHODS: &[(&str, intrinsic::Builtin)] = &[
 	("padEnd", intrinsic::Builtin::StringPadEnd),
 	("isWellFormed", intrinsic::Builtin::StringIsWellFormed),
 	("toWellFormed", intrinsic::Builtin::StringToWellFormed),
+	("toLowerCase", intrinsic::Builtin::StringToLowerCase),
+	("toUpperCase", intrinsic::Builtin::StringToUpperCase),
+	(
+		"toLocaleLowerCase",
+		intrinsic::Builtin::StringToLocaleLowerCase,
+	),
+	(
+		"toLocaleUpperCase",
+		intrinsic::Builtin::StringToLocaleUpperCase,
+	),
 	("split", intrinsic::Builtin::StringSplit),
 	("trim", intrinsic::Builtin::StringTrim),
 	("trimStart", intrinsic::Builtin::StringTrimStart),

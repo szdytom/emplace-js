@@ -397,6 +397,50 @@ fn well_formed_strings_detect_and_repair_unpaired_surrogates_across_snapshots()
 }
 
 #[test]
+fn unicode_case_mapping_resumes_expansions_and_final_sigma_lookahead() {
+	let mut memory = vec![0; 192 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(r#"
+		const marks = '\u0308'.repeat(90);
+		let coerced = 0;
+		const source = { toString() { coerced++; return 'AΣ' + marks + 'AΣ' + marks; } };
+		const lower = String.prototype.toLowerCase.call(source);
+		if (lower !== 'aσ' + marks + 'aς' + marks || coerced !== 1) throw 1;
+		if ('Σ'.toLowerCase() !== 'σ' || 'AΣ.A'.toLowerCase() !== 'aσ.a' ||
+		    'AΣ\u0345'.toLowerCase() !== 'aς\u0345' ||
+		    'AΣ\uD800A'.toLowerCase() !== 'aς\uD800a') throw 2;
+		const upper = String.prototype.toUpperCase.bind('\0\uD800ßﬃ𐐨');
+		if (upper() !== '\0\uD800SSFFI𐐀' ||
+		    String.prototype.toUpperCase.name !== 'toUpperCase' ||
+		    String.prototype.toUpperCase === String.prototype.toLowerCase) throw 3;
+		const reserved = { toString() { throw 4; } };
+		if ('İ'.toLocaleLowerCase(reserved) !== 'i\u0307' ||
+		    'ß'.toLocaleUpperCase(reserved) !== 'SS' ||
+		    '\u0000'.toUpperCase() !== '\u0000') throw 5;
+		throw 42;
+	"#).unwrap();
+	for boundary in 0..1800 {
+		let status = interpreter.step(23);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("Unicode conversion did not finish");
+}
+
+#[test]
 fn repeated_and_concatenated_text_keeps_its_output_after_restoration() {
 	let prefix = "x😀α".repeat(32);
 	let source = format!(

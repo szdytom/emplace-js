@@ -680,7 +680,7 @@ pub(crate) enum Outcome {
 	StepStringAssembly(Id),
 	StartStringUnicode {
 		receiver: Id,
-		repair: bool,
+		mode: crate::string_unicode::Mode,
 	},
 	StepStringUnicode(Id),
 	StartStringRaw(Id),
@@ -1587,7 +1587,11 @@ pub(crate) fn step<C>(
 				);
 			}
 			method @ (Builtin::StringIsWellFormed
-			| Builtin::StringToWellFormed) => {
+			| Builtin::StringToWellFormed
+			| Builtin::StringToLowerCase
+			| Builtin::StringToUpperCase
+			| Builtin::StringToLocaleLowerCase
+			| Builtin::StringToLocaleUpperCase) => {
 				let cursor = frame.edges[NAME_CURSOR];
 				if cursor != Id::NONE {
 					return (Outcome::StepStringUnicode(cursor), 1);
@@ -1599,7 +1603,8 @@ pub(crate) fn step<C>(
 				return (
 					Outcome::StartStringUnicode {
 						receiver,
-						repair: method == Builtin::StringToWellFormed,
+						mode: crate::string_unicode::Mode::for_builtin(method)
+							.unwrap(),
 					},
 					1,
 				);
@@ -5198,7 +5203,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							Kind::StringAssembly,
 						)
 					}
-					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::StringIsWellFormed | Builtin::StringToWellFormed)) => {
+					INVOKE_BUILTIN if builtin.and_then(crate::string_unicode::Mode::for_builtin).is_some() => {
 						optional(record.edges[NAME_CURSOR], Kind::StringUnicode)
 					}
 					INVOKE_BUILTIN

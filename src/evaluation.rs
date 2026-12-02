@@ -6972,8 +6972,8 @@ fn invoke<C>(
 				}
 			}
 		}
-		Outcome::StartStringUnicode { receiver, repair } => {
-			let state = crate::string_unicode::start(heap, receiver, repair)?;
+		Outcome::StartStringUnicode { receiver, mode } => {
+			let state = crate::string_unicode::start(heap, receiver, mode)?;
 			native::set_builtin_cursor(heap, frame, state);
 			return Ok(work);
 		}
@@ -6981,6 +6981,7 @@ fn invoke<C>(
 			use crate::string_unicode::{self, Step};
 			match string_unicode::step(heap, state)? {
 				Step::Pending => return Ok(work),
+				Step::Range => raise_runtime(heap, job, RANGE),
 				Step::Convert(receiver) => {
 					let mut resume = Record::new(Kind::Instruction);
 					resume.data[0] = Op::StringUnicodeValue as u8;

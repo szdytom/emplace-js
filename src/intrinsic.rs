@@ -285,6 +285,10 @@ pub(crate) enum Builtin {
 	StringPadEnd,
 	StringIsWellFormed,
 	StringToWellFormed,
+	StringToLowerCase,
+	StringToUpperCase,
+	StringToLocaleLowerCase,
+	StringToLocaleUpperCase,
 }
 
 impl Builtin {
@@ -544,6 +548,10 @@ impl Builtin {
 			252 => Self::StringPadEnd,
 			253 => Self::StringIsWellFormed,
 			254 => Self::StringToWellFormed,
+			255 => Self::StringToLowerCase,
+			256 => Self::StringToUpperCase,
+			257 => Self::StringToLocaleLowerCase,
+			258 => Self::StringToLocaleUpperCase,
 			_ => return None,
 		})
 	}
@@ -692,6 +700,10 @@ impl Builtin {
 				| Self::ArrayFlatMap
 				| Self::StringIsWellFormed
 				| Self::StringToWellFormed
+				| Self::StringToLowerCase
+				| Self::StringToUpperCase
+				| Self::StringToLocaleLowerCase
+				| Self::StringToLocaleUpperCase
 				| Self::Species
 				| Self::TypedArrayGetter
 				| Self::TypedArrayJoin
@@ -947,6 +959,10 @@ impl Builtin {
 			Self::StringPadEnd => ("padEnd", 1.0),
 			Self::StringIsWellFormed => ("isWellFormed", 0.0),
 			Self::StringToWellFormed => ("toWellFormed", 0.0),
+			Self::StringToLowerCase => ("toLowerCase", 0.0),
+			Self::StringToUpperCase => ("toUpperCase", 0.0),
+			Self::StringToLocaleLowerCase => ("toLocaleLowerCase", 0.0),
+			Self::StringToLocaleUpperCase => ("toLocaleUpperCase", 0.0),
 			Self::StringTrim => ("trim", 0.0),
 			Self::StringTrimStart => ("trimStart", 0.0),
 			Self::StringTrimEnd => ("trimEnd", 0.0),
