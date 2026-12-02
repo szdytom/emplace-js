@@ -2629,7 +2629,9 @@ pub(crate) fn step<C>(
 			| Builtin::ArrayToReversed
 			| Builtin::ArrayWith
 			| Builtin::ArrayToSpliced
-			| Builtin::ArraySplice) => {
+			| Builtin::ArraySplice
+			| Builtin::ArrayShift
+			| Builtin::ArrayUnshift) => {
 				let cursor = frame.edges[NAME_CURSOR];
 				if cursor != Id::NONE {
 					return (Outcome::StepArrayReorder(cursor), 1);

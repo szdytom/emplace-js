@@ -270,6 +270,8 @@ pub(crate) enum Builtin {
 	ArrayWith,
 	ArrayToSpliced,
 	ArraySplice,
+	ArrayShift,
+	ArrayUnshift,
 }
 
 impl Builtin {
@@ -516,6 +518,8 @@ impl Builtin {
 			239 => Self::ArrayWith,
 			240 => Self::ArrayToSpliced,
 			241 => Self::ArraySplice,
+			242 => Self::ArrayShift,
+			243 => Self::ArrayUnshift,
 			_ => return None,
 		})
 	}
@@ -643,6 +647,8 @@ impl Builtin {
 				| Self::ArrayWith
 				| Self::ArrayToSpliced
 				| Self::ArraySplice
+				| Self::ArrayShift
+				| Self::ArrayUnshift
 				| Self::Species
 				| Self::TypedArrayGetter
 				| Self::TypedArrayJoin
@@ -917,6 +923,8 @@ impl Builtin {
 			Self::ArrayWith => ("with", 2.0),
 			Self::ArrayToSpliced => ("toSpliced", 2.0),
 			Self::ArraySplice => ("splice", 2.0),
+			Self::ArrayShift => ("shift", 0.0),
+			Self::ArrayUnshift => ("unshift", 1.0),
 			Self::ArrayCopyWithin => ("copyWithin", 2.0),
 			Self::TypedArrayIntrinsic => ("TypedArray", 0.0),
 			Self::Species => ("get [Symbol.species]", 0.0),

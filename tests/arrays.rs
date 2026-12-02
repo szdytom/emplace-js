@@ -196,6 +196,43 @@ fn array_splice_resumes_species_copy_and_mutation_in_separate_steps() {
 }
 
 #[test]
+fn array_shifts_resume_gets_writes_deletions_and_length_changes() {
+	let source = r#"
+		const array = [, 41, , 43];
+		if (array.shift() !== undefined || array.length !== 3 ||
+		    array[0] !== 41 || 1 in array || array[2] !== 43 || 3 in array) throw 1;
+		if (array.unshift(39, 40) !== 5 || array[0] !== 39 || array[2] !== 41 ||
+		    3 in array || array[4] !== 43) throw 2;
+		let trace = '';
+		let length = 3;
+		const object = {
+			get length() { trace += 'length;'; return length; },
+			set length(value) { trace += 'setLength;'; length = value; },
+			get 0() { trace += 'get0;'; return 40; },
+			set 0(value) { trace += 'set0;'; if (value !== 41) throw 3; },
+			get 1() { trace += 'get1;'; return 41; },
+			set 1(value) { trace += 'set1;'; if (value !== 42) throw 4; },
+			get 2() { trace += 'get2;'; return 42; },
+			get constructor() { throw 5; },
+		};
+		if (Array.prototype.shift.call(object) !== 40 || length !== 2 || 2 in object ||
+		    trace !== 'length;get0;get1;set0;get2;set1;setLength;') throw 6;
+		trace = '';
+		if (Array.prototype.unshift.call(object) !== 2 ||
+		    trace !== 'length;setLength;') throw 7;
+		const empty = { set length(value) { if (value !== 0) throw 8; trace += 'empty;'; },
+			get 0() { throw 9; },
+		};
+		if (Array.prototype.shift.call(empty) !== undefined ||
+		    trace !== 'length;setLength;empty;') throw 10;
+		try { Array.prototype.unshift.call({ length: 9007199254740991 }, 1); throw 11; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		throw 42;
+	"#;
+	check_traversal_snapshots(source, "array shifts");
+}
+
+#[test]
 fn array_at_uses_captured_length_and_reads_one_live_property() {
 	let source = r#"
 		const at = Array.prototype.at;

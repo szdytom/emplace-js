@@ -37,7 +37,8 @@ const MOVE_TAIL: u8 = 17;
 const DELETE_TRAILING: u8 = 18;
 const INSERT_ITEMS: u8 = 19;
 const WRITE_LENGTH: u8 = 20;
-const RETURN_REMOVED: u8 = 21;
+const RETURN_VALUE: u8 = 21;
+const READ_FIRST: u8 = 22;
 
 pub(crate) enum Step {
 	Pending,
@@ -67,6 +68,8 @@ pub(crate) fn supports(builtin: Builtin) -> bool {
 			| Builtin::ArrayWith
 			| Builtin::ArrayToSpliced
 			| Builtin::ArraySplice
+			| Builtin::ArrayShift
+			| Builtin::ArrayUnshift
 	)
 }
 
@@ -93,11 +96,19 @@ pub(crate) fn start(
 }
 
 fn uses_arguments(method: Builtin) -> bool {
-	method == Builtin::ArrayWith || is_splice(method)
+	matches!(method, Builtin::ArrayWith | Builtin::ArrayUnshift)
+		|| is_splice(method)
 }
 
 fn is_splice(method: Builtin) -> bool {
 	matches!(method, Builtin::ArrayToSpliced | Builtin::ArraySplice)
+}
+
+fn mutates_length(method: Builtin) -> bool {
+	matches!(
+		method,
+		Builtin::ArraySplice | Builtin::ArrayShift | Builtin::ArrayUnshift
+	)
 }
 
 fn operand(heap: &Heap<'_>, id: Id) -> Record {
@@ -169,11 +180,15 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 				return Ok(Step::Pending);
 			}
 			let size = length - skip + index;
-			if method == Builtin::ArraySplice {
+			if mutates_length(method) {
 				if size > crate::array_output::MAX_LENGTH {
 					return Ok(Step::Type);
 				}
-				state.data[PHASE] = COLLECT_REMOVED;
+				state.data[PHASE] = if method == Builtin::ArraySplice {
+					COLLECT_REMOVED
+				} else {
+					MOVE_TAIL
+				};
 				heap.write(id, state);
 				return Ok(Step::Pending);
 			}
@@ -187,6 +202,7 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 				end: start + skip,
 			});
 		}
+		READ_FIRST => Request::Element { receiver, index: 0 },
 		MOVE_TAIL => {
 			let count = length - start - skip;
 			if index != skip && count > 0 {
@@ -198,7 +214,7 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 					reverse: index > skip,
 				});
 			}
-			state.data[PHASE] = prepare_splice_writes(&mut state);
+			state.data[PHASE] = prepare_mutation_writes(&mut state);
 			heap.write(id, state);
 			return Ok(Step::Pending);
 		}
@@ -228,7 +244,16 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			receiver,
 			length: skip,
 		},
-		RETURN_REMOVED => return Ok(Step::Done(heap.read(output))),
+		RETURN_VALUE => {
+			let value = if method == Builtin::ArrayUnshift {
+				let mut value = Record::new(Kind::Operand);
+				Value::Number(skip as f64).encode(&mut value);
+				value
+			} else {
+				operand(heap, output)
+			};
+			return Ok(Step::Done(value));
+		}
 		BUILD_OUTPUT => return build_output(heap, id, state, length),
 		COPY_ELEMENT
 			if method == Builtin::ArrayToSpliced
@@ -319,14 +344,18 @@ fn append_element(
 fn splice_bounds(heap: &Heap<'_>, state: &mut Record, skip: u64) -> u8 {
 	let first = operand(heap, state.edges[ARGUMENTS_OR_OUTPUT]);
 	let second = operand(heap, first.edges[0]);
-	state.edges[ARGUMENTS_OR_OUTPUT] = Id::NONE;
-	state.edges[REPLACEMENT] = second.edges[0];
-	state.edges[UPPER] = second.edges[0];
 	state.set_number(SKIP, skip);
+	prepare_insertions(state, second.edges[0])
+}
+
+fn prepare_insertions(state: &mut Record, items: Id) -> u8 {
+	state.edges[ARGUMENTS_OR_OUTPUT] = Id::NONE;
+	state.edges[REPLACEMENT] = items;
+	state.edges[UPPER] = items;
 	COUNT_INSERTIONS
 }
 
-fn prepare_splice_writes(state: &mut Record) -> u8 {
+fn prepare_mutation_writes(state: &mut Record) -> u8 {
 	let final_length =
 		state.number(LENGTH) - state.number(SKIP) + state.number(INDEX);
 	state.set_number(SKIP, final_length);
@@ -356,14 +385,21 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
 		}
 		CONVERT_LENGTH => {
 			state.edges[LOWER] = Id::NONE;
-			state.set_number(
-				LENGTH,
-				to_length(Value::decode(&value).unwrap().numeric()),
-			);
+			let len = to_length(Value::decode(&value).unwrap().numeric());
+			state.set_number(LENGTH, len);
 			match method {
 				Builtin::ArrayReverse => HAS_LOWER,
 				Builtin::ArrayWith => CONVERT_INDEX,
 				Builtin::ArrayToSpliced | Builtin::ArraySplice => CONVERT_START,
+				Builtin::ArrayShift if len != 0 => {
+					state.set_number(SKIP, 1);
+					READ_FIRST
+				}
+				Builtin::ArrayShift => MOVE_TAIL,
+				Builtin::ArrayUnshift => {
+					let args = state.edges[ARGUMENTS_OR_OUTPUT];
+					prepare_insertions(&mut state, args)
+				}
 				_ => BUILD_OUTPUT,
 			}
 		}
@@ -421,11 +457,11 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
 				as u64;
 			splice_bounds(heap, &mut state, skip)
 		}
-		COLLECT_REMOVED => {
+		COLLECT_REMOVED | READ_FIRST => {
 			state.edges[ARGUMENTS_OR_OUTPUT] = slot;
 			MOVE_TAIL
 		}
-		MOVE_TAIL => prepare_splice_writes(&mut state),
+		MOVE_TAIL => prepare_mutation_writes(&mut state),
 		DELETE_TRAILING => {
 			state.set_number(LENGTH, length - 1);
 			DELETE_TRAILING
@@ -436,7 +472,7 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
 			state.set_number(CHANGE_INDEX, state.number(CHANGE_INDEX) + 1);
 			INSERT_ITEMS
 		}
-		WRITE_LENGTH => RETURN_REMOVED,
+		WRITE_LENGTH => RETURN_VALUE,
 		_ => unreachable!(),
 	};
 	heap.write(id, state);
@@ -462,13 +498,17 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 		&& state.data[SPLICE_APPLIED] <= 1
 		&& (state.data[SPLICE_APPLIED] == 0
 			|| splicing && matches!(phase, COPY_ELEMENT | APPEND_ELEMENT))
-		&& (if splicing && phase >= DELETE_TRAILING {
+		&& (if mutates_length(method)
+			&& matches!(phase, DELETE_TRAILING..=RETURN_VALUE)
+		{
 			state.number(SKIP) <= crate::array_output::MAX_LENGTH
 				&& state.number(CHANGE_INDEX) <= state.number(SKIP)
 		} else {
 			state.number(CHANGE_INDEX) <= length
 				&& state.number(SKIP) <= length - state.number(CHANGE_INDEX)
-				&& (splicing || state.number(SKIP) == 0)
+				&& (splicing
+					|| method == Builtin::ArrayShift
+					|| state.number(SKIP) == 0)
 		})
 		&& match phase {
 			GET_LENGTH | CONVERT_LENGTH => {
@@ -506,7 +546,7 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 							.is_some_and(|arg| is(arg.edges[0], Kind::Operand)))
 			}
 			COUNT_INSERTIONS => {
-				splicing
+				(splicing || method == Builtin::ArrayUnshift)
 					&& output == Id::NONE
 					&& lower == Id::NONE
 					&& index <= u64::from(heap.end())
@@ -517,19 +557,33 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 					&& lower == Id::NONE
 					&& index <= u64::from(heap.end())
 			}
-			MOVE_TAIL..=RETURN_REMOVED => {
-				method == Builtin::ArraySplice
+			READ_FIRST => {
+				method == Builtin::ArrayShift
+					&& output == Id::NONE
 					&& lower == Id::NONE
-					&& is(output, Kind::Operand)
+					&& length != 0
+					&& state.number(SKIP) == 1
+					&& index == 0
+			}
+			MOVE_TAIL..=RETURN_VALUE => {
+				mutates_length(method)
+					&& lower == Id::NONE
+					&& match method {
+						Builtin::ArraySplice => is(output, Kind::Operand),
+						Builtin::ArrayShift => optional(output),
+						_ => output == Id::NONE,
+					}
 					&& index <= u64::from(heap.end())
 			}
 			BUILD_OUTPUT | INVALID_INDEX => {
-				!matches!(method, Builtin::ArrayReverse | Builtin::ArraySplice)
+				!mutates_length(method)
+					&& method != Builtin::ArrayReverse
 					&& output == Id::NONE
 					&& lower == Id::NONE
 			}
 			COPY_ELEMENT | APPEND_ELEMENT => {
-				!matches!(method, Builtin::ArrayReverse | Builtin::ArraySplice)
+				!mutates_length(method)
+					&& method != Builtin::ArrayReverse
 					&& (splicing || length <= u64::from(u32::MAX))
 					&& index <= length
 					&& is(output, Kind::Array)
