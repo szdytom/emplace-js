@@ -338,10 +338,11 @@ pub(crate) enum Op {
 	PromiseElementValue,
 	ImportSpecifierValue,
 	ImportWithValue,
+	EnterLabel,
 }
 
 impl Op {
-	const ALL: [Self; 211] = [
+	const ALL: [Self; 212] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -553,11 +554,21 @@ impl Op {
 		Self::PromiseElementValue,
 		Self::ImportSpecifierValue,
 		Self::ImportWithValue,
+		Self::EnterLabel,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
 		Self::ALL.get(byte as usize).copied()
 	}
+}
+
+pub(crate) fn branch_target(heap: &Heap<'_>, id: Id) -> Option<Op> {
+	let entry = heap.get(id)?;
+	if entry.kind != Kind::Instruction {
+		return None;
+	}
+	Op::decode(entry.data[0])
+		.filter(|op| matches!(op, Op::EnterLabel | Op::EnterLoop))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -703,10 +714,11 @@ enum Task {
 	RegExpLiteral,
 	LabelStart,
 	LabelBody,
+	LabelJump,
 }
 
 impl Task {
-	const ALL: [Self; 140] = [
+	const ALL: [Self; 141] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -847,6 +859,7 @@ impl Task {
 		Self::RegExpLiteral,
 		Self::LabelStart,
 		Self::LabelBody,
+		Self::LabelJump,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -1139,6 +1152,40 @@ impl Compiler<'_, '_> {
 		self.heap.write(slot, instruction);
 	}
 
+	fn link_labelled_body(&mut self, parent: Id, target: Id) {
+		let Some(mut parent) = self.heap.get(parent) else {
+			return;
+		};
+		if parent.data[0] == Task::ForLexicalExit as u8
+			&& let Some(outer) = self.heap.get(parent.edges[0])
+		{
+			parent = outer;
+		}
+		if parent.data[0] == Task::LabelBody as u8 {
+			let entry = parent.edges[2];
+			let mut label = self.heap.read(entry);
+			label.edges[2] = target;
+			self.heap.write(entry, label);
+		}
+	}
+
+	fn emit_label_jump(
+		&mut self,
+		task: Record,
+		target: Id,
+	) -> Result<(), CompileError> {
+		self.heap.require(1)?;
+		self.statement_end()?;
+		let operation = if task.data[1] == 0 {
+			Op::BreakLoop
+		} else {
+			Op::ContinueLoop
+		};
+		self.emit(operation, target, Value::Undefined)?;
+		self.pop(task);
+		Ok(())
+	}
+
 	fn open_loop(
 		&mut self,
 		task: &mut Record,
@@ -1147,6 +1194,7 @@ impl Compiler<'_, '_> {
 		let clones = task.data[LOOP_CLONES] != 0;
 		self.heap.require(2 + reserve + u32::from(clones))?;
 		task.edges[3] = self.append(Op::EnterLoop)?;
+		self.link_labelled_body(task.edges[0], task.edges[3]);
 		if clones {
 			self.append(Op::CloneLoopScope)?;
 		}
@@ -1342,6 +1390,7 @@ impl Compiler<'_, '_> {
 		iterator.data[ASYNC_ITERATION] = task.data[FOR_AWAIT];
 		self.heap.write(start, iterator);
 		let handler = self.append(Op::EnterLoop)?;
+		self.link_labelled_body(task.edges[0], handler);
 		let next = self.append(Op::NextIteration)?;
 		self.set_continue_target(handler, next);
 		task.edges[2] = if lexical {
@@ -3628,20 +3677,26 @@ impl Compiler<'_, '_> {
 					self.replace(id, task, Task::ForStart, 0);
 				}
 				Token::Break | Token::Continue => {
+					self.consume(token);
+					let label = self.token();
+					let continuing = u8::from(symbol == Token::Continue);
+					if label.data[0] == Token::Name as u8 && label.data[1] == 0
+					{
+						task.edges[3] = self.state.edges[TOKEN];
+						task.edges[4] = task.edges[0];
+						task.set_word(8, self.state.word(FUNCTION_DEPTH));
+						self.consume(label);
+						self.replace(id, task, Task::LabelJump, continuing);
+						return Ok(());
+					}
 					if self.state.word(LOOP_DEPTH) == 0
 						&& (symbol == Token::Continue
 							|| self.state.word(SWITCH_DEPTH) == 0)
 					{
 						return Err(CompileError::Syntax(token.word(4)));
 					}
-					self.consume(token);
-					self.statement_end()?;
-					self.append(if symbol == Token::Break {
-						Op::BreakLoop
-					} else {
-						Op::ContinueLoop
-					})?;
-					self.pop(task);
+					task.data[1] = continuing;
+					self.emit_label_jump(task, Id::NONE)?;
 				}
 				_ => {
 					match symbol {
@@ -3691,7 +3746,20 @@ impl Compiler<'_, '_> {
 					self.replace(id, task, Task::Terminator, op as u8);
 				}
 			},
-			Task::LabelStart => {
+			Task::LabelJump if task.edges[2] != Id::NONE => {
+				let link = self.heap.read(task.edges[2]);
+				if link.data[0] == Op::EnterLoop as u8 {
+					self.emit_label_jump(task, task.edges[2])?;
+				} else if link.edges[2] != Id::NONE {
+					task.edges[2] = link.edges[2];
+					self.heap.write(id, task);
+				} else {
+					return Err(CompileError::Syntax(
+						self.heap.read(task.edges[3]).word(4),
+					));
+				}
+			}
+			kind @ (Task::LabelStart | Task::LabelJump) => {
 				if let Some(parent) = self.heap.get(task.edges[4]) {
 					if parent.data[0] == Task::LabelBody as u8
 						&& parent.word(8) == task.word(8)
@@ -3711,9 +3779,23 @@ impl Compiler<'_, '_> {
 						match text::compare_step(self.heap, compare) {
 							None => return Ok(()),
 							Some(core::cmp::Ordering::Equal) => {
-								return Err(CompileError::Syntax(
-									self.heap.read(task.edges[3]).word(4),
-								));
+								if kind == Task::LabelStart {
+									return Err(CompileError::Syntax(
+										self.heap.read(task.edges[3]).word(4),
+									));
+								}
+								if arg == 0 {
+									self.emit_label_jump(
+										task,
+										parent.edges[2],
+									)?;
+								} else {
+									task.edges[1] = Id::NONE;
+									task.edges[2] = parent.edges[2];
+									task.edges[4] = Id::NONE;
+									self.heap.write(id, task);
+								}
+								return Ok(());
 							}
 							Some(_) => task.edges[1] = Id::NONE,
 						}
@@ -3721,11 +3803,25 @@ impl Compiler<'_, '_> {
 					task.edges[4] = parent.edges[0];
 					self.heap.write(id, task);
 				} else {
+					if kind == Task::LabelJump {
+						return Err(CompileError::Syntax(
+							self.heap.read(task.edges[3]).word(4),
+						));
+					}
+					self.heap.require(2)?;
+					task.edges[2] = self.append(Op::EnterLabel)?;
+					self.link_labelled_body(task.edges[0], task.edges[2]);
 					self.push(Task::Statement, 2)?;
 					self.replace(id, task, Task::LabelBody, 0);
 				}
 			}
-			Task::LabelBody => self.pop(task),
+			Task::LabelBody => {
+				self.heap.require(2)?;
+				self.append(Op::LeaveHandler)?;
+				let end = self.append(Op::Nop)?;
+				self.patch(task.edges[2], end);
+				self.pop(task);
+			}
 			Task::TryBody if symbol == Token::Finally => {
 				self.start_finally(id, task)?
 			}
@@ -6946,10 +7042,23 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						&& record.data[CLASS_INITIALIZER_BLOCK] <= 1
 						&& record.data[ENCLOSING_NO_RETURN] <= 1
 				}
-				Task::LabelStart | Task::LabelBody => {
+				Task::LabelStart | Task::LabelBody | Task::LabelJump => {
 					is(record.edges[3], Kind::Token)
 						&& optional(record.edges[1], Kind::TextCompare)
 						&& optional(record.edges[4], Kind::Task)
+						&& match task {
+							Task::LabelStart => record.edges[2] == Id::NONE,
+							Task::LabelBody => {
+								is(record.edges[2], Kind::Instruction)
+							}
+							_ => {
+								record.data[1] <= 1
+									&& optional(
+										record.edges[2],
+										Kind::Instruction,
+									)
+							}
+						}
 				}
 				Task::SwitchClause
 				| Task::SwitchCaseTest
@@ -7267,6 +7376,25 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					}
 					Some(Op::EnterLoop) => {
 						optional(record.edges[2], Kind::Instruction)
+					}
+					Some(Op::EnterLabel) => {
+						record.edges[2] == Id::NONE
+							|| branch_target(heap, record.edges[2]).is_some()
+					}
+					Some(Op::BreakLoop | Op::ContinueLoop) => {
+						record.edges[1] == Id::NONE
+							|| branch_target(heap, record.edges[1]).is_some_and(
+								|target| {
+									target
+										== if record.data[0]
+											== Op::BreakLoop as u8
+										{
+											Op::EnterLabel
+										} else {
+											Op::EnterLoop
+										}
+								},
+							)
 					}
 					Some(Op::NextIteration) => {
 						optional(record.edges[1], Kind::Instruction)

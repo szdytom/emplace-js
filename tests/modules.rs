@@ -355,6 +355,9 @@ fn labelled_statements_preserve_scope_and_reject_duplicate_active_labels() {
 		"outer: outer: ;",
 		"outer: let a;",
 		"outer: function f() {}",
+		"outer: { while (true) continue outer; }",
+		"outer: while (false) { function f() { break outer; } }",
+		"break missing;",
 	] {
 		let mut candidate = Interpreter::new(&mut memory).unwrap();
 		candidate.start_module(source).unwrap();
@@ -366,6 +369,61 @@ fn labelled_statements_preserve_scope_and_reject_duplicate_active_labels() {
 			"{source}"
 		);
 	}
+}
+
+#[test]
+fn labelled_jumps_resume_finally_and_close_only_abandoned_iterators() {
+	let mut memory = vec![0; 256 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter
+		.start_module(
+			"let events = '';
+			function makeIterator() {
+				return {
+					[Symbol.iterator]() { return this; },
+					next() { return { value: 1, done: false }; },
+					return() { events += 'c'; return {}; }
+				};
+			}
+			outer: repeat: for (let i = 0; i < 3; i++) {
+				try {
+					for (const item of makeIterator()) {
+						try {
+							if (i === 0) continue outer;
+							if (i === 1) continue repeat;
+							break outer;
+						} finally { events += 'f'; }
+					}
+					throw 1;
+				} finally { events += 'g'; }
+			}
+			if (events !== 'fcgfcgfcg') throw 2;
+			let result = 39;
+			block: {
+				switch (0) { case 0: ++result; break block; }
+				throw 3;
+			}
+			iter: for (const value of [1, 1]) {
+				try { continue iter; }
+				finally { result += value; }
+			}
+			throw result;",
+		)
+		.unwrap();
+	for _ in 0..1500 {
+		let status = interpreter.step(17);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		interpreter = Interpreter::restore(&mut memory, &image).unwrap();
+	}
+	panic!("labelled jumps did not finish");
 }
 
 #[test]

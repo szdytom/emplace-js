@@ -77,6 +77,7 @@ const ITERATOR_HELPER_HANDLER: u8 = 11;
 const REGEXP_ITERATOR_HANDLER: u8 = 12;
 const PROMISE_REJECTION_HANDLER: u8 = 13;
 const IMPORT_REJECTION_HANDLER: u8 = 14;
+const LABEL_HANDLER: u8 = 15;
 const BINDING_COMPLETE: u8 = 0;
 const HANDLER_RESULT: usize = 1;
 const SWITCH_MATCHED: usize = 1;
@@ -1036,13 +1037,25 @@ fn unwind(heap: &mut Heap<'_>, job: &mut Record) -> Result<(), MemoryError> {
 		}
 		if entry.data[0] == SWITCH_HANDLER {
 			job.edges[STACK] = entry.edges[0];
-			if completion == BREAK_COMPLETION {
+			if completion == BREAK_COMPLETION && job.edges[NATIVE] == Id::NONE {
+				enter_handler(heap, job, entry);
+			}
+			return Ok(());
+		}
+		if entry.data[0] == LABEL_HANDLER {
+			job.edges[STACK] = entry.edges[0];
+			if completion == BREAK_COMPLETION
+				&& job.edges[NATIVE] == entry.edges[4]
+			{
 				enter_handler(heap, job, entry);
 			}
 			return Ok(());
 		}
 		if matches!(entry.data[0], LOOP_HANDLER | BINDING_ITERATOR_HANDLER) {
-			if completion != CONTINUE_COMPLETION
+			let target = job.edges[NATIVE];
+			let matching_loop = entry.data[0] == LOOP_HANDLER
+				&& (target == Id::NONE || target == entry.edges[4]);
+			if !(completion == CONTINUE_COMPLETION && matching_loop)
 				&& let Some(state) =
 					heap.get(entry.edges[0]).and_then(|entry| {
 						crate::iteration::protocol(entry).or_else(|| {
@@ -1056,7 +1069,7 @@ fn unwind(heap: &mut Heap<'_>, job: &mut Record) -> Result<(), MemoryError> {
 				)?;
 				return Ok(());
 			}
-			if entry.data[0] == BINDING_ITERATOR_HANDLER {
+			if !matching_loop {
 				job.edges[STACK] = entry.edges[0];
 				return Ok(());
 			}
@@ -11553,17 +11566,26 @@ fn execute(
 			heap.write(top, value);
 			job.edges[NATIVE] = Id::NONE;
 		}
-		Op::EnterHandler | Op::EnterFinally | Op::EnterLoop => {
+		Op::EnterHandler
+		| Op::EnterFinally
+		| Op::EnterLoop
+		| Op::EnterLabel => {
 			let mut handler = Record::new(Kind::Handler);
 			handler.data[0] = match op {
 				Op::EnterFinally => FINALLY_HANDLER,
 				Op::EnterLoop => LOOP_HANDLER,
+				Op::EnterLabel => LABEL_HANDLER,
 				_ => CATCH_HANDLER,
 			};
 			handler.edges[0] = job.edges[STACK];
 			handler.edges[1] = instruction.edges[1];
 			handler.edges[2] = current_scope(heap, job);
-			handler.edges[3] = instruction.edges[2];
+			if op != Op::EnterLabel {
+				handler.edges[3] = instruction.edges[2];
+			}
+			if matches!(op, Op::EnterLoop | Op::EnterLabel) {
+				handler.edges[4] = job.edges[ACTIVE];
+			}
 			job.edges[STACK] = heap.allocate(handler)?;
 		}
 		Op::LeaveHandler | Op::LeaveLoop => {
@@ -11812,6 +11834,7 @@ fn execute(
 		}
 		Op::BreakLoop | Op::ContinueLoop => {
 			job.data[0] = UNWIND;
+			job.edges[NATIVE] = instruction.edges[1];
 			job.data[EXCEPTION] = if op == Op::BreakLoop {
 				BREAK_COMPLETION
 			} else {
@@ -12695,6 +12718,20 @@ pub(crate) fn valid_stack_slot(heap: &Heap<'_>, id: Id) -> bool {
 		})
 }
 
+fn valid_branch_completion(
+	heap: &Heap<'_>,
+	target: Id,
+	completion: u8,
+) -> bool {
+	target == Id::NONE
+		|| crate::compiler::branch_target(heap, target)
+			== Some(if completion == BREAK_COMPLETION {
+				Op::EnterLabel
+			} else {
+				Op::EnterLoop
+			})
+}
+
 pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	let is = |id, kind| heap.get(id).is_some_and(|entry| entry.kind == kind);
 	let optional = |id, kind| id == Id::NONE || is(id, kind);
@@ -12810,7 +12847,15 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						LINK => {
 							is(record.edges[NATIVE], Kind::ExportResolution)
 						}
-						UNWIND => is(record.edges[NATIVE], Kind::Operand),
+						UNWIND => match record.data[EXCEPTION] {
+							phase
+							@ (BREAK_COMPLETION | CONTINUE_COMPLETION) => valid_branch_completion(
+								heap,
+								record.edges[NATIVE],
+								phase,
+							),
+							_ => is(record.edges[NATIVE], Kind::Operand),
+						},
 						RUN => heap.get(active).is_some_and(|entry| {
 							match Op::decode(entry.data[0]) {
 								Some(
@@ -13179,6 +13224,17 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		Kind::Handler => {
 			stack(record.edges[0])
 				&& match record.data[0] {
+					LOOP_HANDLER => {
+						crate::compiler::branch_target(heap, record.edges[4])
+							== Some(Op::EnterLoop)
+					}
+					LABEL_HANDLER => {
+						crate::compiler::branch_target(heap, record.edges[4])
+							== Some(Op::EnterLabel)
+					}
+					_ => true,
+				}
+				&& match record.data[0] {
 					BINDING_ITERATOR_HANDLER => {
 						optional(record.edges[1], Kind::Instruction)
 					}
@@ -13233,6 +13289,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					| ITERATOR_HELPER_HANDLER
 					| REGEXP_ITERATOR_HANDLER
 					| IMPORT_REJECTION_HANDLER
+					| LABEL_HANDLER
 					| ASYNC_FROM_SYNC_HANDLER => record.edges[3] == Id::NONE,
 					THENABLE_GETTER_HANDLER => {
 						is(record.edges[3], Kind::ThenableLookup)
@@ -13283,11 +13340,15 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								RETURN_COMPLETION => {
 									optional(record.edges[3], Kind::Operand)
 								}
+								phase @ (BREAK_COMPLETION
+								| CONTINUE_COMPLETION) => valid_branch_completion(
+									heap,
+									record.edges[3],
+									phase,
+								),
 								phase => {
-									(matches!(
-										phase,
-										BREAK_COMPLETION | BINDING_COMPLETE
-									) || catchable(phase))
+									(phase == BINDING_COMPLETE
+										|| catchable(phase))
 										&& record.edges[3] == Id::NONE
 								}
 							}
@@ -13297,11 +13358,15 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						RETURN_COMPLETION => {
 							optional(record.edges[3], Kind::Operand)
 						}
-						phase => {
-							(matches!(
+						phase @ (BREAK_COMPLETION | CONTINUE_COMPLETION) => {
+							valid_branch_completion(
+								heap,
+								record.edges[3],
 								phase,
-								0 | BREAK_COMPLETION | CONTINUE_COMPLETION
-							) || catchable(phase))
+							)
+						}
+						phase => {
+							(phase == 0 || catchable(phase))
 								&& record.edges[3] == Id::NONE
 						}
 					},
