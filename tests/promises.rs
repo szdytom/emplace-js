@@ -598,6 +598,46 @@ fn suspended_thenable_getters_restore_their_resolution_and_exception_state() {
 }
 
 #[test]
+fn proxy_thenable_reads_preserve_the_receiver_and_rejection_across_snapshots() {
+	assert_snapshot_result(
+		r#"
+		const marker = {};
+		let order = '';
+		const target = {};
+		const handler = {
+			get(object, key, receiver) {
+				if (object !== target || this !== handler || key !== 'then') throw 1;
+				order += 'g';
+				return function (resolve) {
+					if (this !== receiver) throw 2;
+					order += 'c';
+					resolve(receiver === proxy ? 20 : 22);
+				};
+			}
+		};
+		const proxy = new Proxy(target, handler);
+		const child = Object.create(proxy);
+		const first = Promise.resolve(proxy);
+		if (order !== 'g') throw 3;
+		const a = await first;
+		async function second() { return child; }
+		const b = await second();
+		if (order !== 'gcgc') throw 4;
+		const poisoned = Object.create(new Proxy({}, { get() { throw marker; } }));
+		try { await Promise.resolve(poisoned); throw 5; }
+		catch (error) { if (error !== marker) throw error; }
+		const revoked = Proxy.revocable({}, {});
+		revoked.revoke();
+		try { await revoked.proxy; throw 6; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		throw a + b;
+		"#,
+		512 * 1024,
+		29,
+	);
+}
+
+#[test]
 fn thenable_lookup_and_a_suspended_then_callback_restore_from_snapshots() {
 	let mut memory = [0; 128 * 1024];
 	let mut destination = [0; 128 * 1024];

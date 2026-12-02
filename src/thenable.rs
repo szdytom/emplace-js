@@ -15,8 +15,22 @@ const RECEIVED: u8 = 2;
 
 pub(crate) enum Step {
 	Pending,
-	ReadGetter { getter: Record, receiver: Record },
+	Read(Read),
 	Done(Id),
+}
+
+pub(crate) enum Read {
+	Getter { getter: Record, receiver: Record },
+	Proxy { target: Record, receiver: Record },
+}
+
+impl Read {
+	pub(crate) fn call_slots(&self) -> u32 {
+		match self {
+			Self::Getter { .. } => 5,
+			Self::Proxy { .. } => 10,
+		}
+	}
 }
 
 pub(crate) fn probe(heap: &Heap<'_>, value: Record) -> Option<(Id, Id)> {
@@ -26,7 +40,7 @@ pub(crate) fn probe(heap: &Heap<'_>, value: Record) -> Option<(Id, Id)> {
 	}
 	let owner = heap.read(receiver);
 	let property = object::first_property(owner);
-	(value.data[0] == intrinsic::PROMISE
+	(matches!(value.data[0], intrinsic::PROMISE | intrinsic::PROXY)
 		|| property != Id::NONE
 		|| object::known_prototype(heap, owner) != Id::NONE)
 		.then_some((receiver, property))
@@ -95,6 +109,13 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 		heap.write(id, lookup);
 		return Ok(Step::Done(target));
 	}
+	let owner = lookup.edges[OWNER];
+	if heap.read(owner).kind == Kind::Proxy {
+		return Ok(Step::Read(Read::Proxy {
+			target: object::from_id(heap, owner).unwrap(),
+			receiver: object::from_id(heap, receiver).unwrap(),
+		}));
+	}
 	if let Some(property) = heap.get(lookup.edges[PROPERTY]) {
 		if !object::property_key(property).matches(heap, b"then") {
 			lookup.edges[PROPERTY] = object::next_property(property);
@@ -104,14 +125,14 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 		if let Some(getter) = object::accessor(property)
 			.and_then(|accessor| object::accessor_method(heap, accessor, false))
 		{
-			return Ok(Step::ReadGetter {
+			return Ok(Step::Read(Read::Getter {
 				getter,
 				receiver: object::from_id(heap, receiver).unwrap(),
-			});
+			}));
 		}
 		return finish(heap, id, lookup, object::operand(property));
-	} else if let Some(owner) = heap.get(lookup.edges[OWNER]) {
-		let prototype = object::prototype(heap, owner)?;
+	} else {
+		let prototype = object::prototype(heap, heap.read(owner))?;
 		if let Some(parent) = heap.get(prototype) {
 			lookup.edges[OWNER] = prototype;
 			lookup.edges[PROPERTY] = object::first_property(parent);
@@ -243,8 +264,7 @@ pub(crate) fn valid(heap: &Heap<'_>, lookup: Record) -> bool {
 		}
 		&& object::from_id(heap, lookup.edges[RECEIVER]).is_some()
 		&& (lookup.edges[OWNER] == lookup.edges[RECEIVER]
-			|| object::from_id(heap, lookup.edges[OWNER])
-				.is_some_and(object::stores_properties))
+			|| object::valid_prototype(heap, lookup.edges[OWNER]))
 		&& (lookup.edges[PROPERTY] == Id::NONE
 			|| is(
 				lookup.edges[PROPERTY],

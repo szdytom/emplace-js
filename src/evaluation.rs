@@ -549,8 +549,8 @@ fn return_to_parent(
 			)? {
 				thenable::Step::Pending => return Ok(()),
 				thenable::Step::Done(_) => job.edges[STACK] = Id::NONE,
-				thenable::Step::ReadGetter { getter, receiver } => {
-					heap.require(6)?;
+				thenable::Step::Read(read) => {
+					heap.require(1 + read.call_slots())?;
 					let lookup = job.edges[STACK];
 					let mut finish = Record::new(Kind::Instruction);
 					finish.data[0] = Op::FinishAsyncThenable as u8;
@@ -559,14 +559,7 @@ fn return_to_parent(
 					job.edges[STACK] = Id::NONE;
 					job.edges[NATIVE] = Id::NONE;
 					job.data[0] = RUN;
-					call_thenable_getter(
-						heap,
-						job,
-						Id::NONE,
-						lookup,
-						getter,
-						receiver,
-					)?;
+					read_thenable_method(heap, job, Id::NONE, lookup, read)?;
 					return Ok(());
 				}
 			}
@@ -1900,32 +1893,48 @@ fn drive_thenable(
 	match step {
 		thenable::Step::Pending => Ok(None),
 		thenable::Step::Done(target) => Ok(Some(target)),
-		thenable::Step::ReadGetter { getter, receiver } => {
-			call_thenable_getter(heap, job, frame, lookup, getter, receiver)?;
+		thenable::Step::Read(read) => {
+			read_thenable_method(heap, job, frame, lookup, read)?;
 			Ok(None)
 		}
 	}
 }
 
-fn call_thenable_getter(
+fn read_thenable_method(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
 	frame: Id,
 	lookup: Id,
-	getter: Record,
-	receiver: Record,
+	read: thenable::Read,
 ) -> Result<(), MemoryError> {
-	heap.require(5)?;
+	heap.require(read.call_slots())?;
 	let mut handler = Record::new(Kind::Handler);
 	handler.data[0] = THENABLE_GETTER_HANDLER;
 	handler.edges[0] = job.edges[STACK];
 	handler.edges[1] = job.edges[ACTIVE];
 	handler.edges[2] = frame;
 	handler.edges[3] = lookup;
-	job.edges[STACK] = heap.allocate(handler)?;
+	let rest = heap.allocate(handler)?;
 	let mut resume = Record::new(Kind::Instruction);
 	resume.data[0] = Op::ThenableGetterResult as u8;
-	call_and_resume(heap, job, resume, getter, receiver, None)
+	resume.edges[0] = job.edges[ACTIVE];
+	match read {
+		thenable::Read::Getter { getter, receiver } => {
+			job.edges[STACK] = rest;
+			call_and_resume(heap, job, resume, getter, receiver, None)
+		}
+		thenable::Read::Proxy { target, receiver } => {
+			let key = text::operand(text::ascii(heap, "then")?);
+			request_proxy_builtin(
+				heap,
+				job,
+				resume,
+				rest,
+				intrinsic::Builtin::ReflectGet,
+				&[target, key, receiver],
+			)
+		}
+	}
 }
 
 fn coerce_numeric_text(

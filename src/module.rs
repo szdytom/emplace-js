@@ -1101,7 +1101,7 @@ fn settle_import(
 	let finished = match progress {
 		thenable::Step::Pending => false,
 		thenable::Step::Done(_) => true,
-		thenable::Step::ReadGetter { .. } => unreachable!(),
+		thenable::Step::Read(_) => unreachable!(),
 	};
 	if finished {
 		import.edges[THENABLE_LOOKUP] = Id::NONE;
