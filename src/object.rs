@@ -40,6 +40,7 @@ const DATA_VIEW_PROTOTYPE: usize = 2;
 const ARRAY_BUFFER_PROTOTYPE: usize = 3;
 const BUILTIN_REGISTRY: usize = 4;
 const BUILTIN_OBJECTS: usize = 0;
+const CLOSURE_NAME_KEY: usize = 4;
 const BUILTIN_NEXT: usize = 1;
 const BUILTIN_INSTANCE: usize = 3;
 const BUILTIN_CODE: usize = 4;
@@ -1175,6 +1176,31 @@ pub(crate) fn builtin_registry_entry(heap: &Heap<'_>, index: usize) -> Id {
 		.map_or(Id::NONE, |registry| registry.edges[index])
 }
 
+pub(crate) fn closure_name_key(
+	heap: &mut Heap<'_>,
+) -> Result<Name, MemoryError> {
+	let id = extra_intrinsic(heap, BUILTIN_REGISTRY);
+	let registry = heap.get(id);
+	let cursor = match registry {
+		Some(record) if record.edges[CLOSURE_NAME_KEY] != Id::NONE => {
+			record.edges[CLOSURE_NAME_KEY]
+		}
+		_ => {
+			let cursor = syntax::store_source(heap, "name", 1)?;
+			if let Some(mut record) = registry {
+				record.edges[CLOSURE_NAME_KEY] = cursor;
+				heap.write(id, record);
+			}
+			cursor
+		}
+	};
+	Ok(Name {
+		cursor,
+		offset: 0,
+		length: 4,
+	})
+}
+
 pub(crate) fn set_builtin_registry_entry(
 	heap: &mut Heap<'_>,
 	index: usize,
@@ -1759,7 +1785,15 @@ pub(crate) fn valid_builtin_registry(
 	registry: Record,
 ) -> bool {
 	registry.edges.iter().any(|&id| id != Id::NONE)
-		&& registry.edges[4] == Id::NONE
+		&& (registry.edges[CLOSURE_NAME_KEY] == Id::NONE
+			|| syntax::has_span(heap, registry.edges[CLOSURE_NAME_KEY], 0, 4)
+				&& syntax::span_matches(
+					heap,
+					registry.edges[CLOSURE_NAME_KEY],
+					0,
+					4,
+					b"name",
+				))
 		&& registry.edges[1..4].iter().all(|&id| {
 			id == Id::NONE
 				|| heap.get(id).is_some_and(|entry| entry.kind == Kind::Object)

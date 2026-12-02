@@ -1746,6 +1746,53 @@ fn default_class_declarations_complete_at_the_closing_brace() {
 }
 
 #[test]
+fn imported_hoisted_functions_have_names_before_evaluation() {
+	let mut memory = [0; 96 * 1024];
+	let mut destination = [0; 96 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter
+		.start_named_module(
+			ModuleId(1),
+			r#"
+			import item, { renamed, named } from './functions.js';
+			const name = Object.getOwnPropertyDescriptor(item, 'name');
+			if (name.value !== 'default' || name.writable || name.enumerable ||
+			    !name.configurable || item().next().value !== 20 ||
+			    renamed.name !== 'คำ' || named.name !== 'named') throw 900;
+			throw item().next().value + renamed() + await named();
+			"#,
+		)
+		.unwrap();
+	let request = waiting(run(&mut interpreter, &mut Vec::new(), 1));
+	let mut snapshot = vec![0; interpreter.snapshot_size()];
+	interpreter.capture(&mut snapshot).unwrap();
+	let mut restored =
+		Interpreter::restore(&mut destination, &snapshot).unwrap();
+	restored
+		.provide_module(
+			request,
+			ModuleId(2),
+			r#"
+			import self from './functions.js';
+			if (self.name !== 'default' || self().next().value !== 20) throw 901;
+			export default function* () { yield 20; }
+			function คำ() { return 20; }
+			export { คำ as renamed };
+			export async function named() { return 2; }
+			"#,
+		)
+		.unwrap();
+	let self_request = waiting(run(&mut restored, &mut Vec::new(), 1));
+	restored
+		.provide_module(self_request, ModuleId(2), "")
+		.unwrap();
+	assert_eq!(
+		run(&mut restored, &mut Vec::new(), 1),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
 fn linking_loads_the_graph_before_running_any_module_body() {
 	let mut memory = [0; 32 * 1024];
 	let mut other = [0; 32 * 1024];

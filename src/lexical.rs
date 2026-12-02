@@ -22,6 +22,7 @@ pub(crate) const PRIVATE_ALIAS: u8 = 2;
 const ARGUMENTS_CURSOR: usize = 2;
 const ARGUMENTS_OBJECT: usize = 3;
 const ARGUMENTS_COUNT: usize = 8;
+const DECLARED_FUNCTION_NAME: usize = 3;
 
 pub(crate) const PARENT_SCOPE: usize = 0;
 pub(crate) const BINDINGS: usize = 1;
@@ -144,11 +145,7 @@ pub(crate) fn set_closure_name(
 	function: Id,
 	name: Id,
 ) -> Result<(), MemoryError> {
-	let key = crate::linking::Name {
-		cursor: syntax::store_source(heap, "name", 1)?,
-		offset: 0,
-		length: 4,
-	};
+	let key = object::closure_name_key(heap)?;
 	object::set_data_property(
 		heap,
 		function,
@@ -356,7 +353,7 @@ pub(crate) fn scope_step(
 		heap.require(2)?;
 		assign_value(&mut binding, crate::symbol::create_private(heap)?);
 	} else if definition.data[0] & HOISTED_FUNCTION != 0 {
-		heap.require(2)?;
+		heap.require(4)?;
 		let value = closure(
 			heap,
 			definition.edges[2],
@@ -364,6 +361,11 @@ pub(crate) fn scope_step(
 			definition.data[0] & ASYNC_FUNCTION != 0,
 			None,
 			false,
+		)?;
+		set_closure_name(
+			heap,
+			value.edges[1],
+			definition.edges[DECLARED_FUNCTION_NAME],
 		)?;
 		assign_value(&mut binding, value);
 	} else if definition.data[0] & PARAMETER != 0
@@ -749,20 +751,27 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							) && optional(record.edges[4], Kind::Binding)
 						}
 				} else {
-					record.edges[3] == Id::NONE
-						&& (record.edges[4] == Id::NONE
-							|| record.data[VAR_DECLARATION] != 0
-								&& heap.get(record.edges[4]).is_some_and(
-									|parameter| {
-										parameter.kind == Kind::Declaration
-											&& parameter.data[0] & PARAMETER
-												!= 0
-									},
-								))
+					(record.edges[4] == Id::NONE
+						|| record.data[VAR_DECLARATION] != 0
+							&& heap.get(record.edges[4]).is_some_and(
+								|parameter| {
+									parameter.kind == Kind::Declaration
+										&& parameter.data[0] & PARAMETER != 0
+								},
+							))
 						&& if record.data[0] & HOISTED_FUNCTION != 0 {
 							optional(record.edges[2], Kind::Instruction)
+								&& optional(
+									record.edges[DECLARED_FUNCTION_NAME],
+									Kind::Text,
+								)
+								&& (record.edges[2] == Id::NONE
+									|| record.edges[DECLARED_FUNCTION_NAME]
+										!= Id::NONE)
 						} else {
 							record.edges[2] == Id::NONE
+								&& record.edges[DECLARED_FUNCTION_NAME]
+									== Id::NONE
 						}
 				}
 		}

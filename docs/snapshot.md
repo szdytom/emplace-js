@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 263 |
+| 8 | 4 | Format version, currently 264 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -59,7 +59,7 @@ All payload integers are unsigned unless otherwise specified.
 | 25 | Module task | Current evaluation, static dependency stack or suspended caller, dynamic import, promise reaction, async result promise or async generator state, next parked task, kept-object list | Task type at 0, with evaluation (0), cleanup (1), promise reaction (2), async function or generator (3), and detached module evaluation (4) |
 | 26 | Host completion | Next completion, pending promise | 64-bit completion ID at 0 |
 | 27 | Compiler context | Code instance, current lexical scope instruction, pending constructor body tokens, scope being checked for a declaration, optional private name compilation state | Compilation mode at 0 |
-| 28 | Declaration | Next declaration, name source cursor, import or hoisted function entry, remote name source cursor, linked import binding or parameter declaration copied into a body variable | Declaration state, variable declaration flag at 24, rest parameter flag at 25, implicit arguments binding flag at 26, destructured parameter binding flag at 27, private name binding kind at 28 (1 for a binding and 2 for the second half of a paired accessor), accessor kind with static flag at 29 |
+| 28 | Declaration | Next declaration, name source cursor, import or hoisted function entry, remote name source cursor or hoisted function name text, linked import binding or parameter declaration copied into a body variable | Declaration state, variable declaration flag at 24, rest parameter flag at 25, implicit arguments binding flag at 26, destructured parameter binding flag at 27, private name binding kind at 28 (1 for a binding and 2 for the second half of a paired accessor), accessor kind with static flag at 29 |
 | 29 | Lexical environment | Parent environment, first binding | |
 | 30 | Binding | Next binding, declaration, referenced value or remaining arguments, optional arguments object under construction | Value payload and initialized flag at 32. A pending arguments binding stores the number of copied arguments at 8. |
 | 31 | Scope setup | Next declaration or binding, environment or initializing declaration, argument list or next enclosing environment, argument or parameter binding cursor, partial rest array | Operation at 0, with scope opening (0), binding initialization (1), and per-iteration cloning (2), followed by parameter lookup state |
@@ -247,7 +247,7 @@ All payload integers are unsigned unless otherwise specified.
 | 213 | Promise combinator element | Optional settlement group and result array item | Already called flag at 0 |
 | 214 | Weak collection branch | Two children, optional parent, unused edge, collection | Distinguishing key bit at 0. A detached node has no references. |
 | 215 | Weak collection entry | Weak object or symbol identity, optional conditional WeakMap value operand, optional parent, unused edge, collection | A detached entry has no references. |
-| 216 | Builtin registry | Optional builtin function list, optional Math, JSON, and Reflect objects | |
+| 216 | Builtin registry | Optional builtin function list, optional Math, JSON, and Reflect objects, optional source for the shared function name property key | |
 | 217 | Promise species preparation | Receiver operand, optional constructor operand, optional result capability | Phase at 0 and finally flag at 1 |
 | 218 | Promise finally callback context | Optional species constructor operand, callable operand | |
 

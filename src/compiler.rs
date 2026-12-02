@@ -4839,11 +4839,18 @@ impl Compiler<'_, '_> {
 				self.pop(task);
 			}
 			Task::DeclarationValue if arg & lexical::HOISTED_FUNCTION != 0 => {
-				task.edges[4] = task.edges[1];
+				self.heap.require(3)?;
+				let declaration = task.edges[1];
+				task.edges[4] = declaration;
 				task.edges[1] = Id::NONE;
 				task.data[FUNCTION_ASYNC] =
 					u8::from(arg & lexical::ASYNC_FUNCTION != 0);
 				self.replace(id, task, Task::FunctionStart, 0);
+				self.schedule_function_name(
+					declaration,
+					Name::from_declaration(self.heap.read(declaration)),
+					b"",
+				)?;
 			}
 			Task::DeclarationValue if task.data[CLASS_DECLARATION] != 0 => {
 				let name = (task.data[DEFAULT_EXPORT] == 0).then(|| {
@@ -6988,6 +6995,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								Op::decode(entry.data[0]),
 								Some(Op::PushFunction | Op::CreateClass)
 							)
+							|| entry.kind == Kind::Declaration
+								&& entry.data[0] & lexical::HOISTED_FUNCTION
+									!= 0
 					}) && is(record.edges[2], Kind::TextBuilder)
 				}
 				Task::RegExpLiteral => {
