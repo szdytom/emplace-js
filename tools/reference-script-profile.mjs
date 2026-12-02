@@ -1,6 +1,8 @@
 import { readFileSync, realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { basename, dirname, join } from 'node:path';
+import { Session } from 'node:inspector/promises';
+import { basename, dirname, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { Script, SourceTextModule, SyntheticModule, createContext } from 'node:vm';
 
 const [filename, harnessDirectory, ...requested] = process.argv.slice(2);
@@ -9,7 +11,8 @@ const fixtures = requested.includes('--fixtures');
 const includes = requested.filter(option => !option.startsWith('--'));
 const source = readFileSync(filename, 'utf8');
 const hashbang = /^#![^\n\r\u2028\u2029]*/.exec(source)?.[0].length ?? 0;
-const strictScript = source.slice(0, hashbang) + '\n"use strict";\n' + source.slice(hashbang);
+const strictDirective = '\n"use strict";\n';
+const strictScript = source.slice(0, hashbang) + strictDirective + source.slice(hashbang);
 if (requested[0] === '--parse-negative' || requested[0] === '--parse-positive') {
   const parse = module => {
     try {
@@ -163,7 +166,7 @@ function fixtureLoader(context) {
   };
 }
 
-async function run(module, traced) {
+async function run(module, traced, identifier = filename) {
   const context = createContext();
   const assertions = [];
   const identities = new Map();
@@ -196,7 +199,7 @@ async function run(module, traced) {
     const loader = fixtures ? fixtureLoader(context) : undefined;
     const importModuleDynamically = loader?.importModuleDynamically;
     if (module) {
-      const entry = new SourceTextModule(source, { context, identifier: filename, importModuleDynamically });
+      const entry = new SourceTextModule(source, { context, identifier, importModuleDynamically });
       if (loader) {
         await loader.evaluateEntry(entry);
       } else {
@@ -204,7 +207,7 @@ async function run(module, traced) {
         await entry.evaluate(options);
       }
     } else {
-      new Script(strictScript, { filename, importModuleDynamically }).runInContext(context, options);
+      new Script(strictScript, { filename: identifier, importModuleDynamically }).runInContext(context, options);
     }
     await new Promise(resolve => setImmediate(resolve));
     if (rejection) return { result: 'unhandled-rejection' };
@@ -218,6 +221,38 @@ async function run(module, traced) {
   }
 }
 
+async function guardCoverage(module, guards) {
+  const session = new Session();
+  session.connect();
+  try {
+    await session.post('Profiler.enable');
+    await session.post('Profiler.startPreciseCoverage', { callCount: true, detailed: true });
+    // Use a fresh script origin so V8 recompiles with block counters.
+    const identifier = `${filename}.coverage`;
+    const outcome = await run(module, false, identifier);
+    if (outcome.result !== 'complete') return null;
+    const { result } = await session.post('Profiler.takePreciseCoverage');
+    const url = pathToFileURL(resolve(identifier)).href;
+    const entries = result.filter(script => script.url === url);
+    if (entries.length !== 1) return null;
+    const position = offset => module || offset <= hashbang ? offset : offset - strictDirective.length;
+    let guarded = false;
+    const coverage = entries[0].functions.map(({ ranges }) => {
+      const normalized = ranges.map(({ startOffset, endOffset, count }) => [
+        position(startOffset), position(endOffset), count,
+      ]);
+      const [body, ...blocks] = normalized;
+      guarded ||= body[2] > 0 && blocks.some(([start, end, count]) =>
+        count === 0 && guards.some(guard => guard >= start && guard < end
+          && /^\s*\{?\s*$/.test(source.slice(start, guard))));
+      return normalized;
+    });
+    return guarded ? coverage : null;
+  } finally {
+    session.disconnect();
+  }
+}
+
 const script = await run(false, false);
 const module = await run(true, false);
 const evidence = { script: script.result, module: module.result };
@@ -227,7 +262,18 @@ if (script.result === 'complete' && module.result === 'complete') {
   if (original.result !== 'complete' || adapted.result !== 'complete') {
     evidence.assertions = 'incomplete';
   } else if (!original.assertions.length) {
-    evidence.assertions = 'none';
+    evidence.assertions = adapted.assertions.length ? 'differ' : 'none';
+    if (evidence.assertions === 'none') {
+      const guards = [...source.matchAll(/\bthrow\s+new\s+Test262Error\s*\(/g)];
+      if (asynchronous) guards.push(...source.matchAll(/\$DONE\s*\(\s*[^\s)]/g));
+      if (guards.length) {
+        const offsets = guards.map(guard => guard.index);
+        const scriptCoverage = await guardCoverage(false, offsets);
+        const moduleCoverage = await guardCoverage(true, offsets);
+        evidence.guard_coverage = scriptCoverage && moduleCoverage
+          && JSON.stringify(scriptCoverage) === JSON.stringify(moduleCoverage) ? 'match' : 'differ';
+      }
+    }
   } else if (JSON.stringify(original.assertions) === JSON.stringify(adapted.assertions)) {
     evidence.assertions = 'match';
     evidence.assertion_count = original.assertions.length;

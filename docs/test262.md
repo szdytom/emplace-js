@@ -202,6 +202,12 @@ specifier and attribute rules as the Emplace JS driver. Each reference
 run uses its own module cache and realm.
 Matching nonempty traces allow the original source to run against Emplace
 JS. The manifest records the reference outcome for each attempted case.
+For positive tests that signal failure with a guarded `Test262Error` or
+`$DONE(error)`, the reference driver can compare V8's precise block
+coverage. Both runs must finish successfully, record the same execution
+counts at the same source ranges, and leave a recognized failure branch
+untaken inside an executed function or the entry body. The driver records
+the comparison under `guard_coverage`. [V8 code coverage](https://v8.dev/blog/javascript-code-coverage)
 For parse-negative cases with the early-error sentinel, the reference
 driver compares the parser diagnostics without evaluating the source.
 It probes the Module conversion when both parsers report the same syntax

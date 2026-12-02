@@ -271,6 +271,7 @@ def check_script_probe(engine, file, content, metadata, harness_directory, refer
         reference = (check_script_reference(reference_node, file, source, metadata, harness_directory)
                      if reference_node else None)
         if reference and (reference.get("assertions") == "match"
+                          or reference.get("guard_coverage") == "match"
                           or reference.get("syntax") == "match"
                           or reference.get("syntax_positive") == "match"):
             check = check_source(engine, file, content, metadata, harness_directory, exhaustive)
