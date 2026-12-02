@@ -94,6 +94,8 @@ through the strict-only dynamic function API.
 The runner also checks synchronous runtime negatives for `RangeError`,
 `ReferenceError`, and `TypeError`. It compares the uncaught error class
 against the test metadata.
+The runner supplies a simulated clock that advances one millisecond on
+each read.
 The example starts with 2 MiB of interpreter memory and up to two
 million logical work units per case. If the interpreter reports memory
 or work exhaustion, the Python runner retries once with `--extended`,

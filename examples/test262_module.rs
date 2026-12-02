@@ -374,9 +374,19 @@ fn drive(
 	let mut identities = HashMap::from([((entry.to_owned(), false), ENTRY)]);
 	let mut requested = false;
 	let mut signals = Signals::default();
+	let mut elapsed_ms = 0;
+	let mut clock = || {
+		elapsed_ms += 1;
+		elapsed_ms
+	};
 
 	for _ in 0..limits.ticks {
-		let outcome = interpreter.step_with(STEP_WORK, &mut signals, &BINDINGS);
+		let outcome = interpreter.step_with_clock(
+			STEP_WORK,
+			&mut signals,
+			&BINDINGS,
+			&mut clock,
+		);
 		if signals.sentinel {
 			return Ok("evaluated-sentinel");
 		}
@@ -573,6 +583,13 @@ mod tests {
 		.unwrap();
 
 		for (source, harness, expected) in [
+			(
+				"const start = Date.now();
+				while (Date.now() - start <= 100) {}
+				assert(Date.now() > start);",
+				Harness::Assertions,
+				"complete",
+			),
 			(
 				"$DONOTEVALUATE(); const = 1;",
 				Harness::EarlyError,
