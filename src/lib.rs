@@ -311,7 +311,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 239;
+const VERSION: u32 = 240;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -760,6 +760,8 @@ impl<'mem> Interpreter<'mem> {
 					| Kind::RegExpResult
 					| Kind::RegExpName
 					| Kind::RegExpNameCompile
+					| Kind::RegExpNameCheck
+					| Kind::RegExpNameUpdate
 					| Kind::RegExpOperation
 					| Kind::RegExpInstance => regexp::valid(&heap, record),
 					Kind::Global | Kind::Native => native::valid(&heap, record),

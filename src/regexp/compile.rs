@@ -14,6 +14,7 @@ const MINIMUM: usize = 4;
 const MAXIMUM: usize = 8;
 const SAVED_OFFSET: usize = 12;
 const SCAN_CLASS: usize = 13;
+const NAMES_VALIDATED: usize = 14;
 
 const FLAG_LIST: u8 = 0;
 const PATTERN_BODY: u8 = 1;
@@ -26,6 +27,8 @@ const REFERENCE_IDENTIFIER: u8 = 7;
 const CHECK_CAPTURE_NAME: u8 = 8;
 const RESOLVE_NAME: u8 = 9;
 const SCAN_NAMED_SYNTAX: u8 = 10;
+const CHECK_DUPLICATES: u8 = 11;
+const EXPAND_REFERENCE: u8 = 12;
 const UNKNOWN_NAMES: u8 = 0;
 const IDENTITY_ESCAPE: u8 = 1;
 const NAMED_ESCAPE: u8 = 2;
@@ -37,6 +40,8 @@ const TAIL: usize = 3;
 const LAST_ATOM: usize = 4;
 const LAST_CAPTURES: usize = 4;
 const GROUP_FLAGS: usize = 0;
+const GROUP_HAS_BRANCHES: usize = 1;
+const GROUP_BASE: usize = 8;
 const SET_SYNTAX: &[u8] = b"()[]{}/-\\|";
 const SET_RESERVED: &[u8] = b"&-!#%,:;<=>@`~";
 const SET_RESERVED_PAIRS: &[u8] = b"&!#$%*+,.:;<=>?@^`~";
@@ -86,7 +91,12 @@ fn link(heap: &mut Heap<'_>, from: Id, to: Id) {
 	heap.write(from, node);
 }
 
-fn choice(heap: &mut Heap<'_>, group_id: Id) -> Result<(), MemoryError> {
+fn choice(
+	heap: &mut Heap<'_>,
+	state: Record,
+	mut program: Record,
+) -> Result<(), MemoryError> {
+	let group_id = state.edges[GROUP];
 	let mut group = heap.read(group_id);
 	let other = heap.allocate(Op::Next.instruction())?;
 	link(heap, group.edges[TAIL], group.edges[JOIN]);
@@ -94,12 +104,28 @@ fn choice(heap: &mut Heap<'_>, group_id: Id) -> Result<(), MemoryError> {
 	let mut head = heap.read(choice);
 	head.data[0] = Op::Choice as u8;
 	head.edges[ALTERNATE] = other;
+	head.edges[BRANCH_SCOPE] = group.edges[JOIN];
+	head.edges[PREVIOUS_BRANCH] = program.edges[BRANCHES];
+	head.set_word(BRANCH_BASE, group.word(GROUP_BASE));
+	head.set_word(BRANCH_BOUNDARY, program.word(CAPTURE_COUNT));
+	program.edges[BRANCHES] = choice;
+	heap.write(state.edges[PROGRAM], program);
 	heap.write(choice, head);
 	group.edges[CHOICE] = other;
 	group.edges[TAIL] = other;
 	group.edges[LAST_ATOM] = Id::NONE;
+	group.data[GROUP_HAS_BRANCHES] = 1;
 	heap.write(group_id, group);
 	Ok(())
+}
+
+fn finish_scope(heap: &mut Heap<'_>, group: Record, count: u32) {
+	if group.data[GROUP_HAS_BRANCHES] != 0 {
+		let id = group.edges[JOIN];
+		let mut join = heap.read(id);
+		join.set_word(SCOPE_END, count);
+		heap.write(id, join);
+	}
 }
 
 fn begin_atom(
@@ -191,6 +217,7 @@ fn open_group(
 		GroupKind::Modified { add, remove } => (flags | add) & !remove,
 		_ => flags,
 	};
+	group.set_word(GROUP_BASE, program.word(CAPTURE_COUNT));
 	state.edges[GROUP] = heap.allocate(group)?;
 	Ok(())
 }
@@ -478,23 +505,32 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			return Ok(Step::Invalid);
 		}
 		let reference = state.edges[REFERENCES];
-		if reference == Id::NONE {
+		if state.data[NAMES_VALIDATED] == 0
+			&& program.data[DUPLICATE_NAMES] != 0
+		{
+			state.edges[CLASS_NODE] =
+				names::start_check(heap, program.edges[NAMES])?;
+			finish_scope(heap, group, program.word(CAPTURE_COUNT));
+			state.data[MODE] = CHECK_DUPLICATES;
+		} else if reference == Id::NONE {
 			link(heap, group.edges[TAIL], group.edges[JOIN]);
 			program.data[PROGRAM_READY] = 1;
+			program.edges[BRANCHES] = Id::NONE;
 			heap.write(program_id, program);
 			return Ok(Step::Done(program_id));
-		}
-		let mut node = heap.read(reference);
-		if node.edges[REFERENCE_NAME] != Id::NONE {
-			state.edges[CLASS_NODE] =
-				names::start_lookup(heap, program.edges[NAMES])?;
-			state.data[MODE] = RESOLVE_NAME;
-		} else if node.word(ARGUMENT) > program.word(CAPTURE_COUNT) {
-			return Ok(Step::Invalid);
 		} else {
-			state.edges[REFERENCES] = node.edges[PREVIOUS_REFERENCE];
-			node.edges[PREVIOUS_REFERENCE] = Id::NONE;
-			heap.write(reference, node);
+			let mut node = heap.read(reference);
+			if node.edges[REFERENCE_NAME] != Id::NONE {
+				state.edges[CLASS_NODE] =
+					names::start_lookup(heap, program.edges[NAMES])?;
+				state.data[MODE] = RESOLVE_NAME;
+			} else if node.word(ARGUMENT) > program.word(CAPTURE_COUNT) {
+				return Ok(Step::Invalid);
+			} else {
+				state.edges[REFERENCES] = node.edges[PREVIOUS_REFERENCE];
+				node.edges[PREVIOUS_REFERENCE] = Id::NONE;
+				heap.write(reference, node);
+			}
 		}
 	}
 	heap.write(id, state);
@@ -519,6 +555,7 @@ pub(super) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					))
 				&& record.data[DIGITS] <= 1
 				&& record.data[NAMED_SYNTAX] <= NAMED_ESCAPE
+				&& record.data[NAMES_VALIDATED] <= 1
 				&& (record.data[MODE] != DECIMAL_ESCAPE
 					|| record.word(MINIMUM) != 0)
 				&& match record.data[MODE] {
@@ -530,7 +567,7 @@ pub(super) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					CAPTURE_IDENTIFIER..=CHECK_CAPTURE_NAME => {
 						names::has_parser(heap, record.edges[CLASS_NODE])
 					}
-					RESOLVE_NAME => {
+					RESOLVE_NAME | EXPAND_REFERENCE => {
 						is(
 							heap,
 							record.edges[CLASS_NODE],
@@ -539,6 +576,11 @@ pub(super) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							|node| node.edges[REFERENCE_NAME] != Id::NONE,
 						)
 					}
+					CHECK_DUPLICATES => is(
+						heap,
+						record.edges[CLASS_NODE],
+						Kind::RegExpNameCheck,
+					),
 					SCAN_NAMED_SYNTAX => {
 						record.data[NAMED_SYNTAX] == UNKNOWN_NAMES
 							&& record.data[SCAN_CLASS] <= 1
@@ -558,6 +600,8 @@ pub(super) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		Kind::RegExpGroup => {
 			optional(heap, record.edges[PARENT], Kind::RegExpGroup)
 				&& record.data[GROUP_FLAGS] & !SCOPED_FLAGS == 0
+				&& record.data[GROUP_HAS_BRANCHES] <= 1
+				&& record.word(GROUP_BASE) < heap.end()
 				&& record.edges[CHOICE..=TAIL]
 					.iter()
 					.all(|&id| is(heap, id, Kind::RegExpInstruction))
@@ -755,30 +799,67 @@ fn named_step(
 		}
 		CHECK_CAPTURE_NAME => {
 			let name = names::name(heap, cursor);
-			match names::lookup(heap, cursor, name)? {
-				names::Lookup::Pending => {}
-				names::Lookup::Found(_) => return Ok(false),
-				names::Lookup::Missing => {
-					heap.require(6)?;
-					names::append(heap, &mut program, name)?;
-					open_group(heap, state, program, GroupKind::Capture)?;
-					state.edges[CLASS_NODE] = Id::NONE;
-					state.data[MODE] = PATTERN_BODY;
-				}
-			}
+			let primary = match names::lookup(heap, cursor, name)? {
+				names::Lookup::Pending => return Ok(true),
+				names::Lookup::Found(primary) => primary,
+				names::Lookup::Missing => Id::NONE,
+			};
+			heap.require(6)?;
+			names::append(heap, &mut program, name, primary)?;
+			open_group(heap, state, program, GroupKind::Capture)?;
+			state.edges[CLASS_NODE] = Id::NONE;
+			state.data[MODE] = PATTERN_BODY;
 		}
 		RESOLVE_NAME => {
-			let reference = state.edges[REFERENCES];
-			let mut node = heap.read(reference);
+			let node = heap.read(state.edges[REFERENCES]);
 			match names::lookup(heap, cursor, node.edges[REFERENCE_NAME])? {
 				names::Lookup::Pending => {}
 				names::Lookup::Missing => return Ok(false),
 				names::Lookup::Found(name) => {
-					state.edges[REFERENCES] = node.edges[PREVIOUS_REFERENCE];
-					node.edges[PREVIOUS_REFERENCE] = Id::NONE;
-					node.edges[REFERENCE_NAME] = Id::NONE;
-					node.set_word(ARGUMENT, name.word(names::NUMBER));
-					heap.write(reference, node);
+					let entry = heap.read(name);
+					let duplicates = entry.edges[names::DUPLICATES];
+					let capture = entry.word(names::NUMBER);
+					if duplicates == Id::NONE {
+						resolve_reference(heap, state, node, capture);
+					} else {
+						names::prepare_lookup(heap, cursor, duplicates);
+						state.set_word(MINIMUM, capture);
+						state.data[MODE] = EXPAND_REFERENCE;
+					}
+				}
+			}
+		}
+		EXPAND_REFERENCE => {
+			let reference = state.edges[REFERENCES];
+			let mut node = heap.read(reference);
+			if let Some(entry) = heap.get(names::candidate(heap, cursor)) {
+				let mut candidate = Op::Backreference.instruction();
+				candidate.edges[NEXT] = node.edges[NEXT];
+				candidate.data[LOCAL_FLAGS] = node.data[LOCAL_FLAGS];
+				candidate.set_word(ARGUMENT, entry.word(names::NUMBER));
+				node.edges[NEXT] = heap.allocate(candidate)?;
+				heap.write(reference, node);
+				let group = state.edges[GROUP];
+				let mut root = heap.read(group);
+				if root.edges[TAIL] == reference {
+					root.edges[TAIL] = node.edges[NEXT];
+					heap.write(group, root);
+				}
+				names::prepare_lookup(
+					heap,
+					cursor,
+					entry.edges[names::DUPLICATES],
+				);
+			} else {
+				resolve_reference(heap, state, node, state.word(MINIMUM));
+			}
+		}
+		CHECK_DUPLICATES => {
+			match names::check(heap, cursor, program.edges[BRANCHES]) {
+				names::Check::Pending => {}
+				names::Check::Invalid => return Ok(false),
+				names::Check::Valid => {
+					state.data[NAMES_VALIDATED] = 1;
 					state.edges[CLASS_NODE] = Id::NONE;
 					state.data[MODE] = PATTERN_BODY;
 				}
@@ -790,6 +871,22 @@ fn named_step(
 	Ok(true)
 }
 
+fn resolve_reference(
+	heap: &mut Heap<'_>,
+	state: &mut Record,
+	mut node: Record,
+	capture: u32,
+) {
+	let reference = state.edges[REFERENCES];
+	state.edges[REFERENCES] = node.edges[PREVIOUS_REFERENCE];
+	node.edges[PREVIOUS_REFERENCE] = Id::NONE;
+	node.edges[REFERENCE_NAME] = Id::NONE;
+	node.set_word(ARGUMENT, capture);
+	heap.write(reference, node);
+	state.edges[CLASS_NODE] = Id::NONE;
+	state.data[MODE] = PATTERN_BODY;
+}
+
 fn pattern_step(
 	heap: &mut Heap<'_>,
 	state: &mut Record,
@@ -799,7 +896,7 @@ fn pattern_step(
 	unicode: bool,
 ) -> Result<bool, MemoryError> {
 	match u8::try_from(point).ok() {
-		Some(b'|') => choice(heap, state.edges[GROUP])?,
+		Some(b'|') => choice(heap, *state, program)?,
 		Some(b'(') => {
 			if let Some(name) = named_marker(heap, next) {
 				state.edges[CLASS_NODE] = names::start_parse(heap)?;
@@ -840,6 +937,7 @@ fn pattern_step(
 				return Ok(false);
 			}
 			link(heap, group.edges[TAIL], group.edges[JOIN]);
+			finish_scope(heap, group, program.word(CAPTURE_COUNT));
 			state.edges[GROUP] = group.edges[PARENT];
 		}
 		Some(byte @ (b'*' | b'+' | b'?')) => {

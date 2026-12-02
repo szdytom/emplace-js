@@ -1,6 +1,50 @@
 use emplace_js::{Interpreter, ScriptError, StepStatus, Value};
 
 #[test]
+fn duplicate_regexp_names_share_properties_only_across_disjoint_alternatives() {
+	let mut memory = vec![0; 320 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(r#"
+		const pattern = /^(?<first>z)(?:(?<x>a)|(?<x>b)|(?<x>c))\k<x>$/d;
+		const result = pattern.exec('zcc');
+		if (!result || result.groups.x !== 'c' || result[2] !== undefined ||
+		    result[3] !== undefined || result[4] !== 'c' ||
+		    result.indices.groups.x !== result.indices[4] ||
+		    Object.keys(result.groups).join(',') !== 'first,x') throw 1;
+		if (!pattern.test('zaa') || !pattern.test('zbb') || pattern.test('zab') ||
+		    /(?:(?<x>a)|(?<x>b))\k<x>/.exec('bb')[0] !== 'bb' ||
+		    'b'.replace(/(?<x>a)|(?<x>b)/, '<$<x>>') !== '<b>') throw 2;
+		const repeated = /^(?:(?<x>a)|(?<x>b)|c){2}\k<x>$/.exec('bc');
+		if (!repeated || repeated.groups.x !== undefined) throw 3;
+		if (new RegExp('(?:(?<x>a)b|c)|d(?<x>e)').exec('de').groups.x !== 'e') throw 4;
+		for (const source of ['(?:(?<x>a)|b)(?<x>c)', '(?<x>(?<x>a)|b)', '(?:(?<x>a)|(?<x>b)(?<x>c))']) {
+			try { new RegExp(source); throw 5; }
+			catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+		}
+		throw 42;
+	"#).unwrap();
+	for boundary in 0..1400 {
+		let status = interpreter.step(19);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("duplicate names did not finish");
+}
+
+#[test]
 fn regexp_named_captures_and_forward_references_survive_snapshots() {
 	let mut memory = vec![0; 320 * 1024];
 	let mut destination = vec![0; memory.len()];

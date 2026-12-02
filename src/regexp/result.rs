@@ -16,6 +16,11 @@ const FIND_END: u8 = 0;
 const FIND_START: u8 = 1;
 const COPY: u8 = 2;
 const NAMED: u8 = 3;
+const UPDATE_NAMED: u8 = 4;
+const UPDATE_NAME: usize = 0;
+const PROPERTY: usize = 1;
+const INDEX_PROPERTY: usize = 2;
+const REMAINING: usize = 4;
 
 pub(super) fn start(
 	heap: &mut Heap<'_>,
@@ -107,37 +112,96 @@ fn named_step(
 	let found = index == entry.word(names::NUMBER);
 	let indices = heap.get(state.edges[CHUNK]).map(array::indexed_item);
 	if found {
-		let key = crate::linking::Name::from_text(
-			heap,
-			text::operand(entry.edges[names::NAME_TEXT]),
-		)
-		.unwrap();
-		let groups = groups_object(heap, state.edges[ARRAY]).unwrap();
-		heap.require(1 + u32::from(indices.is_some()))?;
-		object::set_data_property(
-			heap,
-			groups,
-			Id::NONE,
-			key,
-			capture,
-			object::DATA_ATTRIBUTES,
-		)?;
-		if let Some((_, _, pair)) = indices {
-			let groups =
-				groups_object(heap, state.edges[INDICES_ARRAY]).unwrap();
-			object::set_data_property(
+		let primary = entry.edges[names::PRIMARY] == Id::NONE;
+		if primary {
+			let key = crate::linking::Name::from_text(
 				heap,
-				groups,
-				Id::NONE,
-				key,
-				pair,
-				object::DATA_ATTRIBUTES,
-			)?;
+				text::operand(entry.edges[names::NAME_TEXT]),
+			)
+			.unwrap();
+			heap.require(1 + u32::from(indices.is_some()))?;
+			for (array, value) in [
+				(ARRAY, Some(capture)),
+				(INDICES_ARRAY, indices.map(|(_, _, pair)| pair)),
+			] {
+				if let Some(value) = value {
+					let groups =
+						groups_object(heap, state.edges[array]).unwrap();
+					object::set_data_property(
+						heap,
+						groups,
+						Id::NONE,
+						key,
+						value,
+						object::DATA_ATTRIBUTES,
+					)?;
+				}
+			}
+		} else if capture.data[0] == intrinsic::TEXT {
+			let mut update = Record::new(Kind::RegExpNameUpdate);
+			update.edges[UPDATE_NAME] = state.edges[EVENT];
+			for (array, property) in
+				[(ARRAY, PROPERTY), (INDICES_ARRAY, INDEX_PROPERTY)]
+			{
+				if state.edges[array] != Id::NONE {
+					let groups =
+						groups_object(heap, state.edges[array]).unwrap();
+					update.edges[property] =
+						object::first_property(heap.read(groups));
+				}
+			}
+			update.set_word(REMAINING, entry.word(names::ORDINAL));
+			state.edges[EVENT] = heap.allocate(update)?;
+			state.data[MODE] = UPDATE_NAMED;
+			return Ok(());
 		}
 		state.edges[EVENT] = entry.edges[names::NEXT_NAME];
 	}
 	state.edges[WRITER] = next;
 	state.edges[CHUNK] = indices.map_or(Id::NONE, |(next, _, _)| next);
+	Ok(())
+}
+
+fn update_named(
+	heap: &mut Heap<'_>,
+	state: &mut Record,
+) -> Result<(), MemoryError> {
+	let id = state.edges[EVENT];
+	let mut update = heap.read(id);
+	let remaining = update.word(REMAINING);
+	if remaining != 0 {
+		update.edges[PROPERTY] =
+			object::next_property(heap.read(update.edges[PROPERTY]));
+		update.edges[INDEX_PROPERTY] = heap
+			.get(update.edges[INDEX_PROPERTY])
+			.map_or(Id::NONE, object::next_property);
+		update.set_word(REMAINING, remaining - 1);
+		heap.write(id, update);
+		return Ok(());
+	}
+	for (array, item, property) in [
+		(ARRAY, WRITER, PROPERTY),
+		(INDICES_ARRAY, CHUNK, INDEX_PROPERTY),
+	] {
+		if let Some(item_record) = heap.get(state.edges[item]) {
+			let groups = groups_object(heap, state.edges[array]).unwrap();
+			let target = update.edges[property];
+			let key = object::property_key(heap.read(target));
+			let (next, _, value) = array::indexed_item(item_record);
+			object::set_data_property(
+				heap,
+				groups,
+				target,
+				key,
+				value,
+				object::DATA_ATTRIBUTES,
+			)?;
+			state.edges[item] = next;
+		}
+	}
+	state.edges[EVENT] =
+		heap.read(update.edges[UPDATE_NAME]).edges[names::NEXT_NAME];
+	state.data[MODE] = NAMED;
 	Ok(())
 }
 
@@ -199,7 +263,9 @@ pub(super) fn step(
 ) -> Result<Option<Record>, MemoryError> {
 	let mut state = heap.read(id);
 	let group = state.word(GROUP);
-	if state.data[MODE] == NAMED {
+	if state.data[MODE] == UPDATE_NAMED {
+		update_named(heap, &mut state)?;
+	} else if state.data[MODE] == NAMED {
 		if state.edges[EVENT] == Id::NONE {
 			return Ok(object::from_id(heap, state.edges[ARRAY]));
 		}
@@ -274,7 +340,7 @@ pub(super) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	};
 	is(heap, record.edges[ARRAY], Kind::Array)
 		&& optional(heap, record.edges[INDICES_ARRAY], Kind::Array)
-		&& (record.data[MODE] == NAMED
+		&& (matches!(record.data[MODE], NAMED | UPDATE_NAMED)
 			|| optional(heap, record.edges[EVENT], Kind::RegExpCapture))
 		&& match record.data[MODE] {
 			COPY => {
@@ -290,12 +356,19 @@ pub(super) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					&& record.edges[CHUNK] == Id::NONE
 					&& record.data[OFFSET] == 0
 			}
-			NAMED => {
+			NAMED | UPDATE_NAMED => {
 				let output = groups_object(heap, record.edges[ARRAY]);
 				let indices = record.edges[INDICES_ARRAY];
 				let item = heap.get(record.edges[WRITER]);
-				optional(heap, record.edges[EVENT], Kind::RegExpName)
-					&& output.is_some_and(|id| is(heap, id, Kind::Object))
+				(if record.data[MODE] == UPDATE_NAMED {
+					heap.get(record.edges[EVENT]).is_some_and(|update| {
+						update.kind == Kind::RegExpNameUpdate
+							&& (update.edges[INDEX_PROPERTY] != Id::NONE)
+								== (indices != Id::NONE)
+					})
+				} else {
+					optional(heap, record.edges[EVENT], Kind::RegExpName)
+				}) && output.is_some_and(|id| is(heap, id, Kind::Object))
 					&& (indices == Id::NONE
 						|| groups_object(heap, indices)
 							.is_some_and(|id| is(heap, id, Kind::Object)))
@@ -307,4 +380,14 @@ pub(super) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			}
 			_ => false,
 		}
+}
+
+pub(super) fn valid_update(heap: &Heap<'_>, record: Record) -> bool {
+	heap.get(record.edges[UPDATE_NAME]).is_some_and(|name| {
+		name.kind == Kind::RegExpName
+			&& name.edges[names::PRIMARY] != Id::NONE
+			&& record.word(REMAINING) <= name.word(names::ORDINAL)
+	}) && is(heap, record.edges[PROPERTY], Kind::Property)
+		&& optional(heap, record.edges[INDEX_PROPERTY], Kind::Property)
+		&& record.edges[3..].iter().all(|&edge| edge == Id::NONE)
 }
