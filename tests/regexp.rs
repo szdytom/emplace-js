@@ -140,6 +140,62 @@ fn regexp_unicode_set_strings_resume_longest_match_and_shorter_alternatives() {
 }
 
 #[test]
+fn regexp_unicode_emoji_properties_match_sequences_across_snapshots() {
+	let mut memory = vec![0; 256 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter
+		.start_module(
+			r#"
+		const basic = /^\p{Basic_Emoji}$/v;
+		if (!basic.test('😀') || !basic.test('©️') || basic.test('©')) throw 1;
+		if (!/^\p{Emoji_Keycap_Sequence}$/v.test('#️⃣') ||
+		    !/^\p{RGI_Emoji_Modifier_Sequence}$/v.test('👍🏽') ||
+		    !/^\p{RGI_Emoji_Flag_Sequence}$/v.test('🇬🇧') ||
+		    !/^\p{RGI_Emoji_ZWJ_Sequence}$/v.test('👩‍💻')) throw 2;
+		const tag = '\u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}';
+		if (!/^\p{RGI_Emoji_Tag_Sequence}$/v.test(tag) ||
+		    !/^\p{RGI_Emoji}$/v.test(tag) || /^\p{Basic_Emoji}$/v.test(tag)) throw 3;
+		const longest = /\p{RGI_Emoji}/v.exec('👍🏽');
+		const shorter = /^(\p{RGI_Emoji})🏽$/dv.exec('👍🏽');
+		if (longest[0] !== '👍🏽' || shorter[1] !== '👍' ||
+		    shorter.indices[1][1] !== 2) throw 4;
+		const sequences = /[\p{RGI_Emoji}--[\p{Basic_Emoji}]]/v;
+		const intersection = /^[\p{Basic_Emoji}&&\q{©️|a}]$/v;
+		if (sequences.exec('😀👍🏿')[0] !== '👍🏿' ||
+		    !intersection.test('©️') || intersection.test('a')) throw 5;
+		for (const [pattern, flags] of [
+			['\\p{RGI_Emoji}', 'u'],
+			['\\P{RGI_Emoji}', 'v'],
+			['[^\\p{RGI_Emoji}]', 'v'],
+			['\\p{basic_emoji}', 'v'],
+			['[a-\\p{Basic_Emoji}]', 'v']
+		]) {
+			try { new RegExp(pattern, flags); throw 6; }
+			catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+		}
+		throw 42;
+	"#,
+		)
+		.unwrap();
+	for _ in 0..2000 {
+		let status = interpreter.step(29);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &image).unwrap();
+	}
+	panic!("Unicode emoji property matching did not finish");
+}
+
+#[test]
 fn regexp_match_all_iterator_preserves_species_and_abrupt_completion() {
 	let mut memory = vec![0; 512 * 1024];
 	let mut destination = vec![0; memory.len()];

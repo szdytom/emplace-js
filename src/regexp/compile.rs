@@ -321,6 +321,7 @@ fn unicode_property(
 	heap: &Heap<'_>,
 	position: Position,
 	negated: bool,
+	allow_strings: bool,
 ) -> Option<(Character, Position)> {
 	let (b'{', mut cursor) = position.ascii(heap)? else {
 		return None;
@@ -330,11 +331,20 @@ fn unicode_property(
 	for length in 0..=name.len() {
 		let (byte, next) = cursor.ascii(heap)?;
 		if byte == b'}' {
-			let value =
-				unicode::property(core::str::from_utf8(&name[..length]).ok()?)?;
+			let name = core::str::from_utf8(&name[..length]).ok()?;
+			let (kind, value) = if let Some(value) = unicode::property(name) {
+				(CharacterKind::Property, value)
+			} else if allow_strings && !negated {
+				(
+					CharacterKind::StringProperty,
+					u32::from(unicode_strings::property(name)?),
+				)
+			} else {
+				return None;
+			};
 			return Some((
 				Character {
-					kind: CharacterKind::Property,
+					kind,
 					negated,
 					value,
 				},
@@ -360,7 +370,12 @@ fn escape(
 	let (symbol, next) = position.read(heap, unicode)?;
 	let byte = u8::try_from(symbol).ok().filter(u8::is_ascii);
 	if unicode && matches!(byte, Some(b'p' | b'P')) {
-		return unicode_property(heap, next, byte == Some(b'P'));
+		return unicode_property(
+			heap,
+			next,
+			byte == Some(b'P'),
+			flags & UNICODE_SETS != 0,
+		);
 	}
 	let class_kind = match byte {
 		Some(b'd' | b'D') => Some(CharacterKind::Digit),
@@ -1118,8 +1133,8 @@ fn pattern_step(
 			} else {
 				heap.require(3)?;
 				let mut node = Op::Class.instruction();
-				node.edges[ALTERNATE] =
-					heap.allocate(character.node(0, Id::NONE))?;
+				let class = heap.allocate(character.node(0, Id::NONE))?;
+				class_set::populate_class(heap, &mut node, class);
 				node
 			};
 			atom(heap, *state, program, node, true)?;

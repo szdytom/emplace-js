@@ -11,6 +11,7 @@ mod result;
 mod search;
 mod symbol_match;
 mod unicode;
+mod unicode_strings;
 
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::intrinsic::{self, Builtin};
@@ -575,6 +576,7 @@ enum CharacterKind {
 	Word,
 	Space,
 	Property,
+	StringProperty,
 }
 
 #[derive(Clone, Copy)]
@@ -594,6 +596,9 @@ impl Character {
 	}
 
 	fn node(self, end: u32, next: Id) -> Record {
+		if matches!(self.kind, CharacterKind::StringProperty) {
+			return class_set::property_literal(self.value as u8);
+		}
 		let mut range = Record::new(Kind::RegExpRange);
 		range.edges[0] = next;
 		range.data[0] = self.kind as u8;

@@ -13,6 +13,7 @@ const OFFSET: usize = 0;
 const WIDTH: usize = 4;
 const CONSUMED: usize = 8;
 const LAST_POINT: usize = 12;
+const PROPERTY_NODE: usize = 16;
 
 pub(super) enum Step {
 	Pending,
@@ -38,6 +39,19 @@ pub(super) fn start(
 	heap.allocate(state)
 }
 
+pub(super) fn can_start(
+	heap: &Heap<'_>,
+	node: Record,
+	first: Option<u32>,
+) -> bool {
+	class_set::property_id(heap, node.edges[ALTERNATE]).is_none()
+		|| first
+			.and_then(|point| {
+				unicode_strings::advance(unicode_strings::ROOT, point)
+			})
+			.is_some()
+}
+
 fn position(endpoint: Record) -> Position {
 	Position {
 		chunk: endpoint.edges[CHUNK],
@@ -57,12 +71,22 @@ pub(super) fn step(
 	let endpoint_id = state.edges[ENDPOINT];
 	let endpoint = heap.read(endpoint_id);
 	let width = endpoint.word(WIDTH);
+	let property = class_set::property_id(heap, node.edges[ALTERNATE]);
 	match state.data[0] {
 		SCAN => {
 			if width < node.word(ARGUMENT)
 				&& let Some((point, after)) =
 					position(endpoint).read(heap, true)
-			{
+				&& let Some(property_node) = if property.is_some() {
+					let from = if width == 0 {
+						unicode_strings::ROOT
+					} else {
+						endpoint.word(PROPERTY_NODE) as u16
+					};
+					unicode_strings::advance(from, point)
+				} else {
+					Some(0)
+				} {
 				let mut next = Record::new(Kind::RegExpSetEndpoint);
 				next.edges[PREVIOUS] = endpoint_id;
 				next.edges[CHUNK] = after.chunk;
@@ -73,6 +97,7 @@ pub(super) fn step(
 					endpoint.word(CONSUMED) + 1 + u32::from(point > 0xffff),
 				);
 				next.set_word(LAST_POINT, point);
+				next.set_word(PROPERTY_NODE, u32::from(property_node));
 				state.edges[ENDPOINT] = heap.allocate(next)?;
 			} else {
 				state.data[0] = TEST;
@@ -81,17 +106,28 @@ pub(super) fn step(
 			Ok(Step::Pending)
 		}
 		TEST => {
-			match class_set::match_step(
-				heap,
-				&mut state.edges[MATCH],
-				node.edges[ALTERNATE],
-				class_set::Candidate {
-					start: input,
-					width,
-					first,
-				},
-				flags,
-			)? {
+			let matched = if let Some(property) = property {
+				Some(
+					width != 0
+						&& unicode_strings::contains(
+							endpoint.word(PROPERTY_NODE) as u16,
+							property,
+						),
+				)
+			} else {
+				class_set::match_step(
+					heap,
+					&mut state.edges[MATCH],
+					node.edges[ALTERNATE],
+					class_set::Candidate {
+						start: input,
+						width,
+						first,
+					},
+					flags,
+				)?
+			};
+			match matched {
 				None => {}
 				Some(true) => state.data[0] = MATCHED,
 				Some(false) if endpoint.edges[PREVIOUS] != Id::NONE => {
@@ -139,6 +175,7 @@ pub(super) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			let width = record.word(WIDTH);
 			let consumed = record.word(CONSUMED);
 			position(record).valid(heap)
+				&& unicode_strings::valid_node(record.word(PROPERTY_NODE))
 				&& if let Some(previous) = heap.get(record.edges[PREVIOUS]) {
 					previous.kind == Kind::RegExpSetEndpoint
 						&& previous.word(WIDTH).checked_add(1) == Some(width)

@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 267 |
+| 8 | 4 | Format version, currently 268 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -252,11 +252,11 @@ All payload integers are unsigned unless otherwise specified.
 | 218 | Promise finally callback context | Optional species constructor operand, callable operand | |
 | 219 | RegExp Unicode set compiler | Optional containing set frame, partial set expression, root class instruction if this is the outermost frame, optional string literal under construction, optional preceding string alternatives | Expression mode at 0, pending operator operand at 1, nested complement flag at 2 |
 | 220 | RegExp Unicode set expression | Left and right operands, each a set expression, character range list, string literal, or empty | Operation at 0 with union (2), intersection (3), subtraction (4), or complement (5), string membership flag at 1, 32-bit maximum code point count at 4 |
-| 221 | RegExp Unicode set match frame | Optional parent frame, current set expression, optional character range or string unit cursor, optional matching input chunk | Operand selection or application phase at 0, Boolean result at 1, input chunk offset at 2 |
-| 222 | RegExp Unicode set string | First and last code point | 32-bit code point count at 4 |
+| 221 | RegExp Unicode set match frame | Optional parent frame, current set expression, optional character range or string unit cursor, optional matching input chunk | Operand selection or application phase at 0, Boolean result at 1, input chunk offset at 2, optional 32-bit Unicode property trie node and remaining code points at 4 and 8 |
+| 222 | RegExp Unicode set string | Optional first and last code point for a literal string | Unicode string property identifier at 0 (zero for a literal), 32-bit maximum code point count at 4 |
 | 223 | RegExp Unicode set string unit | Optional next code point | 32-bit code point at 4 |
 | 224 | RegExp Unicode set candidate | Candidate endpoint, optional set match frame, optional control frame saved while backtracking | Input scan, membership test, or match phase at 0 |
-| 225 | RegExp Unicode set endpoint | Previous endpoint, input chunk | Input chunk offset at 0, 32-bit code point count at 4, consumed UTF-16 code unit count at 8, and last code point at 12 |
+| 225 | RegExp Unicode set endpoint | Previous endpoint, input chunk | Input chunk offset at 0, 32-bit code point count at 4, consumed UTF-16 code unit count at 8, last code point at 12, and optional Unicode property trie node at 16 |
 
 ## Evaluation state
 

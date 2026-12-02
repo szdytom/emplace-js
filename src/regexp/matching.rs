@@ -355,6 +355,9 @@ fn match_class_strings(
 	let input = input_cursor(*position);
 	let state = position.edges[SCAN_OR_NEXT_CHOICE];
 	if state == Id::NONE {
+		if !class_strings::can_start(heap, node, first) {
+			return Ok(Some(false));
+		}
 		position.edges[SCAN_OR_NEXT_CHOICE] =
 			class_strings::start(heap, input)?;
 		position.data[SCAN] = CLASS_STRINGS;

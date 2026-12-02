@@ -10,6 +10,7 @@ const STRING: usize = 3;
 const ALTERNATIVES: usize = 4;
 const MAY_CONTAIN_STRINGS: usize = 1;
 const MAX_WIDTH: usize = 4;
+const PROPERTY_ID: usize = 0;
 
 const EMPTY: u8 = 0;
 const SINGLE: u8 = 1;
@@ -25,6 +26,8 @@ const RESULT: usize = 1;
 const RANGE_CURSOR: usize = 2;
 const TEXT_CURSOR: usize = 3;
 const TEXT_OFFSET: usize = 2;
+const PROPERTY_NODE: usize = 4;
+const PROPERTY_REMAINING: usize = 8;
 const READ_LEFT: u8 = 0;
 const APPLY_LEFT: u8 = 1;
 const READ_RIGHT: u8 = 2;
@@ -89,6 +92,33 @@ fn contents(heap: &Heap<'_>, id: Id) -> (u32, bool) {
 		}
 		_ => unreachable!(),
 	}
+}
+
+pub(super) fn property_literal(id: u8) -> Record {
+	let mut literal = Record::new(Kind::RegExpSetString);
+	literal.data[PROPERTY_ID] = id;
+	literal.set_word(MAX_WIDTH, unicode_strings::width(id).unwrap());
+	literal
+}
+
+pub(super) fn property_id(heap: &Heap<'_>, literal: Id) -> Option<u8> {
+	heap.get(literal)
+		.filter(|literal| {
+			literal.kind == Kind::RegExpSetString
+				&& literal.data[PROPERTY_ID] != 0
+		})
+		.map(|literal| literal.data[PROPERTY_ID])
+}
+
+pub(super) fn populate_class(heap: &Heap<'_>, class: &mut Record, value: Id) {
+	let (width, strings) = contents(heap, value);
+	class.edges[ALTERNATE] = value;
+	class.data[CLASS_SET_NODE] = if strings {
+		2
+	} else {
+		u8::from(is(heap, value, Kind::RegExpSetExpression))
+	};
+	class.set_word(ARGUMENT, width);
 }
 
 fn accepts_operand(frame: Record, range: bool) -> bool {
@@ -156,20 +186,14 @@ pub(super) fn compile(
 			return Ok(Compile::Invalid);
 		}
 		let value = frame.edges[EXPRESSION];
-		let (width, strings) = contents(heap, value);
+		let (_, strings) = contents(heap, value);
 		if parent == Id::NONE {
 			let instruction = frame.edges[INSTRUCTION];
 			let mut class = heap.read(instruction);
 			if strings && class.data[NEGATED] != 0 {
 				return Ok(Compile::Invalid);
 			}
-			class.edges[ALTERNATE] = value;
-			class.data[CLASS_SET_NODE] = if strings {
-				2
-			} else {
-				u8::from(is(heap, value, Kind::RegExpSetExpression))
-			};
-			class.set_word(ARGUMENT, width);
+			populate_class(heap, &mut class, value);
 			heap.write(instruction, class);
 			return Ok(Compile::Close(after));
 		}
@@ -337,6 +361,7 @@ fn receive(heap: &mut Heap<'_>, id: Id, mut frame: Record, result: bool) {
 	frame.data[RESULT] = u8::from(result);
 	frame.edges[RANGE_CURSOR] = Id::NONE;
 	frame.edges[TEXT_CURSOR] = Id::NONE;
+	frame.set_word(PROPERTY_REMAINING, 0);
 	heap.write(id, frame);
 }
 
@@ -355,6 +380,15 @@ fn string_match(
 	candidate: Candidate,
 	flags: u8,
 ) -> Option<bool> {
+	if literal.data[PROPERTY_ID] != 0 {
+		return property_match(
+			heap,
+			id,
+			frame,
+			literal.data[PROPERTY_ID],
+			candidate,
+		);
+	}
 	if literal.word(MAX_WIDTH) != candidate.width {
 		return Some(false);
 	}
@@ -387,6 +421,48 @@ fn string_match(
 	frame.edges[TEXT_CURSOR] = after.chunk;
 	frame.data[TEXT_OFFSET] = after.offset;
 	heap.write(id, frame);
+	None
+}
+
+fn property_match(
+	heap: &mut Heap<'_>,
+	frame_id: Id,
+	mut frame: Record,
+	property: u8,
+	candidate: Candidate,
+) -> Option<bool> {
+	let remaining = frame.word(PROPERTY_REMAINING);
+	let (input, node, remaining) = if remaining == 0 {
+		if candidate.width == 0
+			|| candidate.width > unicode_strings::width(property).unwrap()
+		{
+			return Some(false);
+		}
+		(candidate.start, unicode_strings::ROOT, candidate.width)
+	} else {
+		(
+			Position {
+				chunk: frame.edges[TEXT_CURSOR],
+				offset: frame.data[TEXT_OFFSET],
+			},
+			frame.word(PROPERTY_NODE) as u16,
+			remaining,
+		)
+	};
+	let Some((point, next)) = input.read(heap, true) else {
+		return Some(false);
+	};
+	let Some(node) = unicode_strings::advance(node, point) else {
+		return Some(false);
+	};
+	if remaining == 1 {
+		return Some(unicode_strings::contains(node, property));
+	}
+	frame.edges[TEXT_CURSOR] = next.chunk;
+	frame.data[TEXT_OFFSET] = next.offset;
+	frame.set_word(PROPERTY_NODE, u32::from(node));
+	frame.set_word(PROPERTY_REMAINING, remaining - 1);
+	heap.write(frame_id, frame);
 	None
 }
 
@@ -492,6 +568,15 @@ pub(super) fn valid_expression(heap: &Heap<'_>, id: Id) -> bool {
 pub(super) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	match record.kind {
 		Kind::RegExpSetString => {
+			if let Some(width) =
+				unicode_strings::width(record.data[PROPERTY_ID])
+			{
+				return record.word(MAX_WIDTH) == width
+					&& record.edges.iter().all(|&edge| edge == Id::NONE);
+			}
+			if record.data[PROPERTY_ID] != 0 {
+				return false;
+			}
 			let mut cursor = record.edges[0];
 			let mut last = Id::NONE;
 			let count = record.word(MAX_WIDTH);
@@ -572,8 +657,24 @@ pub(super) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							record.edges[RANGE_CURSOR],
 							Kind::RegExpSetUnit,
 						)))
-				&& if is(heap, record.edges[RANGE_CURSOR], Kind::RegExpSetUnit)
-				{
+				&& if record.word(PROPERTY_REMAINING) != 0 {
+					record.edges[RANGE_CURSOR] == Id::NONE
+						&& matches!(record.data[PHASE], READ_LEFT | READ_RIGHT)
+						&& record.word(PROPERTY_REMAINING)
+							<= unicode_strings::MAX_WIDTH
+						&& unicode_strings::valid_node(
+							record.word(PROPERTY_NODE),
+						)
+						&& syntax::valid_cursor(
+							heap,
+							record.edges[TEXT_CURSOR],
+							record.data[TEXT_OFFSET],
+						)
+				} else if is(
+					heap,
+					record.edges[RANGE_CURSOR],
+					Kind::RegExpSetUnit,
+				) {
 					syntax::valid_cursor(
 						heap,
 						record.edges[TEXT_CURSOR],
