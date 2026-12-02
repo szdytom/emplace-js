@@ -894,6 +894,115 @@ fn reflect_construct_resumes_arguments_and_preserves_new_target() {
 }
 
 #[test]
+fn private_class_fields_preserve_brands_and_values_across_snapshots() {
+	let source = r#"
+		class Counter {
+			constructor(value) { this.#value = value; }
+			increase() { return (this.#value += 2); }
+			static read(receiver) { return receiver?.#value; }
+			static has(receiver) { return #value in receiver; }
+			static get total() { return Counter.#total; }
+			makeNested() {
+				return class {
+					#inner = 3;
+					read(receiver) { return receiver.#value + this.#inner; }
+				};
+			}
+			#\u0076alue;
+			#callback = function () { return this.#value; };
+			call() { return this.#callback(); }
+			static #total = 40;
+			static { this.#total += 2; }
+		}
+		const value = new Counter(40);
+		const Nested = value.makeNested();
+		if (Counter.read(null) !== undefined || Counter.total !== 42 ||
+		    new Nested().read(value) !== 43) throw 1;
+		const imitation = Object.create(value);
+		if (!Counter.has(value) || Counter.has(imitation) ||
+		    Counter.has(Counter.prototype) || Reflect.ownKeys(value).length !== 0 ||
+		    Object.getOwnPropertySymbols(Counter).length !== 0) throw 2;
+		for (const probe of [
+			() => Counter.read(imitation), () => Counter.read(1), () => Counter.has(1),
+		]) {
+			try { probe(); throw 3; }
+			catch (error) { if (!(error instanceof TypeError)) throw error; }
+		}
+		Object.freeze(value);
+		if (value.increase() !== 42 || value.call() !== 42 ||
+		    !Object.isFrozen(value)) throw 4;
+		const make = () => class {
+			#value = 1;
+			static has(receiver) { return #value in receiver; }
+		};
+		const A = make(), B = make();
+		if (A.has(new B()) || B.has(new A()) || !A.has(new A())) throw 5;
+		const object = Object.freeze({});
+		let initialized = 0;
+		class Parent { constructor() { return object; } }
+		class Child extends Parent {
+			#value = (initialized += 1);
+			static read(value) { return value.#value; }
+		}
+		if (new Child() !== object || Child.read(object) !== 1) throw 6;
+		try { new Child(); throw 7; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		if (initialized !== 2) throw 8;
+		throw value.call();
+	"#;
+	let mut memory = vec![0; 256 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1500 {
+		let status = interpreter.step(17);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter =
+			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("private field evaluation did not finish");
+}
+
+#[test]
+fn private_names_require_a_unique_visible_declaration() {
+	for source in [
+		"class C { #x; static #x; }",
+		r"class C { #x; #\u0078; }",
+		"class C { #constructor; }",
+		"class C { #1; }",
+		"class C { #; }",
+		"class C { m() { return this.#missing; } }",
+		"({}).#x;",
+		"class C { #x; m() { return #x; } }",
+		"class C { #x; m() { delete this.#x; } }",
+		"class C { #x; m() { delete this?.#x; } }",
+		"class C { #x; m() { super.#x; } }",
+		"class C { #x; m() { this?.#x = 1; } }",
+		"class C extends (x.#x) { #x; }",
+	] {
+		let mut memory = [0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		let result = drive(&mut interpreter);
+		assert!(
+			matches!(result, StepStatus::Failed(ScriptError::Syntax { .. })),
+			"{source}: {result:?}"
+		);
+	}
+}
+
+#[test]
 fn derived_receiver_is_shared_with_arrows_and_direct_eval() {
 	let source = r#"
 		let calls = 0;

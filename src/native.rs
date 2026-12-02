@@ -4150,7 +4150,9 @@ fn integrity_level(
 					restricted |= object::WRITABLE;
 				}
 				let flags = object::attributes(property);
-				if flags & restricted != 0 {
+				if flags & restricted != 0
+					&& !object::property_key(property).is_private(heap)
+				{
 					if checking {
 						return rejected;
 					}

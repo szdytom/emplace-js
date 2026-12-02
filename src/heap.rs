@@ -195,6 +195,9 @@ pub(crate) enum Kind {
 	BigIntBitwise = 167,
 	BigIntShift = 168,
 	BigIntTruncate = 169,
+	PrivateCompile = 170,
+	PrivateContext = 171,
+	PrivateCheck = 172,
 }
 
 impl Kind {
@@ -369,6 +372,9 @@ impl Kind {
 			167 => Self::BigIntBitwise,
 			168 => Self::BigIntShift,
 			169 => Self::BigIntTruncate,
+			170 => Self::PrivateCompile,
+			171 => Self::PrivateContext,
+			172 => Self::PrivateCheck,
 			_ => return None,
 		})
 	}

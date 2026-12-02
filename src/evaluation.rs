@@ -1982,6 +1982,10 @@ fn index_property(
 		return Ok(());
 	}
 	if let Some(key) = PropertyKey::from_operand(heap, index) {
+		if key.is_private(heap) && !object::stores_properties(base) {
+			raise_runtime(heap, job, TYPE);
+			return Ok(());
+		}
 		if base.data[0] == intrinsic::ARRAY
 			&& write
 			&& key.matches(heap, b"length")
@@ -2910,6 +2914,7 @@ fn object_property(
 	key: impl Into<PropertyKey>,
 ) -> Result<(), MemoryError> {
 	let key = key.into();
+	let private = key.is_private(heap);
 	let input = heap.read(target_id);
 	let (target, receiver) = if input.kind == Kind::SuperReference {
 		let Some(mut target) = object::from_id(heap, input.edges[1]) else {
@@ -3016,8 +3021,11 @@ fn object_property(
 			intrinsic::PRIMITIVE => crate::number::prototype(heap)?,
 			_ => target.edges[1],
 		};
-		job.edges[NATIVE] =
-			object::prepare_search(heap, owner, read || assignment)?;
+		job.edges[NATIVE] = object::prepare_search(
+			heap,
+			owner,
+			!private && (read || assignment),
+		)?;
 		return Ok(());
 	} else {
 		match object::search(heap, frame, key)? {
@@ -3026,6 +3034,10 @@ fn object_property(
 			object::Search::Missing => Id::NONE,
 		}
 	};
+	if private && property == Id::NONE {
+		raise_runtime(heap, job, TYPE);
+		return Ok(());
+	}
 	let id = job.edges[STACK];
 	if let Some(accessor) = heap.get(property).and_then(object::accessor) {
 		if read
@@ -4555,6 +4567,7 @@ pub(crate) fn has_property(
 ) -> Result<PropertyPresence, MemoryError> {
 	use PropertyPresence::{Absent, Pending, Present, Uninitialized};
 	let property_key = PropertyKey::from_operand(heap, key).unwrap();
+	let own = own || property_key.is_private(heap);
 	let name = property_key.name();
 	let target = owner.edges[1];
 	let empty = Record::new(Kind::Operand);
@@ -10458,7 +10471,9 @@ fn execute(
 			let implementation = heap.read(job.edges[STACK]);
 			let class = heap.read(implementation.edges[0]);
 			let mut function = heap.read(class.edges[1]);
-			function.edges[0] = heap.read(implementation.edges[1]).edges[0];
+			let implementation_function = heap.read(implementation.edges[1]);
+			function.edges[..2]
+				.copy_from_slice(&implementation_function.edges[..2]);
 			crate::class::set_explicit_constructor(heap, function);
 			heap.write(class.edges[1], function);
 			job.edges[STACK] = implementation.edges[0];

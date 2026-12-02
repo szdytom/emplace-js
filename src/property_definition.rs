@@ -75,7 +75,12 @@ pub(crate) fn start_data(
 	state.edges[KEY] = key;
 	state.edges[NEW_VALUE] = heap.allocate(value)?;
 	state.data[PRESENT] = DATA_FIELDS | object::DATA_ATTRIBUTES;
-	state.data[ATTRIBUTES] = object::DATA_ATTRIBUTES;
+	state.data[ATTRIBUTES] =
+		if definition_key(heap, key).unwrap().is_private(heap) {
+			object::WRITABLE
+		} else {
+			object::DATA_ATTRIBUTES
+		};
 	state.data[FIELD] = DESCRIPTOR_FIELDS.len() as u8;
 	heap.allocate(state)
 }
@@ -552,14 +557,17 @@ fn check_ordinary(
 	key: PropertyKey,
 ) -> Result<Step, MemoryError> {
 	let cursor = state.edges[CURSOR];
+	let private = key.is_private(heap);
 	let property = match object::search(heap, cursor, key)? {
 		object::Search::Pending => return Ok(Step::Pending),
 		object::Search::Missing
-			if !object::is_extensible(heap.read(state.edges[TARGET])) =>
+			if !private
+				&& !object::is_extensible(heap.read(state.edges[TARGET])) =>
 		{
 			return Ok(Step::Done(false));
 		}
 		object::Search::Missing => return write(heap, *state, key, Id::NONE),
+		object::Search::Found(_) if private => return Ok(Step::Done(false)),
 		object::Search::Found(property) => property,
 	};
 	check_current(heap, state, key, property)

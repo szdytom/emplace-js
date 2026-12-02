@@ -150,6 +150,10 @@ impl PropertyKey {
 		matches!(self, Self::Symbol(id) if crate::symbol::has_well_known_index(heap.read(id), index))
 	}
 
+	pub(crate) fn is_private(self, heap: &Heap<'_>) -> bool {
+		matches!(self, Self::Symbol(id) if crate::symbol::is_private(heap, id))
+	}
+
 	pub(crate) fn matches(self, heap: &Heap<'_>, value: &[u8]) -> bool {
 		self.name().is_some_and(|name| {
 			syntax::span_matches(

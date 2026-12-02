@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 207 |
+| 8 | 4 | Format version, currently 208 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -38,11 +38,11 @@ All payload integers are unsigned unless otherwise specified.
 | 4 | Object | First own property, optional boxed string, symbol or BigInt, explicit prototype, optional iterator cursor, generator context or async generator state, optional Date backing, DataView backing, keyed collection backing, collection iterator cursor, wrapped iterator protocol, or helper state | Null prototype flag at 0, boxed value type at 1 (4 for BigInt), arguments object flag at 2, iterator mode at 3 (5 for a generator, 6 for an async generator), iterator callback running at 4, optional scalar value at 7, non-extensible flag at 31 |
 | 5 | Weak edge | Target (weak) | |
 | 6 | Source | Next source chunk | Byte count at 0, UTF-8 bytes from 1 |
-| 7 | Lexer | Input cursor, first token, last token, token start cursor, first significant decimal digit cursor or identifier text builder | Lexer state. Identifier modes retain a builder when an escaped name or a raw astral code point needs normalization. |
-| 8 | Token | Next token, source cursor, matching closing delimiter if known, enclosing unmatched delimiter for an opener, current unmatched delimiter on the latest lexer token | Token state. Byte 3 records whether the identifier contains a Unicode escape. The cursor and length point to the decoded WTF-8 name when needed. A decoded module name has no next token and its source cursor points into the decoded WTF-8 name or at the opening quote for an empty name. |
+| 7 | Lexer | Input cursor, first token, last token, token start cursor, first significant decimal digit cursor or identifier text builder | Lexer state. Identifier modes retain a builder when an escaped name or a raw astral code point needs normalization. Byte 35 marks a private identifier in progress. |
+| 8 | Token | Next token, source cursor, matching closing delimiter if known, enclosing unmatched delimiter for an opener, current unmatched delimiter on the latest lexer token | Token state. Byte 3 records whether the identifier contains a Unicode escape. The cursor and length point to the decoded WTF-8 name when needed. A private identifier includes its leading `#`. A decoded module name has no next token and its source cursor points into the decoded WTF-8 name or at the opening quote for an empty name. |
 | 9 | Compiler | Current token, first instruction, last instruction, top task, compiler context | 32-bit function, finally, loop, and switch nesting depths at 0, 4, 8, and 20, function context flags at 15, static block return restriction at 16 |
 | 10 | Compiler task | Next task, pending branch, loop start | Task state |
-| 11 | Instruction | Next instruction, opcode-specific target, lexical code owner or export aliases, persistent module environment, compiler block metadata or cached import.meta object | Opcode at 0, value or call metadata, generator function entry flag for `OpenScope` at 1, function context flags for `Call` at 2, dynamic function arity for `OpenScope` at 20 |
+| 11 | Instruction | Next instruction, opcode-specific target, lexical code owner or export aliases, persistent module environment, compiler block metadata or cached import.meta object | Opcode at 0, value or call metadata, generator function entry flag for `OpenScope` at 1, function context flags for `Call` at 2, private key flag for `GetIndex` at 3, dynamic function arity for `OpenScope` at 20 |
 | 12 | Evaluation | Code instance, active phase, operand stack, JavaScript activation, native frame or completion operand | Phase at 0, memory recovery phase at 1, async job flag at 2, exception or await state at 3, error offset at 4 or thrown value, dependency task slot at 16, pending dependency and completion flags at 20 and 21, dependency revision at 24 |
 | 13 | Operand | Next operand, referenced value, optional method receiver | Value or callable |
 | 14 | Global name | Next name, name source, optional object | Global binding state |
@@ -58,8 +58,8 @@ All payload integers are unsigned unless otherwise specified.
 | 24 | Promise | Settled value reference, first pending reaction, last pending reaction, first own property, custom prototype | State at 0, rejection phase at 1, encoded value or error payload, custom prototype flag at 25, non-extensible flag at 31 |
 | 25 | Module task | Current evaluation, static dependency stack or suspended caller, dynamic import, promise reaction, async result promise or async generator state, next parked task, kept-object list | Task type at 0, with evaluation (0), cleanup (1), promise reaction (2), async function or generator (3), and detached module evaluation (4) |
 | 26 | Host completion | Next completion, pending promise | 64-bit completion ID at 0 |
-| 27 | Compiler context | Code instance, current lexical scope instruction, pending constructor body tokens, scope being checked for a declaration | Compilation mode at 0 |
-| 28 | Declaration | Next declaration, name source cursor, import or hoisted function entry, remote name source cursor, linked import binding or parameter declaration copied into a body variable | Declaration state, variable declaration flag at 24, rest parameter flag at 25, implicit arguments binding flag at 26, destructured parameter binding flag at 27 |
+| 27 | Compiler context | Code instance, current lexical scope instruction, pending constructor body tokens, scope being checked for a declaration, optional private name compilation state | Compilation mode at 0 |
+| 28 | Declaration | Next declaration, name source cursor, import or hoisted function entry, remote name source cursor, linked import binding or parameter declaration copied into a body variable | Declaration state, variable declaration flag at 24, rest parameter flag at 25, implicit arguments binding flag at 26, destructured parameter binding flag at 27, private name binding flag at 28 |
 | 29 | Lexical environment | Parent environment, first binding | |
 | 30 | Binding | Next binding, declaration, referenced value or remaining arguments, optional arguments object under construction | Value payload and initialized flag at 32. A pending arguments binding stores the number of copied arguments at 8. |
 | 31 | Scope setup | Next declaration or binding, environment or initializing declaration, argument list or next enclosing environment, argument or parameter binding cursor, partial rest array | Operation at 0, with scope opening (0), binding initialization (1), and per-iteration cloning (2), followed by parameter lookup state |
@@ -121,7 +121,7 @@ All payload integers are unsigned unless otherwise specified.
 | 87 | Array join | Array-like reader, output text builder, separator operand or converted text, current string chunk, pending element | Phase at 0, chunk offset at 1, separator-needed flag at 2, remaining UTF-16 units at 4 |
 | 88 | Primitive coercion | Receiver operand, method lookup, returned method or primitive operand, optional `Symbol.toPrimitive` key | Phase at 0, coercion hint at 1 (default, string, or number), method index at 2, ordinary-only flag at 3 |
 | 89 | Own property enumeration | Receiver operand, own-key collector or next key, output array or descriptor object, own-property lookup | Mode at 0 (values, entries, or descriptors), keys-collected flag at 1 |
-| 90 | Symbol | Optional description text, next symbol in the registered or well-known list | Registered flag at 0, one-based well-known symbol index at 1 |
+| 90 | Symbol | Optional description text, next symbol in the registered or well-known list | Registered flag at 0, one-based well-known symbol index at 1, private key flag at 2 |
 | 91 | Symbol registry | Registered-symbol list, optional shared `Symbol.prototype`, well-known symbol list, optional iterator prototypes, optional async generator prototype | |
 | 92 | Symbol registry search | Registry key text, current symbol, optional text comparison, initial registered-symbol list head | |
 | 93 | Symbol string conversion | Output builder, current description chunk | Chunk offset at 0, remaining UTF-16 units at 4 |
@@ -201,6 +201,9 @@ All payload integers are unsigned unless otherwise specified.
 | 167 | BigInt bitwise operation | Left and right limb cursors, result magnitude | Operation, sign and carry flags, and phase at 0 through 2, 32-bit limb index at 4 and operand limb lengths at 8 and 12. |
 | 168 | BigInt shift | Input limb cursor and result magnitude | Phase, direction, and sub-limb shift at 0 through 2, and 32-bit whole limbs remaining, limb index, input limb length, and carry at 4, 8, 12, and 16. |
 | 169 | BigInt width conversion | Input or result limb cursor and result magnitude | Phase, signed and negative flags, carry, and final limb width at 0 through 4, and 32-bit limb index, result width in limbs, and input limb length at 8, 12, and 16. |
+| 170 | Private name compilation | Active class context, first pending name check, class currently being searched, candidate declaration, optional text comparison | Check started flag at 0 |
+| 171 | Private name context | Enclosing class context, class body scope instruction, class outer scope instruction | |
+| 172 | Private name check | Next check, private name token, starting class context or preceding declaration | Duplicate declaration flag at 0 |
 
 ## Evaluation state
 
@@ -678,6 +681,16 @@ body (2), JSON module (3), or standalone JSON value (4) semantics.
 When a live function was compiled at runtime, its
 code owner retains the source and instruction graph. An eval activation
 stores its current completion value in the parent frame's result operand.
+
+## Private class fields
+
+The compiler retains references to class body scopes while checking
+private names. It visits one declaration or advances a text comparison
+at a time. Class body scope setup creates a fresh internal key for
+each private name every time the class evaluates. Closures capture
+those bindings. Private fields use these keys in the receiver's own
+property list. Property enumeration and integrity checks skip private
+keys.
 
 ## Weak references
 

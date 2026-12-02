@@ -253,6 +253,7 @@ pub(crate) fn step(
 			};
 			if let object::PropertyKey::Symbol(symbol) =
 				object::property_key(property)
+				&& !crate::symbol::is_private(heap, symbol)
 			{
 				array::append(
 					heap,

@@ -1,7 +1,7 @@
 use super::{
-	DECIMAL_FIRST, INPUT, LexStep, MODE, OFFSET, POSITION, START, START_OFFSET,
-	TOKEN_POSITION, Token, WORD, WORD_BYTES, advance, finish_token, length,
-	read_source,
+	DECIMAL_FIRST, INPUT, LexStep, MODE, OFFSET, POSITION, PRIVATE_IDENTIFIER,
+	START, START_OFFSET, TOKEN_POSITION, Token, WORD, WORD_BYTES, advance,
+	finish_token, length, read_source,
 };
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::linking::Name;
@@ -100,6 +100,9 @@ pub(super) fn token_name(
 }
 
 fn finish(heap: &mut Heap<'_>, state: &mut Record) -> Result<(), MemoryError> {
+	if state.data[PRIVATE_IDENTIFIER] != 0 {
+		return finish_token(heap, state, Token::PrivateName);
+	}
 	let Name {
 		mut cursor,
 		mut offset,
@@ -151,7 +154,8 @@ pub(super) fn step(
 			}
 		}
 		SCAN => {
-			let first = name(heap, state).length == 0;
+			let first = name(heap, state).length
+				== u32::from(state.data[PRIVATE_IDENTIFIER]);
 			let point = match input {
 				Some(byte @ 0..=0x7f) => Some((char::from(byte), 1)),
 				Some(_) if !json => character(heap, state),
@@ -231,7 +235,8 @@ fn write_escape(
 	state: &mut Record,
 	point: u32,
 ) -> Result<bool, MemoryError> {
-	let first = name(heap, state).length == 0;
+	let first =
+		name(heap, state).length == u32::from(state.data[PRIVATE_IDENTIFIER]);
 	if !char::from_u32(point).is_some_and(|ch| accepts(ch, first)) {
 		return Ok(false);
 	}

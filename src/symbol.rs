@@ -7,6 +7,7 @@ const DESCRIPTION: usize = 0;
 const NEXT_SYMBOL: usize = 1;
 const REGISTERED: usize = 0;
 const WELL_KNOWN: usize = 1;
+const PRIVATE: usize = 2;
 const REGISTRY_HEAD: usize = 0;
 const PROTOTYPE: usize = 1;
 const WELL_KNOWN_HEAD: usize = 2;
@@ -143,6 +144,20 @@ pub(crate) fn create(
 	let mut symbol = Record::new(Kind::Symbol);
 	symbol.edges[DESCRIPTION] = description;
 	Ok(operand(heap.allocate(symbol)?))
+}
+
+pub(crate) fn create_private(
+	heap: &mut Heap<'_>,
+) -> Result<Record, MemoryError> {
+	let mut symbol = Record::new(Kind::Symbol);
+	symbol.data[PRIVATE] = 1;
+	Ok(operand(heap.allocate(symbol)?))
+}
+
+pub(crate) fn is_private(heap: &Heap<'_>, id: Id) -> bool {
+	heap.get(id).is_some_and(|entry| {
+		entry.kind == Kind::Symbol && entry.data[PRIVATE] != 0
+	})
 }
 
 pub(crate) fn description(heap: &Heap<'_>, symbol: Id) -> Record {
@@ -361,6 +376,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	};
 	let well_known = |id| heap.get(id).is_some_and(is_well_known);
 	match record.kind {
+		Kind::Symbol if record.data[PRIVATE] != 0 => {
+			record.data[PRIVATE] == 1
+				&& record.data[REGISTERED] == 0
+				&& record.data[WELL_KNOWN] == 0
+				&& record.edges.iter().all(|&edge| edge == Id::NONE)
+		}
 		Kind::Symbol if record.data[WELL_KNOWN] != 0 => {
 			let index = usize::from(record.data[WELL_KNOWN] - 1);
 			record.data[REGISTERED] == 0

@@ -15,6 +15,7 @@ pub(crate) const VAR_DECLARATION: usize = 24;
 pub(crate) const REST_PARAMETER: usize = 25;
 const ARGUMENTS_BINDING: usize = 26;
 pub(crate) const PATTERN_PARAMETER: usize = 27;
+pub(crate) const PRIVATE_NAME: usize = 28;
 const ARGUMENTS_CURSOR: usize = 2;
 const ARGUMENTS_OBJECT: usize = 3;
 const ARGUMENTS_COUNT: usize = 8;
@@ -343,7 +344,10 @@ pub(crate) fn scope_step(
 	let mut binding = Record::new(Kind::Binding);
 	binding.edges[NEXT] = env.edges[BINDINGS];
 	binding.edges[DEFINITION] = declaration;
-	if definition.data[0] & HOISTED_FUNCTION != 0 {
+	if definition.data[PRIVATE_NAME] != 0 {
+		heap.require(2)?;
+		assign_value(&mut binding, crate::symbol::create_private(heap)?);
+	} else if definition.data[0] & HOISTED_FUNCTION != 0 {
 		heap.require(2)?;
 		let value = closure(
 			heap,
@@ -665,6 +669,25 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				|| record.data[0] & HOISTED_FUNCTION != 0)
 				&& record.data[HIDDEN_EXPORT] <= 1
 				&& record.data[VAR_DECLARATION] <= 1
+				&& (record.data[PRIVATE_NAME] == 0
+					|| record.data[PRIVATE_NAME] == 1
+						&& record.data[0] == CONSTANT
+						&& record.data[VAR_DECLARATION] == 0
+						&& record.data[ARGUMENTS_BINDING] == 0
+						&& record.word(4) > 1
+						&& syntax::has_span(
+							heap,
+							record.edges[1],
+							record.data[1],
+							1,
+						)
+						&& syntax::span_matches(
+							heap,
+							record.edges[1],
+							record.data[1],
+							1,
+							b"#",
+						))
 				&& record.data[REST_PARAMETER]
 					<= u8::from(record.data[0] & PARAMETER != 0)
 				&& record.data[PATTERN_PARAMETER]
@@ -752,6 +775,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			record.data[INITIALIZED] <= 1
 				&& optional(record.edges[NEXT], Kind::Binding)
 				&& is(record.edges[DEFINITION], Kind::Declaration)
+				&& (heap.read(record.edges[DEFINITION]).data[PRIVATE_NAME] == 0
+					|| record.data[INITIALIZED] == 1
+						&& value.data[0] == intrinsic::SYMBOL
+						&& crate::symbol::is_private(heap, value.edges[1]))
 				&& if deferred {
 					optional(record.edges[ARGUMENTS_CURSOR], Kind::Operand)
 						&& (record.edges[ARGUMENTS_OBJECT] == Id::NONE

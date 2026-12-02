@@ -3,6 +3,9 @@ use crate::linking::Name;
 use crate::syntax::Token;
 use crate::{MemoryError, Value, lexical, module, syntax, text};
 
+mod private_names;
+pub(crate) use private_names::valid as valid_private;
+
 const TOKEN: usize = 0;
 const FIRST: usize = 1;
 const LAST: usize = 2;
@@ -30,6 +33,7 @@ const CONSTRUCTOR_HEAD: u8 = 23;
 const GROUP_SEQUENCE: usize = 2;
 const LOGICAL_KIND: usize = 35;
 const EXPRESSION_NO_IN: usize = 25;
+const PRIVATE_INDEX: usize = 3;
 const FUNCTION_BODY: u8 = 3;
 pub(crate) const OPTIONAL_NAME: usize = 2;
 pub(crate) const UPDATE_MODE: usize = 2;
@@ -954,6 +958,19 @@ pub(crate) fn step(
 ) -> Result<CompileStep, MemoryError> {
 	let state = heap.read(id);
 	if state.edges[TOP] == Id::NONE {
+		let private =
+			heap.read(state.edges[CONTEXT]).edges[private_names::STATE];
+		if private != Id::NONE {
+			match private_names::validate_step(heap, private)? {
+				private_names::Check::Pending => {
+					return Ok(CompileStep::Running);
+				}
+				private_names::Check::Invalid(offset) => {
+					return Ok(CompileStep::Syntax(offset));
+				}
+				private_names::Check::Done => {}
+			}
+		}
 		return Ok(CompileStep::Finished(state.edges[FIRST]));
 	}
 	let mut compiler = Compiler { heap, state };
@@ -1519,9 +1536,8 @@ impl Compiler<'_, '_> {
 		if !derived {
 			self.expect(Token::LeftBrace)?;
 		}
-		self.heap.require(
-			4 + 4 * u32::from(name.is_some()) + 4 * u32::from(derived),
-		)?;
+		self.heap
+			.require(7 + 4 * u32::from(name.is_some()) + u32::from(derived))?;
 		let mut exit = Record::new(Kind::Instruction);
 		exit.data[0] = Op::ReturnUndefined as u8;
 		let exit = self.heap.allocate(exit)?;
@@ -1588,6 +1604,7 @@ impl Compiler<'_, '_> {
 			self.push(Task::Expression, CONSTRUCTOR_HEAD - 1)?;
 			self.replace(id, task, Task::ClassHeritage, arg);
 		} else {
+			self.enter_private_scope()?;
 			self.replace(id, task, Task::ClassBody, arg);
 		}
 		if let Some(name) = name {
@@ -1648,6 +1665,17 @@ impl Compiler<'_, '_> {
 		task.data[CLASS_STACK_KEY] = 1;
 		self.consume(name);
 		match symbol {
+			Token::PrivateName => {
+				if asynchronous
+					|| accessor != 0
+					|| generator
+					|| self.token().data[0] == Token::LeftParen as u8
+				{
+					return Err(CompileError::Syntax(name.word(4)));
+				}
+				self.declare_private_name(name_id)?;
+				self.replace(id, task, Task::ClassFieldStart, arg);
+			}
 			Token::LeftBracket => {
 				self.push(Task::Expression, 0)?;
 				self.replace(id, task, Task::ClassComputed, arg);
@@ -3162,12 +3190,14 @@ impl Compiler<'_, '_> {
 		}
 		let suffix = self.heap.read(token.edges[0]);
 		let symbol = Token::decode(suffix.data[0]).unwrap();
-		let property = symbol.identifier_name();
+		let private = symbol == Token::PrivateName;
+		let property = symbol.identifier_name() || private;
 		if !property && !matches!(symbol, Token::LeftBracket | Token::LeftParen)
 		{
 			return Err(CompileError::Syntax(suffix.word(4)));
 		}
-		self.heap.require(1 + u32::from(property))?;
+		self.heap
+			.require(1 + u32::from(property) + 2 * u32::from(private))?;
 		let gate = self.append(Op::OptionalGate)?;
 		let mut instruction = self.heap.read(gate);
 		instruction.data[1] = u8::from(symbol == Token::LeftParen);
@@ -3175,11 +3205,28 @@ impl Compiler<'_, '_> {
 		self.heap.write(gate, instruction);
 		task.edges[4] = gate;
 		self.consume(token);
-		if property {
+		if private {
+			self.private_index(token.edges[0], suffix.word(4))?;
+			self.consume(suffix);
+		} else if property {
 			self.emit_name(Op::GetProperty, suffix)?;
 			self.consume(suffix);
 		}
 		self.replace(id, task, Task::Infix, arg);
+		Ok(())
+	}
+
+	fn private_index(
+		&mut self,
+		name: Id,
+		offset: u32,
+	) -> Result<(), CompileError> {
+		self.use_private_name(name)?;
+		let mut instruction = Record::new(Kind::Instruction);
+		instruction.data[0] = Op::GetIndex as u8;
+		instruction.data[PRIVATE_INDEX] = 1;
+		instruction.set_word(24, offset);
+		self.emit_instruction(instruction)?;
 		Ok(())
 	}
 
@@ -4647,6 +4694,18 @@ impl Compiler<'_, '_> {
 			}
 			Task::Expression => {
 				match symbol {
+					Token::PrivateName => {
+						if arg > 13
+							|| task.data[EXPRESSION_NO_IN] != 0
+							|| self.heap.read(token.edges[0]).data[0]
+								!= Token::In as u8
+						{
+							return Err(CompileError::Syntax(token.word(4)));
+						}
+						self.use_private_name(self.state.edges[TOKEN])?;
+						self.consume(token);
+						self.replace(id, task, Task::Infix, arg);
+					}
 					Token::LeftParen if arg == 0 => {
 						task.edges[3] = token.edges[0];
 						self.replace(id, task, Task::ArrowLookahead, arg);
@@ -5428,7 +5487,9 @@ impl Compiler<'_, '_> {
 			}
 			Task::ClassHeritage => {
 				self.expect(Token::LeftBrace)?;
+				self.heap.require(4)?;
 				self.append(Op::ReadClassHeritage)?;
+				self.enter_private_scope()?;
 				self.replace(id, task, Task::ClassBody, arg);
 			}
 			Task::ClassBody => match symbol {
@@ -5436,12 +5497,13 @@ impl Compiler<'_, '_> {
 					let metadata = self.heap.read(task.edges[4]);
 					let named = metadata.kind == Kind::Declaration;
 					self.heap.require(
-						1 + u32::from(task.edges[1] != Id::NONE)
+						2 + u32::from(task.edges[1] != Id::NONE)
 							+ 2 * u32::from(named)
 							+ u32::from(
 								task.data[CLASS_HAS_STATIC_ELEMENTS] != 0,
 							),
 					)?;
+					self.leave_private_scope()?;
 					if named {
 						self.append(Op::Duplicate)?;
 						self.emit(
@@ -5493,6 +5555,7 @@ impl Compiler<'_, '_> {
 							symbol,
 							Token::LeftBracket
 								| Token::String
+								| Token::PrivateName
 								| Token::Number
 								| Token::Multiply
 						) =>
@@ -5793,6 +5856,37 @@ impl Compiler<'_, '_> {
 					Task::Infix
 				};
 				self.replace(id, task, next, arg);
+			}
+			Task::Property if symbol == Token::PrivateName => {
+				let previous = self.heap.read(self.state.edges[LAST]);
+				if previous.data[0] == Op::OpenSuperProperty as u8 {
+					return Err(CompileError::Syntax(token.word(4)));
+				}
+				let name = self.state.edges[TOKEN];
+				let operator = self.heap.read(token.edges[0]);
+				if arg == 0
+					&& let Some(op) =
+						assignment(Token::decode(operator.data[0]).unwrap())
+				{
+					if task.edges[4] != Id::NONE {
+						return Err(CompileError::Syntax(operator.word(4)));
+					}
+					self.heap
+						.require(2 + op.start_slots(Task::IndexAssignment))?;
+					self.use_private_name(name)?;
+					self.start_assignment(
+						id,
+						task,
+						Task::IndexAssignment,
+						operator,
+						None,
+					)?;
+				} else {
+					self.heap.require(3)?;
+					self.private_index(name, token.word(4))?;
+					self.consume(token);
+					self.replace(id, task, Task::Infix, arg);
+				}
 			}
 			Task::Property => {
 				if !symbol.identifier_name() {
@@ -6103,6 +6197,11 @@ impl Compiler<'_, '_> {
 						return Err(CompileError::Syntax(operand.word(24)));
 					}
 					Op::GetIndex | Op::GetProperty => {
+						if op == Op::GetIndex
+							&& operand.data[PRIVATE_INDEX] != 0
+						{
+							return Err(CompileError::Syntax(operand.word(24)));
+						}
 						operand.data[0] = if op == Op::GetIndex {
 							Op::DeleteIndex
 						} else {
@@ -6255,6 +6354,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& is(record.edges[SCOPE], Kind::Instruction)
 				&& optional(record.edges[FUNCTION_TOKENS], Kind::Token)
 				&& optional(record.edges[DECLARATION_SCOPE], Kind::Instruction)
+				&& optional(
+					record.edges[private_names::STATE],
+					Kind::PrivateCompile,
+				)
 				&& Mode::decode(record.data[0]).is_some()
 		}
 		Kind::CompilerScope => {
@@ -6696,6 +6799,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					}
 					Some(Op::ImportMeta) => is(record.edges[2], Kind::Code),
 					Some(Op::OpenSuperProperty) => record.data[1] <= 1,
+					Some(Op::GetIndex) => record.data[PRIVATE_INDEX] <= 1,
 					Some(Op::StringIndexValue) => {
 						is(record.edges[2], Kind::StringIndex)
 					}

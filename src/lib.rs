@@ -303,7 +303,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 207;
+const VERSION: u32 = 208;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -730,6 +730,9 @@ impl<'mem> Interpreter<'mem> {
 					| Kind::Instruction
 					| Kind::CompilerContext
 					| Kind::CompilerScope => compiler::valid(&heap, record),
+					Kind::PrivateCompile
+					| Kind::PrivateContext
+					| Kind::PrivateCheck => compiler::valid_private(&heap, record),
 					Kind::Global | Kind::Native => native::valid(&heap, record),
 					Kind::ModuleGraph
 					| Kind::Module

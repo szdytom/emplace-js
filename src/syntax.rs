@@ -28,6 +28,7 @@ const WORD_BYTES: usize = NUMBER - WORD;
 const HASHBANG: usize = 32;
 const JSON_LEXER: usize = 33;
 const TEMPLATE_CONTINUATION: usize = 34;
+const PRIVATE_IDENTIFIER: usize = 35;
 
 const SCAN: u8 = 0;
 const DECIMAL: u8 = 2;
@@ -180,10 +181,11 @@ pub(crate) enum Token {
 	Yield,
 	EscapedReserved,
 	BigInt,
+	PrivateName,
 }
 
 impl Token {
-	const ALL: [Self; 104] = [
+	const ALL: [Self; 105] = [
 		Self::End,
 		Self::Name,
 		Self::Number,
@@ -288,6 +290,7 @@ impl Token {
 		Self::Yield,
 		Self::EscapedReserved,
 		Self::BigInt,
+		Self::PrivateName,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -1122,6 +1125,7 @@ fn finish_token(
 	state.data[MODE] = SCAN;
 	state.data[LINE_BREAK] = 0;
 	state.data[TEMPLATE_CONTINUATION] = 0;
+	state.data[PRIVATE_IDENTIFIER] = 0;
 	state.edges[START] = Id::NONE;
 	state.edges[DECIMAL_FIRST] = Id::NONE;
 	Ok(())
@@ -1148,13 +1152,18 @@ pub(crate) fn step(
 					advance(heap, &mut state);
 				}
 			}
-			b'#' if state.word(POSITION) == 0 && state.data[HASHBANG] != 0 => {
+			b'#' if !json => {
+				begin(&mut state, IDENTIFIER);
 				advance(heap, &mut state);
-				if peek(heap, &state) != Some(b'!') {
-					return Ok(LexStep::Syntax(0));
+				if state.word(TOKEN_POSITION) == 0
+					&& state.data[HASHBANG] != 0
+					&& peek(heap, &state) == Some(b'!')
+				{
+					advance(heap, &mut state);
+					state.data[MODE] = LINE_COMMENT;
+				} else {
+					state.data[PRIVATE_IDENTIFIER] = 1;
 				}
-				advance(heap, &mut state);
-				state.data[MODE] = LINE_COMMENT;
 			}
 			b'0'..=b'9' => begin(&mut state, DECIMAL),
 			b'.' if !json && {
@@ -1527,6 +1536,14 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					&& record.data[JSON_LEXER] <= 1
 					&& record.data[TEMPLATE_CONTINUATION]
 						<= u8::from(matches!(mode, TEMPLATE | TEMPLATE_ESCAPE))
+					&& record.data[PRIVATE_IDENTIFIER]
+						<= u8::from(
+							record.data[JSON_LEXER] == 0
+								&& matches!(
+									mode,
+									IDENTIFIER | COPY_PREFIX..=ESCAPE_BRACED
+								),
+						)
 					&& optional(record.edges[FIRST], Kind::Token)
 					&& optional(record.edges[LAST], Kind::Token)
 			} else {
@@ -1583,6 +1600,13 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					record.word(8) == 0 && record.edges[1] == Id::NONE
 				}
 				Some(Token::BigInt) => record.word(8) >= 2,
+				Some(Token::PrivateName) => {
+					record.word(8) >= 2
+						&& record.edges[1] != Id::NONE
+						&& cursor(record.edges[1], record.data[2])
+						&& read_source(heap, record.edges[1], record.data[2]).0
+							== b'#'
+				}
 				Some(
 					Token::String
 					| Token::TemplateLiteral
@@ -1608,7 +1632,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			let matching = record.edges[MATCHING_DELIMITER];
 			length_valid
 				&& match token {
-					Some(Token::Name) => record.data[3] <= 1,
+					Some(Token::Name | Token::PrivateName) => {
+						record.data[3] <= 1
+					}
 					Some(Token::EscapedReserved) => record.data[3] == 1,
 					_ => record.data[3] == 0,
 				}
