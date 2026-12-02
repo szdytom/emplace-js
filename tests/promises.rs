@@ -858,6 +858,67 @@ fn finally_preserves_settlement_unless_its_callback_fails() {
 }
 
 #[test]
+fn finally_invokes_then_on_the_receiver_and_the_species_result() {
+	let source = "
+		let events = '', fulfilled, rejected;
+		const original = {};
+		const marker = {};
+		function Species(executor) {
+			events += 'C';
+			executor(value => {
+				if (value !== 7) throw 901;
+				events += 'V';
+			}, () => { throw 902; });
+			return {
+				get then() {
+					events += 'T';
+					const resolved = this;
+					return function (thunk) {
+						if (this !== resolved || arguments.length !== 1 ||
+							thunk.length !== 0 || thunk.name !== '') throw 903;
+						events += 't';
+						return thunk();
+					};
+				}
+			};
+		}
+		Object.defineProperty(Species, 'resolve', { get() { throw 904; } });
+		const receiver = {
+			get constructor() {
+				events += 'c';
+				return { get [Symbol.species]() { events += 's'; return Species; } };
+			},
+			get then() {
+				events += 'g';
+				return function (first, second) {
+					if (this !== receiver || arguments.length !== 2) throw 905;
+					events += 'i';
+					fulfilled = first;
+					rejected = second;
+					return marker;
+				};
+			}
+		};
+		const finalize = Promise.prototype.finally;
+		if (finalize.call(receiver, marker) !== marker ||
+			fulfilled !== marker || rejected !== marker) throw 906;
+		if (finalize.call(receiver, function () {
+			if (this !== undefined || arguments.length !== 0) throw 907;
+			events += 'f';
+			return 7;
+		}) !== marker || fulfilled === rejected ||
+			fulfilled.length !== 1 || rejected.name !== '') throw 908;
+		if (fulfilled(original) !== original) throw 909;
+		try {
+			rejected(original);
+		} catch (reason) {
+			if (reason === original && events === 'csgicsgifCVTtfCVTt') throw 42;
+		}
+	";
+	assert_snapshot_result(source, 128 * 1024, 23);
+}
+
+#[test]
 fn an_async_finally_reaction_survives_restoration() {
 	let source = "
 		let count = 40;

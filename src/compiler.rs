@@ -255,7 +255,7 @@ pub(crate) enum Op {
 	ArrayTraversalResult,
 	ThenableGetterResult,
 	FinishAsyncThenable,
-	PromiseCatchMethod,
+	PromiseInvokeThen,
 	ReadClassHeritage,
 	SetClassHeritage,
 	ReadSuperConstructor,
@@ -339,11 +339,13 @@ pub(crate) enum Op {
 	ImportSpecifierValue,
 	ImportWithValue,
 	EnterLabel,
-	PromiseThenValue,
+	PromiseSpeciesValue,
+	PromiseFinallyCallbackResult,
+	PromiseFinallyResolved,
 }
 
 impl Op {
-	const ALL: [Self; 213] = [
+	const ALL: [Self; 215] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -472,7 +474,7 @@ impl Op {
 		Self::ArrayTraversalResult,
 		Self::ThenableGetterResult,
 		Self::FinishAsyncThenable,
-		Self::PromiseCatchMethod,
+		Self::PromiseInvokeThen,
 		Self::ReadClassHeritage,
 		Self::SetClassHeritage,
 		Self::ReadSuperConstructor,
@@ -556,7 +558,9 @@ impl Op {
 		Self::ImportSpecifierValue,
 		Self::ImportWithValue,
 		Self::EnterLabel,
-		Self::PromiseThenValue,
+		Self::PromiseSpeciesValue,
+		Self::PromiseFinallyCallbackResult,
+		Self::PromiseFinallyResolved,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -7236,8 +7240,16 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::PromiseStaticValue | Op::PromiseTryResult) => {
 						is(record.edges[2], Kind::PromiseStatic)
 					}
-					Some(Op::PromiseThenValue) => {
-						is(record.edges[2], Kind::PromiseThen)
+					Some(Op::PromiseSpeciesValue) => {
+						is(record.edges[2], Kind::PromiseSpecies)
+					}
+					Some(
+						Op::PromiseInvokeThen
+						| Op::PromiseFinallyCallbackResult
+						| Op::PromiseFinallyResolved,
+					) => {
+						record.data[1] <= 1
+							&& optional(record.edges[2], Kind::Operand)
 					}
 					Some(Op::PromiseCombinatorValue) => {
 						is(record.edges[2], Kind::PromiseCombinator)
@@ -7610,7 +7622,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							| Op::ErrorStringValue
 							| Op::ErrorInitValue
 							| Op::PromiseStaticValue
-							| Op::PromiseThenValue
+							| Op::PromiseSpeciesValue
 							| Op::PromiseTryResult
 							| Op::PromiseCombinatorValue
 							| Op::PromiseElementValue
@@ -7646,6 +7658,14 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						|| record.data[0] == Op::ArrayLengthValue as u8
 							&& is(record.edges[1], Kind::ClassElementState)
 						|| record.edges[1] == record.edges[2]
+				} else if record.data[0] == Op::PromiseInvokeThen as u8 {
+					is(record.edges[1], Kind::Operand)
+				} else if record.data[0]
+					== Op::PromiseFinallyCallbackResult as u8
+				{
+					is(record.edges[1], Kind::PromiseFinallyContext)
+				} else if record.data[0] == Op::PromiseFinallyResolved as u8 {
+					record.edges[1] == Id::NONE
 				} else if record.data[0] == Op::IteratorProtocolResult as u8 {
 					record.edges[1] == Id::NONE
 						|| record.edges[1] == record.edges[2]

@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 262 |
+| 8 | 4 | Format version, currently 263 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -88,7 +88,7 @@ All payload integers are unsigned unless otherwise specified.
 | 54 | Array index lookup | Next candidate, previous item, optional inherited property search and its text key | 32-bit target index at 0 |
 | 55 | Control-flow handler | Previous stack slot, handler instruction or guarded array or iterator, optional lexical environment, Promise operation or capability, or dynamic import result operand, pending abrupt operand or branch target, continue target, switch selector, or saved native frame, optional switch default body or label or loop entry instruction | Handler type at 0, including iterator cleanup (4), array binding (5), array iterator callback (6), active array join (7), switch (10), RegExp iterator execution (12), Promise rejection (13), dynamic import rejection (14), label (15), and reaction rejection (16), pending completion or switch match flag at 1, saved error payload at 4 |
 | 56 | Error object | Own properties, optional prototype override in the third reference | Error phase at 0, explicit error class at 1, source offset at 4 when present, prototype override flag at 16 |
-| 57 | Promise reaction | Next reaction, source promise or thenable receiver, destination promise, capability, or task, fulfillment callback or original promise, rejection callback or thenable resolver cell | Reaction type at 0, with callback (0), await (1), forwarding (2), adoption (3), finally callback (4), finally completion (5), custom capability (6), and thenable job (7) |
+| 57 | Promise reaction | Next reaction, source promise or thenable receiver, destination promise, capability, or task, fulfillment callback, rejection callback or thenable resolver cell | Reaction type at 0, with callback (0), await (1), forwarding (2), adoption (3), custom capability (6), and thenable job (7) |
 | 58 | Promise reaction queue | First ready reaction, last ready reaction, selected awaiting task | |
 | 59 | String index access | Current text chunk | Chunk offset at 0 and remaining UTF-16 units at 4 |
 | 60 | Export alias | Next alias, local or imported name token, exported name token, resolved local binding, hidden import declaration | Namespace re-export flag at 0 |
@@ -248,7 +248,8 @@ All payload integers are unsigned unless otherwise specified.
 | 214 | Weak collection branch | Two children, optional parent, unused edge, collection | Distinguishing key bit at 0. A detached node has no references. |
 | 215 | Weak collection entry | Weak object or symbol identity, optional conditional WeakMap value operand, optional parent, unused edge, collection | A detached entry has no references. |
 | 216 | Builtin registry | Optional builtin function list, optional Math, JSON, and Reflect objects | |
-| 217 | Promise then preparation | Receiver operand, optional constructor operand, optional result capability | Phase at 0 |
+| 217 | Promise species preparation | Receiver operand, optional constructor operand, optional result capability | Phase at 0 and finally flag at 1 |
+| 218 | Promise finally callback context | Optional species constructor operand, callable operand | |
 
 ## Evaluation state
 

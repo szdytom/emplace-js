@@ -22,14 +22,17 @@ pub(crate) enum Step {
 		executor: Record,
 	},
 	Ready(Id),
+	Finally(Id),
 	Type,
 }
 
 pub(crate) fn start(
 	heap: &mut Heap<'_>,
 	receiver: Id,
+	finally: bool,
 ) -> Result<Id, MemoryError> {
-	let mut state = Record::new(Kind::PromiseThen);
+	let mut state = Record::new(Kind::PromiseSpecies);
+	state.data[1] = u8::from(finally);
 	state.edges[RECEIVER] = receiver;
 	heap.allocate(state)
 }
@@ -46,7 +49,11 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			receiver: heap.read(state.edges[CONSTRUCTOR]),
 			index: symbol::SPECIES,
 		}),
+		DEFAULT if state.data[1] != 0 => Step::Finally(Id::NONE),
 		DEFAULT => Step::Ready(Id::NONE),
+		PREPARE if state.data[1] != 0 => {
+			Step::Finally(state.edges[CONSTRUCTOR])
+		}
 		PREPARE => {
 			state.edges[CAPABILITY] =
 				capability::start(heap, state.edges[CONSTRUCTOR])?;
@@ -118,9 +125,15 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 	let [receiver, constructor, cap, unused, extra] = state.edges;
 	let is = |id, kind| heap.get(id).is_some_and(|record| record.kind == kind);
 	heap.get(receiver).is_some_and(|record| {
-		record.kind == Kind::Operand && record.data[0] == intrinsic::PROMISE
+		record.kind == Kind::Operand
+			&& if state.data[1] == 0 {
+				record.data[0] == intrinsic::PROMISE
+			} else {
+				!coercion::is_primitive(record)
+			}
 	}) && unused == Id::NONE
 		&& extra == Id::NONE
+		&& state.data[1] <= 1
 		&& match state.data[0] {
 			READ_CONSTRUCTOR | DEFAULT | INVALID => {
 				constructor == Id::NONE && cap == Id::NONE
@@ -129,7 +142,8 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 				is(constructor, Kind::Operand) && cap == Id::NONE
 			}
 			CREATE => {
-				is(constructor, Kind::Operand)
+				state.data[1] == 0
+					&& is(constructor, Kind::Operand)
 					&& is(cap, Kind::PromiseCapability)
 			}
 			_ => false,

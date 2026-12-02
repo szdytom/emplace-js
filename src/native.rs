@@ -873,11 +873,19 @@ pub(crate) enum Outcome {
 		input: Id,
 	},
 	StepPromiseStatic(Id),
-	StartPromiseThen(Id),
-	StepPromiseThen {
+	StartPromiseSpecies {
+		receiver: Id,
+		finally: bool,
+	},
+	StepPromiseSpecies {
 		state: Id,
-		origin: Id,
+		receiver: Record,
 		arguments: Id,
+	},
+	PromiseFinallyCallback {
+		context: Id,
+		value: Id,
+		reject: bool,
 	},
 	PromiseDefaultResult {
 		value: Record,
@@ -890,7 +898,6 @@ pub(crate) enum Outcome {
 	PromiseReaction {
 		origin: Id,
 		arguments: Id,
-		method: Builtin,
 	},
 	PromiseCatch {
 		receiver: Record,
@@ -1441,34 +1448,64 @@ pub(crate) fn step<C>(
 				return (Outcome::PromiseCatch { receiver, callback }, 1);
 			}
 			method @ (Builtin::PromiseThen | Builtin::PromiseFinally) => {
+				let finally = method == Builtin::PromiseFinally;
 				let this = frame.edges[GLOBAL];
-				let Some(receiver) = heap
-					.get(this)
-					.filter(|receiver| receiver.data[0] == intrinsic::PROMISE)
-				else {
+				let Some(receiver) = heap.get(this).filter(|receiver| {
+					if finally {
+						!crate::coercion::is_primitive(*receiver)
+					} else {
+						receiver.data[0] == intrinsic::PROMISE
+					}
+				}) else {
 					return (Outcome::NotCallable, 1);
 				};
 				let state = frame.edges[NAME_CURSOR];
 				return (
-					if method == Builtin::PromiseFinally
-						|| state == Id::NONE
+					if state == Id::NONE {
+						if !finally
 							&& object::promise_uses_default_species(
 								heap,
 								heap.read(receiver.edges[1]),
 							) {
-						Outcome::PromiseReaction {
-							origin: receiver.edges[1],
-							arguments: frame.edges[ARGUMENTS],
-							method,
+							Outcome::PromiseReaction {
+								origin: receiver.edges[1],
+								arguments: frame.edges[ARGUMENTS],
+							}
+						} else {
+							Outcome::StartPromiseSpecies {
+								receiver: this,
+								finally,
+							}
 						}
-					} else if state == Id::NONE {
-						Outcome::StartPromiseThen(this)
 					} else {
-						Outcome::StepPromiseThen {
+						Outcome::StepPromiseSpecies {
 							state,
-							origin: receiver.edges[1],
+							receiver,
 							arguments: frame.edges[ARGUMENTS],
 						}
+					},
+					1,
+				);
+			}
+			method @ (Builtin::PromiseFinallyFulfilled
+			| Builtin::PromiseFinallyRejected) => {
+				return (
+					Outcome::PromiseFinallyCallback {
+						context: frame.edges[GLOBAL],
+						value: frame.edges[ARGUMENTS],
+						reject: method == Builtin::PromiseFinallyRejected,
+					},
+					1,
+				);
+			}
+			method @ (Builtin::PromiseFinallyValue
+			| Builtin::PromiseFinallyThrow) => {
+				let value = heap.read(frame.edges[GLOBAL]);
+				return (
+					if method == Builtin::PromiseFinallyThrow {
+						Outcome::Throw(value)
+					} else {
+						Outcome::Resolved(value)
 					},
 					1,
 				);
@@ -5254,13 +5291,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							record.edges[GLOBAL] == Id::NONE
 								|| record.data[CONSTRUCT] == 1
 									&& object::valid_constructor_reference(heap, record.edges[GLOBAL])
-						} else if phase == INVOKE_BUILTIN && builtin == Some(Builtin::PromiseCapabilityExecutor) {
-							is(record.edges[GLOBAL], Kind::PromiseCapability)
-						} else if phase == INVOKE_BUILTIN && matches!(
-							builtin,
-							Some(Builtin::PromiseElementResolve | Builtin::PromiseElementReject),
-						) {
-							is(record.edges[GLOBAL], Kind::PromiseCombinatorElement)
+						} else if phase == INVOKE_BUILTIN
+							&& let Some(context) = builtin.and_then(Builtin::closure_context)
+						{
+							is(record.edges[GLOBAL], context)
 						} else if phase == INVOKE_BUILTIN {
 							record.edges[GLOBAL] == Id::NONE
 								|| is(record.edges[GLOBAL], Kind::Weak)
@@ -5649,8 +5683,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					{
 						optional(record.edges[NAME_CURSOR], Kind::ObjectTag)
 					}
-					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::PromiseThen)) => {
-						optional(record.edges[NAME_CURSOR], Kind::PromiseThen)
+					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::PromiseThen | Builtin::PromiseFinally)) => {
+						optional(record.edges[NAME_CURSOR], Kind::PromiseSpecies)
 					}
 					INVOKE_BUILTIN
 						if matches!(builtin, Some(Builtin::ObjectAssign)) =>

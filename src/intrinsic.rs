@@ -301,6 +301,10 @@ pub(crate) enum Builtin {
 	ReflectGet,
 	ReflectSet,
 	FunctionToString,
+	PromiseFinallyFulfilled,
+	PromiseFinallyRejected,
+	PromiseFinallyValue,
+	PromiseFinallyThrow,
 }
 
 impl Builtin {
@@ -311,6 +315,12 @@ impl Builtin {
 				Kind::PromiseResolver
 			}
 			Self::PromiseCapabilityExecutor => Kind::PromiseCapability,
+			Self::PromiseFinallyFulfilled | Self::PromiseFinallyRejected => {
+				Kind::PromiseFinallyContext
+			}
+			Self::PromiseFinallyValue | Self::PromiseFinallyThrow => {
+				Kind::Operand
+			}
 			Self::PromiseElementResolve | Self::PromiseElementReject => {
 				Kind::PromiseCombinatorElement
 			}
@@ -594,6 +604,10 @@ impl Builtin {
 			272 => Self::ReflectGet,
 			273 => Self::ReflectSet,
 			274 => Self::FunctionToString,
+			275 => Self::PromiseFinallyFulfilled,
+			276 => Self::PromiseFinallyRejected,
+			277 => Self::PromiseFinallyValue,
+			278 => Self::PromiseFinallyThrow,
 			_ => return None,
 		})
 	}
@@ -996,6 +1010,10 @@ impl Builtin {
 			Self::PromiseTry => ("try", 1.0),
 			Self::PromiseWithResolvers => ("withResolvers", 0.0),
 			Self::PromiseCapabilityExecutor => ("", 2.0),
+			Self::PromiseFinallyFulfilled | Self::PromiseFinallyRejected => {
+				("", 1.0)
+			}
+			Self::PromiseFinallyValue | Self::PromiseFinallyThrow => ("", 0.0),
 			Self::PromiseElementResolve
 			| Self::PromiseElementReject
 			| Self::PromiseResolveFunction

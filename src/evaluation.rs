@@ -378,14 +378,14 @@ pub(crate) fn allocate_cleanup_job(
 	callback: Record,
 	held: Record,
 ) -> Result<Id, MemoryError> {
-	allocate_callback_job(heap, code, callback, Some(held), Id::NONE, Id::NONE)
+	allocate_callback_job(heap, code, callback, held, Id::NONE, Id::NONE)
 }
 
 pub(crate) fn allocate_reaction_job(
 	heap: &mut Heap<'_>,
 	code: Id,
 	callback: Record,
-	input: Option<Record>,
+	input: Record,
 	capability: Option<Id>,
 ) -> Result<Id, MemoryError> {
 	let mut completion = Record::new(Kind::Instruction);
@@ -410,41 +410,29 @@ pub(crate) fn allocate_settlement_job(
 	argument: Record,
 ) -> Result<Id, MemoryError> {
 	intrinsic::detach_receiver(&mut callback);
-	allocate_callback_job(
-		heap,
-		code,
-		callback,
-		Some(argument),
-		Id::NONE,
-		Id::NONE,
-	)
+	allocate_callback_job(heap, code, callback, argument, Id::NONE, Id::NONE)
 }
 
 fn allocate_callback_job(
 	heap: &mut Heap<'_>,
 	code: Id,
 	mut callback: Record,
-	held: Option<Record>,
+	mut held: Record,
 	next: Id,
 	rest: Id,
 ) -> Result<Id, MemoryError> {
 	let mut instruction = Record::new(Kind::Instruction);
 	instruction.edges[0] = next;
 	instruction.data[0] = Op::Call as u8;
-	instruction.set_word(20, u32::from(held.is_some()));
+	instruction.set_word(20, 1);
 
 	let mut job = Record::new(Kind::Evaluation);
 	job.data[0] = RUN;
 	job.edges[CODE] = code;
 	job.edges[ACTIVE] = heap.allocate(instruction)?;
 	callback.edges[0] = rest;
-	let callback = heap.allocate(callback)?;
-	job.edges[STACK] = if let Some(mut held) = held {
-		held.edges[0] = callback;
-		heap.allocate(held)?
-	} else {
-		callback
-	};
+	held.edges[0] = heap.allocate(callback)?;
+	job.edges[STACK] = heap.allocate(held)?;
 	heap.allocate(job)
 }
 
@@ -2753,6 +2741,30 @@ fn schedule_named_read(
 	Ok(())
 }
 
+fn invoke_promise_then(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	next: Id,
+	receiver: Record,
+	mut first: Record,
+	second: Option<Record>,
+) -> Result<(), MemoryError> {
+	heap.require(5 + u32::from(second.is_some()))?;
+	let mut resume = Record::new(Kind::Instruction);
+	resume.data[0] = Op::PromiseInvokeThen as u8;
+	resume.edges[0] = next;
+	intrinsic::detach_receiver(&mut first);
+	first.edges[0] = Id::NONE;
+	resume.edges[1] = heap.allocate(first)?;
+	if let Some(mut second) = second {
+		intrinsic::detach_receiver(&mut second);
+		second.edges[0] = Id::NONE;
+		resume.edges[2] = heap.allocate(second)?;
+	}
+	let resume = heap.allocate(resume)?;
+	schedule_named_read(heap, job, resume, receiver, "then")
+}
+
 fn guard_array_iterator(
 	heap: &mut Heap<'_>,
 	stack: Id,
@@ -3892,13 +3904,24 @@ fn call_with_arguments(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
 	mut resume: Record,
+	callable: Record,
+	receiver: Record,
+	arguments: &[Record],
+) -> Result<(), MemoryError> {
+	resume.edges[0] = job.edges[ACTIVE];
+	call_with_arguments_to(heap, job, resume, callable, receiver, arguments)
+}
+
+fn call_with_arguments_to(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	resume: Record,
 	mut callable: Record,
 	receiver: Record,
 	arguments: &[Record],
 ) -> Result<(), MemoryError> {
 	let argc = arguments.len() as u32;
 	heap.require(4 + argc)?;
-	resume.edges[0] = job.edges[ACTIVE];
 	let resume = heap.allocate(resume)?;
 	attach_receiver(heap, &mut callable, receiver)?;
 	callable.edges[0] = job.edges[STACK];
@@ -8949,18 +8972,18 @@ fn invoke<C>(
 				native::push_operand(heap, frame, job.edges[STACK], value);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
-		Outcome::StartPromiseThen(receiver) => {
-			let state = promise::then::start(heap, receiver)?;
+		Outcome::StartPromiseSpecies { receiver, finally } => {
+			let state = promise::species::start(heap, receiver, finally)?;
 			native::set_builtin_cursor(heap, frame, state);
 			return Ok(work);
 		}
-		Outcome::StepPromiseThen {
+		Outcome::StepPromiseSpecies {
 			state,
-			origin,
+			receiver,
 			arguments,
 		} => {
-			use promise::then::Step;
-			match promise::then::step(heap, state)? {
+			use promise::species::Step;
+			match promise::species::step(heap, state)? {
 				Step::Pending => return Ok(work),
 				Step::Read(request) => {
 					request_array_like(
@@ -8968,7 +8991,7 @@ fn invoke<C>(
 						job,
 						frame,
 						state,
-						Op::PromiseThenValue,
+						Op::PromiseSpeciesValue,
 						request,
 					)?;
 					return Ok(work);
@@ -8978,7 +9001,7 @@ fn invoke<C>(
 					executor,
 				} => {
 					let mut resume = Record::new(Kind::Instruction);
-					resume.data[0] = Op::PromiseThenValue as u8;
+					resume.data[0] = Op::PromiseSpeciesValue as u8;
 					resume.edges[1] = frame;
 					resume.edges[2] = state;
 					construct_with_arguments(
@@ -8997,9 +9020,8 @@ fn invoke<C>(
 				Step::Ready(capability) => {
 					let target = reaction::then(
 						heap,
-						origin,
+						receiver.edges[1],
 						arguments,
-						intrinsic::Builtin::PromiseThen,
 						capability,
 					)?;
 					let result = if capability == Id::NONE {
@@ -9015,15 +9037,50 @@ fn invoke<C>(
 					);
 					job.edges[ACTIVE] = instruction.edges[0];
 				}
+				Step::Finally(constructor) => {
+					let callback = heap
+						.get(arguments)
+						.unwrap_or_else(|| Record::new(Kind::Operand));
+					let [fulfilled, rejected] = promise::finally::handlers(
+						heap,
+						constructor,
+						callback,
+					)?;
+					invoke_promise_then(
+						heap,
+						job,
+						instruction.edges[0],
+						receiver,
+						fulfilled,
+						Some(rejected),
+					)?;
+					return Ok(work);
+				}
 			}
 		}
-		Outcome::PromiseReaction {
-			origin,
-			arguments,
-			method,
+		Outcome::PromiseFinallyCallback {
+			context,
+			value,
+			reject,
 		} => {
-			let target =
-				reaction::then(heap, origin, arguments, method, Id::NONE)?;
+			let mut resume = Record::new(Kind::Instruction);
+			resume.data[0] = Op::PromiseFinallyCallbackResult as u8;
+			resume.data[1] = u8::from(reject);
+			resume.edges[0] = instruction.edges[0];
+			resume.edges[1] = context;
+			resume.edges[2] = value;
+			call_with_arguments_to(
+				heap,
+				job,
+				resume,
+				promise::finally::callback(heap, context),
+				Record::new(Kind::Operand),
+				&[],
+			)?;
+			return Ok(work);
+		}
+		Outcome::PromiseReaction { origin, arguments } => {
+			let target = reaction::then(heap, origin, arguments, Id::NONE)?;
 			job.edges[STACK] = native::push_operand(
 				heap,
 				frame,
@@ -9032,18 +9089,15 @@ fn invoke<C>(
 			);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
-		Outcome::PromiseCatch {
-			receiver,
-			mut callback,
-		} => {
-			heap.require(5)?;
-			let mut resume = Record::new(Kind::Instruction);
-			resume.data[0] = Op::PromiseCatchMethod as u8;
-			resume.edges[0] = instruction.edges[0];
-			let resume = heap.allocate(resume)?;
-			callback.edges[0] = job.edges[STACK];
-			job.edges[STACK] = heap.allocate(callback)?;
-			schedule_named_read(heap, job, resume, receiver, "then")?;
+		Outcome::PromiseCatch { receiver, callback } => {
+			invoke_promise_then(
+				heap,
+				job,
+				instruction.edges[0],
+				receiver,
+				Record::new(Kind::Operand),
+				Some(callback),
+			)?;
 			return Ok(work);
 		}
 		Outcome::PromiseExecutor(callback) => {
@@ -11383,8 +11437,8 @@ fn execute(
 			);
 			job.edges[NATIVE] = instruction.edges[1];
 		}
-		Op::PromiseThenValue => {
-			job.edges[STACK] = promise::then::receive(
+		Op::PromiseSpeciesValue => {
+			job.edges[STACK] = promise::species::receive(
 				heap,
 				instruction.edges[2],
 				job.edges[STACK],
@@ -11633,16 +11687,51 @@ fn execute(
 			job.edges[STACK] = handler.edges[0];
 			job.edges[NATIVE] = handler.edges[2];
 		}
-		Op::PromiseCatchMethod => {
-			heap.require(4)?;
-			let mut method = heap.read(job.edges[STACK]);
-			let mut rejected = heap.read(method.edges[0]);
-			method.edges[0] = rejected.edges[0];
-			let mut fulfilled = Record::new(Kind::Operand);
-			fulfilled.edges[0] = heap.allocate(method)?;
-			rejected.edges[0] = heap.allocate(fulfilled)?;
-			let stack = heap.allocate(rejected)?;
-			install_accessor_call(heap, job, stack, next, 2)?;
+		Op::PromiseInvokeThen => {
+			let second = heap.get(instruction.edges[2]);
+			heap.require(2 + u32::from(second.is_some()))?;
+			let mut first = heap.read(instruction.edges[1]);
+			first.edges[0] = job.edges[STACK];
+			let mut stack = heap.allocate(first)?;
+			let mut count = 1;
+			if let Some(mut second) = second {
+				second.edges[0] = stack;
+				stack = heap.allocate(second)?;
+				count = 2;
+			}
+			install_accessor_call(heap, job, stack, next, count)?;
+			return Ok(());
+		}
+		Op::PromiseFinallyCallbackResult => {
+			heap.require(5)?;
+			let value = heap.read(job.edges[STACK]);
+			let mut resume = Record::new(Kind::Instruction);
+			resume.data[0] = Op::PromiseFinallyResolved as u8;
+			resume.data[1] = instruction.data[1];
+			resume.edges[0] = next;
+			resume.edges[2] = instruction.edges[2];
+			let constructor =
+				promise::finally::constructor(heap, instruction.edges[1]);
+			job.edges[STACK] = value.edges[0];
+			call_with_arguments_to(
+				heap,
+				job,
+				resume,
+				intrinsic::callable_value(intrinsic::Builtin::PromiseResolve),
+				constructor,
+				&[value],
+			)?;
+			return Ok(());
+		}
+		Op::PromiseFinallyResolved => {
+			let promise = heap.read(job.edges[STACK]);
+			let thunk = promise::finally::thunk(
+				heap,
+				instruction.edges[2],
+				instruction.data[1] != 0,
+			)?;
+			job.edges[STACK] = promise.edges[0];
+			invoke_promise_then(heap, job, next, promise, thunk, None)?;
 			return Ok(());
 		}
 		Op::FinishAsyncThenable => {

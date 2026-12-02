@@ -15,8 +15,6 @@ const THEN: u8 = 0;
 const AWAIT: u8 = 1;
 const FORWARD: u8 = 2;
 const ADOPT: u8 = 3;
-const FINALLY: u8 = 4;
-const AFTER_FINALLY: u8 = 5;
 const THEN_CAPABILITY: u8 = 6;
 const THENABLE: u8 = 7;
 
@@ -88,16 +86,11 @@ pub(crate) fn then(
 	heap: &mut Heap<'_>,
 	origin: Id,
 	args: Id,
-	method: intrinsic::Builtin,
 	capability: Id,
 ) -> Result<Id, MemoryError> {
 	let first = heap.get(args);
 	let second = first.and_then(|value| heap.get(value.edges[0]));
-	let (fulfilled, rejected) = match method {
-		intrinsic::Builtin::PromiseThen => (callback(first), callback(second)),
-		intrinsic::Builtin::PromiseFinally => (callback(first), None),
-		_ => unreachable!(),
-	};
+	let (fulfilled, rejected) = (callback(first), callback(second));
 	reserve_queue(
 		heap,
 		1 + u32::from(capability == Id::NONE)
@@ -112,10 +105,6 @@ pub(crate) fn then(
 	let mut reaction = Record::new(Kind::Reaction);
 	if capability != Id::NONE {
 		reaction.data[0] = THEN_CAPABILITY;
-	} else if matches!(method, intrinsic::Builtin::PromiseFinally)
-		&& fulfilled.is_some()
-	{
-		reaction.data[0] = FINALLY;
 	}
 	reaction.edges[ORIGIN] = origin;
 	reaction.edges[TARGET] = child;
@@ -162,40 +151,7 @@ pub(crate) fn complete(
 	lookup: &mut Id,
 ) -> Result<thenable::Step, MemoryError> {
 	let reaction = heap.read(reaction);
-	if reaction.data[0] != FINALLY {
-		return thenable::resolve(heap, reaction.edges[TARGET], value, lookup);
-	}
-	let origin = if *lookup != Id::NONE {
-		match thenable::step(heap, *lookup)? {
-			thenable::Step::Done(origin) => origin,
-			pending => return Ok(pending),
-		}
-	} else if value.data[0] == intrinsic::PROMISE {
-		value.edges[1]
-	} else if let Some((receiver, property)) = thenable::probe(heap, value) {
-		*lookup = thenable::wrap(heap, receiver, property)?;
-		return Ok(thenable::Step::Pending);
-	} else {
-		Id::NONE
-	};
-	heap.require(3 + u32::from(origin == Id::NONE))?;
-	let origin = if origin == Id::NONE {
-		let promise = heap.allocate(Record::new(Kind::Promise))?;
-		promise::settle_value(heap, promise, value, false);
-		promise
-	} else {
-		origin
-	};
-	let intermediate = heap.allocate(Record::new(Kind::Promise))?;
-	let mut next = Record::new(Kind::Reaction);
-	next.data[0] = AFTER_FINALLY;
-	next.edges[ORIGIN] = origin;
-	next.edges[TARGET] = intermediate;
-	next.edges[ON_FULFILLED] = reaction.edges[ORIGIN];
-	let id = heap.allocate(next)?;
-	attach(heap, id, origin);
-	resolve(heap, reaction.edges[TARGET], promise::operand(intermediate))?;
-	Ok(thenable::Step::Done(reaction.edges[TARGET]))
+	thenable::resolve(heap, reaction.edges[TARGET], value, lookup)
 }
 
 pub(crate) fn resolve(
@@ -311,13 +267,8 @@ pub(crate) fn run_ready(
 			heap.write(head_id, reaction);
 			attach(heap, head_id, reaction.edges[ORIGIN]);
 		}
-		FORWARD | AFTER_FINALLY => {
-			let mut origin = heap.read(reaction.edges[ORIGIN]);
-			if reaction.data[0] == AFTER_FINALLY
-				&& origin.data[0] == promise::FULFILLED
-			{
-				origin = heap.read(reaction.edges[ON_FULFILLED]);
-			}
+		FORWARD => {
+			let origin = heap.read(reaction.edges[ORIGIN]);
 			pop(heap, queue, reaction);
 			promise::forward(heap, target, origin);
 		}
@@ -336,39 +287,25 @@ pub(crate) fn run_ready(
 			module::activate_reaction(heap, graph, job, head_id)?;
 			pop(heap, queue, reaction);
 		}
-		THEN | FINALLY | THEN_CAPABILITY => {
+		THEN | THEN_CAPABILITY => {
 			let origin = heap.read(reaction.edges[ORIGIN]);
-			let finally = reaction.data[0] == FINALLY;
-			let callback = if finally || origin.data[0] == promise::FULFILLED {
-				ON_FULFILLED
-			} else {
-				ON_REJECTED
-			};
+			let fulfilled = origin.data[0] == promise::FULFILLED;
+			let callback = if fulfilled { ON_FULFILLED } else { ON_REJECTED };
 			let callable = heap.get(reaction.edges[callback]);
 			let capability = capability(heap, head_id);
 			if callable.is_none() && capability.is_none() {
 				pop(heap, queue, reaction);
 				promise::forward(heap, target, origin);
 			} else {
-				let fulfilled = origin.data[0] == promise::FULFILLED;
-				let error = !finally
-					&& !fulfilled
-					&& origin.data[1] != evaluation::THROW;
+				let error = !fulfilled && origin.data[1] != evaluation::THROW;
 				heap.require(
-					5 + u32::from(!finally)
-						+ u32::from(error)
+					6 + u32::from(error)
 						+ u32::from(callable.is_some() && capability.is_some()),
 				)?;
-				let argument = if finally {
-					None
-				} else if error {
-					Some(evaluation::error_argument(
-						heap,
-						origin.data[1],
-						origin,
-					)?)
+				let argument = if error {
+					evaluation::error_argument(heap, origin.data[1], origin)?
 				} else {
-					Some(promise::result(origin))
+					promise::result(origin)
 				};
 				let job = if let Some(callable) = callable {
 					evaluation::allocate_reaction_job(
@@ -379,10 +316,7 @@ pub(crate) fn run_ready(
 						heap, target, !fulfilled,
 					);
 					evaluation::allocate_settlement_job(
-						heap,
-						code,
-						settle,
-						argument.unwrap(),
+						heap, code, settle, argument,
 					)?
 				};
 				module::activate_reaction(heap, graph, job, head_id)?;
@@ -422,11 +356,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				} else {
 					matches!(
 						record.data[0],
-						THEN | FORWARD
-							| ADOPT
-							| FINALLY
-							| AFTER_FINALLY
-							| THEN_CAPABILITY
+						THEN | FORWARD | ADOPT | THEN_CAPABILITY
 					) && is(record.edges[ORIGIN], Kind::Promise)
 						&& is(
 							record.edges[TARGET],
@@ -437,11 +367,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							},
 						)
 				}
-				&& if record.data[0] == AFTER_FINALLY {
-					is(record.edges[ON_FULFILLED], Kind::Promise)
-				} else {
-					optional(record.edges[ON_FULFILLED], Kind::Operand)
-				}
+				&& optional(record.edges[ON_FULFILLED], Kind::Operand)
 				&& optional(record.edges[ON_REJECTED], Kind::Operand)
 		}
 		Kind::ReactionQueue => {
