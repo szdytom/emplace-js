@@ -76,6 +76,10 @@ HARNESS_OPTIONS = {
     "resizableArrayBufferUtils.js": "resizable-array-buffer",
     "regExpUtils.js": "regexp-utils",
     "nativeFunctionMatcher.js": "native-function-matcher",
+    "fnGlobalObject.js": "global-object-helper",
+    "proxyTrapsHelper.js": "proxy-traps-helper",
+    "deepEqual.js": "deep-equal",
+    "wellKnownIntrinsicObjects.js": "intrinsic-objects",
 }
 RUNTIME_ERROR_TYPES = {"RangeError", "ReferenceError", "TypeError"}
 RESOURCE_LIMITS = {"work-limit", "memory-exhausted"}
@@ -138,7 +142,9 @@ def disposition(path, metadata):
     if "noStrict" in flags:
         return "excluded:requires-non-strict"
     if (path.parts[:5] == DYNAMIC_IMPORT_VALID_DIR
-            and path.name.endswith("-script-code-valid.js")):
+            and path.name.endswith("-script-code-valid.js")
+            or path.parts[:3] == ("language", "statements", "labeled")
+            and path.name in {"value-await-non-module.js", "value-await-non-module-escaped.js"}):
         return "excluded:requires-script-entry"
     if group == "harness":
         return "excluded:harness-self-test"
@@ -166,6 +172,8 @@ def check_source(engine, file, content, metadata, harness_directory, exhaustive=
         assertion_methods.add("compareIterator")
     if "asyncHelpers.js" in includes:
         assertion_methods.add("throwsAsync")
+    if "deepEqual.js" in includes:
+        assertion_methods.add("deepEqual")
     phase = negative.get("phase")
     runtime_negative = (phase == "runtime" and "async" not in flags
                         and negative.get("type") in RUNTIME_ERROR_TYPES)

@@ -49,7 +49,7 @@ const traceSetup = new Script(`
         return apply(target, receiver, args);
       }
     });
-    for (const key of ['sameValue', 'notSameValue', 'throws', 'throwsAsync', 'compareArray', 'compareIterator']) {
+    for (const key of ['sameValue', 'notSameValue', 'throws', 'throwsAsync', 'compareArray', 'compareIterator', 'deepEqual']) {
       if (typeof assert[key] === 'function') assert[key] = track(key, assert[key]);
     }
     assert = track('assert', assert);

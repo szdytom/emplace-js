@@ -19,13 +19,13 @@ python3 tools/inventory-test262.py test262-checkout --manifest /tmp/emplace-test
 | Disposition | Files | Meaning |
 | --- | ---: | --- |
 | Module candidates | 684 | Declared module tests remaining after the explicit exclusions |
-| Script candidates | 38,047 | Tests whose behavior needs review before adapting to strict module entry |
+| Script candidates | 38,045 | Tests whose behavior needs review before adapting to strict module entry |
 | Annex B | 1,162 | Dedicated directories or metadata for deferred legacy web features |
 | ECMA-402 | 1,584 | Dedicated directory or explicit internationalization metadata |
 | Shared memory | 603 | SharedArrayBuffer or Atomics directory or feature metadata |
 | Beyond ES2025 | 5,349 | Later feature metadata or an identified ES2026 behavior change |
 | Requires non-strict code | 3,047 | The suite marks these tests `noStrict` |
-| Requires Script entry | 19 | Generated dynamic import cases that depend on duplicate top-level var and function declarations allowed in Scripts |
+| Requires Script entry | 21 | Generated dynamic import cases that use duplicate top-level var and function declarations, plus two cases that use `await` as a label |
 | Harness self-tests | 116 | Tests of the Test262 harness rather than language conformance |
 | Fixtures | 231 | Dependency files marked `_FIXTURE` by the suite |
 | Total | 50,842 | JavaScript files in the pinned corpus |
@@ -90,7 +90,10 @@ constructors, byte conversion cases, and NaN samples when requested.
 Cases requesting constructor checks, decimal-to-hex formatting, promise
 comparisons, iterator comparisons, relative-date assertions, date constants,
 the tail-call iteration limit, RegExp validation, or native-function source
-validation use the corresponding helpers from the pinned suite.
+validation use the corresponding helpers from the pinned suite. The driver
+also loads the proxy trap, deep equality, and intrinsic lookup helpers.
+The global lookup helper uses `globalThis`, and the intrinsic lookup helper
+adds a strict directive to its generated function bodies.
 [Pinned Test262 harness](https://github.com/tc39/test262/tree/6a73fa8f114611269ce4442e8f19a31239cb3827/harness)
 The resizable buffer helper gets a strict directive in its generated
 subclass factory so it can construct the same typed-array subclasses

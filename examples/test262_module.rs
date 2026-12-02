@@ -152,6 +152,26 @@ const ADDITIONAL_HELPERS: &[HarnessHelper] = &[
 			"validateNativeFunctionSource",
 		],
 	},
+	HarnessHelper {
+		option: "global-object-helper",
+		file: "fnGlobalObject.js",
+		bindings: &["fnGlobalObject"],
+	},
+	HarnessHelper {
+		option: "proxy-traps-helper",
+		file: "proxyTrapsHelper.js",
+		bindings: &["allowProxyTraps"],
+	},
+	HarnessHelper {
+		option: "deep-equal",
+		file: "deepEqual.js",
+		bindings: &[],
+	},
+	HarnessHelper {
+		option: "intrinsic-objects",
+		file: "wellKnownIntrinsicObjects.js",
+		bindings: &["WellKnownIntrinsicObjects", "getWellKnownIntrinsicObject"],
+	},
 ];
 const DETACH_HOST: &str = r#"
 	const detachApply = Reflect.apply;
@@ -291,6 +311,15 @@ fn install_assertions(
 			source.push_str(before);
 			source.push_str("new Function('\"use strict\"; return class My");
 			source.push_str(after);
+		} else if filename == "fnGlobalObject.js" {
+			source.push_str(
+				&script.replace(r#"Function("return this;")()"#, "globalThis"),
+			);
+		} else if filename == "wellKnownIntrinsicObjects.js" {
+			source.push_str(&script.replace(
+				r#"new Function("return " + wkio.source)"#,
+				r#"new Function("'use strict'; return " + wkio.source)"#,
+			));
 		} else {
 			source.push_str(&script);
 		}
