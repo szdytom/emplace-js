@@ -1170,6 +1170,97 @@ fn typed_array_sort_resumes_after_comparators_change_the_source_buffer() {
 }
 
 #[test]
+fn typed_array_reorder_uses_internal_length_and_same_type_copies() {
+	let mut bytes = vec![0; 160 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter
+		.start_module(
+			"
+		class View extends Float64Array {}
+		const view = new View([1, -0, 3, 4]);
+		Object.defineProperties(view, {
+			length: {get() { throw 1; }},
+			constructor: {get() { throw 2; }},
+		});
+		if (view.reverse() !== view || view[0] !== 4 || view[1] !== 3 ||
+		    !Object.is(view[2], -0) || view[3] !== 1) throw 3;
+		const reversed = view.toReversed();
+		if (Object.getPrototypeOf(reversed) !== Float64Array.prototype ||
+		    reversed.buffer === view.buffer || reversed.length !== 4 ||
+		    reversed[0] !== 1 || !Object.is(reversed[1], -0) ||
+		    reversed[2] !== 3 || reversed[3] !== 4) throw 4;
+		const replaced = view.with(-1, 42);
+		if (Object.getPrototypeOf(replaced) !== Float64Array.prototype ||
+		    replaced.buffer === view.buffer || replaced[0] !== 4 ||
+		    replaced[3] !== 42 || view[3] !== 1) throw 5;
+		const wide = new BigInt64Array([5n, 6n]);
+		const big = wide.with(-2, {valueOf() { return '42'; }});
+		if (!(big instanceof BigInt64Array) || big[0] !== 42n ||
+		    big[1] !== 6n || wide[0] !== 5n) throw 6;
+		for (const method of [view.reverse, view.toReversed, view.with]) {
+			try { method.call([]); throw 7; }
+			catch (e) { if (!(e instanceof TypeError)) throw e; }
+		}
+		throw 42;
+	",
+		)
+		.unwrap();
+	assert_eq!(
+		drive(&mut interpreter, 3),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
+fn typed_array_with_validates_live_bounds_after_resumable_coercion() {
+	let mut bytes = vec![0; 160 * 1024];
+	let mut destination = vec![0; bytes.len()];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter
+		.start_module(
+			"
+		const buffer = new ArrayBuffer(4, {maxByteLength: 8});
+		const view = new Uint8Array(buffer);
+		view.set([11, 12, 13, 14]);
+		let trace = '';
+		const result = view.with(
+			{valueOf() { trace += 'i'; return -3; }},
+			{valueOf() { trace += 'v'; buffer.resize(2); view[0] = 20; return 42; }}
+		);
+		if (result.length !== 4 || result[0] !== 20 || result[1] !== 42 ||
+		    result[2] !== 0 || result[3] !== 0 || trace !== 'iv') throw 1;
+		const expanded = view.with(4, {valueOf() {buffer.resize(5); return 5;}});
+		if (expanded.length !== 2 || expanded[0] !== 20 || expanded[1] !== 12 ||
+		    view.length !== 5 || view[4] !== 0) throw 2;
+		try { view.with(-9, {valueOf() { throw 37; }}); throw 3; }
+		catch (e) { if (e !== 37) throw e; }
+		try { view.with(0, {valueOf() { buffer.transfer(); return 9; }}); throw 4; }
+		catch (e) { if (!(e instanceof RangeError)) throw e; }
+		throw 42;
+	",
+		)
+		.unwrap();
+	for boundary in 0..1500 {
+		let status = interpreter.step(31);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut bytes, &mut destination);
+		interpreter =
+			Interpreter::restore(&mut bytes, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("typed array with did not finish");
+}
+
+#[test]
 fn a_buffer_builder_can_be_moved_and_restored_mid_allocation() {
 	let mut small = [0; 64 * 220];
 	let mut medium = [0; 64 * 244];

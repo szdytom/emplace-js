@@ -29,11 +29,20 @@ const TRAVERSALS: &[(&str, Builtin)] = &[
 	("reduceRight", Builtin::ArrayReduceRight),
 	("some", Builtin::ArraySome),
 ];
+const REORDERS: &[(&str, Builtin)] = &[
+	("reverse", Builtin::ArrayReverse),
+	("toReversed", Builtin::ArrayToReversed),
+	("with", Builtin::ArrayWith),
+];
 
 pub(crate) fn traversal(method: u8) -> Option<Builtin> {
 	TRAVERSALS
 		.iter()
 		.find_map(|&(_, builtin)| (builtin as u8 == method).then_some(builtin))
+}
+
+pub(crate) fn reorder(method: u8) -> Option<Builtin> {
+	REORDERS.get(method as usize).map(|&(_, method)| method)
 }
 
 pub(crate) fn in_bounds_receiver(heap: &Heap<'_>, value: Record) -> bool {
@@ -72,7 +81,7 @@ pub(crate) fn constructor(
 		4
 	} else {
 		31 + 4 * ACCESSORS.len() as u32
-			+ 2 * TRAVERSALS.len() as u32
+			+ 2 * (TRAVERSALS.len() + REORDERS.len()) as u32
 			+ [symbol::SPECIES, symbol::TO_STRING_TAG, symbol::ITERATOR]
 				.into_iter()
 				.map(|index| symbol::well_known_slots(heap, index))
@@ -155,6 +164,17 @@ fn initialize_prototype(
 		let mut operand =
 			intrinsic::callable_value(Builtin::TypedArrayTraversal);
 		operand.data[3] = method as u8;
+		object::add_intrinsic_property(
+			heap,
+			prototype,
+			name,
+			operand,
+			INSTANCE_FLAGS,
+		)?;
+	}
+	for (variant, &(name, _)) in REORDERS.iter().enumerate() {
+		let mut operand = intrinsic::callable_value(Builtin::TypedArrayReorder);
+		operand.data[3] = variant as u8;
 		object::add_intrinsic_property(
 			heap,
 			prototype,

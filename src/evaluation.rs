@@ -6690,9 +6690,11 @@ fn invoke<C>(
 			method,
 			receiver,
 			arguments,
+			typed,
 		} => {
-			let state =
-				crate::array_reorder::start(heap, method, receiver, arguments)?;
+			let state = crate::array_reorder::start(
+				heap, method, receiver, arguments, typed,
+			)?;
 			native::set_builtin_cursor(heap, frame, state);
 			return Ok(work);
 		}
@@ -6750,6 +6752,14 @@ fn invoke<C>(
 							Value::Boolean(reverse),
 						],
 					)?;
+					return Ok(work);
+				}
+				Step::ConstructOutput { function, length } => {
+					let mut resume = Record::new(Kind::Instruction);
+					resume.data[0] = Op::ArrayReorderValue as u8;
+					resume.edges[1] = frame;
+					resume.edges[2] = state;
+					construct_with_length(heap, job, resume, function, length)?;
 					return Ok(work);
 				}
 				Step::Pending => return Ok(work),

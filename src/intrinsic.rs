@@ -276,6 +276,7 @@ pub(crate) enum Builtin {
 	ArrayToSorted,
 	TypedArraySort,
 	TypedArrayToSorted,
+	TypedArrayReorder,
 }
 
 impl Builtin {
@@ -528,6 +529,7 @@ impl Builtin {
 			245 => Self::ArrayToSorted,
 			246 => Self::TypedArraySort,
 			247 => Self::TypedArrayToSorted,
+			248 => Self::TypedArrayReorder,
 			_ => return None,
 		})
 	}
@@ -661,6 +663,7 @@ impl Builtin {
 				| Self::ArrayToSorted
 				| Self::TypedArraySort
 				| Self::TypedArrayToSorted
+				| Self::TypedArrayReorder
 				| Self::Species
 				| Self::TypedArrayGetter
 				| Self::TypedArrayJoin
@@ -947,6 +950,9 @@ impl Builtin {
 			}
 			Self::TypedArrayTraversal => {
 				return crate::typed_array::traversal(method)?.signature(0);
+			}
+			Self::TypedArrayReorder => {
+				return crate::typed_array::reorder(method)?.signature(0);
 			}
 			Self::ArrayBufferGetter => {
 				(crate::buffer::ACCESSORS.get(method as usize)?.1, 0.0)
@@ -1741,6 +1747,7 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 							| Builtin::ArrayBufferGetter
 							| Builtin::TypedArrayGetter
 							| Builtin::TypedArrayTraversal
+							| Builtin::TypedArrayReorder
 							| Builtin::CollectionMethod
 							| Builtin::SetOperation
 							| Builtin::CollectionNext

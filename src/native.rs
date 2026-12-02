@@ -589,6 +589,7 @@ pub(crate) enum Outcome {
 		method: Builtin,
 		receiver: Record,
 		arguments: Id,
+		typed: bool,
 	},
 	StepArrayReorder(Id),
 	StartArraySort {
@@ -940,6 +941,7 @@ pub(crate) fn step<C>(
 								| Builtin::ArrayBufferGetter
 								| Builtin::TypedArrayGetter
 								| Builtin::TypedArrayTraversal
+								| Builtin::TypedArrayReorder
 								| Builtin::CollectionMethod
 								| Builtin::SetOperation
 								| Builtin::CollectionNext
@@ -2638,7 +2640,8 @@ pub(crate) fn step<C>(
 			| Builtin::ArrayToSpliced
 			| Builtin::ArraySplice
 			| Builtin::ArrayShift
-			| Builtin::ArrayUnshift) => {
+			| Builtin::ArrayUnshift
+			| Builtin::TypedArrayReorder) => {
 				let cursor = frame.edges[NAME_CURSOR];
 				if cursor != Id::NONE {
 					return (Outcome::StepArrayReorder(cursor), 1);
@@ -2646,14 +2649,25 @@ pub(crate) fn step<C>(
 				let receiver = heap
 					.get(frame.edges[GLOBAL])
 					.unwrap_or_else(|| Record::new(Kind::Operand));
-				if object::is_nullish(receiver) {
-					return (Outcome::NotCallable, 1);
-				}
+				let typed = builtin == Builtin::TypedArrayReorder;
+				let method = if typed {
+					if !crate::typed_array::in_bounds_receiver(heap, receiver) {
+						return (Outcome::NotCallable, 1);
+					}
+					crate::typed_array::reorder(frame.data[BUILTIN_DIRECT])
+						.unwrap()
+				} else {
+					if object::is_nullish(receiver) {
+						return (Outcome::NotCallable, 1);
+					}
+					builtin
+				};
 				return (
 					Outcome::StartArrayReorder {
-						method: builtin,
+						method,
 						receiver,
 						arguments: frame.edges[ARGUMENTS],
+						typed,
 					},
 					1,
 				);
@@ -5080,6 +5094,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					}
 					INVOKE_BUILTIN if builtin.is_some_and(crate::array_reorder::supports) => {
 						optional(record.edges[NAME_CURSOR], Kind::ArrayReorder)
+					}
+					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::TypedArrayReorder)) => {
+						optional(record.edges[NAME_CURSOR], Kind::ArrayReorder)
+							&& crate::typed_array::reorder(record.data[BUILTIN_DIRECT]).is_some()
 					}
 					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::ArraySort | Builtin::ArrayToSorted | Builtin::TypedArraySort | Builtin::TypedArrayToSorted)) => {
 						optional(record.edges[NAME_CURSOR], Kind::ArraySort)
