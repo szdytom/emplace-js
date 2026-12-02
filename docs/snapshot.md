@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 243 |
+| 8 | 4 | Format version, currently 244 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -240,8 +240,13 @@ All payload integers are unsigned unless otherwise specified.
 | 206 | RegExp string iterator | Matcher operand, source text, optional current match operand, optional pending value or code point cursor | Phase and flags at 0 and 1 and 64-bit converted index at 8 |
 | 207 | String match-all dispatch | Receiver operand or source text, pattern operand, optional flag text or scan cursor or hook or result operand | Phase and flag string offset at 0 and 1 |
 | 208 | Error stringification | Receiver operand, name operand or converted string, optional message operand or converted string, optional output writer | Phase at 0 |
+| 209 | Error initialization | Error object, optional message operand or text, optional options operand, optional aggregate input operand or iterator, optional cause operand or errors array | Phase at 0 |
 
 ## Evaluation state
+
+Error construction retains the newly allocated object through message
+conversion and cause lookup. AggregateError then consumes its iterable
+into the errors array one element at a time.
 
 A Date parser or single-value constructor retains its converted operand in
 the native frame. Calendar construction uses the Date calendar record for

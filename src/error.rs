@@ -1,5 +1,8 @@
+pub(crate) mod init;
+pub(crate) mod string;
+
 use crate::heap::{Heap, Id, Kind, Record};
-use crate::{MemoryError, Value, evaluation, intrinsic, object, text};
+use crate::{MemoryError, evaluation, intrinsic, object, text};
 
 pub(crate) const PROPERTIES: usize = 0;
 const PROTOTYPE: usize = 2;
@@ -163,50 +166,31 @@ pub(crate) fn class(error: Record) -> Class {
 pub(crate) fn allocate(
 	heap: &mut Heap<'_>,
 	class: Class,
-	message: Record,
-	errors: Id,
+	prototype: Option<Id>,
 ) -> Result<Id, MemoryError> {
-	let missing = message.data[0] == intrinsic::PRIMITIVE
-		&& Value::decode(&message) == Some(Value::Undefined);
-	heap.require(
-		2 * u32::from(!missing)
-			+ 2 * u32::from(errors != Id::NONE)
-			+ if missing || message.data[0] == intrinsic::TEXT {
-				1
-			} else {
-				3
-			},
-	)?;
 	let mut error = Record::new(Kind::ErrorObject);
 	error.data[0] = evaluation::error_phase(class);
 	error.data[1] = class as u8;
-	let id = heap.allocate(error)?;
-	if !missing {
-		let message =
-			if let Some(message) = text::primitive_text(heap, message)? {
-				message
-			} else {
-				text::ascii(heap, "[object Object]")?
-			};
-		object::add_intrinsic_property(
-			heap,
-			id,
-			"message",
-			text::operand(message),
-			object::WRITABLE | object::CONFIGURABLE,
-		)?;
+	if let Some(prototype) = prototype {
+		set_prototype(&mut error, prototype);
 	}
-	if errors != Id::NONE {
-		let value = object::from_id(heap, errors).unwrap();
-		object::add_intrinsic_property(
-			heap,
-			id,
-			"errors",
-			value,
-			object::WRITABLE | object::CONFIGURABLE,
-		)?;
-	}
-	Ok(id)
+	heap.allocate(error)
+}
+
+pub(crate) fn define(
+	heap: &mut Heap<'_>,
+	error: Id,
+	key: &'static str,
+	value: Record,
+) -> Result<(), MemoryError> {
+	heap.require(2)?;
+	object::add_intrinsic_property(
+		heap,
+		error,
+		key,
+		value,
+		object::WRITABLE | object::CONFIGURABLE,
+	)
 }
 
 pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
@@ -234,4 +218,3 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		}
 	}
 }
-pub(crate) mod string;

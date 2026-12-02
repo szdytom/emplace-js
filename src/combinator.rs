@@ -200,11 +200,13 @@ pub(crate) fn settle(
 }
 
 fn aggregate(heap: &mut Heap<'_>, errors: Id) -> Result<Record, MemoryError> {
-	let error = error::allocate(
+	heap.require(3)?;
+	let error = error::allocate(heap, error::Class::Aggregate, None)?;
+	error::define(
 		heap,
-		error::Class::Aggregate,
-		Record::new(Kind::Operand),
-		errors,
+		error,
+		"errors",
+		object::from_id(heap, errors).unwrap(),
 	)?;
 	Ok(object::from_id(heap, error).unwrap())
 }

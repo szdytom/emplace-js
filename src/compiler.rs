@@ -332,10 +332,11 @@ pub(crate) enum Op {
 	RegExpReplaceValue,
 	RegExpDerivedValue,
 	ErrorStringValue,
+	ErrorInitValue,
 }
 
 impl Op {
-	const ALL: [Self; 205] = [
+	const ALL: [Self; 206] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -541,6 +542,7 @@ impl Op {
 		Self::RegExpReplaceValue,
 		Self::RegExpDerivedValue,
 		Self::ErrorStringValue,
+		Self::ErrorInitValue,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -7038,6 +7040,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::ErrorStringValue) => {
 						is(record.edges[2], Kind::ErrorString)
 					}
+					Some(Op::ErrorInitValue) => {
+						is(record.edges[2], Kind::ErrorInit)
+					}
 					Some(Op::RegExpDerivedValue) => {
 						heap.get(record.edges[2]).is_some_and(|state| {
 							matches!(
@@ -7382,6 +7387,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							| Op::RegExpReplaceValue
 							| Op::RegExpDerivedValue
 							| Op::ErrorStringValue
+							| Op::ErrorInitValue
 							| Op::BuiltinInputValue
 							| Op::StringRawValue
 							| Op::StringAssemblyValue

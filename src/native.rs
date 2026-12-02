@@ -885,19 +885,11 @@ pub(crate) enum Outcome {
 		value: Record,
 		reject: bool,
 	},
-	ErrorObject {
+	StartErrorInit {
 		class: crate::error::Class,
-		message: Record,
-		errors: Id,
+		arguments: Id,
 	},
-	BeginAggregate {
-		length: u32,
-		items: Id,
-	},
-	AppendAggregate {
-		value: Record,
-		next: Id,
-	},
+	StepErrorInit(Id),
 	Binding(Id),
 	Call {
 		code: Id,
@@ -1258,23 +1250,19 @@ pub(crate) fn step<C>(
 				return (outcome, 1);
 			}
 			Builtin::ErrorConstructor => {
-				let class =
-					crate::error::Class::decode(frame.data[BUILTIN_DIRECT])
-						.unwrap();
-				let message = heap
-					.get(frame.edges[ARGUMENTS])
-					.unwrap_or_else(|| Record::new(Kind::Operand));
-				if class == crate::error::Class::Aggregate {
-					return (aggregate_step(heap, frame, message), 1);
-				}
-				return (
-					Outcome::ErrorObject {
-						class,
-						message,
-						errors: Id::NONE,
-					},
-					1,
-				);
+				let cursor = frame.edges[NAME_CURSOR];
+				let outcome = if cursor == Id::NONE {
+					Outcome::StartErrorInit {
+						class: crate::error::Class::decode(
+							frame.data[BUILTIN_DIRECT],
+						)
+						.unwrap(),
+						arguments: frame.edges[ARGUMENTS],
+					}
+				} else {
+					Outcome::StepErrorInit(cursor)
+				};
+				return (outcome, 1);
 			}
 			Builtin::PromiseConstructor => {
 				let result = heap
@@ -4599,59 +4587,6 @@ fn integrity_level(
 	Outcome::Pending
 }
 
-fn aggregate_step(heap: &Heap<'_>, frame: Record, input: Record) -> Outcome {
-	if frame.data[LOOKUP_GLOBALS] == 0 {
-		if input.data[0] != intrinsic::ARRAY {
-			return Outcome::NotCallable;
-		}
-		let array = heap.read(input.edges[1]);
-		return Outcome::BeginAggregate {
-			length: array.word(0),
-			items: array::first_item(array),
-		};
-	}
-	let index = frame.word(LEFT);
-	if index < frame.word(STATE) {
-		let (next, value) =
-			array::take_at(heap, frame.edges[NAME_CURSOR], index);
-		return Outcome::AppendAggregate { value, next };
-	}
-	let message = heap
-		.get(input.edges[0])
-		.unwrap_or_else(|| Record::new(Kind::Operand));
-	Outcome::ErrorObject {
-		class: crate::error::Class::Aggregate,
-		message,
-		errors: frame.edges[GLOBAL],
-	}
-}
-
-pub(crate) fn begin_aggregate(
-	heap: &mut Heap<'_>,
-	frame: Id,
-	array: Id,
-	length: u32,
-	items: Id,
-) {
-	let mut record = heap.read(frame);
-	record.edges[GLOBAL] = array;
-	record.edges[NAME_CURSOR] = items;
-	record.set_word(STATE, length);
-	record.data[LOOKUP_GLOBALS] = 1;
-	heap.write(frame, record);
-}
-
-pub(crate) fn aggregate_target(heap: &Heap<'_>, frame: Id) -> Id {
-	heap.read(frame).edges[GLOBAL]
-}
-
-pub(crate) fn advance_aggregate(heap: &mut Heap<'_>, frame: Id, next: Id) {
-	let mut record = heap.read(frame);
-	record.edges[NAME_CURSOR] = next;
-	record.set_word(LEFT, record.word(LEFT) + 1);
-	heap.write(frame, record);
-}
-
 pub(crate) fn reserve_completion(
 	heap: &mut Heap<'_>,
 	id: Id,
@@ -5666,18 +5601,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								record.edges[NAME_CURSOR],
 							)
 					}
-					INVOKE_BUILTIN
-						if matches!(
-							builtin,
-							Some(Builtin::ErrorConstructor)
-						) && record.data[BUILTIN_DIRECT]
-							== crate::error::Class::Aggregate as u8 =>
-					{
-						optional(record.edges[NAME_CURSOR], Kind::ArrayItem)
-							&& record.data[LOOKUP_GLOBALS] <= 1
-							&& record.word(LEFT) <= record.word(STATE)
-							&& (record.data[LOOKUP_GLOBALS] == 0
-								|| is(record.edges[GLOBAL], Kind::Array))
+					INVOKE_BUILTIN if builtin == Some(Builtin::ErrorConstructor) => {
+						crate::error::Class::decode(record.data[BUILTIN_DIRECT]).is_some()
+							&& optional(record.edges[NAME_CURSOR], Kind::ErrorInit)
 					}
 					INVOKE_BUILTIN
 						if matches!(
@@ -5824,11 +5750,6 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							&& builtin != Some(Builtin::BoundFunction)
 							&& (builtin != Some(Builtin::DateMethod)
 								|| date::method(
-									record.data[BUILTIN_DIRECT],
-								)
-								.is_some())
-							&& (builtin != Some(Builtin::ErrorConstructor)
-								|| crate::error::Class::decode(
 									record.data[BUILTIN_DIRECT],
 								)
 								.is_some())

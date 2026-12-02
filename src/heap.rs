@@ -234,6 +234,7 @@ pub(crate) enum Kind {
 	RegExpIterator = 206,
 	StringMatchAll = 207,
 	ErrorString = 208,
+	ErrorInit = 209,
 }
 
 impl Kind {
@@ -447,6 +448,7 @@ impl Kind {
 			206 => Self::RegExpIterator,
 			207 => Self::StringMatchAll,
 			208 => Self::ErrorString,
+			209 => Self::ErrorInit,
 			_ => return None,
 		})
 	}

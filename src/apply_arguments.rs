@@ -140,6 +140,10 @@ pub(crate) enum Request {
 		receiver: Record,
 		index: u64,
 	},
+	PresentNamed {
+		receiver: Record,
+		name: &'static str,
+	},
 	Number(Record),
 	BigInt(Record),
 }

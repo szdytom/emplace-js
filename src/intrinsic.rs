@@ -596,6 +596,7 @@ impl Builtin {
 				| Self::Boolean
 				| Self::Iterator
 				| Self::RegExp
+				| Self::ErrorConstructor
 		)
 	}
 

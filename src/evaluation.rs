@@ -2374,6 +2374,9 @@ fn request_array_like(
 	request: crate::apply_arguments::Request,
 ) -> Result<(), MemoryError> {
 	let key_slots = match request {
+		crate::apply_arguments::Request::PresentNamed { name, .. } => {
+			1 + name.len().div_ceil(syntax::CHUNK_BYTES) as u32
+		}
 		crate::apply_arguments::Request::Symbol { index, .. } => {
 			crate::symbol::well_known_slots(heap, index)
 		}
@@ -2491,6 +2494,10 @@ fn schedule_array_like_request(
 		}
 		Request::Present { receiver, index } => {
 			(receiver, Op::HasProperty, Some(index_key(index)))
+		}
+		Request::PresentNamed { receiver, name } => {
+			let key = text::operand(text::ascii(heap, name)?);
+			(receiver, Op::HasProperty, Some(key))
 		}
 		Request::Number(value) => (value, Op::Positive, None),
 		Request::BigInt(value) => (value, Op::ToBigInt, None),
@@ -8104,12 +8111,7 @@ fn invoke<C>(
 					job.edges[ACTIVE] = instruction.edges[0];
 				}
 				Step::Invalid => {
-					let error = error::allocate(
-						heap,
-						error::Class::Uri,
-						Record::new(Kind::Operand),
-						Id::NONE,
-					)?;
+					let error = error::allocate(heap, error::Class::Uri, None)?;
 					let value = object::from_id(heap, error).unwrap();
 					let operand =
 						native::push_operand(heap, frame, Id::NONE, value);
@@ -8420,27 +8422,72 @@ fn invoke<C>(
 				Step::Range => raise_runtime(heap, job, RANGE),
 			}
 		}
-		Outcome::ErrorObject {
-			class,
-			message,
-			errors,
-		} => {
-			let id = error::allocate(heap, class, message, errors)?;
-			let operand = object::from_id(heap, id).unwrap();
-			job.edges[STACK] =
-				native::push_operand(heap, frame, job.edges[STACK], operand);
-			job.edges[ACTIVE] = instruction.edges[0];
-		}
-		Outcome::BeginAggregate { length, items } => {
-			let array = array::allocate(heap, 0)?;
-			native::begin_aggregate(heap, frame, array, length, items);
+		Outcome::StartErrorInit { class, arguments } => {
+			let prototype = script_construction_prototype(heap, frame)?;
+			let state = error::init::start(heap, class, prototype, arguments)?;
+			native::set_builtin_cursor(heap, frame, state);
 			return Ok(work);
 		}
-		Outcome::AppendAggregate { value, next } => {
-			let target = native::aggregate_target(heap, frame);
-			array::append(heap, target, Some(value))?;
-			native::advance_aggregate(heap, frame, next);
-			return Ok(work);
+		Outcome::StepErrorInit(state) => {
+			use error::init::{self, Step};
+			match init::step(heap, state)? {
+				Step::Pending => return Ok(work),
+				Step::Read(request) => {
+					request_array_like(
+						heap,
+						job,
+						frame,
+						state,
+						Op::ErrorInitValue,
+						request,
+					)?;
+					return Ok(work);
+				}
+				Step::Convert(value) => {
+					let mut resume = Record::new(Kind::Instruction);
+					resume.data[0] = Op::ErrorInitValue as u8;
+					resume.edges[1] = frame;
+					resume.edges[2] = state;
+					request_conversion(heap, job, resume, Op::ToString, value)?;
+					return Ok(work);
+				}
+				Step::Iterate(protocol) => {
+					use crate::iterator_protocol::{Mode, Step as Protocol};
+					match drive_iterator_protocol(
+						heap,
+						job,
+						protocol,
+						frame,
+						Mode::Read,
+					)? {
+						None => return Ok(work),
+						Some(Protocol::Value) => {
+							if init::append(heap, state, protocol)? {
+								return Ok(work);
+							}
+							raise_runtime(heap, job, RANGE);
+						}
+						Some(Protocol::Done) => {
+							init::iteration_done(heap, state);
+							return Ok(work);
+						}
+						Some(Protocol::Invalid) => {
+							raise_runtime(heap, job, TYPE)
+						}
+						_ => unreachable!(),
+					}
+				}
+				Step::Done(value) => {
+					job.edges[STACK] = native::push_operand(
+						heap,
+						frame,
+						job.edges[STACK],
+						value,
+					);
+					job.edges[ACTIVE] = instruction.edges[0];
+				}
+				Step::Type => raise_runtime(heap, job, TYPE),
+			}
 		}
 		Outcome::ArrayBegin { length, items } => {
 			let prototype = script_construction_prototype(heap, frame)?;
@@ -10567,6 +10614,14 @@ fn execute(
 		}
 		Op::ErrorStringValue => {
 			job.edges[STACK] = error::string::receive(
+				heap,
+				instruction.edges[2],
+				job.edges[STACK],
+			);
+			job.edges[NATIVE] = instruction.edges[1];
+		}
+		Op::ErrorInitValue => {
+			job.edges[STACK] = error::init::receive(
 				heap,
 				instruction.edges[2],
 				job.edges[STACK],

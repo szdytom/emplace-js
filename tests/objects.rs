@@ -7,6 +7,75 @@ use emplace_js::{
 };
 
 #[test]
+fn error_initialization_resumes_cause_lookup_and_aggregate_iteration() {
+	let mut memory = vec![0; 448 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(r#"
+		let events = '';
+		const value = {};
+		const options = Object.create({get cause() {
+			if (this !== options) throw 1;
+			events += 'c';
+			return value;
+		}});
+		const input = {
+			get [Symbol.iterator]() {
+				events += 'i';
+				return function* () { events += 'y'; yield 1; yield value; };
+			}
+		};
+		const aggregate = AggregateError(input, {toString() { events += 'm'; return 'batch'; }}, options);
+		if (events !== 'mciy' || aggregate.message !== 'batch' ||
+		    aggregate.cause !== value || aggregate.errors.length !== 2 ||
+		    aggregate.errors[0] !== 1 || aggregate.errors[1] !== value ||
+		    Object.getOwnPropertyNames(aggregate).join(',') !== 'message,cause,errors') throw 2;
+		for (const key of ['message', 'cause', 'errors']) {
+			const property = Object.getOwnPropertyDescriptor(aggregate, key);
+			if (!property.writable || property.enumerable || !property.configurable) throw 3;
+		}
+		const missing = new TypeError(undefined, {cause: undefined});
+		if (Object.hasOwn(missing, 'message') || !Object.hasOwn(missing, 'cause') ||
+		    Object.hasOwn(new Error('hi', 1), 'cause')) throw 4;
+		try { new Error(Symbol(), options); throw 5; }
+		catch (error) { if (!(error instanceof TypeError) || events !== 'mciy') throw error; }
+
+		class CustomError extends Error {
+			constructor(message, options) { super(message, options); }
+		}
+		const extended = new CustomError('custom', {cause: value});
+		if (!(extended instanceof CustomError) || !(extended instanceof Error) ||
+		    extended.message !== 'custom' || extended.cause !== value) throw 6;
+		function Other() {}
+		Other.prototype = {via: 'other'};
+		const constructed = Reflect.construct(AggregateError, [new Set(['a', 'b'])], Other);
+		if (Object.getPrototypeOf(constructed) !== Other.prototype ||
+		    constructed.via !== 'other' || constructed.errors.join(',') !== 'a,b') throw 7;
+		Other.prototype = 5;
+		if (Object.getPrototypeOf(Reflect.construct(Error, [], Other)) !== Error.prototype) throw 8;
+		throw 42;
+	"#).unwrap();
+	for boundary in 0..1600 {
+		let status = interpreter.step(23);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("error initialization did not finish");
+}
+
+#[test]
 fn errors_expose_mutable_properties_and_resume_string_coercions() {
 	let mut memory = vec![0; 320 * 1024];
 	let mut destination = vec![0; memory.len()];
