@@ -125,6 +125,38 @@ LEADING_SCRIPT_TRIVIA = re.compile(
 REFERENCE_DRIVER = Path(__file__).with_name("reference-script-profile.mjs")
 REFERENCE_DYNAMIC_IMPORT = re.compile(r"\bimport\s*\(")
 DYNAMIC_IMPORT_VALID_DIR = ("language", "expressions", "dynamic-import", "syntax", "valid")
+DYNAMIC_IMPORT_USAGE_DIR = ("language", "expressions", "dynamic-import", "usage")
+SCRIPT_ENTRY_CASES = frozenset(f"language/{name}" for name in (
+    "expressions/await/await-BindingIdentifier-in-global.js",
+    "expressions/await/await-in-function.js",
+    "expressions/await/await-in-generator.js",
+    "expressions/await/await-in-global.js",
+    "expressions/await/await-in-nested-function.js",
+    "expressions/await/await-in-nested-generator.js",
+    "expressions/class/class-name-ident-await.js",
+    "expressions/class/static-init-await-reference.js",
+    "expressions/dynamic-import/eval-self-once-script.js",
+    "expressions/function/static-init-await-binding.js",
+    "expressions/function/static-init-await-reference.js",
+    "expressions/generators/static-init-await-binding.js",
+    "expressions/generators/static-init-await-reference.js",
+    "expressions/object/identifier-shorthand-static-init-await-valid.js",
+    "expressions/object/method-definition/static-init-await-binding-accessor.js",
+    "expressions/object/method-definition/static-init-await-binding-generator.js",
+    "expressions/object/method-definition/static-init-await-binding-normal.js",
+    "expressions/object/method-definition/static-init-await-reference-accessor.js",
+    "expressions/object/method-definition/static-init-await-reference-generator.js",
+    "expressions/object/method-definition/static-init-await-reference-normal.js",
+    "statements/class/class-name-ident-await.js",
+    "statements/class/static-init-await-binding-valid.js",
+    "statements/const/static-init-await-binding-valid.js",
+    "statements/function/static-init-await-binding-valid.js",
+    "statements/let/static-init-await-binding-valid.js",
+    "statements/try/static-init-await-binding-valid.js",
+    "statements/variable/dstr/ary-ptrn-elem-id-static-init-await-valid.js",
+    "statements/variable/dstr/obj-ptrn-elem-id-static-init-await-valid.js",
+    "statements/variable/static-init-await-binding-valid.js",
+))
 
 
 def disposition(path, metadata, source):
@@ -146,10 +178,17 @@ def disposition(path, metadata, source):
         return "excluded:beyond-es2025"
     if "noStrict" in flags:
         return "excluded:requires-non-strict"
-    if (path.parts[:5] == DYNAMIC_IMPORT_VALID_DIR
-            and path.name.endswith("-script-code-valid.js")
-            or path.parts[:3] == ("language", "statements", "labeled")
-            and path.name in {"value-await-non-module.js", "value-await-non-module-escaped.js"}):
+    script_import = (
+        path.parts[:5] == DYNAMIC_IMPORT_VALID_DIR
+        and path.name.endswith("-script-code-valid.js")
+        or path.parts[:4] == DYNAMIC_IMPORT_USAGE_DIR
+        and path.name.endswith("-eval-script-code-host-resolves-module-code.js")
+        and "generated" in flags
+        and "var smoosh; function smoosh()" in source
+    )
+    script_label = (path.parts[:3] == ("language", "statements", "labeled")
+                    and path.name in {"value-await-non-module.js", "value-await-non-module-escaped.js"})
+    if "module" not in flags and (script_import or script_label or path.as_posix() in SCRIPT_ENTRY_CASES):
         return "excluded:requires-script-entry"
     if group == "harness":
         return "excluded:harness-self-test"
