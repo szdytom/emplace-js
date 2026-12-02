@@ -95,18 +95,18 @@ logical work units per case. The Python runner imposes a ten-second
 timeout.
 
 The diagnostic covers 658 module checks using interpreter commit
-`429fd35` and runner commit `a59537e`.
+`c735588` and inventory runner commit `01105a3`.
 
 | Check | Passed | Failed |
 | --- | ---: | ---: |
 | Parse and resolution negatives with the sentinel | 224 | 7 |
-| Synchronous positives with basic assertions | 322 | 26 |
+| Synchronous positives with basic assertions | 339 | 9 |
 | Synchronous positives with the property helper | 3 | 0 |
-| Asynchronous positives with basic assertions | 64 | 3 |
+| Asynchronous positives with basic assertions | 65 | 2 |
 | Asynchronous positives with array comparison | 2 | 0 |
 | Synchronous raw positives | 1 | 0 |
 | Synchronous runtime negatives | 6 | 0 |
-| Total run | 622 | 36 |
+| Total run | 640 | 18 |
 
 The other 26 module candidates are awaiting more harness support or
 lack the early-error sentinel. The manifest records each result and the
@@ -146,19 +146,18 @@ and whitespace. The runner executes the original source. Reviewing
 whether conversion to a Module preserves each test's original behavior
 remains part of validating the release denominator.
 
-This diagnostic covered 38,090 Script candidates using the same
-interpreter and runner commits as the module checks. It predates the
-ES2026 primitive argument exclusion.
+This diagnostic covered 38,066 Script candidates using the same
+interpreter and runner commits as the module checks.
 
 | Script probe outcome | Cases |
 | --- | ---: |
-| Passed | 26,888 |
-| Failed | 5,681 |
+| Passed | 27,964 |
+| Failed | 4,581 |
 | Unrun pending Script context review | 4,600 |
 | Unrun pending runtime harness support | 901 |
 | Unrun without the early-error sentinel | 20 |
 
-The pass count includes 3,155 early-error probes. The manifest retains
+The pass count includes 3,156 early-error probes. The manifest retains
 the harness and expected and actual outcomes for each case. [Individual
 Script probe failures](test262-script-probe-failures.tsv)
 
@@ -171,7 +170,7 @@ then repeats both runs and compares the observed assertion traces.
 Matching nonempty traces allow the original source to run against Emplace
 JS. The manifest records the reference outcome for each attempted case.
 The run above used Node.js v24.22.2 and admitted 4,284 additional probes.
-Emplace JS passed 3,656 of these and failed 628. The reference check
+Emplace JS passed 3,721 of these and failed 563. The reference check
 left 682 attempted cases pending because one run did not complete,
 the tests recorded no assertions, or their assertion traces differed.
 [Node.js VM documentation](https://nodejs.org/download/release/v24.0.0/docs/api/vm.html)
