@@ -1,6 +1,6 @@
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::{
-	MemoryError, Value, array, array_length, buffer, evaluation,
+	MemoryError, Value, array, array_length, buffer, equality, evaluation,
 	export_resolution, intrinsic, lexical,
 	object::{self, PropertyKey},
 	text,
@@ -524,20 +524,20 @@ fn compare(
 	let Some(new) = heap.get(state.edges[NEW_VALUE]) else {
 		return Ok(Some(true));
 	};
-	if evaluation::same_value(&old, &new) {
-		return Ok(Some(true));
+	let mut cursor = Id::NONE;
+	let result = equality::compare(
+		heap,
+		&mut cursor,
+		old,
+		new,
+		equality::Mode::SameValue,
+	)?;
+	if result.is_none() {
+		state.edges[CURSOR] = cursor;
+		state.edges[OWNER] = property;
+		state.data[0] = COMPARE;
 	}
-	if old.data[0] == intrinsic::TEXT && new.data[0] == intrinsic::TEXT {
-		let left = heap.read(old.edges[1]);
-		let right = heap.read(new.edges[1]);
-		if left.word(4) == right.word(4) {
-			state.edges[CURSOR] = text::compare_start(heap, left, right)?;
-			state.edges[OWNER] = property;
-			state.data[0] = COMPARE;
-			return Ok(None);
-		}
-	}
-	Ok(Some(false))
+	Ok(result)
 }
 
 fn check_ordinary(
@@ -713,12 +713,10 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 				Step::Pending
 			}
 		}
-		COMPARE => match text::compare_step(heap, state.edges[CURSOR]) {
-			Some(core::cmp::Ordering::Equal) if namespace => Step::Done(true),
-			Some(core::cmp::Ordering::Equal) => {
-				write(heap, state, key, state.edges[OWNER])?
-			}
-			Some(_) => Step::Done(false),
+		COMPARE => match equality::step(heap, state.edges[CURSOR]) {
+			Some(true) if namespace => Step::Done(true),
+			Some(true) => write(heap, state, key, state.edges[OWNER])?,
+			Some(false) => Step::Done(false),
 			None => Step::Pending,
 		},
 		_ => unreachable!(),
@@ -801,7 +799,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							&& is(record.edges[CURSOR], Kind::ByteAccess))
 			}
 			COMPARE => {
-				is(record.edges[CURSOR], Kind::TextCompare)
+				equality::valid_cursor(heap, record.edges[CURSOR])
 					&& if namespace {
 						record.edges[OWNER] == Id::NONE
 					} else {

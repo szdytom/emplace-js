@@ -2,11 +2,9 @@ pub(crate) mod group_by;
 pub(crate) mod iterator;
 pub(crate) mod set_operation;
 
-use core::cmp::Ordering;
-
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::intrinsic::{self, Builtin};
-use crate::{MemoryError, Value, evaluation, object, symbol, text};
+use crate::{MemoryError, Value, equality, object, symbol, text};
 
 const HEAD: usize = 0;
 const TAIL: usize = 1;
@@ -373,29 +371,6 @@ fn value_for_set(heap: &Heap<'_>, arguments: Id) -> Record {
 	operand(heap, operand(heap, arguments).edges[0])
 }
 
-fn same_key(left: Record, right: Record) -> bool {
-	evaluation::equal(&left, &right)
-		|| left.data[0] == intrinsic::PRIMITIVE
-			&& right.data[0] == intrinsic::PRIMITIVE
-			&& matches!((Value::decode(&left), Value::decode(&right)),
-				(Some(Value::Number(a)), Some(Value::Number(b))) if a.is_nan() && b.is_nan())
-}
-
-fn compare_text(
-	heap: &mut Heap<'_>,
-	left: Record,
-	right: Record,
-) -> Result<Id, MemoryError> {
-	if left.data[0] == intrinsic::TEXT && right.data[0] == intrinsic::TEXT {
-		let left = heap.read(left.edges[1]);
-		let right = heap.read(right.edges[1]);
-		if left.word(4) == right.word(4) {
-			return text::compare_start(heap, left, right);
-		}
-	}
-	Ok(Id::NONE)
-}
-
 enum Search {
 	Pending,
 	Found(Record),
@@ -410,23 +385,18 @@ fn search(
 	let Some(entry) = heap.get(operation.edges[CANDIDATE]) else {
 		return Ok(Search::Missing);
 	};
-	let comparison = operation.edges[COMPARISON];
-	let found = if comparison != Id::NONE {
-		let Some(order) = text::compare_step(heap, comparison) else {
+	let found = if let Some(stored) = heap.get(entry.edges[KEY]) {
+		let Some(equal) = equality::compare(
+			heap,
+			&mut operation.edges[COMPARISON],
+			wanted,
+			stored,
+			equality::Mode::SameValueZero,
+		)?
+		else {
 			return Ok(Search::Pending);
 		};
-		order == Ordering::Equal
-	} else if let Some(stored) = heap.get(entry.edges[KEY]) {
-		if same_key(wanted, stored) {
-			true
-		} else {
-			let comparison = compare_text(heap, wanted, stored)?;
-			if comparison != Id::NONE {
-				operation.edges[COMPARISON] = comparison;
-				return Ok(Search::Pending);
-			}
-			false
-		}
+		equal
 	} else {
 		false
 	};
@@ -640,7 +610,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						== Some(record.edges[COLLECTION])
 			}) && optional(record.edges[ARGUMENTS], Kind::Operand)
 				&& optional(record.edges[CANDIDATE], Kind::CollectionEntry)
-				&& optional(record.edges[COMPARISON], Kind::TextCompare)
+				&& (record.edges[COMPARISON] == Id::NONE
+					|| equality::valid_cursor(heap, record.edges[COMPARISON]))
 				&& (record.edges[COMPARISON] == Id::NONE
 					|| record.edges[CANDIDATE] != Id::NONE)
 		}

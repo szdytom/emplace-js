@@ -3,7 +3,9 @@ use core::cmp::Ordering;
 use crate::apply_arguments::{Request, to_length};
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::intrinsic::{self, Builtin};
-use crate::{MemoryError, Value, array, coercion, evaluation, object, text};
+use crate::{
+	MemoryError, Value, array, coercion, equality, evaluation, object,
+};
 
 const SOURCE: usize = 0;
 const ARGUMENTS: usize = 1;
@@ -556,38 +558,28 @@ fn compare_element(
 	id: Id,
 	state: &mut Record,
 ) -> Result<Step, MemoryError> {
-	let comparison = state.edges[COMPARISON];
-	let equal = if comparison != Id::NONE {
-		let Some(order) = text::compare_step(heap, comparison) else {
-			return Ok(Step::Pending);
-		};
-		order == Ordering::Equal
+	let wanted = heap
+		.get(state.edges[ARGUMENTS])
+		.unwrap_or_else(|| Record::new(Kind::Operand));
+	let element = heap.read(state.edges[VALUE]);
+	let mode = if state.data[0] == Builtin::ArrayIncludes as u8 {
+		equality::Mode::SameValueZero
 	} else {
-		let wanted = heap
-			.get(state.edges[ARGUMENTS])
-			.unwrap_or_else(|| Record::new(Kind::Operand));
-		let element = heap.read(state.edges[VALUE]);
-		if evaluation::equal(&wanted, &element) {
-			true
-		} else if wanted.data[0] == intrinsic::TEXT
-			&& element.data[0] == intrinsic::TEXT
-		{
-			let wanted = heap.read(wanted.edges[1]);
-			let element = heap.read(element.edges[1]);
-			if wanted.word(4) == element.word(4) {
-				state.edges[COMPARISON] =
-					text::compare_start(heap, wanted, element)?;
-				heap.write(id, *state);
-				return Ok(Step::Pending);
-			}
-			false
-		} else {
-			state.data[0] == Builtin::ArrayIncludes as u8
-				&& wanted.data[0] == intrinsic::PRIMITIVE
-				&& element.data[0] == intrinsic::PRIMITIVE
-				&& matches!(Value::decode(&wanted), Some(Value::Number(n)) if n.is_nan())
-				&& matches!(Value::decode(&element), Some(Value::Number(n)) if n.is_nan())
+		equality::Mode::Strict
+	};
+	let comparison = state.edges[COMPARISON];
+	let Some(equal) = equality::compare(
+		heap,
+		&mut state.edges[COMPARISON],
+		wanted,
+		element,
+		mode,
+	)?
+	else {
+		if state.edges[COMPARISON] != comparison {
+			heap.write(id, *state);
 		}
+		return Ok(Step::Pending);
 	};
 	state.edges[VALUE] = Id::NONE;
 	state.edges[COMPARISON] = Id::NONE;
@@ -960,10 +952,7 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 			})
 		} else if searching {
 			comparison == Id::NONE
-				|| phase == COMPARE
-					&& heap
-						.get(comparison)
-						.is_some_and(|record| record.kind == Kind::TextCompare)
+				|| phase == COMPARE && equality::valid_cursor(heap, comparison)
 		} else if reducing && (phase == CALLBACK || accumulator != Id::NONE) {
 			operand(accumulator).is_some()
 		} else {

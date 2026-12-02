@@ -772,3 +772,48 @@ fn bigint_width_conversions_resume_index_and_value_coercion() {
 	}
 	panic!("BigInt width conversions did not finish");
 }
+
+#[test]
+fn bigint_values_compare_by_magnitude_in_collections_and_descriptors() {
+	let source = r#"
+		const original = (1n << 333n) + 1n;
+		const equivalent = BigInt(original.toString());
+		const different = equivalent + 1n;
+		const array = [original, Object(original), original];
+		if (!array.includes(equivalent) || array.includes(different) ||
+		    array.indexOf(equivalent) !== 0 || array.lastIndexOf(equivalent) !== 2 ||
+		    [0].includes(0n) || [0n].indexOf(false) !== -1) throw 1;
+		const map = new Map([[original, 1], [equivalent, 2], [different, 3]]);
+		if (map.size !== 2 || map.get(equivalent) !== 2 ||
+		    map.get(original) !== 2 || map.get(different) !== 3 || !map.delete(equivalent) ||
+		    map.size !== 1 || map.has(original)) throw 2;
+		const set = new Set([0n, -0n, -1n, original, equivalent]);
+		if (set.size !== 3 || !set.has(equivalent) || set.has(different) ||
+		    set.intersection(new Set([equivalent])).size !== 1 ||
+		    set.union(new Set([equivalent, different])).size !== 4) throw 3;
+		const target = Object.defineProperty({}, 'value', {value: original});
+		if (!Reflect.defineProperty(target, 'value', {value: equivalent}) ||
+		    Reflect.defineProperty(target, 'value', {value: different}) ||
+		    target.value !== equivalent) throw 4;
+		throw map.get(different) + 39;
+	"#;
+	let mut memory = vec![0; 320 * 1024];
+	let mut other = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1500 {
+		let status = interpreter.step(41);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, number(42.0));
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut other);
+		interpreter =
+			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("BigInt equality did not finish");
+}

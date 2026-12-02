@@ -29,6 +29,7 @@ mod combinator;
 mod compiler;
 mod data_view;
 mod date;
+mod equality;
 mod error;
 mod evaluation;
 mod export_resolution;
@@ -302,7 +303,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 204;
+const VERSION: u32 = 205;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 

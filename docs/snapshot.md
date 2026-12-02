@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 204 |
+| 8 | 4 | Format version, currently 205 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -109,7 +109,7 @@ All payload integers are unsigned unless otherwise specified.
 | 75 | Own-key enumeration | Optional owner, result array, current array item or property, lowest remaining index property, optional key builder | Phase at 0, key mode at 1 (enumerable names, all names, symbols, or all keys), virtual name kind at 2, next index at 4, UTF-16 length of a string input or element count of a typed array at 8 |
 | 76 | JSON serialization | Output text builder, top traversal frame, optional replacer operand, optional gap input or root holder, optional key collection or completed property list | Preparation phase at 0, gap length at 1, up to ten UTF-16 gap units at 4. |
 | 77 | JSON traversal frame | Parent, optional value operand, property key text or ancestor or next own key, optional hook operand or array-like reader or key enumeration, string source chunk | Phase at 0, quote offset at 1, index or comma state at 4, remaining quoted UTF-16 units at 8, container depth at 12, remaining indentation repetitions at 16 |
-| 78 | Property definition | Target, key text or symbol, descriptor object or existing property or next prepared definition, supplied value operand or accessor, lookup or byte access cursor | Phase at 0, supplied fields at 1, enabled attributes at 2, next descriptor field at 3, collect-only flag at 4. Typed-array element definition records the 32-bit index at 8 and the converted binary64 value at 16. |
+| 78 | Property definition | Target, key text or symbol, descriptor object or existing property or next prepared definition, supplied value operand or accessor, lookup, byte access, or value comparison cursor | Phase at 0, supplied fields at 1, enabled attributes at 2, next descriptor field at 3, collect-only flag at 4. Typed-array element definition records the 32-bit index at 8 and the converted binary64 value at 16. |
 | 79 | Module namespace keys | Root module, active visit or name, visited modules or optional result array, sorted names, pending insertion, export resolution, or text builder | Phase at 0, binding check mode at 1 (none, enumeration, sealing, or freezing), include `Symbol.toStringTag` flag at 2 |
 | 80 | Module namespace visit | Parent visit, module, cursor through previous visits, bindings, aliases, or imports, previous completed visit | Phase at 0 |
 | 81 | Module namespace name | Next name, source, insertion predecessor, insertion successor, active comparison | Source offset at 0, byte length at 4 |
@@ -169,7 +169,7 @@ All payload integers are unsigned unless otherwise specified.
 | 135 | String split | Receiver operand or string, optional separator operand or string or output builder, optional limit operand or matcher, optional hook operand or hook result or output array, optional source chunk | Phase at 0, source chunk offset at 1, 32-bit output limit at 4, current source position at 8, current fragment end at 12, and delimiter length at 16. |
 | 136 | Keyed collection | First and last live entries | Collection type at 0 (Map or Set), 32-bit size at 4, 64-bit mutation revision at 8 and next insertion position at 16. |
 | 137 | Collection entry | Next and previous live entries, key operand, optional Map value operand | 64-bit insertion position at 0. Removing an entry clears its references. |
-| 138 | Collection operation | Receiver operand, backing collection, optional candidate entry, optional argument list, optional text comparison | Built-in method at 0. Clear removes at most one entry per step. |
+| 138 | Collection operation | Receiver operand, backing collection, optional candidate entry, optional argument list, optional text or BigInt comparison | Built-in method at 0. Clear removes at most one entry per step. |
 | 139 | Collection input | Result operand, iterable operand or iterator protocol, optional adder or property lookup, optional iterator item or value, optional entry key | Construction phase at 0 and result type at 1 (Map, Set, or ordinary object). The iterator close handler stays on the operand stack while a pair is read, its property key is converted, or an adder runs. |
 | 140 | Collection cursor | Optional source collection operand, optional candidate entry, optional callback operand | Collection type at 0, iterator projection or callback mode at 1, 64-bit next insertion position at 8 and observed collection revision at 16. Iterator completion clears the references. |
 | 141 | Date calendar | Optional next argument operand | Component index at 0. Binary64 values at 8 and 16 hold the year and month until the date has been converted, after which they hold the computed day and accumulated time in milliseconds. |
