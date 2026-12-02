@@ -319,6 +319,32 @@ fn dynamic_import_resolves_a_callable_namespace_export_across_snapshots() {
 }
 
 #[test]
+fn import_calls_require_parentheses_in_constructor_position() {
+	let mut bytes = [0; 64 * 1024];
+	for source in [
+		"new import('./dep.js');",
+		"function unused() { new import('./dep.js').Constructor(); }",
+	] {
+		let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert!(matches!(
+			run(&mut interpreter, &mut Vec::new(), 1),
+			StepStatus::Failed(ScriptError::Syntax { .. })
+		));
+	}
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter
+		.start_module(
+			"if (false) { new (import('./dep.js')); new import.meta; }",
+		)
+		.unwrap();
+	assert_eq!(
+		run(&mut interpreter, &mut Vec::new(), 1),
+		StepStatus::Complete
+	);
+}
+
+#[test]
 fn dynamic_import_rejects_when_the_exported_then_throws() {
 	let mut memory = [0; 64 * 1024];
 	let mut interpreter = Interpreter::new(&mut memory).unwrap();

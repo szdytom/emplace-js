@@ -5324,6 +5324,9 @@ impl Compiler<'_, '_> {
 				self.replace(id, task, Task::Infix, arg);
 			}
 			Task::DynamicImport => {
+				if arg == CONSTRUCTOR_HEAD {
+					return Err(CompileError::Syntax(token.word(4)));
+				}
 				self.expect(Token::LeftParen)?;
 				task.set_word(4, self.token().word(4));
 				self.push(Task::Expression, 0)?;
