@@ -2015,23 +2015,6 @@ pub(crate) fn set_property(
 	Ok(())
 }
 
-pub(crate) fn set_hidden_property(
-	heap: &mut Heap<'_>,
-	owner: Id,
-	property: Id,
-	key: impl Into<PropertyKey>,
-	value: Record,
-) -> Result<(), MemoryError> {
-	set_data_property(
-		heap,
-		owner,
-		property,
-		key,
-		value,
-		WRITABLE | CONFIGURABLE,
-	)
-}
-
 pub(crate) fn set_data_property(
 	heap: &mut Heap<'_>,
 	owner: Id,

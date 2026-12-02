@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 208 |
+| 8 | 4 | Format version, currently 209 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -59,7 +59,7 @@ All payload integers are unsigned unless otherwise specified.
 | 25 | Module task | Current evaluation, static dependency stack or suspended caller, dynamic import, promise reaction, async result promise or async generator state, next parked task, kept-object list | Task type at 0, with evaluation (0), cleanup (1), promise reaction (2), async function or generator (3), and detached module evaluation (4) |
 | 26 | Host completion | Next completion, pending promise | 64-bit completion ID at 0 |
 | 27 | Compiler context | Code instance, current lexical scope instruction, pending constructor body tokens, scope being checked for a declaration, optional private name compilation state | Compilation mode at 0 |
-| 28 | Declaration | Next declaration, name source cursor, import or hoisted function entry, remote name source cursor, linked import binding or parameter declaration copied into a body variable | Declaration state, variable declaration flag at 24, rest parameter flag at 25, implicit arguments binding flag at 26, destructured parameter binding flag at 27, private name binding flag at 28 |
+| 28 | Declaration | Next declaration, name source cursor, import or hoisted function entry, remote name source cursor, linked import binding or parameter declaration copied into a body variable | Declaration state, variable declaration flag at 24, rest parameter flag at 25, implicit arguments binding flag at 26, destructured parameter binding flag at 27, private name binding kind at 28 (1 for a binding and 2 for the second half of a paired accessor), accessor kind with static flag at 29 |
 | 29 | Lexical environment | Parent environment, first binding | |
 | 30 | Binding | Next binding, declaration, referenced value or remaining arguments, optional arguments object under construction | Value payload and initialized flag at 32. A pending arguments binding stores the number of copied arguments at 8. |
 | 31 | Scope setup | Next declaration or binding, environment or initializing declaration, argument list or next enclosing environment, argument or parameter binding cursor, partial rest array | Operation at 0, with scope opening (0), binding initialization (1), and per-iteration cloning (2), followed by parameter lookup state |
@@ -135,11 +135,11 @@ All payload integers are unsigned unless otherwise specified.
 | 101 | Array length change | Array, optional original length operand | Conversion or application phase at 0, requested attribute flags at 1, converted 32-bit length at 4 |
 | 102 | Array traversal | Receiver operand, optional argument list, optional pending length, constructor, or element operand, optional reduction accumulator, string comparison, or array output, optional own array item cursor | Built-in at 0, phase at 1, typed-array flag at 2, 64-bit offset from the start of traversal at 8, captured length at 16, observed array revision at 24. The built-in selects the direction of traversal. For `slice`, traversal starts at the converted start bound and the captured length is replaced by the clamped end after conversion. |
 | 103 | Additional realm intrinsics | Optional `Array.prototype`, optional `Promise.prototype`, optional `DataView.prototype`, optional `ArrayBuffer.prototype`, optional builtin object list | |
-| 104 | Class metadata | Instance prototype operand, optional superclass constructor or null operand, pending static elements, instance fields | Explicit derived constructor flag at 0 |
+| 104 | Class metadata | Instance prototype operand, optional superclass constructor or null operand, pending static elements, instance fields, optional instance private method table | Explicit derived constructor flag at 0 |
 | 105 | Lexical receiver | Optional receiver operand, optional original construction target as a function record or constructor operand, optional class whose derived constructor owns the binding, optional home object | |
 | 106 | Super property reference | Previous stack slot, method home object pending a computed key or resolved prototype, optional actual receiver operand, original key operand for a computed compound assignment | Lookup phase at 0, with base lookup (0) and own receiver lookup (1) |
 | 107 | Class element | Next element, optional literal name instruction or computed key operand, optional initializer function, last entry on the list head | A block has no key and always has an initializer. |
-| 108 | Class element initialization | Current element, optional completed initializer value, optional property definition | |
+| 108 | Class element initialization | Current field or block, optional completed initializer value, optional property definition, current private method or accessor, optional brand search | |
 | 109 | String indexing | Original receiver operand or converted string, optional position operand, optional UTF-16 access cursor or output writer, optional range source chunk | Built-in at 0, phase at 1, range chunk offset at 2, binary64 converted positions or 32-bit trimming scan position and end at 8 and 16, 32-bit units to skip and copy at 24 and 28 |
 | 110 | Array output | Optional result operand, optional pending data property value, optional property definition, optional typed-array filter list head and tail | Default allocation flag at 0, 64-bit next output index for `filter` or `concat` at 8 and selected typed-array element count at 16, and the source start bound for `slice` at 24. |
 | 111 | Template frame | Previous stack slot, text builder | Active fragment copy flag at 0 |
@@ -203,7 +203,7 @@ All payload integers are unsigned unless otherwise specified.
 | 169 | BigInt width conversion | Input or result limb cursor and result magnitude | Phase, signed and negative flags, carry, and final limb width at 0 through 4, and 32-bit limb index, result width in limbs, and input limb length at 8, 12, and 16. |
 | 170 | Private name compilation | Active class context, first pending name check, class currently being searched, candidate declaration, optional text comparison | Check started flag at 0 |
 | 171 | Private name context | Enclosing class context, class body scope instruction, class outer scope instruction | |
-| 172 | Private name check | Next check, private name token, starting class context or preceding declaration | Duplicate declaration flag at 0 |
+| 172 | Private name check | Next check, private name token, starting class context or preceding declaration, optional declaration being checked for duplicates | |
 
 ## Evaluation state
 
@@ -682,15 +682,18 @@ When a live function was compiled at runtime, its
 code owner retains the source and instruction graph. An eval activation
 stores its current completion value in the parent frame's result operand.
 
-## Private class fields
+## Private class elements
 
 The compiler retains references to class body scopes while checking
 private names. It visits one declaration or advances a text comparison
 at a time. Class body scope setup creates a fresh internal key for
-each private name every time the class evaluates. Closures capture
-those bindings. Private fields use these keys in the receiver's own
-property list. Property enumeration and integrity checks skip private
-keys.
+each private name every time the class evaluates. Paired accessors share
+one binding. Closures capture those bindings. Static private methods
+are installed on the constructor before static fields and blocks run.
+For an instance, construction installs the saved methods and accessors
+before proceeding to the fields. Private elements use internal keys
+in the receiver's own property list. Property enumeration and integrity
+checks skip these keys.
 
 ## Weak references
 

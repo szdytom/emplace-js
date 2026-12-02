@@ -3068,6 +3068,10 @@ fn object_property(
 			raise_runtime(heap, job, TYPE);
 			return Ok(());
 		}
+		if private && read {
+			raise_runtime(heap, job, TYPE);
+			return Ok(());
+		}
 	}
 	if read {
 		let mut value = if function_prototype {
@@ -4122,6 +4126,49 @@ fn initialize_class_elements(
 		return Ok(());
 	}
 	let mut state = heap.read(frame);
+	if let Some(method) = heap.get(state.edges[3]) {
+		if !object::stores_properties(receiver) {
+			raise_runtime(heap, job, TYPE);
+			return Ok(());
+		}
+		let search = state.edges[4];
+		let key = object::property_key(method);
+		if search == Id::NONE {
+			state.edges[4] = object::prepare_search(heap, receiver_id, false)?;
+		} else {
+			match object::search(heap, search, key)? {
+				object::Search::Pending => return Ok(()),
+				object::Search::Found(_) => {
+					raise_runtime(heap, job, TYPE);
+					return Ok(());
+				}
+				object::Search::Missing => {}
+			}
+			if let Some(accessor) = object::accessor(method) {
+				object::set_accessor_property(
+					heap,
+					receiver_id,
+					Id::NONE,
+					key,
+					accessor,
+					0,
+				)?;
+			} else {
+				object::set_data_property(
+					heap,
+					receiver_id,
+					Id::NONE,
+					key,
+					object::operand(method),
+					0,
+				)?;
+			}
+			state.edges[3] = object::next_property(method);
+			state.edges[4] = Id::NONE;
+		}
+		heap.write(frame, state);
+		return Ok(());
+	}
 	let Some(field) = heap.get(state.edges[0]) else {
 		if instruction.data[compiler::POP_FIELD_RECEIVER] != 0 {
 			job.edges[STACK] = receiver.edges[0];
@@ -4186,11 +4233,13 @@ fn start_instance_elements(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
 	fields: Id,
+	methods: Id,
 	next: Id,
 	pop: bool,
 ) -> Result<(), MemoryError> {
 	let mut state = Record::new(Kind::ClassElementState);
 	state.edges[0] = fields;
+	state.edges[3] = methods;
 	let mut instruction = Record::new(Kind::Instruction);
 	instruction.data[0] = Op::InitializeInstanceElements as u8;
 	instruction.data[compiler::POP_FIELD_RECEIVER] = u8::from(pop);
@@ -4233,10 +4282,16 @@ fn define_class_method(
 		raise_runtime(heap, job, TYPE);
 		return Ok(());
 	}
-	let target = if static_method {
+	let home = if static_method {
 		class.edges[1]
 	} else {
 		object::function_prototype(heap, class.edges[1])?.edges[1]
+	};
+	let private = property_key.is_private(heap);
+	let target = if private && !static_method {
+		crate::class::instance_private_methods(heap, class.edges[1])?
+	} else {
+		home
 	};
 	let search = job.edges[NATIVE];
 	if search == Id::NONE {
@@ -4250,12 +4305,17 @@ fn define_class_method(
 	};
 	let accessor = instruction.data[compiler::ACCESSOR_MODE];
 	if accessor == 0 {
-		object::set_hidden_property(
+		object::set_data_property(
 			heap,
 			target,
 			property,
 			property_key,
 			method,
+			if private {
+				0
+			} else {
+				object::WRITABLE | object::CONFIGURABLE
+			},
 		)?;
 	} else {
 		object::define_accessor_method(
@@ -4265,10 +4325,10 @@ fn define_class_method(
 			property_key,
 			method,
 			accessor == compiler::SETTER,
-			object::CONFIGURABLE,
+			if private { 0 } else { object::CONFIGURABLE },
 		)?;
 	}
-	lexical::assign_method_home(heap, method, target);
+	lexical::assign_method_home(heap, method, home);
 	job.edges[STACK] = class_id;
 	job.edges[NATIVE] = Id::NONE;
 	job.edges[ACTIVE] = instruction.edges[0];
@@ -5339,8 +5399,9 @@ fn invoke<C>(
 			scope,
 			asynchronous: false,
 		} => {
-			let fields = native::base_instance_elements(heap, frame);
-			heap.require(1 + 2 * u32::from(fields != Id::NONE))?;
+			let (fields, methods) = native::base_instance_elements(heap, frame);
+			let initialize = fields != Id::NONE || methods != Id::NONE;
+			heap.require(1 + 2 * u32::from(initialize))?;
 			let mut activation = Record::new(Kind::Activation);
 			activation.data[0] = SCRIPT_ACTIVATION;
 			activation.edges[lexical::ACT_SCOPE] = scope;
@@ -5352,9 +5413,11 @@ fn invoke<C>(
 			job.edges[STACK] = Id::NONE;
 			job.edges[ACTIVE] = code;
 			job.edges[NATIVE] = Id::NONE;
-			if fields != Id::NONE {
+			if initialize {
 				job.edges[STACK] = native::js_receiver(heap, frame);
-				start_instance_elements(heap, job, fields, code, true)?;
+				start_instance_elements(
+					heap, job, fields, methods, code, true,
+				)?;
 			}
 			return Ok(work);
 		}
@@ -10436,21 +10499,22 @@ fn execute(
 			let receiver = current_receiver(heap, job);
 			let instance = heap.read(job.edges[STACK]);
 			let class = heap.read(lexical::derived_class(heap, receiver));
-			let fields = crate::class::instance_elements(heap, class);
-			if fields != Id::NONE
-				&& lexical::uninitialized_receiver(heap, receiver)
-			{
+			let (fields, methods) =
+				crate::class::instance_elements(heap, class);
+			let initialize = fields != Id::NONE || methods != Id::NONE;
+			if initialize && lexical::uninitialized_receiver(heap, receiver) {
 				heap.require(3)?;
 			}
 			if !lexical::bind_super_receiver(heap, receiver, instance)? {
 				raise_runtime(heap, job, REFERENCE);
 				return Ok(());
 			}
-			if fields != Id::NONE {
+			if initialize {
 				start_instance_elements(
 					heap,
 					job,
 					fields,
+					methods,
 					instruction.edges[0],
 					false,
 				)?;
@@ -11077,7 +11141,14 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			optional(record.edges[0], Kind::ClassElement)
 				&& optional(record.edges[1], Kind::Operand)
 				&& optional(record.edges[2], Kind::PropertyDefinition)
-				&& record.edges[3..].iter().all(|&edge| edge == Id::NONE)
+				&& (record.edges[3] == Id::NONE
+					|| heap.get(record.edges[3]).is_some_and(|entry| {
+						entry.kind == Kind::Property
+							&& object::property_key(entry).is_private(heap)
+					}))
+				&& (record.edges[4] == Id::NONE
+					|| record.edges[3] != Id::NONE
+						&& is(record.edges[4], Kind::PropertySearch))
 		}
 		Kind::SuperReference => {
 			stack(record.edges[0])

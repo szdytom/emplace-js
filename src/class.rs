@@ -7,6 +7,7 @@ const PROTOTYPE: usize = 0;
 const SUPERCLASS: usize = 1;
 const STATIC_ELEMENTS: usize = 2;
 const INSTANCE_ELEMENTS: usize = 3;
+const INSTANCE_PRIVATE_METHODS: usize = 4;
 const FIELD_NEXT: usize = 0;
 const FIELD_KEY: usize = 1;
 const FIELD_INITIALIZER: usize = 2;
@@ -84,9 +85,29 @@ pub(crate) fn add_element(
 	Ok(())
 }
 
-pub(crate) fn instance_elements(heap: &Heap<'_>, function: Record) -> Id {
-	metadata(heap, function)
-		.map_or(Id::NONE, |record| record.edges[INSTANCE_ELEMENTS])
+pub(crate) fn instance_elements(heap: &Heap<'_>, function: Record) -> (Id, Id) {
+	metadata(heap, function).map_or((Id::NONE, Id::NONE), |record| {
+		let methods = heap
+			.get(record.edges[INSTANCE_PRIVATE_METHODS])
+			.map_or(Id::NONE, object::first_property);
+		(record.edges[INSTANCE_ELEMENTS], methods)
+	})
+}
+
+pub(crate) fn instance_private_methods(
+	heap: &mut Heap<'_>,
+	class: Id,
+) -> Result<Id, MemoryError> {
+	let metadata = ensure_metadata(heap, class)?;
+	let mut record = heap.read(metadata);
+	let target = record.edges[INSTANCE_PRIVATE_METHODS];
+	if target != Id::NONE {
+		return Ok(target);
+	}
+	let target = object::with_prototype(heap, Id::NONE)?;
+	record.edges[INSTANCE_PRIVATE_METHODS] = target;
+	heap.write(metadata, record);
+	Ok(target)
 }
 
 pub(crate) fn static_elements(heap: &Heap<'_>, class: Id) -> Id {
@@ -143,6 +164,7 @@ pub(crate) fn superclass(heap: &Heap<'_>, heritage: Record) -> Record {
 pub(crate) fn uses_derived_body(heritage: Record) -> bool {
 	heritage.data[EXPLICIT_CONSTRUCTOR] != 0
 		|| heritage.edges[INSTANCE_ELEMENTS] != Id::NONE
+		|| heritage.edges[INSTANCE_PRIVATE_METHODS] != Id::NONE
 }
 
 pub(crate) fn set_explicit_constructor(heap: &mut Heap<'_>, function: Record) {
@@ -219,5 +241,5 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			}))
 		&& optional(record.edges[STATIC_ELEMENTS], Kind::ClassElement)
 		&& optional(record.edges[INSTANCE_ELEMENTS], Kind::ClassElement)
-		&& record.edges[4] == Id::NONE
+		&& optional(record.edges[INSTANCE_PRIVATE_METHODS], Kind::Object)
 }

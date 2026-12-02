@@ -988,9 +988,100 @@ fn private_class_fields_preserve_brands_and_values_across_snapshots() {
 }
 
 #[test]
+fn private_methods_and_accessors_initialize_before_fields_across_snapshots() {
+	let source = r#"
+		class Base {
+			offset() { return 2; }
+		}
+		class Counter extends Base {
+			seed = this.#offset();
+			static answer = this.#answer();
+			#value = 40;
+			#arrow = () => this.#value;
+			#offset() { return super.offset(); }
+			static #answer() { return 42; }
+			get #pair() { return this.#value; }
+			set #pair(value) { this.#value = value; }
+			get #getter() { return 5; }
+			set #setter(value) { this.#value = value; }
+			static set #staticPair(value) { this.value = value; }
+			static get #staticPair() { return this.value; }
+			async #two() { return await this.#offset(); }
+			*#once() { yield this.#value; }
+			async *#asyncOnce() { yield await this.#two(); }
+			readPair() { return this.#pair; }
+			add(value) { return (this.#pair += value); }
+			getterWrite() { this.#getter = 0; }
+			setterRead() { return this.#setter; }
+			methodWrite() { this.#offset = 0; }
+			method() { return this.#offset; }
+			arrowName() { return this.#arrow.name; }
+			async checkAsync() {
+				const a = this.#once();
+				const b = this.#asyncOnce();
+				const first = a.next(), second = await b.next();
+				return first.value + second.value;
+			}
+			static has(receiver) { return #offset in receiver; }
+			static read() { this.#staticPair = 42; return this.#staticPair; }
+		}
+		const first = new Counter();
+		const second = new Counter();
+		if (first.seed !== 2 || Counter.answer !== 42 || Counter.read() !== 42 ||
+		    first.readPair() !== 40 || first.add(2) !== 42 || first.readPair() !== 42 ||
+		    second.readPair() !== 40) throw 1;
+		if (!Counter.has(first) || Counter.has(Counter.prototype) ||
+		    first.method() !== second.method() || first.method().name !== '#offset' ||
+		    first.arrowName() !== '#arrow' ||
+		    Object.getOwnPropertySymbols(first).length !== 0) throw 2;
+		for (const key of ['getterWrite', 'setterRead', 'methodWrite']) {
+			try { first[key](); throw 3; }
+			catch (error) { if (!(error instanceof TypeError)) throw error; }
+		}
+		const object = {};
+		class StampBase { constructor() { return object; } }
+		class Stamp extends StampBase {
+			#method() { return 42; }
+			static call(receiver) { return receiver.#method(); }
+		}
+		if (new Stamp() !== object || Stamp.call(object) !== 42) throw 4;
+		try { new Stamp(); throw 5; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		throw (await first.checkAsync()) - 2;
+	"#;
+	let mut memory = vec![0; 384 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1500 {
+		let status = interpreter.step(23);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter =
+			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("private method evaluation did not finish");
+}
+
+#[test]
 fn private_names_require_a_unique_visible_declaration() {
 	for source in [
 		"class C { #x; static #x; }",
+		"class C { #x() {} #x; }",
+		"class C { get #x() {} static set #x(value) {} }",
+		"class C { get #x() {} get #x() {} }",
+		"class C { get #x() {} set #x(value) {} get #x() {} }",
+		"class C { static async #x() {} static *#x() {} }",
 		r"class C { #x; #\u0078; }",
 		"class C { #constructor; }",
 		"class C { #1; }",

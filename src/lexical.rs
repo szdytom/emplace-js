@@ -16,6 +16,9 @@ pub(crate) const REST_PARAMETER: usize = 25;
 const ARGUMENTS_BINDING: usize = 26;
 pub(crate) const PATTERN_PARAMETER: usize = 27;
 pub(crate) const PRIVATE_NAME: usize = 28;
+pub(crate) const PRIVATE_ACCESSOR: usize = 29;
+pub(crate) const PRIVATE_STATIC: u8 = 4;
+pub(crate) const PRIVATE_ALIAS: u8 = 2;
 const ARGUMENTS_CURSOR: usize = 2;
 const ARGUMENTS_OBJECT: usize = 3;
 const ARGUMENTS_COUNT: usize = 8;
@@ -340,6 +343,11 @@ pub(crate) fn scope_step(
 		return Ok(Some(scope));
 	}
 	let definition = heap.read(declaration);
+	if definition.data[PRIVATE_NAME] == PRIVATE_ALIAS {
+		setup.edges[NEXT] = definition.edges[NEXT];
+		heap.write(id, setup);
+		return Ok(None);
+	}
 	let mut env = heap.read(scope);
 	let mut binding = Record::new(Kind::Binding);
 	binding.edges[NEXT] = env.edges[BINDINGS];
@@ -670,7 +678,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& record.data[HIDDEN_EXPORT] <= 1
 				&& record.data[VAR_DECLARATION] <= 1
 				&& (record.data[PRIVATE_NAME] == 0
-					|| record.data[PRIVATE_NAME] == 1
+					&& record.data[PRIVATE_ACCESSOR] == 0
+					|| matches!(record.data[PRIVATE_NAME], 1 | PRIVATE_ALIAS)
+						&& record.data[PRIVATE_ACCESSOR] & !PRIVATE_STATIC <= 2
+						&& (record.data[PRIVATE_NAME] != PRIVATE_ALIAS
+							|| record.data[PRIVATE_ACCESSOR] & !PRIVATE_STATIC
+								!= 0)
 						&& record.data[0] == CONSTANT
 						&& record.data[VAR_DECLARATION] == 0
 						&& record.data[ARGUMENTS_BINDING] == 0
@@ -776,7 +789,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& optional(record.edges[NEXT], Kind::Binding)
 				&& is(record.edges[DEFINITION], Kind::Declaration)
 				&& (heap.read(record.edges[DEFINITION]).data[PRIVATE_NAME] == 0
-					|| record.data[INITIALIZED] == 1
+					|| heap.read(record.edges[DEFINITION]).data[PRIVATE_NAME]
+						== 1
+						&& record.data[INITIALIZED] == 1
 						&& value.data[0] == intrinsic::SYMBOL
 						&& crate::symbol::is_private(heap, value.edges[1]))
 				&& if deferred {

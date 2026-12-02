@@ -4480,12 +4480,12 @@ pub(crate) fn active_generator(heap: &Heap<'_>, frame: Id) -> Id {
 	generator_context(heap, heap.read(frame)).unwrap()
 }
 
-pub(crate) fn base_instance_elements(heap: &Heap<'_>, frame: Id) -> Id {
+pub(crate) fn base_instance_elements(heap: &Heap<'_>, frame: Id) -> (Id, Id) {
 	let frame = heap.read(frame);
 	if frame.data[CONSTRUCT] == 0
 		|| lexical::derived_class(heap, frame.edges[GLOBAL_CURSOR]) != Id::NONE
 	{
-		return Id::NONE;
+		return (Id::NONE, Id::NONE);
 	}
 	crate::class::instance_elements(heap, heap.read(frame.edges[NAME_CURSOR]))
 }

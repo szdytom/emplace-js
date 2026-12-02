@@ -17,7 +17,7 @@ const OUTER_SCOPE: usize = 2;
 const NEXT_CHECK: usize = 0;
 const NAME: usize = 1;
 const START: usize = 2;
-const DECLARATION: usize = 0;
+const DEFINITION: usize = 3;
 
 impl Compiler<'_, '_> {
 	pub(super) fn enter_private_scope(&mut self) -> Result<(), MemoryError> {
@@ -60,6 +60,8 @@ impl Compiler<'_, '_> {
 	pub(super) fn declare_private_name(
 		&mut self,
 		token_id: Id,
+		accessor: u8,
+		static_element: bool,
 	) -> Result<(), CompileError> {
 		let token = self.heap.read(token_id);
 		let name = Name::from_token(token);
@@ -84,14 +86,17 @@ impl Compiler<'_, '_> {
 		definition.data[0] = lexical::CONSTANT;
 		definition.data[1] = name.offset;
 		definition.data[lexical::PRIVATE_NAME] = 1;
+		definition.data[lexical::PRIVATE_ACCESSOR] =
+			accessor | (lexical::PRIVATE_STATIC * u8::from(static_element));
 		definition.set_word(4, name.length);
 		definition.set_word(8, token.word(4));
 		definition.edges[0] = prior;
 		definition.edges[1] = name.cursor;
-		open.edges[1] = self.heap.allocate(definition)?;
+		let definition = self.heap.allocate(definition)?;
+		open.edges[1] = definition;
 		self.heap.write(scope, open);
 		if prior != Id::NONE {
-			self.check_private_name(state_id, token_id, prior, true)?;
+			self.check_private_name(state_id, token_id, prior, definition)?;
 		}
 		self.emit_name(Op::ResolveName, token)?;
 		Ok(())
@@ -111,7 +116,7 @@ impl Compiler<'_, '_> {
 			return Err(CompileError::Syntax(token.word(4)));
 		}
 		self.heap.require(2)?;
-		self.check_private_name(state_id, token_id, table, false)?;
+		self.check_private_name(state_id, token_id, table, Id::NONE)?;
 		self.emit_name(Op::ResolveName, token)?;
 		Ok(())
 	}
@@ -121,14 +126,14 @@ impl Compiler<'_, '_> {
 		state_id: Id,
 		token: Id,
 		start: Id,
-		declaration: bool,
+		definition: Id,
 	) -> Result<(), MemoryError> {
 		let mut state = self.heap.read(state_id);
 		let mut check = Record::new(Kind::PrivateCheck);
 		check.edges[NEXT_CHECK] = state.edges[CHECKS];
 		check.edges[NAME] = token;
 		check.edges[START] = start;
-		check.data[DECLARATION] = u8::from(declaration);
+		check.edges[DEFINITION] = definition;
 		state.edges[CHECKS] = self.heap.allocate(check)?;
 		self.heap.write(state_id, state);
 		Ok(())
@@ -160,7 +165,8 @@ pub(super) fn validate_step(
 	let Some(check) = heap.get(state.edges[CHECKS]) else {
 		return Ok(Check::Done);
 	};
-	let declaration = check.data[DECLARATION] != 0;
+	let definition_id = check.edges[DEFINITION];
+	let declaration = definition_id != Id::NONE;
 	let token = heap.read(check.edges[NAME]);
 	let comparison = state.edges[COMPARISON];
 	let candidate = state.edges[CANDIDATE];
@@ -175,13 +181,23 @@ pub(super) fn validate_step(
 		let Some(order) = text::compare_step(heap, comparison) else {
 			return Ok(Check::Pending);
 		};
-		if order.is_eq() {
-			if declaration {
-				return Ok(Check::Invalid(token.word(4)));
-			}
+		if order.is_eq() && !declaration {
 			next_check(&mut state, check);
 		} else {
-			state.edges[CANDIDATE] = heap.read(candidate).edges[0];
+			let previous = heap.read(candidate);
+			if order.is_eq() {
+				let mut definition = heap.read(definition_id);
+				let left = definition.data[lexical::PRIVATE_ACCESSOR];
+				let right = previous.data[lexical::PRIVATE_ACCESSOR];
+				if left & !lexical::PRIVATE_STATIC == 0
+					|| left ^ right != (super::GETTER | super::SETTER)
+				{
+					return Ok(Check::Invalid(token.word(4)));
+				}
+				definition.data[lexical::PRIVATE_NAME] = lexical::PRIVATE_ALIAS;
+				heap.write(definition_id, definition);
+			}
+			state.edges[CANDIDATE] = previous.edges[0];
 			state.edges[COMPARISON] = Id::NONE;
 		}
 	} else if let Some(definition) = heap.get(candidate) {
@@ -230,9 +246,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					1 => {
 						record.edges[CHECKS] != Id::NONE
 							&& (record.edges[SCAN_CONTEXT] != Id::NONE
-								|| heap.read(record.edges[CHECKS]).data
-									[DECLARATION]
-									== 1)
+								|| heap.read(record.edges[CHECKS]).edges
+									[DEFINITION]
+									!= Id::NONE)
 					}
 					_ => false,
 				}
@@ -249,12 +265,13 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					token.kind == Kind::Token
 						&& token.data[0] == syntax::Token::PrivateName as u8
 				})
-				&& match record.data[DECLARATION] {
-					0 => is(record.edges[START], Kind::PrivateContext),
-					1 => is(record.edges[START], Kind::Declaration),
-					_ => false,
+				&& if record.edges[DEFINITION] == Id::NONE {
+					is(record.edges[START], Kind::PrivateContext)
+				} else {
+					is(record.edges[DEFINITION], Kind::Declaration)
+						&& is(record.edges[START], Kind::Declaration)
 				}
-				&& record.edges[3..].iter().all(|&edge| edge == Id::NONE)
+				&& record.edges[4] == Id::NONE
 		}
 		_ => false,
 	}

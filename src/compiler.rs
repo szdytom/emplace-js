@@ -1497,7 +1497,7 @@ impl Compiler<'_, '_> {
 			.get(target)
 			.is_some_and(|entry| entry.edges[3] == Id::NONE)
 		{
-			self.schedule_function_name(target, name)?;
+			self.schedule_function_name(target, name, b"")?;
 			Ok(true)
 		} else {
 			Ok(false)
@@ -1508,11 +1508,16 @@ impl Compiler<'_, '_> {
 		&mut self,
 		function: Id,
 		name: Name,
+		prefix: &[u8],
 	) -> Result<(), MemoryError> {
-		self.heap.require(3)?;
+		self.heap.require(3 + u32::from(!prefix.is_empty()))?;
 		let mut task = Record::new(Kind::Task);
 		task.edges[1] = function;
-		task.edges[2] = text::copy_name(self.heap, name)?;
+		let builder = text::copy_name(self.heap, name)?;
+		if !prefix.is_empty() {
+			text::write_ascii(self.heap, builder, prefix)?;
+		}
+		task.edges[2] = builder;
 		self.push_task(task, Task::InferFunctionName, 0)
 	}
 
@@ -1608,7 +1613,7 @@ impl Compiler<'_, '_> {
 			self.replace(id, task, Task::ClassBody, arg);
 		}
 		if let Some(name) = name {
-			self.schedule_function_name(creation, name)?;
+			self.schedule_function_name(creation, name, b"")?;
 		}
 		Ok(())
 	}
@@ -1666,15 +1671,14 @@ impl Compiler<'_, '_> {
 		self.consume(name);
 		match symbol {
 			Token::PrivateName => {
-				if asynchronous
-					|| accessor != 0
-					|| generator
-					|| self.token().data[0] == Token::LeftParen as u8
-				{
+				let method = self.token().data[0] == Token::LeftParen as u8;
+				if !method && (asynchronous || accessor != 0 || generator) {
 					return Err(CompileError::Syntax(name.word(4)));
 				}
-				self.declare_private_name(name_id)?;
-				self.replace(id, task, Task::ClassFieldStart, arg);
+				self.heap.require(3 + u32::from(method))?;
+				self.declare_private_name(name_id, accessor, static_method)?;
+				task.edges[3] = name_id;
+				self.finish_class_name(id, task, arg)?;
 			}
 			Token::LeftBracket => {
 				self.push(Task::Expression, 0)?;
@@ -1790,6 +1794,12 @@ impl Compiler<'_, '_> {
 		let mut initializer = Record::new(Kind::Task);
 		initializer.data[0] = Task::ClassInitializer as u8;
 		initializer.data[CLASS_INITIALIZER_BLOCK] = u8::from(block);
+		if !block {
+			let name = self.heap.read(parent).edges[3];
+			if is_private_token(self.heap, name) {
+				initializer.edges[4] = name;
+			}
+		}
 		initializer.edges[0] = parent;
 		initializer.edges[1] = self.append(Op::Jump)?;
 		initializer.edges[2] = self.append(Op::OpenScope)?;
@@ -2323,7 +2333,10 @@ impl Compiler<'_, '_> {
 		symbol.identifier_name()
 			|| matches!(
 				symbol,
-				Token::String | Token::Number | Token::LeftBracket
+				Token::String
+					| Token::Number
+					| Token::LeftBracket
+					| Token::PrivateName
 			)
 	}
 
@@ -5600,6 +5613,12 @@ impl Compiler<'_, '_> {
 				self.replace(id, task, Task::ClassField, arg);
 			}
 			Task::ClassInitializer => {
+				if task.edges[4] != Id::NONE
+					&& self.infer_name(Name::from_token(
+						self.heap.read(task.edges[4]),
+					))? {
+					return Ok(());
+				}
 				self.heap.require(2)?;
 				self.append(if task.data[CLASS_INITIALIZER_BLOCK] != 0 {
 					Op::ReturnUndefined
@@ -5659,6 +5678,20 @@ impl Compiler<'_, '_> {
 				self.replace(id, task, Task::ClassBody, arg);
 			}
 			Task::ClassMethod => {
+				if is_private_token(self.heap, task.edges[3]) {
+					let creation = self.state.edges[LAST];
+					if self.heap.read(creation).edges[3] == Id::NONE {
+						let prefix = match task.data[ACCESSOR_METHOD] {
+							GETTER => b"get ".as_slice(),
+							SETTER => b"set ".as_slice(),
+							_ => b"",
+						};
+						let name =
+							Name::from_token(self.heap.read(task.edges[3]));
+						self.schedule_function_name(creation, name, prefix)?;
+						return Ok(());
+					}
+				}
 				if task.data[CLASS_CONSTRUCTOR_METHOD] != 0 {
 					self.append(Op::SetClassConstructor)?;
 				} else {
@@ -6221,6 +6254,12 @@ impl Compiler<'_, '_> {
 	}
 }
 
+fn is_private_token(heap: &Heap<'_>, id: Id) -> bool {
+	heap.get(id).is_some_and(|token| {
+		token.kind == Kind::Token && token.data[0] == Token::PrivateName as u8
+	})
+}
+
 fn logical(token: Token) -> Option<(u8, u8)> {
 	Some(match token {
 		Token::LogicalAnd => (0, 3),
@@ -6681,6 +6720,14 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							&& record.data[CLASS_CONSTRUCTOR_METHOD] == 0
 						{
 							is(record.edges[3], Kind::Token)
+						} else if matches!(
+							task,
+							Task::ClassMethod
+								| Task::ClassFieldStart
+								| Task::ClassField
+						) {
+							record.edges[3] == Id::NONE
+								|| is_private_token(heap, record.edges[3])
 						} else {
 							record.edges[3] == Id::NONE
 						}
@@ -6689,7 +6736,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					is(record.edges[1], Kind::Instruction)
 						&& is(record.edges[2], Kind::Instruction)
 						&& is(record.edges[3], Kind::Instruction)
-						&& record.edges[4] == Id::NONE
+						&& (record.edges[4] == Id::NONE
+							|| record.data[CLASS_INITIALIZER_BLOCK] == 0
+								&& is_private_token(heap, record.edges[4]))
 						&& record.data[CLASS_INITIALIZER_BLOCK] <= 1
 						&& record.data[ENCLOSING_NO_RETURN] <= 1
 				}
@@ -7033,8 +7082,6 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							&& record.data[METHOD] <= 1
 							&& if record.edges[2] == Id::NONE {
 								optional(record.edges[3], Kind::Text)
-									&& (record.edges[3] == Id::NONE
-										|| record.data[METHOD] == 0)
 							} else {
 								is(record.edges[2], Kind::Declaration)
 									&& is(record.edges[3], Kind::Text)
