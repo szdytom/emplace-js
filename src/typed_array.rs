@@ -80,7 +80,7 @@ pub(crate) fn constructor(
 	let extra_slots = if element.is_some() {
 		4
 	} else {
-		31 + 2
+		31 + 4
 			+ 4 * ACCESSORS.len() as u32
 			+ 2 * (TRAVERSALS.len() + REORDERS.len()) as u32
 			+ [symbol::SPECIES, symbol::TO_STRING_TAG, symbol::ITERATOR]
@@ -121,6 +121,13 @@ fn initialize_prototype(
 		constructor,
 		"of",
 		intrinsic::callable_value(Builtin::TypedArrayOf),
+		WRITABLE | CONFIGURABLE,
+	)?;
+	object::add_intrinsic_property(
+		heap,
+		constructor,
+		"from",
+		intrinsic::callable_value(Builtin::TypedArrayFrom),
 		WRITABLE | CONFIGURABLE,
 	)?;
 	for (index, &(name, _)) in ACCESSORS.iter().enumerate() {

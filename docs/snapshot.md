@@ -270,6 +270,7 @@ All payload integers are unsigned unless otherwise specified.
 | 236 | Proxy own-key cursor | Optional current item, comparison item, and required key list | |
 | 237 | Array push | Receiver operand, current argument cursor, pending length slot, count cursor | Phase at 0, 64-bit length at 8, 64-bit argument count at 16 |
 | 238 | TypedArray.of | Constructor, arguments, target, input, cursor | Phase at 0, length at 8, position at 16, number at 24 |
+| 239 | TypedArray.from | Constructor before construction then target view, arguments, source, input, cursor | Phase at 0, source mode at 1, mapping flag at 2, length at 8, position at 16, converted element bits at 24. Element reads happen in order after construction, and iterable inputs are collected before construction. |
 
 ## Evaluation state
 

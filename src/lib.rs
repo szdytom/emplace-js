@@ -89,6 +89,7 @@ mod thenable;
 mod typed_array;
 mod typed_array_copy_within;
 mod typed_array_fill;
+mod typed_array_from;
 mod typed_array_input;
 mod typed_array_of;
 mod typed_array_range;
@@ -832,6 +833,9 @@ impl<'mem> Interpreter<'mem> {
 						typed_array_input::valid(&heap, record)
 					}
 					Kind::TypedArrayOf => typed_array_of::valid(&heap, record),
+					Kind::TypedArrayFrom => {
+						typed_array_from::valid(&heap, record)
+					}
 					Kind::TypedArraySet => {
 						typed_array_set::valid(&heap, record)
 					}

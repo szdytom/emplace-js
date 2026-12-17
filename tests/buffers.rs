@@ -1441,6 +1441,260 @@ fn typed_array_of_resumes_after_memory_replacement() {
 }
 
 #[test]
+fn typed_array_from_collects_sources_maps_and_validates_targets() {
+	let mut bytes = vec![0; 192 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter
+		.start_module(
+			"
+		const TypedArray = Object.getPrototypeOf(Int8Array);
+		const desc = Object.getOwnPropertyDescriptor(TypedArray, 'from');
+		if (typeof desc.value !== 'function' || desc.value !== Uint8Array.from ||
+		    Uint8Array.hasOwnProperty('from') || BigInt64Array.hasOwnProperty('from') ||
+		    desc.value.name !== 'from' || desc.value.length !== 1 ||
+		    !desc.writable || desc.enumerable || !desc.configurable) throw 1;
+		try { new (TypedArray.from)([1]); throw 2; }
+		catch (e) { if (!(e instanceof TypeError)) throw e; }
+		for (const bad of [null, undefined, {}, [], function() {}, (() => {})]) {
+			try { TypedArray.from.call(bad, [1]); throw 3; }
+			catch (e) { if (!(e instanceof TypeError)) throw e; }
+		}
+		for (const bad of [null, 42, '', {}, [], true, Symbol('x')]) {
+			let touched = false;
+			const source = {};
+			Object.defineProperty(source, Symbol.iterator, {
+				get() { touched = true; throw 4; }
+			});
+			try { Uint8Array.from(source, bad); throw 5; }
+			catch (e) { if (!(e instanceof TypeError) || touched) throw e; }
+		}
+		for (const bad of [undefined, null]) {
+			try { Uint8Array.from(bad); throw 6; }
+			catch (e) { if (!(e instanceof TypeError)) throw e; }
+		}
+		if (Uint8Array.from(5).length !== 0) throw 7;
+		try { Uint8Array.from(undefined, x => x); throw 7; }
+		catch (e) { if (!(e instanceof TypeError)) throw e; }
+		const arrayLikeLog = [];
+		const arrayLike = {
+			get length() { arrayLikeLog.push('len'); return 3; },
+			get 0() { arrayLikeLog.push('0'); return 10; },
+			get 1() { arrayLikeLog.push('1'); return 20; },
+			get 2() { arrayLikeLog.push('2'); return 30; }
+		};
+		const ctx = { tag: 'ctx' };
+		const mapped = Int8Array.from.call(function(len) {
+			arrayLikeLog.push('ctor:' + len);
+			return new Int8Array(len);
+		}, arrayLike, function(value, index) {
+			arrayLikeLog.push('map:' + index + ':' + this.tag);
+			return value + index;
+		}, ctx);
+		if (mapped.length !== 3 || mapped[0] !== 10 || mapped[1] !== 21 ||
+		    mapped[2] !== 32 ||
+		    arrayLikeLog.join(',') !== 'len,ctor:3,0,map:0:ctx,1,map:1:ctx,2,map:2:ctx') throw 8;
+		const iterLog = [];
+		const iterable = {
+			[Symbol.iterator]() {
+				iterLog.push('iterator');
+				let index = 0;
+				return {
+					next() {
+						iterLog.push('next:' + index);
+						if (index >= 2) return { done: true };
+						return { done: false, value: [5, 6][index++] };
+					}
+				};
+			}
+		};
+		const fromIterable = Int8Array.from.call(function(len) {
+			iterLog.push('ctor:' + len);
+			return new Int8Array(len);
+		}, iterable, function(value, index) {
+			iterLog.push('map:' + index);
+			return value * 2;
+		});
+		if (fromIterable.length !== 2 || fromIterable[0] !== 10 || fromIterable[1] !== 12 ||
+		    iterLog.join(',') !== 'iterator,next:0,next:1,next:2,ctor:2,map:0,map:1') throw 9;
+		const changed = [0, { valueOf() { changed.length = 0; return 100; } }, 2];
+		const fromChanged = Int32Array.from(changed);
+		if (fromChanged.length !== 3 || fromChanged[0] !== 0 ||
+		    fromChanged[1] !== 100 || fromChanged[2] !== 2) throw 10;
+		const typedSource = new Int16Array([1, -1, 300]);
+		const converted = Int8Array.from(typedSource);
+		const typedMapped = Int8Array.from(typedSource, (value, index) => value + index);
+		if (converted[0] !== 1 || converted[1] !== -1 || converted[2] !== 44 ||
+		    typedMapped[0] !== 1 || typedMapped[1] !== 0 || typedMapped[2] !== 46) throw 11;
+		const big = BigInt64Array.from(['3', 4n, true]);
+		const bigMapped = BigInt64Array.from([1n, 2n], (value, index) => value + BigInt(index));
+		if (big[0] !== 3n || big[1] !== 4n || big[2] !== 1n ||
+		    bigMapped[0] !== 1n || bigMapped[1] !== 3n) throw 12;
+		for (const run of [
+			() => Int8Array.from([1n, 2n]),
+			() => BigInt64Array.from([1, 2]),
+			() => BigInt64Array.from([1n], () => 1)
+		]) {
+			try { run(); throw 13; }
+			catch (e) { if (!(e instanceof TypeError)) throw e; }
+		}
+		const customTarget = new Int8Array(3);
+		customTarget[2] = 9;
+		const custom = Int8Array.from.call(function(len) {
+			if (len !== 2) throw 14;
+			return customTarget;
+		}, [1, 2], value => value * 10);
+		if (custom !== customTarget || custom[0] !== 10 || custom[1] !== 20 ||
+		    custom[2] !== 9) throw 15;
+		for (const ctor of [
+			function() { return new Int8Array(1); },
+			function() { return {}; },
+			function() { return new ArrayBuffer(8); }
+		]) {
+			let mapperCalls = 0;
+			try {
+				Int8Array.from.call(ctor, [1, 2], value => { mapperCalls++; return value; });
+				throw 16;
+			} catch (e) { if (!(e instanceof TypeError) || mapperCalls !== 0) throw e; }
+		}
+		class Sub extends Uint8Array {}
+		const subclass = TypedArray.from.call(Sub, [1, 2, 3]);
+		if (!(subclass instanceof Sub) || subclass[2] !== 3) throw 17;
+		const ab = new ArrayBuffer(3);
+		const detachedTarget = new Int8Array(ab);
+		const detached = Int32Array.from.call(function() { return detachedTarget; },
+			[0, 1, 2], value => {
+				if (value === 1) ab.transfer();
+				return value + 10;
+			});
+		if (detached !== detachedTarget || detached.length !== 0) throw 18;
+		const rab = new ArrayBuffer(3, {maxByteLength: 5});
+		const resizedTarget = new Int8Array(rab);
+		const resized = Int32Array.from.call(function() { return resizedTarget; },
+			[0, 1, 2], value => {
+				if (value === 1) rab.resize(1);
+				return value + 10;
+			});
+		if (resized !== resizedTarget || resized.length !== 1 || resized[0] !== 10) throw 19;
+		try { Int8Array.from({ length: Infinity }); throw 20; }
+		catch (e) { if (!(e instanceof RangeError)) throw e; }
+		const marker = new Error();
+		try {
+			Int8Array.from({ get length() { throw marker; } });
+			throw 21;
+		} catch (e) { if (e !== marker) throw e; }
+		throw 42;
+	",
+		)
+		.unwrap();
+	assert_eq!(
+		drive(&mut interpreter, 16),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
+fn typed_array_from_resumes_across_snapshots_and_tiny_budgets() {
+	let mut bytes = vec![0; 192 * 1024];
+	let mut destination = vec![0; bytes.len()];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter
+		.start_module(
+			"
+		let trace = '';
+		const arrayLike = {
+			get length() { trace += 'L'; return 3; },
+			get 0() { trace += '0'; return 1; },
+			get 1() { trace += '1'; return 2; },
+			get 2() { trace += '2'; return 3; }
+		};
+		const mapped = Int8Array.from.call(function(len) {
+			if (len !== 3) throw 1;
+			return new Int8Array(len);
+		}, arrayLike, function(value, index) {
+			trace += 'm' + index;
+			return value + index;
+		});
+		if (mapped[0] !== 1 || mapped[1] !== 3 || mapped[2] !== 5 ||
+		    trace !== 'L0m01m12m2') throw 2;
+		trace = '';
+		const iterable = {
+			[Symbol.iterator]() {
+				let index = 0;
+				return {
+					next() {
+						trace += 'n' + index;
+						if (index >= 2) return { done: true };
+						return { done: false, value: index++ };
+					}
+				};
+			}
+		};
+		const big = BigInt64Array.from(iterable, function(value, index) {
+			trace += 'b' + index;
+			return BigInt(value + index);
+		});
+		if (big[0] !== 0n || big[1] !== 2n ||
+		    trace !== 'n0n1n2b0b1') throw 3;
+		const rab = new ArrayBuffer(3, {maxByteLength: 4});
+		const target = new Int8Array(rab);
+		const result = Int32Array.from.call(function() { return target; },
+			[0, 1, 2], value => {
+				if (value === 1) rab.resize(1);
+				return value + 10;
+			});
+		if (result !== target || result.length !== 1 || result[0] !== 10) throw 4;
+		try {
+			Uint8Array.from.call(function() { return new Uint8Array(1); }, [1, 2]);
+			throw 5;
+		} catch (e) { if (!(e instanceof TypeError)) throw e; }
+		throw 42;
+	",
+		)
+		.unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in 0..3200 {
+		let status = interpreter.step(17);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected, "boundary {boundary}");
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut bytes, &mut destination);
+		interpreter =
+			Interpreter::restore(&mut bytes, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("typed array from snapshots did not finish");
+}
+
+#[test]
+fn typed_array_from_resumes_after_memory_replacement() {
+	let mut small = [0; 64 * 240];
+	let mut medium = [0; 64 * 900];
+	let mut interpreter = Interpreter::new(&mut small).unwrap();
+	interpreter
+		.start_module(
+			"
+		const result = Int8Array.from({ length: 100 }, function(value, index) {
+			return index;
+		});
+		if (result.length !== 100 || result[0] !== 0 || result[99] !== 99) throw 1;
+		throw 42;
+	",
+		)
+		.unwrap();
+	assert_eq!(drive(&mut interpreter, 5), StepStatus::MemoryExhausted);
+	let mut interpreter = interpreter.replace_memory(&mut medium).unwrap();
+	small.fill(0xff);
+	assert_eq!(
+		drive(&mut interpreter, 7),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
 fn a_buffer_builder_can_be_moved_and_restored_mid_allocation() {
 	let mut small = [0; 64 * 220];
 	let mut medium = [0; 64 * 244];
