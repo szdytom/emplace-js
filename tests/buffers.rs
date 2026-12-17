@@ -2455,3 +2455,23 @@ fn subclasses_keep_data_view_state_and_the_new_target_prototype() {
 	}
 	panic!("derived DataView did not finish");
 }
+
+#[test]
+fn typed_array_of_retries_constructor_allocation() {
+	for slots in 64..=196 {
+		let mut memory = vec![0; slots * 64];
+		let mut larger = vec![0; 32 * 1024];
+		let mut vm = Interpreter::new(&mut memory).unwrap();
+		vm.start_module("throw Uint8Array.of(42)[0];").unwrap();
+		let mut status = drive(&mut vm, 11);
+		if status == StepStatus::MemoryExhausted {
+			vm = vm.replace_memory(&mut larger).unwrap();
+			status = drive(&mut vm, 11);
+		}
+		assert_eq!(
+			status,
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
+			"{slots} slots"
+		);
+	}
+}

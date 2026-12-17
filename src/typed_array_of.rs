@@ -73,7 +73,6 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			if !intrinsic::constructable(heap, function) {
 				return Ok(Step::TypeError);
 			}
-			state.data[PHASE] = CHECK;
 			Step::Construct {
 				function: constructor,
 				length: state.number(LENGTH),
@@ -128,6 +127,13 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 	};
 	heap.write(id, state);
 	Ok(outcome)
+}
+
+// Advance only after the call is installed, since allocation can trigger GC and retry.
+pub(crate) fn constructed(heap: &mut Heap<'_>, id: Id) {
+	let mut state = heap.read(id);
+	state.data[PHASE] = CHECK;
+	heap.write(id, state);
 }
 
 pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {

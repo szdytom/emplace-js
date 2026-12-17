@@ -11648,6 +11648,7 @@ fn invoke<C>(
 					resume.edges[2] = state;
 					let function = heap.read(function);
 					construct_with_length(heap, job, resume, function, length)?;
+					typed_array_of::constructed(heap, state);
 					return Ok(work);
 				}
 				Step::Done(result) => {
