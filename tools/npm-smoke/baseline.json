@@ -165,6 +165,12 @@
       }
     },
     {
+      "scenario": "uuidV5Bytes.mjs",
+      "packages": ["uuid"],
+      "description": "Generate a v5 UUID from the ASCII bytes of example.com, bypassing string conversion.",
+      "expect": "match"
+    },
+    {
       "scenario": "yamlParse.mjs",
       "packages": ["yaml"],
       "description": "YAML document parsing, nested values, document editing, multi-document handling, and round trips.",

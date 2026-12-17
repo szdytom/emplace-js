@@ -70,7 +70,7 @@ to rerun historical script failures against a local build.
 
 To compare the [examples](ejs/examples/) with Node.js, build the shell as
 above and run `./ejs/examples/compare.sh ./target/release/ejs`. The
-[npm smoke suite](tools/npm-smoke/) compares scenarios from eight pinned
+[npm smoke suite](tools/npm-smoke/) compares scenarios from fourteen pinned
 packages against Node.js and tracks known host differences.
 
 ## Development

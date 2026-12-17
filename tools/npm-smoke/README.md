@@ -58,7 +58,8 @@ Current baseline categories:
 | `lodash-host-global-fallback` | `curryRaw.mjs`, `lodashDeep.mjs` | Node.js provides `global`; Emplace JS provides neither `global` nor `self`. `lodash-es` falls back to `Function('return this')()`, which Emplace JS rejects as non-strict generated code with a `SyntaxError`. The separate raw and self-shim scenarios keep this visible: `curry.mjs`, `arity.mjs`, and `lodashDeepSelf.mjs` assign `globalThis.self = globalThis` before a dynamic import and pass. |
 | `node-process-global` | `immerESM.mjs` | Immer's development ESM entry reads Node's `process.env.NODE_ENV` at module top level, which Emplace JS does not define. The production Immer scenarios now match Node.js. |
 | `missing-unescape-global` | `uuidV5.mjs` | uuid v5 converts input strings with the deprecated global `unescape`, which Emplace JS does not define. Node.js provides it; pure UUID operations pass separately. |
-| `yaml-parser-typeerror` | `yamlParse.mjs` | The pinned YAML parser throws a bare `TypeError` in Emplace JS for every non-empty document, while `stringify` matches Node.js. |
+| `yaml-parser-typeerror` | `uuidV5Bytes.mjs` | `uuid` | DNS UUID from the same name supplied as bytes | Match |
+| `yamlParse.mjs` | The pinned YAML parser throws a bare `TypeError` in Emplace JS for every non-empty document, while `stringify` matches Node.js. |
 
 ## Scenarios
 
@@ -86,6 +87,7 @@ Current baseline categories:
 | `queueIter.mjs` | `yocto-queue` | Enqueue and drain iteration | Match |
 | `uuidPure.mjs` | `uuid` | Validation, version extraction, and parse/stringify boundaries | Match |
 | `uuidV5.mjs` | `uuid` | Deterministic v5 generation from DNS names | Known difference |
+| `uuidV5Bytes.mjs` | `uuid` | DNS UUID from the same name supplied as bytes | Match |
 | `yamlParse.mjs` | `yaml` | Document parsing, editing, and multi-document handling | Known difference |
 | `yamlStringify.mjs` | `yaml` | Mapping, sequence, indentation, and quoting output | Match |
 | `zod.mjs` | `zod` | Object schema valid and invalid inputs | Match |
