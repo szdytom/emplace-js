@@ -15084,6 +15084,60 @@ fn execute(
 			{
 				value.edges[0] = operand.edges[0];
 				property = value;
+			} else if intrinsic::callable(operand) {
+				let frame = job.edges[NATIVE];
+				let key = PropertyKey::from(linking::Name::from_instruction(
+					instruction,
+				));
+				let found = if frame == Id::NONE {
+					let prototype = object::function_prototype_intrinsic(heap)?;
+					job.edges[NATIVE] =
+						object::prepare_search(heap, prototype, true)?;
+					return Ok(());
+				} else {
+					match object::search(heap, frame, key)? {
+						object::Search::Pending => return Ok(()),
+						object::Search::Proxy(proxy) => {
+							let mut receiver = operand;
+							receiver.edges[0] = operand.edges[0];
+							job.edges[NATIVE] = Id::NONE;
+							return continue_at_proxy_prototype(
+								heap,
+								job,
+								Op::GetProperty,
+								proxy,
+								receiver,
+							);
+						}
+						object::Search::Found(property) => Some(property),
+						object::Search::Missing => None,
+					}
+				};
+				job.edges[NATIVE] = Id::NONE;
+				let mut receiver = operand;
+				receiver.edges[0] = operand.edges[0];
+				if let Some(found) = found {
+					let found = heap.read(found);
+					if let Some(accessor) = object::accessor(found) {
+						if let Some(getter) =
+							object::accessor_method(heap, accessor, false)
+						{
+							return call_getter(
+								heap,
+								job,
+								getter,
+								receiver,
+								instruction.edges[0],
+								true,
+							);
+						}
+					} else {
+						let mut value = object::operand(found);
+						value.edges[0] = operand.edges[0];
+						attach_receiver(heap, &mut value, receiver)?;
+						property = value;
+					}
+				}
 			}
 			let property = intrinsic::materialize(heap, property)?;
 			heap.write(id, property);

@@ -2506,6 +2506,54 @@ fn callable_function_prototype_is_shared_by_guest_and_builtin_functions() {
 }
 
 #[test]
+fn builtin_functions_read_inherited_function_prototype_properties() {
+	let mut memory = vec![0; 128 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter
+		.start_module(
+			r#"
+			const toString = Function.prototype.toString;
+			if (Object.toString !== toString || Array.toString !== toString ||
+			    String.toString !== toString || Object.hasOwnProperty !== Object.prototype.hasOwnProperty ||
+			    Object.valueOf !== Object.prototype.valueOf ||
+			    Object.toString.call(Object) !== toString.call(Object)) throw 1;
+			if (Object.name !== 'Object' || Object.length !== 1 ||
+			    Array.name !== 'Array' || Array.length !== 1 ||
+			    String.name !== 'String' || String.length !== 1) throw 2;
+			let calls = 0;
+			Object.defineProperty(Function.prototype, 'probe', {
+				configurable: true,
+				get() { calls++; return this; },
+			});
+			if (Object.probe !== Object || Array.probe !== Array || calls !== 2) throw 3;
+			delete Function.prototype.probe;
+			if ('probe' in Object || Object.probe !== undefined) throw 4;
+			throw 42;
+		"#,
+		)
+		.unwrap();
+	for boundary in 0..1000 {
+		let status = interpreter.step(17);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("builtin function property reads did not finish");
+}
+
+#[test]
 fn apply_reads_array_like_arguments_with_an_explicit_receiver_across_snapshots()
 {
 	let source = "
