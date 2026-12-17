@@ -27,6 +27,21 @@ ejs> next()
 42
 ```
 
+For syntax errors the shell shows the line and column, a caret, and a
+short explanation when the parser can identify the cause. For errors
+in imported modules the location includes the file path.
+
+```text
+ejs> const a
+SyntaxError at 1:8: missing initializer in const declaration
+const a
+       ^
+ejs> const a = 42
+undefined
+ejs> a
+42
+```
+
 Top-level lexical declarations persist across submissions. Reusing a
 `let`, `const`, or `class` name at the top level fails before the new code
 runs. Expressions print their value and successful statement groups print
