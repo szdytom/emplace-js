@@ -1,0 +1,158 @@
+{
+  "cases": [
+    {
+      "scenario": "arity.mjs",
+      "packages": ["lodash-es"],
+      "description": "Curry respects a function length that excludes defaults and rest parameters.",
+      "expect": "match"
+    },
+    {
+      "scenario": "curry.mjs",
+      "packages": ["lodash-es"],
+      "description": "Curried addition after defining globalThis.self before a dynamic import.",
+      "expect": "match"
+    },
+    {
+      "scenario": "curryRaw.mjs",
+      "packages": ["lodash-es"],
+      "description": "Raw static lodash-es curry import without a self shim.",
+      "expect": {
+        "difference": "lodash-host-global-fallback",
+        "reason": "lodash-es looks up global/self; Emplace JS defines neither, so its fallback Function('return this')() is rejected as non-strict generated code. The separate self-shim scenarios define globalThis.self before a dynamic import.",
+        "ejs": {
+          "exit": 1,
+          "stdout": "",
+          "stderrFirstLine": "ejs: SyntaxError at node_modules/lodash-es/_root.js:1:1"
+        }
+      }
+    },
+    {
+      "scenario": "date.mjs",
+      "packages": ["date-fns"],
+      "description": "Month addition across a leap-year boundary from a direct module import.",
+      "expect": "match"
+    },
+    {
+      "scenario": "dateRoot.mjs",
+      "packages": ["date-fns"],
+      "description": "Formatting and month addition through the package index under UTC.",
+      "expect": "match"
+    },
+    {
+      "scenario": "decimal.mjs",
+      "packages": ["decimal.js"],
+      "description": "Decimal addition and fixed-precision square root.",
+      "expect": "match"
+    },
+    {
+      "scenario": "decimalExtra.mjs",
+      "packages": ["decimal.js"],
+      "description": "Custom precision with acos and natural logarithm.",
+      "expect": "match"
+    },
+    {
+      "scenario": "immer.mjs",
+      "packages": ["immer"],
+      "description": "Production Immer produce updates a draft without mutating the base.",
+      "expect": {
+        "difference": "immer-module-evaluation",
+        "reason": "Release Emplace JS currently aborts during evaluation of Immer's production ESM bundle with an uncaught TypeError before exported produce can run.",
+        "ejs": {
+          "exit": 1,
+          "stdout": "",
+          "stderrFirstLine": "ejs: TypeError"
+        }
+      }
+    },
+    {
+      "scenario": "immerESM.mjs",
+      "packages": ["immer"],
+      "description": "Development Immer ESM entry exposes produce.",
+      "expect": {
+        "difference": "node-process-global",
+        "reason": "Immer's development ESM entry reads Node's process.env.NODE_ENV at module evaluation time; Emplace JS does not define process.",
+        "ejs": {
+          "exit": 1,
+          "stdout": "",
+          "stderrFirstLine": "ejs: ReferenceError at node_modules/immer/dist/immer.mjs:7:14"
+        }
+      }
+    },
+    {
+      "scenario": "immerLoad.mjs",
+      "packages": ["immer"],
+      "description": "Production Immer ESM entry exposes produce after module evaluation.",
+      "expect": {
+        "difference": "immer-module-evaluation",
+        "reason": "Release Emplace JS currently aborts during evaluation of Immer's production ESM bundle with an uncaught TypeError before exported produce can run.",
+        "ejs": {
+          "exit": 1,
+          "stdout": "",
+          "stderrFirstLine": "ejs: TypeError"
+        }
+      }
+    },
+    {
+      "scenario": "lodashDeep.mjs",
+      "packages": ["lodash-es"],
+      "description": "Raw static lodash-es cloneDeep preserving a cyclic reference without a self shim.",
+      "expect": {
+        "difference": "lodash-host-global-fallback",
+        "reason": "lodash-es looks up global/self; Emplace JS defines neither, so its fallback Function('return this')() is rejected as non-strict generated code. The separate self-shim scenarios define globalThis.self before a dynamic import.",
+        "ejs": {
+          "exit": 1,
+          "stdout": "",
+          "stderrFirstLine": "ejs: SyntaxError at node_modules/lodash-es/_root.js:1:1"
+        }
+      }
+    },
+    {
+      "scenario": "lodashDeepSelf.mjs",
+      "packages": ["lodash-es"],
+      "description": "lodash-es cloneDeep preserving a cyclic reference after defining globalThis.self before a dynamic import.",
+      "expect": "match"
+    },
+    {
+      "scenario": "marked.mjs",
+      "packages": ["marked"],
+      "description": "Basic Markdown heading, emphasis, and link rendering.",
+      "expect": "match"
+    },
+    {
+      "scenario": "markedGfm.mjs",
+      "packages": ["marked"],
+      "description": "GFM table, task list, and strikethrough rendering.",
+      "expect": "match"
+    },
+    {
+      "scenario": "mitt.mjs",
+      "packages": ["mitt"],
+      "description": "Event emitter wildcard subscription and handler removal.",
+      "expect": "match"
+    },
+    {
+      "scenario": "queueIter.mjs",
+      "packages": ["yocto-queue"],
+      "description": "Queue enqueue and drain iterator over 100 values.",
+      "expect": "match"
+    },
+    {
+      "scenario": "zod.mjs",
+      "packages": ["zod"],
+      "description": "Object schema parsing for valid and invalid input.",
+      "expect": "match"
+    },
+    {
+      "scenario": "zodAsync.mjs",
+      "packages": ["zod"],
+      "description": "Async refinement, transformation, and safeParseAsync.",
+      "expect": "match"
+    },
+    {
+      "scenario": "zodRich.mjs",
+      "packages": ["zod"],
+      "description": "Coercion and issue paths for nested arrays and objects.",
+      "expect": "match"
+    }
+  ]
+}
