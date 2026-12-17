@@ -937,3 +937,9 @@ Restoration rebuilds the free list and starts with an idle collector. Capture
 during sweeping may omit unreachable slots identified by the collector.
 Previously cleared weak edges stay cleared. Host handles expire across
 restoration. The host can reacquire handles through snapshot registrations.
+
+When the heap is full, restoring after every small step can repeatedly
+restart collection before it frees any slots. To allow progress, keep
+stepping the same interpreter between restores. Starting with more memory
+can avoid this situation. Restoring a stalled snapshot into a larger
+buffer alone may still leave collection pending.
