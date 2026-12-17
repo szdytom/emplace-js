@@ -313,6 +313,7 @@ pub(crate) enum Builtin {
 	TypedArrayFrom,
 	ArrayToLocaleString,
 	ObjectToLocaleString,
+	TypedArrayToLocaleString,
 }
 
 impl Builtin {
@@ -624,6 +625,7 @@ impl Builtin {
 			283 => Self::TypedArrayFrom,
 			284 => Self::ArrayToLocaleString,
 			285 => Self::ObjectToLocaleString,
+			286 => Self::TypedArrayToLocaleString,
 			_ => return None,
 		})
 	}
@@ -803,6 +805,7 @@ impl Builtin {
 				| Self::Species
 				| Self::TypedArrayGetter
 				| Self::TypedArrayJoin
+				| Self::TypedArrayToLocaleString
 				| Self::TypedArrayTraversal
 				| Self::TypedArrayKeys
 				| Self::TypedArrayEntries
@@ -906,9 +909,9 @@ impl Builtin {
 			Self::Random => ("random", 0.0),
 			Self::ArrayJoin | Self::TypedArrayJoin => ("join", 1.0),
 			Self::ArrayToString => ("toString", 0.0),
-			Self::ArrayToLocaleString | Self::ObjectToLocaleString => {
-				("toLocaleString", 0.0)
-			}
+			Self::ArrayToLocaleString
+			| Self::TypedArrayToLocaleString
+			| Self::ObjectToLocaleString => ("toLocaleString", 0.0),
 			Self::ArrayEvery => ("every", 1.0),
 			Self::ArraySome => ("some", 1.0),
 			Self::ArrayForEach => ("forEach", 1.0),

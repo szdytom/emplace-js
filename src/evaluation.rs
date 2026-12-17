@@ -9252,8 +9252,9 @@ fn invoke<C>(
 			native::set_builtin_cursor(heap, frame, cursor);
 			return Ok(work);
 		}
-		Outcome::StartArrayToLocaleString(receiver) => {
-			let cursor = crate::array_join::start_locale(heap, receiver)?;
+		Outcome::StartArrayToLocaleString { receiver, typed } => {
+			let cursor =
+				crate::array_join::start_locale(heap, receiver, typed)?;
 			native::set_builtin_cursor(heap, frame, cursor);
 			return Ok(work);
 		}

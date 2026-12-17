@@ -80,7 +80,7 @@ pub(crate) fn constructor(
 	let extra_slots = if element.is_some() {
 		4
 	} else {
-		31 + 4
+		33 + 4
 			+ 4 * ACCESSORS.len() as u32
 			+ 2 * (TRAVERSALS.len() + REORDERS.len()) as u32
 			+ [symbol::SPECIES, symbol::TO_STRING_TAG, symbol::ITERATOR]
@@ -156,6 +156,7 @@ fn initialize_prototype(
 	let iterator = symbol::well_known(heap, symbol::ITERATOR)?;
 	for (name, builtin) in [
 		("join", Builtin::TypedArrayJoin),
+		("toLocaleString", Builtin::TypedArrayToLocaleString),
 		("toString", Builtin::ArrayToString),
 		("keys", Builtin::TypedArrayKeys),
 		("entries", Builtin::TypedArrayEntries),

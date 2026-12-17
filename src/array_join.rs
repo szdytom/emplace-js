@@ -42,8 +42,9 @@ pub(crate) fn start(
 pub(crate) fn start_locale(
 	heap: &mut Heap<'_>,
 	receiver: Record,
+	typed: bool,
 ) -> Result<Id, MemoryError> {
-	start_with(heap, receiver, None, false, true)
+	start_with(heap, receiver, None, typed, true)
 }
 
 fn start_with(

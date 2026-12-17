@@ -719,7 +719,10 @@ pub(crate) enum Outcome {
 	ArrayPop(Record),
 	ArrayToString(Record),
 	ObjectToLocaleString(Record),
-	StartArrayToLocaleString(Record),
+	StartArrayToLocaleString {
+		receiver: Record,
+		typed: bool,
+	},
 	StartArrayTraversal {
 		method: Builtin,
 		receiver: Record,
@@ -3336,6 +3339,7 @@ pub(crate) fn step<C>(
 			}
 			builtin @ (Builtin::ArrayJoin
 			| Builtin::TypedArrayJoin
+			| Builtin::TypedArrayToLocaleString
 			| Builtin::ArrayToLocaleString) => {
 				let cursor = frame.edges[NAME_CURSOR];
 				if cursor != Id::NONE {
@@ -3344,7 +3348,10 @@ pub(crate) fn step<C>(
 				let Some(receiver) = heap.get(frame.edges[GLOBAL]) else {
 					return (Outcome::NotCallable, 1);
 				};
-				let typed = builtin == Builtin::TypedArrayJoin;
+				let typed = matches!(
+					builtin,
+					Builtin::TypedArrayJoin | Builtin::TypedArrayToLocaleString
+				);
 				if object::is_nullish(receiver)
 					|| typed
 						&& !crate::typed_array::in_bounds_receiver(
@@ -3352,8 +3359,15 @@ pub(crate) fn step<C>(
 						) {
 					return (Outcome::NotCallable, 1);
 				}
-				if builtin == Builtin::ArrayToLocaleString {
-					return (Outcome::StartArrayToLocaleString(receiver), 1);
+				if matches!(
+					builtin,
+					Builtin::ArrayToLocaleString
+						| Builtin::TypedArrayToLocaleString
+				) {
+					return (
+						Outcome::StartArrayToLocaleString { receiver, typed },
+						1,
+					);
 				}
 				let separator = heap
 					.get(frame.edges[ARGUMENTS])
@@ -5811,6 +5825,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							Some(
 								Builtin::ArrayJoin
 									| Builtin::TypedArrayJoin
+| Builtin::TypedArrayToLocaleString
 									| Builtin::ArrayToLocaleString
 							)
 						) =>

@@ -2475,3 +2475,29 @@ fn typed_array_of_retries_constructor_allocation() {
 		);
 	}
 }
+
+#[test]
+fn typed_array_to_locale_string_checks_receiver_and_uses_internal_length() {
+	let mut memory = vec![0; 96 * 1024];
+	let mut vm = Interpreter::new(&mut memory).unwrap();
+	vm.start_module(r#"
+		const method = Uint8Array.prototype.toLocaleString;
+		for (const value of [null, undefined, 42, {}, [], new Proxy(new Uint8Array(2), {})]) {
+			try { method.call(value); throw 1; }
+			catch (e) { if (!(e instanceof TypeError)) throw e; }
+		}
+		const buffer = new ArrayBuffer(2, { maxByteLength: 4 });
+		const view = new Uint8Array(buffer, 0, 2);
+		view.set([4, 2]);
+		Object.defineProperty(view, 'length', { get() { throw 2; } });
+		if (method.call(view) !== '4,2' || BigInt64Array.of(1n, 2n).toLocaleString() !== '1,2') throw 3;
+		buffer.resize(1);
+		try { method.call(view); throw 4; }
+		catch (e) { if (!(e instanceof TypeError)) throw e; }
+		throw 42;
+	"#).unwrap();
+	assert_eq!(
+		drive(&mut vm, 7),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
