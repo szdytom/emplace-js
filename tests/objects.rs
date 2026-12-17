@@ -2426,6 +2426,143 @@ fn prototype_queries_visit_inherited_objects_and_check_receiver_order() {
 }
 
 #[test]
+fn bound_functions_define_name_and_length_with_spec_coercion_and_lookup() {
+	let source = r#"
+		function target(a, b, c) {}
+		Object.defineProperty(target, 'name', {value: 'target'});
+		const bound = target.bind({}, 1);
+		const length = Object.getOwnPropertyDescriptor(bound, 'length');
+		const name = Object.getOwnPropertyDescriptor(bound, 'name');
+		if (length.value !== 2 || length.writable || length.enumerable || !length.configurable ||
+		    name.value !== 'bound target' || name.writable || name.enumerable || !name.configurable ||
+		    !Object.hasOwn(bound, 'length') || !Object.hasOwn(bound, 'name')) throw 1;
+		if (bound.bind().name !== 'bound bound target' ||
+		    target.bind().bind().length !== 3 ||
+		    Function.prototype.bind.name !== 'bind' || Function.prototype.bind.length !== 1) throw 2;
+
+		for (const [value, expected] of [
+			[2147483648, 2147483647],
+			[Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER - 1],
+			[Infinity, Infinity],
+			[-Infinity, 0],
+			[NaN, 0],
+			[3.66, 2],
+			[-0.77, 0],
+			['3', 0],
+			[new Number(3), 0],
+			[undefined, 0],
+		]) {
+			const fn = function () {};
+			Object.defineProperty(fn, 'length', {value});
+			const b = fn.bind(null, 1);
+			if (b.length !== expected) throw 3;
+			const d = Object.getOwnPropertyDescriptor(b, 'length');
+			if (d.value !== expected || d.writable || d.enumerable || !d.configurable) throw 4;
+		}
+
+		const log = [];
+		const accessor = function () {};
+		Object.defineProperty(accessor, 'length', {
+			configurable: true,
+			get() { log.push('length'); return 5; },
+		});
+		Object.defineProperty(accessor, 'name', {
+			configurable: true,
+			get() { log.push('name'); return 42; },
+		});
+		const accessorBound = accessor.bind(null, 1, 2);
+		if (accessorBound.length !== 3 || accessorBound.name !== 'bound ' ||
+		    log.join(',') !== 'length,name') throw 6;
+
+		const boom = function () {};
+		Object.defineProperty(boom, 'name', {get() { throw 7; }});
+		try { boom.bind(); throw 8; } catch (error) { if (error !== 7) throw error; }
+
+		const proxyLog = [];
+		const proxyTarget = function (a) {};
+		const proxy = new Proxy(proxyTarget, {
+			getOwnPropertyDescriptor(t, key) {
+				proxyLog.push('own:' + key);
+				if (key === 'length') return undefined;
+				return Object.getOwnPropertyDescriptor(t, key);
+			},
+			get(t, key) {
+				proxyLog.push('get:' + key);
+				if (key === 'length') throw 9;
+				if (key === 'name') return 'proxy';
+				return t[key];
+			},
+		});
+		const proxyBound = Function.prototype.bind.call(proxy, null, 1);
+		if (proxyBound.length !== 0 || proxyBound.name !== 'bound proxy' ||
+		    proxyLog.join(',') !== 'own:length,get:name') throw 10;
+
+		const {proxy: caller, revoke} = Proxy.revocable(function () {}, {});
+		revoke();
+		try { Function.prototype.bind.call(caller); throw 11; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		throw 42;
+	"#;
+	let mut memory = [0; 192 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	let mut result = StepStatus::BudgetExhausted;
+	for _ in 0..2000 {
+		result = interpreter.step(1000);
+		if result != StepStatus::BudgetExhausted {
+			break;
+		}
+	}
+	assert_eq!(
+		result,
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
+fn bound_metadata_reads_resume_through_getters_and_proxies_across_snapshots() {
+	let source = r#"
+		const order = [];
+		const target = function (a, b, c) {};
+		const proxy = new Proxy(target, {
+			getOwnPropertyDescriptor(t, key) {
+				order.push('own:' + key);
+				return Object.getOwnPropertyDescriptor(t, key);
+			},
+			get(t, key) {
+				order.push('get:' + key);
+				if (key === 'name') return 'p';
+				return t[key];
+			},
+		});
+		const first = Function.prototype.bind.call(proxy, {x: 1}, 2);
+		const second = first.bind({x: 100}, 3);
+		if (first.name !== 'bound p' || first.length !== 2 ||
+		    second.name !== 'bound bound p' || second.length !== 1 ||
+		    order.join(',') !== 'own:length,get:length,get:name') throw 2;
+		throw 42;
+	"#;
+	let mut memory = [0; 192 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in 0..1500 {
+		let status = interpreter.step(19);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected, "boundary {boundary}");
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("bound metadata did not finish");
+}
+
+#[test]
 fn bound_functions_prepend_arguments_and_preserve_construction_after_restore() {
 	let source = "
 		function total(first, second, third) {

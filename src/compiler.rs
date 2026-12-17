@@ -370,10 +370,11 @@ pub(crate) enum Op {
 	ArrayPushValue,
 	TypedArrayOfValue,
 	TypedArrayFromValue,
+	BindResult,
 }
 
 impl Op {
-	const ALL: [Self; 242] = [
+	const ALL: [Self; 243] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -616,6 +617,7 @@ impl Op {
 		Self::ArrayPushValue,
 		Self::TypedArrayOfValue,
 		Self::TypedArrayFromValue,
+		Self::BindResult,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -7962,6 +7964,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						Op::CoercionResult
 							| Op::AssignPropertyResult
 							| Op::ArrayLengthValue
+							| Op::BindResult
 					)
 				) {
 					is(record.edges[1], Kind::Native)

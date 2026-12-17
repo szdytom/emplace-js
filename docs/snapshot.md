@@ -657,6 +657,9 @@ The computed property-name instruction can suspend with a string-first
 coercion state before the property's initializer runs.
 The own-value result instruction stores a suspended native frame and
 enumeration state in its second and third references.
+The bind-result instruction stores the suspended native frame in its
+second reference and resumes bound-function metadata lookup after an
+own-length check, length read, or name read.
 Object and class property definition instructions use byte 3 for the
 definition type (0 for a data property, 1 for a getter, and 2 for a setter).
 The start-iteration instruction uses byte 1 for key enumeration. A key
@@ -687,7 +690,10 @@ an explicit target. Phase 19 reads the array-like argument list for
 target as a function record or constructor operand.
 The phase occupies
 byte 0. Bytes 1 and 2 hold source chunk offsets during name lookup. Byte 1
-holds the subtype or direct eval flag during built-in calls. Byte 3 records callback
+holds the subtype or direct eval flag during built-in calls. For pending
+bound-function metadata, byte 34 holds the bind stage, bytes 8 through 15
+hold the bound-argument count or final length bits, and bytes 16 through
+23 hold the bound-argument cursor. Byte 3 records callback
 completion, where tags 0 through 3 represent no result, return, throw and
 an invalid callback argument. Byte 4 holds a 32-bit argument index or
 remaining count, and byte 8 holds the 64-bit binding ID. Bytes 16 through 31 hold portable continuation

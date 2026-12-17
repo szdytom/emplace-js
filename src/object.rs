@@ -120,7 +120,7 @@ const STRING_NAMES: &str = match core::str::from_utf8(&STRING_NAMES_BYTES) {
 const STRING_PROTOTYPE_SLOTS: u32 = 3
 	+ (STRING_METHODS.len() + STRING_NAME_BYTES.div_ceil(syntax::CHUNK_BYTES))
 		as u32;
-const FUNCTION_PROTOTYPE_SLOTS: u32 = 25;
+const FUNCTION_PROTOTYPE_SLOTS: u32 = 33;
 const PROMISE_PROTOTYPE_SLOTS: u32 = 12;
 const DATA_VIEW_PROTOTYPE_SLOTS: u32 =
 	12 + 2 * crate::data_view::METHODS.len() as u32;
@@ -550,6 +550,28 @@ pub(crate) fn function_prototype_intrinsic(
 			name,
 			intrinsic::callable_value(builtin),
 			WRITABLE | CONFIGURABLE,
+		)?;
+	}
+	let thrower = heap.allocate(intrinsic::callable_value(
+		intrinsic::Builtin::ThrowTypeError,
+	))?;
+	let mut pair = Record::new(Kind::Accessor);
+	pair.edges[0] = thrower;
+	pair.edges[1] = thrower;
+	let pair = heap.allocate(pair)?;
+	for name in ["caller", "arguments"] {
+		let key = Name {
+			cursor: syntax::store_source(heap, name, 0)?,
+			offset: 0,
+			length: name.len() as u32,
+		};
+		set_accessor_property(
+			heap,
+			prototype,
+			Id::NONE,
+			key,
+			pair,
+			CONFIGURABLE,
 		)?;
 	}
 	let realm_id = heap.realm();

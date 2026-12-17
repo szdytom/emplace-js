@@ -1,6 +1,6 @@
-use crate::MemoryError;
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::intrinsic::{self, Builtin};
+use crate::{MemoryError, Value, object, text};
 
 const TARGET: usize = 0;
 const RECEIVER: usize = 1;
@@ -38,6 +38,49 @@ pub(crate) fn target(function: Record) -> Id {
 
 pub(crate) fn constructable(function: Record) -> bool {
 	function.data[0] != 0
+}
+
+pub(crate) fn length(value: Record, arg_count: f64) -> f64 {
+	let Some(Value::Number(number)) = (value.data[0] == intrinsic::PRIMITIVE)
+		.then(|| Value::decode(&value))
+		.flatten()
+	else {
+		return 0.0;
+	};
+	if number.is_nan() || number <= 0.0 {
+		0.0
+	} else if number == f64::INFINITY {
+		f64::INFINITY
+	} else {
+		(libm::trunc(number) - arg_count).max(0.0)
+	}
+}
+
+pub(crate) fn finish(
+	heap: &mut Heap<'_>,
+	target: Id,
+	receiver: Id,
+	length: f64,
+	name: Id,
+) -> Result<Record, MemoryError> {
+	heap.require(8)?;
+	let function = create(heap, target, receiver)?;
+	let id = function.edges[1];
+	object::add_intrinsic_property(
+		heap,
+		id,
+		"length",
+		intrinsic::number_operand(length),
+		object::CONFIGURABLE,
+	)?;
+	object::add_intrinsic_property(
+		heap,
+		id,
+		"name",
+		text::operand(name),
+		object::CONFIGURABLE,
+	)?;
+	Ok(function)
 }
 
 pub(crate) fn start_call(

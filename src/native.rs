@@ -25,7 +25,7 @@ const NAME_OFFSET: usize = 1;
 const GLOBAL_OFFSET: usize = 2;
 const RESUME: usize = 3;
 const LEFT: usize = 4;
-const BINDING: usize = 8;
+pub(crate) const BINDING: usize = 8;
 const STATE: usize = 16;
 const BUILTIN: usize = 32;
 const BUILTIN_DIRECT: usize = NAME_OFFSET;
@@ -52,6 +52,16 @@ const BIND_FUNCTION: u8 = 16;
 const CALL_BOUND: u8 = 17;
 const CREATE_OBJECT_RECEIVER: u8 = 18;
 const APPLY_CONSTRUCT: u8 = 19;
+
+const BIND_INIT: u8 = 0;
+const BIND_COUNT: u8 = 1;
+const BIND_CHECK_LENGTH: u8 = 2;
+const BIND_WAIT_HAS_LENGTH: u8 = 3;
+const BIND_READ_LENGTH: u8 = 4;
+const BIND_WAIT_LENGTH: u8 = 5;
+const BIND_READ_NAME: u8 = 6;
+const BIND_WAIT_NAME: u8 = 7;
+const BIND_BUILD_NAME: u8 = 8;
 
 const INTEGRITY_INDICES: u8 = 1;
 const INTEGRITY_PROPERTIES: u8 = 2;
@@ -422,10 +432,6 @@ pub(crate) enum Outcome {
 		cursor: Id,
 		reflect: bool,
 	},
-	CreateBoundFunction {
-		target: Id,
-		receiver: Id,
-	},
 	StepBoundCall,
 	StartGlobalProperty,
 	FindGlobalProperty {
@@ -435,6 +441,16 @@ pub(crate) enum Outcome {
 	Resolved(Record),
 	StaticText(&'static str),
 	ReserveCompletion,
+	BindHasOwnLength {
+		target: Record,
+	},
+	BindReadLength {
+		target: Record,
+	},
+	BindReadName {
+		target: Record,
+	},
+	BindBuildName,
 	StartGenerated(generated::Input),
 	AdvanceGenerated(Id),
 	CreateScriptReceiver {
@@ -1124,6 +1140,24 @@ pub(crate) fn step<C>(
 						&& !intrinsic::constructable(heap, function)
 					{
 						return (Outcome::NotCallable, 1);
+					}
+					if frame.data[CONSTRUCT] != 0
+						&& frame.edges[GLOBAL] != Id::NONE
+						&& heap.get(frame.edges[GLOBAL]).is_some_and(
+							|new_target| {
+								evaluation::equal(&function, &new_target)
+							},
+						) {
+						let target =
+							crate::bound::target(heap.read(function.edges[1]));
+						frame.edges[GLOBAL] =
+							if heap.get(target).is_some_and(|target| {
+								target.data[0] == intrinsic::SCRIPT_FUNCTION
+							}) {
+								heap.read(target).edges[1]
+							} else {
+								target
+							};
 					}
 					frame.edges[NAME_CURSOR] = function.edges[1];
 					frame.data[PHASE] = CALL_BOUND;
@@ -4300,15 +4334,54 @@ pub(crate) fn step<C>(
 				1,
 			);
 		}
-		BIND_FUNCTION => {
-			return (
-				Outcome::CreateBoundFunction {
-					target: frame.edges[NAME_CURSOR],
-					receiver: frame.edges[ARGUMENTS],
-				},
-				1,
-			);
-		}
+		BIND_FUNCTION => match frame.data[LOOKUP_GLOBALS] {
+			BIND_INIT => {
+				let target = heap.read(frame.edges[NAME_CURSOR]);
+				if !intrinsic::callable(target) {
+					return (Outcome::NotCallable, 1);
+				}
+				let prefix = heap
+					.get(frame.edges[ARGUMENTS])
+					.map_or(Id::NONE, |value| value.edges[0]);
+				frame.set_number(STATE, u64::from(prefix.get()));
+				frame.set_number(BINDING, 0);
+				frame.data[LOOKUP_GLOBALS] = BIND_COUNT;
+				heap.write(frame_id, frame);
+				return (Outcome::Pending, 1);
+			}
+			BIND_COUNT => {
+				let cursor = frame.number(STATE) as u32;
+				if cursor == 0 {
+					frame.data[LOOKUP_GLOBALS] = BIND_CHECK_LENGTH;
+				} else {
+					let operand = heap.read(Id::new(cursor));
+					frame.set_number(STATE, u64::from(operand.edges[0].get()));
+					frame.set_number(BINDING, frame.number(BINDING) + 1);
+				}
+				heap.write(frame_id, frame);
+				return (Outcome::Pending, 1);
+			}
+			BIND_CHECK_LENGTH => {
+				frame.data[LOOKUP_GLOBALS] = BIND_WAIT_HAS_LENGTH;
+				let target = heap.read(frame.edges[NAME_CURSOR]);
+				heap.write(frame_id, frame);
+				return (Outcome::BindHasOwnLength { target }, 1);
+			}
+			BIND_READ_LENGTH => {
+				frame.data[LOOKUP_GLOBALS] = BIND_WAIT_LENGTH;
+				let target = heap.read(frame.edges[NAME_CURSOR]);
+				heap.write(frame_id, frame);
+				return (Outcome::BindReadLength { target }, 1);
+			}
+			BIND_READ_NAME => {
+				frame.data[LOOKUP_GLOBALS] = BIND_WAIT_NAME;
+				let target = heap.read(frame.edges[NAME_CURSOR]);
+				heap.write(frame_id, frame);
+				return (Outcome::BindReadName { target }, 1);
+			}
+			BIND_BUILD_NAME => return (Outcome::BindBuildName, 1),
+			_ => unreachable!(),
+		},
 		CALL_BOUND => return (Outcome::StepBoundCall, 1),
 		GLOBAL_PROPERTY => {
 			return (
@@ -5407,6 +5480,61 @@ pub(crate) fn eval_result(heap: &Heap<'_>, frame: Id) -> Record {
 	heap.read(heap.read(frame).edges[RESULT])
 }
 
+pub(crate) fn bind_builder(heap: &Heap<'_>, frame: Id) -> Id {
+	heap.read(frame).edges[GLOBAL]
+}
+
+pub(crate) fn take_bind_inputs(
+	heap: &mut Heap<'_>,
+	frame: Id,
+) -> (Id, Id, f64) {
+	let mut state = heap.read(frame);
+	let target = state.edges[NAME_CURSOR];
+	let receiver = state.edges[ARGUMENTS];
+	let length = f64::from_bits(state.number(BINDING));
+	state.edges[GLOBAL] = Id::NONE;
+	heap.write(frame, state);
+	(target, receiver, length)
+}
+
+pub(crate) fn receive_bind(
+	heap: &mut Heap<'_>,
+	frame_id: Id,
+	value: Record,
+) -> Result<(), MemoryError> {
+	let mut frame = heap.read(frame_id);
+	match frame.data[LOOKUP_GLOBALS] {
+		BIND_WAIT_HAS_LENGTH => {
+			if evaluation::truthy(heap, &value) {
+				frame.data[LOOKUP_GLOBALS] = BIND_READ_LENGTH;
+			} else {
+				frame.set_number(BINDING, 0.0f64.to_bits());
+				frame.data[LOOKUP_GLOBALS] = BIND_READ_NAME;
+			}
+		}
+		BIND_WAIT_LENGTH => {
+			let arg_count = frame.number(BINDING) as f64;
+			let length = crate::bound::length(value, arg_count);
+			frame.set_number(BINDING, length.to_bits());
+			frame.data[LOOKUP_GLOBALS] = BIND_READ_NAME;
+		}
+		BIND_WAIT_NAME => {
+			let name = if value.data[0] == intrinsic::TEXT {
+				value.edges[1]
+			} else {
+				crate::text::ascii(heap, "")?
+			};
+			let prefix = crate::text::ascii(heap, "bound ")?;
+			let builder = crate::text::concat(heap, prefix, name)?;
+			frame.edges[GLOBAL] = builder;
+			frame.data[LOOKUP_GLOBALS] = BIND_BUILD_NAME;
+		}
+		_ => unreachable!(),
+	}
+	heap.write(frame_id, frame);
+	Ok(())
+}
+
 pub(crate) fn deliver(
 	heap: &mut Heap<'_>,
 	id: Id,
@@ -5578,6 +5706,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 									record.edges[GLOBAL],
 									Kind::PromiseResolver,
 								)
+						} else if phase == BIND_FUNCTION {
+							record.edges[GLOBAL] == Id::NONE
+								|| is(record.edges[GLOBAL], Kind::TextBuilder)
 						} else {
 							record.edges[GLOBAL] == Id::NONE
 						}

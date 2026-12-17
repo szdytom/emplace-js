@@ -7409,11 +7409,60 @@ fn invoke<C>(
 			native::bind_call(heap, frame, &mut job.edges[STACK], None)?;
 			return Ok(work);
 		}
-		Outcome::CreateBoundFunction { target, receiver } => {
-			let function = crate::bound::create(heap, target, receiver)?;
-			job.edges[STACK] =
-				native::push_operand(heap, frame, job.edges[STACK], function);
-			job.edges[ACTIVE] = instruction.edges[0];
+		Outcome::BindHasOwnLength { target } => {
+			let mut resume = Record::new(Kind::Instruction);
+			resume.data[0] = Op::BindResult as u8;
+			resume.edges[0] = job.edges[ACTIVE];
+			resume.edges[1] = frame;
+			let key = text::operand(text::ascii(heap, "length")?);
+			call_with_arguments_to(
+				heap,
+				job,
+				resume,
+				intrinsic::callable_value(intrinsic::Builtin::HasOwnProperty),
+				target,
+				&[key],
+			)?;
+			return Ok(work);
+		}
+		Outcome::BindReadLength { target } => {
+			let mut resume = Record::new(Kind::Instruction);
+			resume.data[0] = Op::BindResult as u8;
+			resume.edges[0] = job.edges[ACTIVE];
+			resume.edges[1] = frame;
+			let resume = heap.allocate(resume)?;
+			schedule_named_read(heap, job, resume, target, "length")?;
+			return Ok(work);
+		}
+		Outcome::BindReadName { target } => {
+			let mut resume = Record::new(Kind::Instruction);
+			resume.data[0] = Op::BindResult as u8;
+			resume.edges[0] = job.edges[ACTIVE];
+			resume.edges[1] = frame;
+			let resume = heap.allocate(resume)?;
+			schedule_named_read(heap, job, resume, target, "name")?;
+			return Ok(work);
+		}
+		Outcome::BindBuildName => {
+			let builder = native::bind_builder(heap, frame);
+			match text::step(heap, builder)? {
+				text::Build::Running => return Ok(work),
+				text::Build::Invalid => unreachable!(),
+				text::Build::Done(name) => {
+					let (target, receiver, length) =
+						native::take_bind_inputs(heap, frame);
+					let function = crate::bound::finish(
+						heap, target, receiver, length, name,
+					)?;
+					job.edges[STACK] = native::push_operand(
+						heap,
+						frame,
+						job.edges[STACK],
+						function,
+					);
+					job.edges[ACTIVE] = instruction.edges[0];
+				}
+			}
 		}
 		Outcome::StepBoundCall => {
 			native::step_bound_call(heap, frame, &mut job.edges[STACK])?;
@@ -13818,6 +13867,13 @@ fn execute(
 				instruction.data[1] != 0,
 			);
 			job.edges[NATIVE] = instruction.edges[1];
+		}
+		Op::BindResult => {
+			let value = heap.read(job.edges[STACK]);
+			job.edges[STACK] = value.edges[0];
+			let frame = instruction.edges[1];
+			native::receive_bind(heap, frame, value)?;
+			job.edges[NATIVE] = frame;
 		}
 		Op::ImportSpecifierValue => {
 			let mut value = heap.read(job.edges[STACK]);
