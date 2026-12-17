@@ -380,6 +380,85 @@ fn async_delegation_unwraps_sync_iterator_values_and_closes_on_rejection() {
 	);
 }
 
+const SPREAD_DELEGATION_COMMON: &str = r#"
+	function source(log, asynchronous) {
+		const record = (name, self, args) => log.push([name, self.name, args.length, args[0]]);
+		const inner = {
+			name: asynchronous ? 'async' : 'sync',
+			next(value) { record('next', this, [...arguments]); return {done: false, value: value === undefined ? 10 : value}; },
+			throw(value) { record('throw', this, [...arguments]); return {done: false, value: value + 1}; },
+			return(value) { record('return', this, [...arguments]); return {done: true, value: value + 1}; }
+		};
+		return {
+			name: 'source',
+			get [Symbol.asyncIterator]() {
+				if (!asynchronous) return null;
+				return function () {
+					record('asyncIterator', this, [...arguments]);
+					return inner;
+				};
+			},
+			[Symbol.iterator]() {
+				record('iterator', this, [...arguments]);
+				return inner;
+			}
+		};
+	}
+	function verify(log, asynchronous) {
+		const self = asynchronous ? 'async' : 'sync';
+		const entry = asynchronous ? 'asyncIterator' : 'iterator';
+		if (log.length !== 4 || log[0][0] !== entry || log[0][1] !== 'source' ||
+		    log[0][2] !== 0 || log[0][3] !== undefined) throw 2;
+		for (const [index, name, argument] of [[1, 'next', undefined], [2, 'throw', 40], [3, 'return', 80]]) {
+			const call = log[index];
+			if (call[0] !== name || call[1] !== self || call[2] !== 1 || call[3] !== argument)
+				throw 3;
+		}
+	}
+"#;
+
+fn assert_spread_delegation_throws_42(case: &str) {
+	assert_snapshot_result(&format!("{SPREAD_DELEGATION_COMMON}\n{case}"));
+}
+
+#[test]
+fn async_delegation_forwards_spread_arguments_from_sync_fallback() {
+	assert_spread_delegation_throws_42(
+		r#"
+		class C { static async *method(value) { return yield* value; } }
+		const log = [];
+		const generator = C.method.call(C, source(log, false));
+		const first = await generator.next(20);
+		const second = await generator.throw(40);
+		const third = await generator.return(80);
+		const last = await generator.next();
+		if (first.done || first.value !== 10 || second.done || second.value !== 41 ||
+		    !third.done || third.value !== 81 || !last.done || last.value !== undefined) throw 1;
+		verify(log, false);
+		throw 42;
+		"#,
+	);
+}
+
+#[test]
+fn async_delegation_forwards_spread_arguments_from_async_iterator() {
+	assert_spread_delegation_throws_42(
+		r#"
+		const object = { async *method(value) { return yield* value; } };
+		const log = [];
+		const generator = object.method.call(object, source(log, true));
+		const first = await generator.next(20);
+		const second = await generator.throw(40);
+		const third = await generator.return(80);
+		const last = await generator.next();
+		if (first.done || first.value !== 10 || second.done || second.value !== 41 ||
+		    !third.done || third.value !== 81 || !last.done || last.value !== undefined) throw 1;
+		verify(log, true);
+		throw 42;
+		"#,
+	);
+}
+
 #[test]
 fn array_and_string_iterator_objects_resume_with_live_positions() {
 	let source = r#"

@@ -272,7 +272,10 @@ pub(crate) fn is_nullish(input: Record) -> bool {
 }
 
 pub(crate) fn arguments_object(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
-	heap.require(6)?;
+	let iterator_slots =
+		crate::symbol::well_known_slots(heap, crate::symbol::ITERATOR);
+	heap.require(7 + iterator_slots)?;
+	let iterator = crate::symbol::well_known(heap, crate::symbol::ITERATOR)?;
 	let mut object = Record::new(Kind::Object);
 	object.data[ARGUMENTS] = 1;
 	let id = heap.allocate(object)?;
@@ -309,6 +312,14 @@ pub(crate) fn arguments_object(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 		},
 		pair,
 		0,
+	)?;
+	set_data_property(
+		heap,
+		id,
+		Id::NONE,
+		PropertyKey::Symbol(iterator),
+		intrinsic::callable_value(intrinsic::Builtin::ArrayValues),
+		WRITABLE | CONFIGURABLE,
 	)?;
 	Ok(id)
 }

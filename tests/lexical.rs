@@ -327,6 +327,44 @@ fn strict_arguments_are_unmapped_and_available_in_captured_function_scopes() {
 }
 
 #[test]
+fn arguments_objects_expose_the_intrinsic_iterator_property() {
+	let source = r#"
+		function inspect(a, b) {
+			const iter = Symbol.iterator;
+			const desc = Object.getOwnPropertyDescriptor(arguments, iter);
+			if (desc.value !== Array.prototype.values || !desc.writable ||
+			    desc.enumerable || !desc.configurable) throw 1;
+			if (Object.getPrototypeOf(arguments) !== Object.prototype) throw 2;
+			if (JSON.stringify([...arguments]) !== '[1,2]') throw 3;
+			let total = 0;
+			for (const value of arguments) total += value;
+			const [first, second] = arguments;
+			if (total !== 3 || first !== 1 || second !== 2) throw 4;
+			Array.prototype.values = function* () { yield 99; };
+			if (JSON.stringify([...arguments]) !== '[1,2]') throw 5;
+			delete Array.prototype.values;
+			Object.defineProperty(arguments, iter, {
+				value() { return this.length === 2 ? 42 : 0; },
+				configurable: true
+			});
+			if (arguments[iter]() !== 42) throw 6;
+			delete arguments[iter];
+			try { [...arguments]; throw 7; }
+			catch (error) { if (!(error instanceof TypeError)) throw error; }
+		}
+		inspect(1, 2);
+		throw 42;
+	"#;
+	let mut memory = [0; 96 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	assert_eq!(
+		drive(&mut interpreter),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
 fn a_partly_materialized_arguments_object_restores_with_its_original_values() {
 	let source = "function make() { return () => arguments; } const get = make(1, 2, 3, 4, 32); const args = get(); if (args !== get() || Object.keys(args).length !== 5) throw 0; throw args[0] + args[1] + args[2] + args[3] + args[4];";
 	let mut memory = [0; 96 * 1024];
