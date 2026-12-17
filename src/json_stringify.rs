@@ -44,6 +44,7 @@ const QUOTED_KEY: u8 = 10;
 const REPLACE: u8 = 11;
 const INDENT_VALUE: u8 = 12;
 const INDENT_CLOSE: u8 = 13;
+const PROXY_KEYS: u8 = 14;
 
 pub(crate) enum Step {
 	Pending,
@@ -61,6 +62,10 @@ pub(crate) enum Step {
 	Convert {
 		value: Record,
 		numeric: bool,
+	},
+	ProxyKeys {
+		proxy: Record,
+		mode: property_keys::Mode,
 	},
 	TypeError,
 	Done(Record),
@@ -177,6 +182,12 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, value: Id) -> Id {
 			entry.data[0] = PREFIX;
 		}
 		SERIALIZE_VALUE => entry.edges[VALUE] = value,
+		PROXY_KEYS => {
+			entry.data[0] = OBJECT_VALUE;
+			entry.edges[CURSOR] =
+				array::first_item(heap.read(operand.edges[1]));
+			entry.edges[SUBTASK] = Id::NONE;
+		}
 		_ => unreachable!(),
 	}
 	heap.write(frame, entry);
@@ -465,6 +476,18 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 				text::write_ascii(heap, writer, b"{")?;
 				entry.data[0] = OBJECT_VALUE;
 				entry.edges[CURSOR] = array::first_item(heap.read(list));
+			} else if value.data[0] == intrinsic::PROXY {
+				heap.require(1)?;
+				text::write_ascii(heap, writer, b"{")?;
+				entry.data[0] = PROXY_KEYS;
+				entry.edges[CURSOR] = Id::NONE;
+				entry.edges[SUBTASK] = Id::NONE;
+				heap.write(current, entry);
+				heap.write(id, state);
+				return Ok(Step::ProxyKeys {
+					proxy: value,
+					mode: property_keys::Mode::Enumerable,
+				});
 			} else {
 				heap.require(3)?;
 				text::write_ascii(heap, writer, b"{")?;
@@ -720,6 +743,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			OBJECT_KEYS => {
 				cursor == Id::NONE && is(subtask, Kind::PropertyKeys)
 			}
+			PROXY_KEYS => cursor == Id::NONE && subtask == Id::NONE,
 			OBJECT_VALUE => {
 				optional(cursor, Kind::ArrayItem) && subtask == Id::NONE
 			}

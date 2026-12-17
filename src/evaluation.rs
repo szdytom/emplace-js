@@ -10553,6 +10553,17 @@ fn invoke<C>(
 					request_conversion(heap, job, resume, op, value)?;
 					return Ok(work);
 				}
+				crate::json_stringify::Step::ProxyKeys { proxy, mode } => {
+					heap.require(3)?;
+					let mut resume = Record::new(Kind::Instruction);
+					resume.data[0] = Op::JsonStringifyValue as u8;
+					resume.edges[0] = job.edges[ACTIVE];
+					resume.edges[1] = frame;
+					resume.edges[2] = cursor;
+					let resume = heap.allocate(resume)?;
+					start_proxy_keys(heap, job, resume, proxy, mode)?;
+					return Ok(work);
+				}
 				crate::json_stringify::Step::TypeError => {
 					raise_runtime(heap, job, TYPE)
 				}

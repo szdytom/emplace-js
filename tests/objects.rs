@@ -3622,6 +3622,82 @@ fn proxy_own_keys_resume_array_like_reads_validation_and_filtering() {
 }
 
 #[test]
+fn json_stringify_resumes_ordinary_proxy_key_enumeration_and_traps() {
+	let mut memory = vec![0; 512 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(r#"
+		const check = (ok, stage) => { if (!ok) throw stage; };
+		const s = Symbol('s');
+		const target = { a: 1, b: 2, [s]: 4 };
+		Object.defineProperty(target, 'hidden', { value: 3, enumerable: false });
+		const log = [];
+		const handler = {
+			ownKeys(t) {
+				check(this === handler && t === target, 1);
+				log.push('ownKeys');
+				return ['hidden', 'b', 'a', s];
+			},
+			getOwnPropertyDescriptor(t, key) {
+				check(this === handler && t === target, 2);
+				log.push('gopd:' + String(key));
+				return Reflect.getOwnPropertyDescriptor(t, key);
+			},
+			get(t, key, receiver) {
+				check(this === handler && t === target && receiver === proxy, 3);
+				log.push('get:' + String(key));
+				return Reflect.get(t, key, receiver);
+			}
+		};
+		const proxy = new Proxy(target, handler);
+		check(JSON.stringify(proxy) === '{"b":2,"a":1}', 4);
+		const expected = 'get:toJSON,ownKeys,gopd:hidden,gopd:b,gopd:a,get:b,get:a';
+		check(log.join(',') === expected, 5);
+		const nested = new Proxy({ x: [new Proxy({ y: 3 }, {})] }, {});
+		check(JSON.stringify({ p: nested }) === '{"p":{"x":[{"y":3}]}}', 6);
+		const ownKeysError = new Error('ownKeys');
+		try {
+			JSON.stringify(new Proxy({ a: 1 }, { ownKeys() { throw ownKeysError; } }));
+			throw 7;
+		} catch (error) { check(error === ownKeysError, 8); }
+		const descriptorError = new Error('descriptor');
+		try {
+			JSON.stringify(new Proxy({ a: 1 }, { getOwnPropertyDescriptor() { throw descriptorError; } }));
+			throw 9;
+		} catch (error) { check(error === descriptorError, 10); }
+		const getError = new Error('get');
+		try {
+			JSON.stringify(new Proxy({ a: 1 }, { get() { throw getError; } }));
+			throw 11;
+		} catch (error) { check(error === getError, 12); }
+		try {
+			JSON.stringify(new Proxy({}, { ownKeys() { return ['x', 'x']; } }));
+			throw 13;
+		} catch (error) { check(error instanceof TypeError, 14); }
+		const fixed = {};
+		Object.defineProperty(fixed, 'fixed', { value: 1, configurable: false });
+		try {
+			JSON.stringify(new Proxy(fixed, { ownKeys() { return []; } }));
+			throw 15;
+		} catch (error) { check(error instanceof TypeError, 16); }
+		throw 42;
+	"#).unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for _ in 0..5000 {
+		let status = interpreter.step(13);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &image).unwrap();
+	}
+	panic!("JSON.stringify proxy serialization did not finish");
+}
+
+#[test]
 fn for_in_resumes_proxy_own_keys_and_walks_proxy_prototypes() {
 	let mut memory = vec![0; 256 * 1024];
 	let mut destination = vec![0; memory.len()];
