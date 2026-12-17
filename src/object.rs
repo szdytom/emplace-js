@@ -1669,6 +1669,68 @@ pub(crate) fn array_index_prototype(heap: &Heap<'_>, owner: Record) -> Id {
 	}
 }
 
+const PROTOTYPE_INDEX_SCAN: usize = 64;
+
+fn prototype_parent(heap: &Heap<'_>, record: Record) -> Id {
+	let next = known_prototype(heap, record);
+	if record.kind == Kind::Array {
+		if crate::array::prototype_override(record).is_none()
+			&& record.data[crate::array::ARRAY_INTRINSIC] == 0
+			&& next == Id::NONE
+		{
+			return heap
+				.get(heap.realm())
+				.map_or(Id::NONE, |realm| realm.edges[0]);
+		}
+		return next;
+	}
+	if next == Id::NONE && record.data[NULL_PROTOTYPE] == 0 {
+		return heap
+			.get(heap.realm())
+			.map_or(Id::NONE, |realm| realm.edges[0]);
+	}
+	next
+}
+
+pub(crate) fn array_index_prototype_clear(
+	heap: &Heap<'_>,
+	owner: Record,
+) -> bool {
+	let mut current = array_index_prototype(heap, owner);
+	let mut remaining = PROTOTYPE_INDEX_SCAN;
+	while current != Id::NONE {
+		if remaining == 0 {
+			return false;
+		}
+		remaining -= 1;
+		let Some(record) = heap.get(current) else {
+			return true;
+		};
+		if record.kind == Kind::Array {
+			if crate::array::length(heap, current) != 0 {
+				return false;
+			}
+		} else if matches!(record.kind, Kind::Object | Kind::BuiltinObject) {
+			let mut property = first_property(record);
+			while property != Id::NONE {
+				if remaining == 0 {
+					return false;
+				}
+				remaining -= 1;
+				let entry = heap.read(property);
+				if entry.word(ARRAY_INDEX) != u32::MAX {
+					return false;
+				}
+				property = entry.edges[NEXT];
+			}
+		} else {
+			return false;
+		}
+		current = prototype_parent(heap, record);
+	}
+	true
+}
+
 pub(crate) fn is_object_prototype(heap: &Heap<'_>, id: Id) -> bool {
 	heap.get(heap.realm())
 		.is_some_and(|realm| realm.edges[0] == id)

@@ -1992,3 +1992,196 @@ fn generic_push_snapshots_at_every_work_step_without_replaying_effects() {
 	}
 	panic!("generic push did not finish");
 }
+
+#[test]
+fn native_push_handles_frozen_readonly_nonextensible_and_inherited_cases() {
+	let source = r#"
+		const plain = [1, 2];
+		if (plain.push(3, 4) !== 4 || plain[2] !== 3 || plain[3] !== 4) throw 1;
+
+		const high = [];
+		high.length = 4294967295;
+		if (high.push() !== 4294967295 || high.length !== 4294967295) throw 2;
+		try { high.push("x"); throw 3; }
+		catch (error) { if (!(error instanceof RangeError)) throw error; }
+		if (high.length !== 4294967295 || high[4294967295] !== "x" ||
+		    !Object.hasOwn(high, "4294967295")) throw 4;
+
+		const near = [];
+		near.length = 4294967294;
+		try { near.push("x", "y"); throw 5; }
+		catch (error) { if (!(error instanceof RangeError)) throw error; }
+		if (near.length !== 4294967295 || near[4294967294] !== "x" ||
+		    near[4294967295] !== "y") throw 6;
+
+		const frozen = Object.freeze([1, 2]);
+		try { frozen.push(3); throw 7; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		if (frozen.length !== 2 || Object.hasOwn(frozen, 2)) throw 8;
+		const frozenEmpty = Object.freeze([]);
+		try { frozenEmpty.push(); throw 9; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		if (frozenEmpty.length !== 0 || Object.hasOwn(frozenEmpty, 0)) throw 10;
+
+		const readonly = [1, 2];
+		Object.defineProperty(readonly, "length", { writable: false });
+		try { readonly.push(3); throw 11; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		if (readonly.length !== 2 || Object.hasOwn(readonly, 2)) throw 12;
+		try { readonly.push(); throw 13; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+
+		const sealed = Object.preventExtensions([1, 2]);
+		try { sealed.push(3); throw 14; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		if (sealed.push() !== 2 || sealed.length !== 2 ||
+		    Object.hasOwn(sealed, 2)) throw 15;
+
+		let objectCalls = 0;
+		Object.defineProperty(Object.prototype, "0", {
+			set(value) { objectCalls += value; }, configurable: true,
+		});
+		const fromObject = [];
+		if (fromObject.push(7) !== 1 || objectCalls !== 7 ||
+		    fromObject.length !== 1 || Object.hasOwn(fromObject, 0)) {
+			delete Object.prototype[0];
+			throw 16;
+		}
+		delete Object.prototype[0];
+
+		let setterCalls = 0;
+		const frozenSetter = [];
+		Object.defineProperty(Array.prototype, "0", {
+			set() { setterCalls++; Object.freeze(frozenSetter); },
+			configurable: true,
+		});
+		try { frozenSetter.push(1); throw 17; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		delete Array.prototype[0];
+		if (setterCalls !== 1 || frozenSetter.length !== 0 ||
+		    Object.hasOwn(frozenSetter, 0)) throw 18;
+
+		let readonlyCalls = 0;
+		const readonlySetter = [];
+		Object.defineProperty(Array.prototype, "0", {
+			set() {
+				readonlyCalls++;
+				Object.defineProperty(readonlySetter, "length", { writable: false });
+			},
+			configurable: true,
+		});
+		try { readonlySetter.push(1); throw 19; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		delete Array.prototype[0];
+		if (readonlyCalls !== 1 || readonlySetter.length !== 0 ||
+		    Object.hasOwn(readonlySetter, 0)) throw 20;
+
+		let partialCalls = 0;
+		const partial = [];
+		Object.defineProperty(Array.prototype, "1", {
+			set() { partialCalls++; Object.freeze(partial); },
+			configurable: true,
+		});
+		try { partial.push("a", "b"); throw 21; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		delete Array.prototype[1];
+		if (partialCalls !== 1 || partial.length !== 1 || partial[0] !== "a" ||
+		    Object.hasOwn(partial, 1)) throw 22;
+
+		Object.defineProperty(Array.prototype, "0", {
+			value: 9, writable: false, configurable: true,
+		});
+		const blocked = [];
+		try { blocked.push(1); throw 23; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		if (blocked.length !== 0 || Object.hasOwn(blocked, 0)) throw 24;
+		delete Array.prototype[0];
+
+		Object.defineProperty(Array.prototype, "0", {
+			value: 9, writable: true, configurable: true,
+		});
+		const shadow = [];
+		if (shadow.push(2) !== 1 || shadow[0] !== 2 ||
+		    Array.prototype[0] !== 9 || !Object.hasOwn(shadow, 0)) {
+			delete Array.prototype[0];
+			throw 25;
+		}
+		delete Array.prototype[0];
+		throw 42;
+	"#;
+	let mut memory = vec![0; 256 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	assert_eq!(
+		interpreter.step(2_000_000),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
+fn native_push_edges_snapshot_at_tiny_budgets() {
+	let source = r#"
+		let inheritedValue = 0;
+		const plain = [1, 2];
+		if (plain.push(3, 4) !== 4) throw 1;
+		const frozen = Object.freeze([1, 2]);
+		try { frozen.push(3); throw 2; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		const readonly = [];
+		Object.defineProperty(readonly, "length", { writable: false });
+		try { readonly.push(); throw 3; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		const sealed = [1];
+		Object.preventExtensions(sealed);
+		try { sealed.push(2); throw 4; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		const near = [];
+		near.length = 4294967294;
+		try { near.push("x", "y"); throw 5; }
+		catch (error) { if (!(error instanceof RangeError)) throw error; }
+		if (near[4294967294] !== "x" || near[4294967295] !== "y" ||
+		    near.length !== 4294967295) throw 6;
+		Object.defineProperty(Object.prototype, "0", {
+			set(value) { inheritedValue = value; }, configurable: true,
+		});
+		const inherited = [];
+		if (inherited.push(7) !== 1 || inheritedValue !== 7 ||
+		    inherited.length !== 1 || Object.hasOwn(inherited, 0)) {
+			delete Object.prototype[0];
+			throw 7;
+		}
+		delete Object.prototype[0];
+		let calls = 0;
+		const setterFrozen = [];
+		Object.defineProperty(Array.prototype, "0", {
+			set() { calls++; Object.freeze(setterFrozen); },
+			configurable: true,
+		});
+		try { setterFrozen.push(9); throw 8; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		delete Array.prototype[0];
+		if (calls !== 1 || setterFrozen.length !== 0 ||
+		    Object.hasOwn(setterFrozen, 0)) throw 9;
+		throw 42;
+	"#;
+	let mut memory = vec![0; 192 * 1024];
+	let mut destination = vec![0; 192 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in 0..50000 {
+		let status = interpreter.step(1);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected, "boundary {boundary}");
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("native push edges did not finish");
+}

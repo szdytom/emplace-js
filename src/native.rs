@@ -3370,10 +3370,25 @@ pub(crate) fn step<C>(
 							1,
 						);
 					}
-					if !array::length_writable(target) {
-						return (Outcome::NotCallable, 1);
+					let arguments = frame.edges[ARGUMENTS];
+					if !array::length_writable(target)
+						|| !object::is_extensible(target)
+						|| array::length(heap, frame.edges[GLOBAL]) == u32::MAX
+						|| arguments != Id::NONE
+							&& !object::array_index_prototype_clear(
+								heap, target,
+							) {
+						let receiver =
+							object::from_id(heap, frame.edges[GLOBAL]).unwrap();
+						return (
+							Outcome::StartArrayPush {
+								receiver,
+								arguments,
+							},
+							1,
+						);
 					}
-					frame.edges[NAME_CURSOR] = frame.edges[ARGUMENTS];
+					frame.edges[NAME_CURSOR] = arguments;
 					frame.data[LOOKUP_GLOBALS] = 1;
 				} else if let Some(value) = heap.get(frame.edges[NAME_CURSOR]) {
 					let target = frame.edges[GLOBAL];
@@ -3381,7 +3396,14 @@ pub(crate) fn step<C>(
 						return (Outcome::NotCallable, 1);
 					}
 					if array::length(heap, target) == u32::MAX {
-						return (Outcome::ArrayRange, 1);
+						let receiver = object::from_id(heap, target).unwrap();
+						return (
+							Outcome::StartArrayPush {
+								receiver,
+								arguments: frame.edges[NAME_CURSOR],
+							},
+							1,
+						);
 					}
 					return (Outcome::ArrayAppend { target, value }, 1);
 				} else if constructor {
