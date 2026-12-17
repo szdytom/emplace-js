@@ -7472,19 +7472,9 @@ fn invoke<C>(
 						return Ok(work);
 					}
 					heap.require(7)?;
-					let arity = heap
-						.read(function.edges[0])
-						.word(compiler::DYNAMIC_FUNCTION_LENGTH);
+					let entry = function.edges[0];
 					let function = heap.allocate(function)?;
-					let mut length = Record::new(Kind::Operand);
-					Value::Number(f64::from(arity)).encode(&mut length);
-					object::add_intrinsic_property(
-						heap,
-						function,
-						"length",
-						length,
-						object::CONFIGURABLE,
-					)?;
+					lexical::set_function_length(heap, function, entry)?;
 					let name = text::operand(text::ascii(heap, "anonymous")?);
 					object::add_intrinsic_property(
 						heap,
@@ -14632,7 +14622,7 @@ fn execute(
 				Record::new(Kind::Operand)
 			} else if op == Op::PushFunction && instruction.edges[2] != Id::NONE
 			{
-				heap.require(6)?;
+				heap.require(8)?;
 				lexical::named_closure(
 					heap,
 					instruction.edges[1],
@@ -14646,7 +14636,7 @@ fn execute(
 				let entry = instruction.edges[1];
 				let name = instruction.edges[3];
 				let slots =
-					2 + u32::from(
+					4 + u32::from(
 						method && lexical::generator_entry(heap.read(entry)),
 					) + 2 * u32::from(name != Id::NONE);
 				let receiver = if instruction.data[compiler::LEXICAL_THIS] != 0

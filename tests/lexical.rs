@@ -1511,3 +1511,27 @@ fn anonymous_definitions_receive_names_in_binding_initializers() {
 	}
 	panic!("evaluation did not finish");
 }
+
+#[test]
+fn function_length_counts_parameters_before_the_first_default_or_rest() {
+	let source = r#"
+		function f({x = 1}, [y], z = 3, w) {}
+		const desc = Object.getOwnPropertyDescriptor(f, 'length');
+		if (desc.value !== 2 || desc.writable || desc.enumerable || !desc.configurable)
+			throw 1;
+		class C { constructor(a, b) {} method(a, ...rest) {} }
+		if (C.length !== 2 || C.prototype.method.length !== 1) throw 2;
+		if ((x => x).length !== 1 || ((a, {b} = {}, c) => c).length !== 1) throw 3;
+		if ((function g(...args) {}).length !== 0) throw 4;
+		if (Function('a', 'b', '"use strict";').length !== 2) throw 5;
+		delete f.length;
+		if (!Object.hasOwn(f, 'length')) throw 42;
+	"#;
+	let mut memory = [0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	assert_eq!(
+		drive(&mut interpreter),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}

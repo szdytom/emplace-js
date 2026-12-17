@@ -140,3 +140,9 @@ fn diagnostics_follow_static_imports() {
 	);
 	assert!(err.ends_with("\n                         ^\n"));
 }
+
+#[test]
+fn dispatch_example_selects_arguments_by_function_length() {
+	let path = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/dispatch.mjs");
+	assert_eq!(run(&[path], "", true).0, "1 20\n2 13\n0 2\n");
+}

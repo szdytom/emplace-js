@@ -51,7 +51,7 @@ pub(crate) const HAS_SUPER_PROPERTY: u8 = 4;
 pub(crate) const IN_CLASS_INITIALIZER: u8 = 8;
 const GENERATOR_CONTEXT: u8 = 16;
 pub(crate) const GENERATOR_ENTRY: usize = 1;
-pub(crate) const DYNAMIC_FUNCTION_LENGTH: usize = 20;
+pub(crate) const FUNCTION_LENGTH: usize = 20;
 pub(crate) const MAX_EVAL_CONTEXT: u8 =
 	HAS_NEW_TARGET | HAS_SUPER_CALL | HAS_SUPER_PROPERTY | IN_CLASS_INITIALIZER;
 pub(crate) const STATIC_METHOD: usize = 2;
@@ -100,6 +100,7 @@ const CLASS_CONSTRUCTOR_METHOD: usize = 4;
 const CLASS_STACK_KEY: usize = 5;
 const CLASS_METHOD_ASYNC: usize = 6;
 const CLASS_DERIVED: usize = 7;
+const CLASS_LENGTH: usize = 16;
 const CLASS_HAS_STATIC_ELEMENTS: usize = 23;
 const CLASS_GENERATOR: usize = 24;
 const CLASS_INITIALIZER_BLOCK: usize = 3;
@@ -2185,6 +2186,20 @@ impl Compiler<'_, '_> {
 			}
 	}
 
+	fn advance_parameter(&mut self, task: &mut Record, default: bool) {
+		let index = task.word(8);
+		let rest = task.data[3] == REST_NAME;
+		let entry = self.current_scope();
+		let mut scope = self.heap.read(entry);
+		// Only the leading parameters without defaults contribute to `length`.
+		if !rest && !default && scope.word(FUNCTION_LENGTH) == index {
+			scope.set_word(FUNCTION_LENGTH, index + 1);
+			self.heap.write(entry, scope);
+		}
+		task.set_word(8, index + 1);
+		task.data[3] = if rest { REST_END } else { PARAMETER_SEPARATOR };
+	}
+
 	fn add_parameter(
 		&mut self,
 		task: &mut Record,
@@ -2199,8 +2214,10 @@ impl Compiler<'_, '_> {
 		declaration.set_word(8, index);
 		declaration.data[lexical::REST_PARAMETER] = u8::from(rest);
 		self.declare_name(parameter, declaration, token, lexical::PARAMETER)?;
-		task.set_word(8, index + 1);
-		task.data[3] = if rest { REST_END } else { PARAMETER_SEPARATOR };
+		self.advance_parameter(
+			task,
+			self.token().data[0] == Token::Assign as u8,
+		);
 		Ok(())
 	}
 
@@ -5663,10 +5680,12 @@ impl Compiler<'_, '_> {
 					instruction.data[PARAMETER_REST] = u8::from(rest);
 					instruction.set_word(20, index);
 					self.heap.write(read, instruction);
-					task.set_word(8, index + 1);
+					let default = syntax::after_delimiter(self.heap, token)
+						.is_some_and(|next| {
+							next.data[0] == Token::Assign as u8
+						});
+					self.advance_parameter(&mut task, default);
 					task.data[PARAMETER_DEFAULTS] = 1;
-					task.data[3] =
-						if rest { REST_END } else { PARAMETER_SEPARATOR };
 					if rest {
 						self.direct_binding_pattern(token, lexical::PARAMETER)?;
 					} else {
@@ -5681,10 +5700,6 @@ impl Compiler<'_, '_> {
 					if task.data[FUNCTION_GENERATOR] != 0 {
 						self.append(Op::StartGenerator)?;
 					}
-					let entry = self.state.edges[FIRST];
-					let mut instruction = self.heap.read(entry);
-					instruction.set_word(DYNAMIC_FUNCTION_LENGTH, task.word(8));
-					self.heap.write(entry, instruction);
 					let mut context = self.scope_context();
 					self.state.edges[TOKEN] = context.edges[FUNCTION_TOKENS];
 					context.edges[FUNCTION_TOKENS] = Id::NONE;
@@ -5853,6 +5868,14 @@ impl Compiler<'_, '_> {
 							),
 					)?;
 					self.leave_private_scope()?;
+					if task.data[CLASS_HAS_CONSTRUCTOR] != 0 {
+						let open = self.heap.read(self.current_scope());
+						let creation = self.heap.read(open.edges[0]);
+						let mut entry = self.heap.read(creation.edges[1]);
+						entry
+							.set_word(FUNCTION_LENGTH, task.word(CLASS_LENGTH));
+						self.heap.write(creation.edges[1], entry);
+					}
 					if named {
 						self.append(Op::Duplicate)?;
 						self.emit(
@@ -6029,6 +6052,12 @@ impl Compiler<'_, '_> {
 					}
 				}
 				if task.data[CLASS_CONSTRUCTOR_METHOD] != 0 {
+					let method = self.heap.read(self.state.edges[LAST]);
+					let constructor = self.heap.read(method.edges[1]);
+					task.set_word(
+						CLASS_LENGTH,
+						constructor.word(FUNCTION_LENGTH),
+					);
 					self.append(Op::SetClassConstructor)?;
 				} else {
 					if task.data[CLASS_STACK_KEY] != 0 {

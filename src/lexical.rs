@@ -115,7 +115,25 @@ pub(crate) fn closure(
 	let mut operand = Record::new(Kind::Operand);
 	operand.data[0] = intrinsic::SCRIPT_FUNCTION;
 	operand.edges[1] = heap.allocate(function)?;
+	set_function_length(heap, operand.edges[1], entry)?;
 	Ok(operand)
+}
+
+pub(crate) fn set_function_length(
+	heap: &mut Heap<'_>,
+	function: Id,
+	entry: Id,
+) -> Result<(), MemoryError> {
+	let arity = heap.read(entry).word(crate::compiler::FUNCTION_LENGTH);
+	let mut length = Record::new(Kind::Operand);
+	Value::Number(f64::from(arity)).encode(&mut length);
+	object::add_intrinsic_property(
+		heap,
+		function,
+		"length",
+		length,
+		object::CONFIGURABLE,
+	)
 }
 
 pub(crate) fn named_closure(
@@ -353,7 +371,7 @@ pub(crate) fn scope_step(
 		heap.require(2)?;
 		assign_value(&mut binding, crate::symbol::create_private(heap)?);
 	} else if definition.data[0] & HOISTED_FUNCTION != 0 {
-		heap.require(4)?;
+		heap.require(6)?;
 		let value = closure(
 			heap,
 			definition.edges[2],

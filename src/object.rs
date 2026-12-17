@@ -510,9 +510,6 @@ pub(crate) fn function_prototype_intrinsic(
 	let mut function = heap.read(prototype);
 	function.data[lexical::FUNCTION_INTRINSIC] = 1;
 	heap.write(prototype, function);
-	let mut length = Record::new(Kind::Operand);
-	Value::Number(0.0).encode(&mut length);
-	add_intrinsic_property(heap, prototype, "length", length, CONFIGURABLE)?;
 	let name = crate::text::operand(crate::text::ascii(heap, "")?);
 	add_intrinsic_property(heap, prototype, "name", name, CONFIGURABLE)?;
 	let constructor = allocate_builtin(
