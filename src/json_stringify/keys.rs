@@ -26,7 +26,7 @@ pub(super) fn start(
 	heap.require(4)?;
 	let mut state = Record::new(Kind::JsonKeys);
 	state.edges[SEQUENCE] =
-		apply_arguments::start_sequence(heap, input, Mode::Join)?;
+		apply_arguments::start_sequence(heap, input, Mode::Json)?;
 	state.edges[RESULT] = array::allocate(heap, 0)?;
 	state.edges[SEEN] = object::wrap(heap, None)?.edges[1];
 	heap.allocate(state)

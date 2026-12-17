@@ -521,6 +521,60 @@ fn json_stringify_collects_array_replacer_keys_before_reading_properties() {
 }
 
 #[test]
+fn json_stringify_resumes_proxy_array_replacers_with_abrupt_and_revoked() {
+	let source = r#"
+		let events = '';
+		const filter = new Proxy(['a'], {
+			get(target, key, receiver) {
+				events += String(key) + ',';
+				return Reflect.get(target, key, receiver);
+			}
+		});
+		if (JSON.stringify({a: 1, b: 2}, filter) !== '{"a":1}') throw 11;
+		if (events !== 'length,0,') throw 12;
+		const nested = new Proxy(new Proxy(['b'], {}), {});
+		if (JSON.stringify({a: 1, b: 2}, nested) !== '{"b":2}') throw 13;
+		const revoked = Proxy.revocable([], {});
+		revoked.revoke();
+		let spaceCalled = false;
+		const space = {valueOf() { spaceCalled = true; return 2; }};
+		try { JSON.stringify({}, revoked.proxy, space); throw 2; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		if (spaceCalled) throw 3;
+		const inner = Proxy.revocable([], {});
+		const outer = new Proxy(inner.proxy, {});
+		inner.revoke();
+		try { JSON.stringify({}, outer); throw 4; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		const sentinel = {};
+		const abruptLength = new Proxy([], {
+			get(target, key, receiver) {
+				if (key === 'length') throw sentinel;
+				return Reflect.get(target, key, receiver);
+			}
+		});
+		try { JSON.stringify(null, abruptLength); throw 5; }
+		catch (error) { if (error !== sentinel) throw error; }
+		const abruptToLength = new Proxy([], {
+			get(target, key, receiver) {
+				if (key === 'length') return {valueOf() { throw sentinel; }};
+				return Reflect.get(target, key, receiver);
+			}
+		});
+		try { JSON.stringify([], abruptToLength); throw 6; }
+		catch (error) { if (error !== sentinel) throw error; }
+		const abruptIndex = new Array(1);
+		Object.defineProperty(abruptIndex, '0', {
+			get() { throw sentinel; }
+		});
+		try { JSON.stringify({}, abruptIndex); throw 7; }
+		catch (error) { if (error !== sentinel) throw error; }
+		throw 42;
+	"#;
+	check_json_snapshots(source);
+}
+
+#[test]
 fn json_stringify_indents_nested_values_and_resumes_space_conversion() {
 	let source = r#"
 		const value = {items: [1, {x: 2}], empty: {}, omitted: () => {}};

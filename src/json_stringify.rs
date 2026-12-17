@@ -18,6 +18,7 @@ const MAX_GAP: usize = 10;
 const RUN: u8 = 0;
 const PREPARE_GAP: u8 = 1;
 const PREPARE_HOLDER: u8 = 2;
+const PREPARE_THROW: u8 = 3;
 
 const PARENT: usize = 0;
 const VALUE: usize = 1;
@@ -101,6 +102,24 @@ fn frame(
 	heap.allocate(frame)
 }
 
+fn array_kind(heap: &Heap<'_>, value: Record) -> Option<bool> {
+	let mut value = value;
+	loop {
+		match value.data[0] {
+			intrinsic::ARRAY => return Some(true),
+			intrinsic::PROXY => {
+				let backing = heap.get(value.edges[1])?;
+				let (target, handler) = (backing.edges[0], backing.edges[1]);
+				if target == Id::NONE || handler == Id::NONE {
+					return None;
+				}
+				value = heap.get(target)?;
+			}
+			_ => return Some(false),
+		}
+	}
+}
+
 pub(crate) fn start(
 	heap: &mut Heap<'_>,
 	arguments: Id,
@@ -108,10 +127,23 @@ pub(crate) fn start(
 	let mut value = heap
 		.get(arguments)
 		.unwrap_or_else(|| Record::new(Kind::Operand));
-	let replacer = heap.get(value.edges[0]);
-	let space = replacer.and_then(|operand| heap.get(operand.edges[0]));
-	let key_list = replacer.filter(|value| value.data[0] == intrinsic::ARRAY);
-	let replacer = replacer.filter(|value| intrinsic::callable(*value));
+	let candidate = heap.get(value.edges[0]);
+	let mut space = candidate.and_then(|operand| heap.get(operand.edges[0]));
+	let (mut replacer, mut key_list, mut revoked) = (None, None, false);
+	if let Some(candidate) = candidate {
+		if intrinsic::callable(candidate) {
+			replacer = Some(candidate);
+		} else {
+			match array_kind(heap, candidate) {
+				Some(true) => key_list = Some(candidate),
+				Some(false) => {}
+				None => revoked = true,
+			}
+		}
+	}
+	if revoked {
+		space = None;
+	}
 	heap.require(
 		7 + u32::from(replacer.is_some())
 			+ u32::from(space.is_some())
@@ -122,6 +154,9 @@ pub(crate) fn start(
 	value.edges[0] = Id::NONE;
 	intrinsic::detach_receiver(&mut value);
 	let key = text::ascii(heap, "")?;
+	if revoked {
+		state.data[0] = PREPARE_THROW;
+	}
 	if let Some(mut replacer) = replacer {
 		replacer.edges[0] = Id::NONE;
 		intrinsic::detach_receiver(&mut replacer);
@@ -597,6 +632,9 @@ fn prepare(
 	id: Id,
 	mut state: Record,
 ) -> Result<Step, MemoryError> {
+	if state.data[0] == PREPARE_THROW {
+		return Ok(Step::TypeError);
+	}
 	if state.data[0] == PREPARE_GAP {
 		let value = heap.read(state.edges[ROOT_HOLDER]);
 		if let Some(boxed) = object::boxed_value(heap, value) {
@@ -721,6 +759,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				PREPARE_HOLDER => {
 					record.edges[ROOT_HOLDER] == Id::NONE
 						&& record.edges[REPLACER] != Id::NONE
+						&& is(record.edges[STACK], Kind::JsonFrame)
+				}
+				PREPARE_THROW => {
+					record.edges[ROOT_HOLDER] == Id::NONE
+						&& record.edges[REPLACER] == Id::NONE
+						&& record.edges[PROPERTY_LIST] == Id::NONE
 						&& is(record.edges[STACK], Kind::JsonFrame)
 				}
 				RUN if record.edges[REPLACER] != Id::NONE => {
