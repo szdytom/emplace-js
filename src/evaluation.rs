@@ -13393,34 +13393,30 @@ fn execute(
 			let mut state = heap.read(cursor);
 			if state.data[0] == array_join::GET_LOCALE {
 				let mut method = heap.read(job.edges[STACK]);
-				let rest = method.edges[0];
-				job.edges[STACK] = rest;
-				method.edges[0] = Id::NONE;
-				intrinsic::detach_receiver(&mut method);
 				if !intrinsic::callable(method) {
 					raise_runtime(heap, job, TYPE);
 					return Ok(());
 				}
 				let receiver = heap.read(state.edges[4]);
+				let mut pending = *job;
+				pending.edges[STACK] = method.edges[0];
+				intrinsic::detach_receiver(&mut method);
+				call_with_arguments_to(
+					heap,
+					&mut pending,
+					instruction,
+					method,
+					receiver,
+					&[],
+				)?;
 				state.data[0] = array_join::CALL_LOCALE;
 				heap.write(cursor, state);
-				let mut resume = Record::new(Kind::Instruction);
-				resume.data[0] = Op::ArrayJoinMethod as u8;
-				resume.edges[1] = instruction.edges[1];
-				resume.edges[2] = cursor;
-				job.edges[ACTIVE] = instruction.edges[0];
-				call_with_arguments(heap, job, resume, method, receiver, &[])?;
-				return Ok(());
+				*job = pending;
+			} else {
+				let mut resume = instruction;
+				resume.data[0] = Op::ArrayJoinString as u8;
+				convert_top_and_resume(heap, job, resume, Op::ToString)?;
 			}
-			let result = heap.read(job.edges[STACK]);
-			let rest = result.edges[0];
-			job.edges[STACK] = rest;
-			let mut resume = Record::new(Kind::Instruction);
-			resume.data[0] = Op::ArrayJoinString as u8;
-			resume.edges[1] = instruction.edges[1];
-			resume.edges[2] = cursor;
-			job.edges[ACTIVE] = instruction.edges[0];
-			request_conversion(heap, job, resume, Op::ToString, result)?;
 			return Ok(());
 		}
 		Op::ArrayTraversalResult => {
