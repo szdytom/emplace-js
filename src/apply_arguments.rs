@@ -71,7 +71,7 @@ pub(crate) fn start_sequence(
 			list.set_number(LENGTH, u64::from(text.word(0)));
 		}
 		_ if source.data[0] == intrinsic::PROXY
-			&& matches!(mode, Mode::Json) =>
+			&& !matches!(mode, Mode::Arguments) =>
 		{
 			list.data[0] = FIND_LENGTH;
 			list.edges[SOURCE] = id;

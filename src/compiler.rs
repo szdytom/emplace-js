@@ -371,10 +371,12 @@ pub(crate) enum Op {
 	TypedArrayOfValue,
 	TypedArrayFromValue,
 	BindResult,
+	ArrayJoinMethod,
+	ObjectToLocaleStringMethod,
 }
 
 impl Op {
-	const ALL: [Self; 243] = [
+	const ALL: [Self; 245] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -618,6 +620,8 @@ impl Op {
 		Self::TypedArrayOfValue,
 		Self::TypedArrayFromValue,
 		Self::BindResult,
+		Self::ArrayJoinMethod,
+		Self::ObjectToLocaleStringMethod,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -7743,7 +7747,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::ArrayLikeValue) => {
 						is(record.edges[2], Kind::ApplyArguments)
 					}
-					Some(Op::ArrayJoinString) => {
+					Some(Op::ArrayJoinString | Op::ArrayJoinMethod) => {
 						is(record.edges[2], Kind::ArrayJoin)
 					}
 					Some(Op::ArrayTraversalResult) => {
@@ -7903,6 +7907,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							| Op::ArrayPopContinue
 							| Op::ArrayLikeValue
 							| Op::ArrayJoinString
+							| Op::ArrayJoinMethod
 							| Op::ArrayTraversalResult
 							| Op::StringIndexValue
 							| Op::StringSearchValue

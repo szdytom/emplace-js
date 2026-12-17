@@ -718,6 +718,8 @@ pub(crate) enum Outcome {
 	StepArrayJoin(Id),
 	ArrayPop(Record),
 	ArrayToString(Record),
+	ObjectToLocaleString(Record),
+	StartArrayToLocaleString(Record),
 	StartArrayTraversal {
 		method: Builtin,
 		receiver: Record,
@@ -3114,6 +3116,12 @@ pub(crate) fn step<C>(
 					.unwrap_or_else(|| Record::new(Kind::Operand));
 				return (Outcome::ArrayToString(receiver), 1);
 			}
+			Builtin::ObjectToLocaleString => {
+				let receiver = heap
+					.get(frame.edges[GLOBAL])
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				return (Outcome::ObjectToLocaleString(receiver), 1);
+			}
 			builtin @ (Builtin::ArrayFlat | Builtin::ArrayFlatMap) => {
 				let cursor = frame.edges[NAME_CURSOR];
 				if cursor != Id::NONE {
@@ -3326,7 +3334,9 @@ pub(crate) fn step<C>(
 					1,
 				);
 			}
-			Builtin::ArrayJoin | Builtin::TypedArrayJoin => {
+			builtin @ (Builtin::ArrayJoin
+			| Builtin::TypedArrayJoin
+			| Builtin::ArrayToLocaleString) => {
 				let cursor = frame.edges[NAME_CURSOR];
 				if cursor != Id::NONE {
 					return (Outcome::StepArrayJoin(cursor), 1);
@@ -3334,14 +3344,16 @@ pub(crate) fn step<C>(
 				let Some(receiver) = heap.get(frame.edges[GLOBAL]) else {
 					return (Outcome::NotCallable, 1);
 				};
-				let typed =
-					frame_builtin(frame) == Some(Builtin::TypedArrayJoin);
+				let typed = builtin == Builtin::TypedArrayJoin;
 				if object::is_nullish(receiver)
 					|| typed
 						&& !crate::typed_array::in_bounds_receiver(
 							heap, receiver,
 						) {
 					return (Outcome::NotCallable, 1);
+				}
+				if builtin == Builtin::ArrayToLocaleString {
+					return (Outcome::StartArrayToLocaleString(receiver), 1);
 				}
 				let separator = heap
 					.get(frame.edges[ARGUMENTS])
@@ -5796,7 +5808,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					INVOKE_BUILTIN
 						if matches!(
 							builtin,
-							Some(Builtin::ArrayJoin | Builtin::TypedArrayJoin)
+							Some(
+								Builtin::ArrayJoin
+									| Builtin::TypedArrayJoin
+									| Builtin::ArrayToLocaleString
+							)
 						) =>
 					{
 						optional(record.edges[NAME_CURSOR], Kind::ArrayJoin)

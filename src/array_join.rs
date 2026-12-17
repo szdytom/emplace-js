@@ -10,6 +10,7 @@ const ELEMENT: usize = 4;
 const OFFSET: usize = 1;
 const SEPARATE: usize = 2;
 const REMAINING: usize = 4;
+pub(crate) const LOCALE: usize = 3;
 
 const NEXT: u8 = 0;
 const COPY_SEPARATOR: u8 = 1;
@@ -17,20 +18,40 @@ const COERCE: u8 = 2;
 const COPY_ELEMENT: u8 = 3;
 const PREPARE: u8 = 4;
 const ENTER: u8 = 5;
+pub(crate) const GET_LOCALE: u8 = 6;
+pub(crate) const CALL_LOCALE: u8 = 7;
 
 pub(crate) enum Step {
 	Pending,
 	Enter(Id),
 	Request { sequence: Id, request: Request },
 	ToString(Record),
+	GetLocaleString(Record),
 	Done(Record),
 }
 
 pub(crate) fn start(
 	heap: &mut Heap<'_>,
-	mut receiver: Record,
-	mut separator: Record,
+	receiver: Record,
+	separator: Record,
 	typed: bool,
+) -> Result<Id, MemoryError> {
+	start_with(heap, receiver, Some(separator), typed, false)
+}
+
+pub(crate) fn start_locale(
+	heap: &mut Heap<'_>,
+	receiver: Record,
+) -> Result<Id, MemoryError> {
+	start_with(heap, receiver, None, false, true)
+}
+
+fn start_with(
+	heap: &mut Heap<'_>,
+	mut receiver: Record,
+	separator: Option<Record>,
+	typed: bool,
+	locale: bool,
 ) -> Result<Id, MemoryError> {
 	let wrapper_slots = if receiver.data[0] == intrinsic::TEXT {
 		0
@@ -41,10 +62,12 @@ pub(crate) fn start(
 	if wrapper_slots != 0 {
 		receiver = object::wrap(heap, Some(receiver))?;
 	}
+	let mut separator = separator.unwrap_or_else(|| Record::new(Kind::Operand));
 	separator.edges[0] = Id::NONE;
 	intrinsic::detach_receiver(&mut separator);
 	let mut state = Record::new(Kind::ArrayJoin);
 	state.data[0] = PREPARE;
+	state.data[LOCALE] = u8::from(locale);
 	let mode = if typed {
 		apply_arguments::Mode::TypedJoin
 	} else {
@@ -131,7 +154,11 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 				state.edges[ELEMENT] = value;
 				if state.data[SEPARATE] == 0 {
 					state.data[SEPARATE] = 1;
-					state.data[0] = COERCE;
+					state.data[0] = if state.data[LOCALE] != 0 {
+						GET_LOCALE
+					} else {
+						COERCE
+					};
 				} else {
 					let separator = heap.read(state.edges[SEPARATOR]);
 					copy(&mut state, separator, COPY_SEPARATOR);
@@ -154,11 +181,28 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			}
 			state.edges[ELEMENT] = Id::NONE;
 		}
+		GET_LOCALE => {
+			let value = heap.read(state.edges[ELEMENT]);
+			if value.data[0] == intrinsic::PRIMITIVE
+				&& matches!(
+					Value::decode(&value),
+					Some(Value::Undefined | Value::Null)
+				) {
+				state.data[0] = NEXT;
+				state.edges[ELEMENT] = Id::NONE;
+			} else {
+				return Ok(Step::GetLocaleString(value));
+			}
+		}
 		phase @ (COPY_SEPARATOR | COPY_ELEMENT) => {
 			let remaining = state.word(REMAINING);
 			if remaining == 0 {
 				state.data[0] = if phase == COPY_SEPARATOR {
-					COERCE
+					if state.data[LOCALE] != 0 {
+						GET_LOCALE
+					} else {
+						COERCE
+					}
 				} else {
 					NEXT
 				};
@@ -184,7 +228,11 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 	let is = |id, kind| heap.get(id).is_some_and(|record| record.kind == kind);
 	let phase = state.data[0];
 	let copy_text = matches!(phase, COPY_SEPARATOR | COPY_ELEMENT);
-	phase <= ENTER
+	let locale = state.data[LOCALE] != 0;
+	phase <= CALL_LOCALE
+		&& state.data[LOCALE] <= 1
+		&& (!matches!(phase, GET_LOCALE | CALL_LOCALE) || locale)
+		&& (!locale || phase != COERCE)
 		&& state.data[SEPARATE] <= 1
 		&& is(state.edges[INPUT], Kind::ApplyArguments)
 		&& is(state.edges[OUTPUT], Kind::TextBuilder)
@@ -196,7 +244,10 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 				Kind::Text
 			},
 		)
-		&& if matches!(phase, COERCE | COPY_SEPARATOR) {
+		&& if matches!(
+			phase,
+			COERCE | COPY_SEPARATOR | GET_LOCALE | CALL_LOCALE
+		) {
 			is(state.edges[ELEMENT], Kind::Operand)
 		} else {
 			state.edges[ELEMENT] == Id::NONE

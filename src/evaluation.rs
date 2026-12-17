@@ -9252,6 +9252,26 @@ fn invoke<C>(
 			native::set_builtin_cursor(heap, frame, cursor);
 			return Ok(work);
 		}
+		Outcome::StartArrayToLocaleString(receiver) => {
+			let cursor = crate::array_join::start_locale(heap, receiver)?;
+			native::set_builtin_cursor(heap, frame, cursor);
+			return Ok(work);
+		}
+		Outcome::ObjectToLocaleString(mut receiver) => {
+			if object::is_nullish(receiver) {
+				raise_runtime(heap, job, TYPE);
+				return Ok(work);
+			}
+			heap.require(5)?;
+			let mut resume = Record::new(Kind::Instruction);
+			resume.data[0] = Op::ObjectToLocaleStringMethod as u8;
+			resume.edges[0] = instruction.edges[0];
+			let resume = heap.allocate(resume)?;
+			receiver.edges[0] = job.edges[STACK];
+			job.edges[STACK] = heap.allocate(receiver)?;
+			schedule_named_read(heap, job, resume, receiver, "toString")?;
+			return Ok(work);
+		}
 		Outcome::ArrayPop(receiver) => {
 			let running = crate::array_pop::start(
 				heap,
@@ -10546,6 +10566,23 @@ fn invoke<C>(
 					resume.edges[1] = frame;
 					resume.edges[2] = cursor;
 					request_conversion(heap, job, resume, Op::ToString, value)?;
+					return Ok(work);
+				}
+				crate::array_join::Step::GetLocaleString(value) => {
+					heap.require(5)?;
+					let mut resume = Record::new(Kind::Instruction);
+					resume.data[0] = Op::ArrayJoinMethod as u8;
+					resume.edges[0] = job.edges[ACTIVE];
+					resume.edges[1] = frame;
+					resume.edges[2] = cursor;
+					let resume = heap.allocate(resume)?;
+					schedule_named_read(
+						heap,
+						job,
+						resume,
+						value,
+						"toLocaleString",
+					)?;
 					return Ok(work);
 				}
 				crate::array_join::Step::Done(result) => {
@@ -13348,6 +13385,42 @@ fn execute(
 			job.edges[STACK] = value.edges[0];
 			job.edges[NATIVE] = instruction.edges[1];
 		}
+		Op::ArrayJoinMethod => {
+			use crate::array_join;
+			let cursor = instruction.edges[2];
+			let mut state = heap.read(cursor);
+			if state.data[0] == array_join::GET_LOCALE {
+				let mut method = heap.read(job.edges[STACK]);
+				let rest = method.edges[0];
+				job.edges[STACK] = rest;
+				method.edges[0] = Id::NONE;
+				intrinsic::detach_receiver(&mut method);
+				if !intrinsic::callable(method) {
+					raise_runtime(heap, job, TYPE);
+					return Ok(());
+				}
+				let receiver = heap.read(state.edges[4]);
+				state.data[0] = array_join::CALL_LOCALE;
+				heap.write(cursor, state);
+				let mut resume = Record::new(Kind::Instruction);
+				resume.data[0] = Op::ArrayJoinMethod as u8;
+				resume.edges[1] = instruction.edges[1];
+				resume.edges[2] = cursor;
+				job.edges[ACTIVE] = instruction.edges[0];
+				call_with_arguments(heap, job, resume, method, receiver, &[])?;
+				return Ok(());
+			}
+			let result = heap.read(job.edges[STACK]);
+			let rest = result.edges[0];
+			job.edges[STACK] = rest;
+			let mut resume = Record::new(Kind::Instruction);
+			resume.data[0] = Op::ArrayJoinString as u8;
+			resume.edges[1] = instruction.edges[1];
+			resume.edges[2] = cursor;
+			job.edges[ACTIVE] = instruction.edges[0];
+			request_conversion(heap, job, resume, Op::ToString, result)?;
+			return Ok(());
+		}
 		Op::ArrayTraversalResult => {
 			job.edges[STACK] = crate::array_traversal::receive(
 				heap,
@@ -13820,6 +13893,16 @@ fn execute(
 				intrinsic::callable_value(intrinsic::Builtin::ObjectToString)
 			};
 			call_getter(heap, job, callable, receiver, next, false)?;
+			return Ok(());
+		}
+		Op::ObjectToLocaleStringMethod => {
+			let method = heap.read(job.edges[STACK]);
+			let receiver = heap.read(method.edges[0]);
+			if !intrinsic::callable(method) {
+				raise_runtime(heap, job, TYPE);
+				return Ok(());
+			}
+			call_getter(heap, job, method, receiver, next, false)?;
 			return Ok(());
 		}
 		Op::BulkDescriptorValue => {

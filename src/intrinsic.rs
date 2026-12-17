@@ -311,6 +311,8 @@ pub(crate) enum Builtin {
 	ProxyRevoke,
 	TypedArrayOf,
 	TypedArrayFrom,
+	ArrayToLocaleString,
+	ObjectToLocaleString,
 }
 
 impl Builtin {
@@ -620,6 +622,8 @@ impl Builtin {
 			281 => Self::ProxyRevoke,
 			282 => Self::TypedArrayOf,
 			283 => Self::TypedArrayFrom,
+			284 => Self::ArrayToLocaleString,
+			285 => Self::ObjectToLocaleString,
 			_ => return None,
 		})
 	}
@@ -703,6 +707,8 @@ impl Builtin {
 				| Self::PromiseRace
 				| Self::ArrayJoin
 				| Self::ArrayToString
+				| Self::ArrayToLocaleString
+				| Self::ObjectToLocaleString
 				| Self::SymbolToString
 				| Self::SymbolValueOf
 				| Self::SymbolDescription
@@ -900,6 +906,9 @@ impl Builtin {
 			Self::Random => ("random", 0.0),
 			Self::ArrayJoin | Self::TypedArrayJoin => ("join", 1.0),
 			Self::ArrayToString => ("toString", 0.0),
+			Self::ArrayToLocaleString | Self::ObjectToLocaleString => {
+				("toLocaleString", 0.0)
+			}
 			Self::ArrayEvery => ("every", 1.0),
 			Self::ArraySome => ("some", 1.0),
 			Self::ArrayForEach => ("forEach", 1.0),

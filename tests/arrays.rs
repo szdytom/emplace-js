@@ -2185,3 +2185,140 @@ fn native_push_edges_snapshot_at_tiny_budgets() {
 	}
 	panic!("native push edges did not finish");
 }
+
+#[test]
+fn array_to_localestring_invokes_element_methods_generically() {
+	let source = r#"
+		const method = Array.prototype.toLocaleString;
+		if (method.name !== 'toLocaleString' || method.length !== 0 ||
+		    !Object.hasOwn(Array.prototype, 'toLocaleString')) throw 1;
+		if ([1, 2, 3].toLocaleString() !== '1,2,3' ||
+		    [null, , undefined, 4].toLocaleString() !== ',,,4' ||
+		    [].toLocaleString() !== '') throw 2;
+		const descriptor = Object.getOwnPropertyDescriptor(Array.prototype, 'toLocaleString');
+		if (!descriptor.writable || descriptor.enumerable || !descriptor.configurable) throw 3;
+		const spy = { toLocaleString(...args) { if (args.length !== 0) throw 4; return 'ok'; } };
+		if ([spy].toLocaleString('ar', {}) !== 'ok') throw 5;
+		let touched = '';
+		if (method.call([1, 2], { valueOf() { touched += 'S'; return '|'; } },
+		    { toString() { touched += 'X'; return ''; } }) !== '1,2' || touched !== '') throw 6;
+		let inherited = 0;
+		Array.prototype[1] = { toLocaleString() { inherited++; return 'I'; } };
+		const sparse = [,];
+		sparse.length = 2;
+		if (sparse.toLocaleString() !== ',I' || inherited !== 1) throw 7;
+		delete Array.prototype[1];
+		let log = '';
+		const generic = {
+			get length() { log += 'L'; return 2; },
+			get 0() {
+				log += '0';
+				return { toLocaleString() {
+					log += 'a';
+					return { toString() { log += 'A'; return 'x'; } };
+				} };
+			},
+			get 1() { log += '1'; return null; },
+		};
+		if (method.call(generic) !== 'x,' || log !== 'L0aA1') throw 8;
+		let proxyLog = '';
+		const proxy = new Proxy(['a', 'b'], {
+			get(target, key, receiver) {
+				proxyLog += String(key) + ';';
+				return Reflect.get(target, key, receiver);
+			},
+		});
+		if (method.call(proxy) !== 'a,b' || proxyLog !== 'length;0;1;') throw 9;
+		Boolean.prototype.toString = function() { return typeof this; };
+		if ([true, false].toLocaleString() !== 'boolean,boolean') throw 10;
+		delete Boolean.prototype.toString;
+		const oldLocale = Object.prototype.toLocaleString;
+		if (typeof oldLocale !== 'function' || oldLocale.name !== 'toLocaleString' ||
+		    oldLocale.length !== 0) throw 11;
+		Object.defineProperty(Object.prototype, 'toLocaleString', {
+			configurable: true,
+			value: function() { return this === 's' ? 'S' : oldLocale.call(this); },
+		});
+		if (method.call(['s']) !== 'S') throw 12;
+		Object.defineProperty(Object.prototype, 'toLocaleString', {
+			configurable: true, value: oldLocale,
+		});
+		try { method.call({ length: 1, 0: { toLocaleString: 1 } }); throw 13; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		try { method.call(null); throw 14; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		const error = {};
+		try { method.call({ get length() { throw error; } }); throw 15; }
+		catch (caught) { if (caught !== error) throw caught; }
+		if (oldLocale.call({ toString() { return 42; } }) !== 42) throw 16;
+		try { oldLocale.call(null); throw 17; }
+		catch (caught) { if (!(caught instanceof TypeError)) throw caught; }
+		try { oldLocale.call({ toString: 1 }); throw 18; }
+		catch (caught) { if (!(caught instanceof TypeError)) throw caught; }
+		const rab = new ArrayBuffer(16, { maxByteLength: 32 });
+		const fixed = new Uint8Array(rab, 0, 4);
+		fixed.set([1, 2, 3, 4]);
+		if (method.call(fixed) !== '1,2,3,4') throw 19;
+		rab.resize(2);
+		if (method.call(fixed) !== '') throw 20;
+		if (method.call(new Uint8Array(rab)) !== '1,2') throw 21;
+		Array.prototype.toLocaleString = undefined;
+		if ([1].toLocaleString !== undefined) throw 22;
+		throw 42;
+	"#;
+	let mut memory = vec![0; 96 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	assert_eq!(
+		interpreter.step(2_000_000),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
+fn array_to_localestring_resumes_method_lookup_and_calls_at_tiny_budgets() {
+	let source = r#"
+		let log = '';
+		const receiver = {
+			get length() { log += 'L'; return 2; },
+			get 0() {
+				log += '0';
+				return { toLocaleString() {
+					log += 'a';
+					return { toString() { log += 'A'; return 'x'; } };
+				} };
+			},
+			get 1() { log += '1'; return null; },
+		};
+		if (Array.prototype.toLocaleString.call(receiver) !== 'x,' ||
+		    log !== 'L0aA1') throw 1;
+		const proxy = new Proxy(['a'], {
+			get(target, key, receiver) {
+				log += String(key) + ';';
+				return Reflect.get(target, key, receiver);
+			},
+		});
+		if (Array.prototype.toLocaleString.call(proxy) !== 'a') throw 2;
+		throw 42;
+	"#;
+	let mut memory = vec![0; 96 * 1024];
+	let mut destination = vec![0; 96 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in 0..4000 {
+		let status = interpreter.step(1);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected, "boundary {boundary}");
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("Array.prototype.toLocaleString snapshots did not finish");
+}

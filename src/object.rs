@@ -46,7 +46,7 @@ const BUILTIN_INSTANCE: usize = 3;
 const BUILTIN_CODE: usize = 4;
 const BUILTIN_VARIANT: usize = 6;
 const BUILTIN_LAZY_METADATA: usize = 7;
-const OBJECT_PROTOTYPE_SLOTS: u32 = 14;
+const OBJECT_PROTOTYPE_SLOTS: u32 = 16;
 const STRING_METHODS: &[(&str, intrinsic::Builtin)] = &[
 	("constructor", intrinsic::Builtin::String),
 	("search", intrinsic::Builtin::StringSearchRegExp),
@@ -408,6 +408,7 @@ pub(crate) fn object_prototype(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 			intrinsic::Builtin::PropertyIsEnumerable,
 		),
 		("toString", intrinsic::Builtin::ObjectToString),
+		("toLocaleString", intrinsic::Builtin::ObjectToLocaleString),
 		("valueOf", intrinsic::Builtin::ObjectValueOf),
 	] {
 		add_intrinsic_property(
@@ -649,6 +650,7 @@ pub(crate) fn array_prototype(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 		("flatMap", Builtin::ArrayFlatMap),
 		("join", Builtin::ArrayJoin),
 		("toString", Builtin::ArrayToString),
+		("toLocaleString", Builtin::ArrayToLocaleString),
 		("pop", Builtin::ArrayPop),
 		("push", Builtin::ArrayPush),
 		("entries", Builtin::ArrayEntries),

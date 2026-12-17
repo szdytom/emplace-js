@@ -118,7 +118,7 @@ All payload integers are unsigned unless otherwise specified.
 | 84 | Bound function | Callable target, bound receiver, first bound argument, first own property | Constructable flag at 0, non-extensible flag at 31 |
 | 85 | Bound call | Bound function, next argument to copy, first copied argument, last copied argument | |
 | 86 | Accessor | Optional getter operand, optional setter operand | |
-| 87 | Array join | Array-like reader, output text builder, separator operand or converted text, current string chunk, pending element | Phase at 0, chunk offset at 1, separator-needed flag at 2, remaining UTF-16 units at 4 |
+| 87 | Array join | Array-like reader, output text builder, separator operand or converted text, current string chunk, pending element | Phase at 0, chunk offset at 1, separator-needed flag at 2, locale flag at 3 (0 join, 1 `toLocaleString`), remaining UTF-16 units at 4 |
 | 88 | Primitive coercion | Receiver operand, method or export lookup, lookup name or returned operand, optional `Symbol.toPrimitive` key | Phase at 0, coercion hint at 1 (default, string, or number), method index at 2, ordinary-only flag at 3 |
 | 89 | Own property enumeration | Receiver operand, own-key collector or next key, output array or descriptor object, own-property lookup | Mode at 0 (values, entries, or descriptors), keys-collected flag at 1 |
 | 90 | Symbol | Optional description text, next symbol in the registered or well-known list | Registered flag at 0, one-based well-known symbol index at 1, private key flag at 2 |
@@ -569,6 +569,14 @@ Array concatenation retains the source, its captured length and index,
 and the result's next index. Only present properties are copied. The
 final length assignment uses the ordinary property setter, so a custom
 species result can observe the assignment.
+
+Array.prototype.toLocaleString reuses the array join record with the locale
+flag set. Separator arguments are ignored and the default comma is used. Each
+non-nullish element looks up `toLocaleString`, calls it with the element as
+the receiver and no arguments, and converts the result to a string before
+copying it to the output. The join phases 6 and 7 retain the element across
+the method lookup and call. Object.prototype.toLocaleString looks up and calls
+`toString` on the original receiver without boxing.
 
 A typed-array constructor retains the original construction target
 and its current numeric conversion cursor in the native frame.
