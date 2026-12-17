@@ -908,6 +908,8 @@ impl Builtin {
 			Self::ArrayFindLastIndex => ("findLastIndex", 1.0),
 			Self::ArrayAt => ("at", 1.0),
 			Self::ArraySlice => ("slice", 2.0),
+			Self::ArrayPush => ("push", 1.0),
+			Self::ArrayPop => ("pop", 0.0),
 			Self::Object => ("Object", 1.0),
 			Self::Array => ("Array", 1.0),
 			Self::String => ("String", 1.0),
@@ -1033,9 +1035,21 @@ impl Builtin {
 			| Self::PromiseElementReject
 			| Self::PromiseResolveFunction
 			| Self::PromiseRejectFunction => ("", 1.0),
+			Self::ObjectKeys => ("keys", 1.0),
 			Self::ObjectValues => ("values", 1.0),
 			Self::ObjectEntries => ("entries", 1.0),
+			Self::ObjectDefineProperty => ("defineProperty", 3.0),
 			Self::ObjectDefineProperties => ("defineProperties", 2.0),
+			Self::ObjectGetOwnPropertyNames => ("getOwnPropertyNames", 1.0),
+			Self::ObjectGetOwnPropertyDescriptor => {
+				("getOwnPropertyDescriptor", 2.0)
+			}
+			Self::ObjectGetPrototypeOf => ("getPrototypeOf", 1.0),
+			Self::ObjectSetPrototypeOf => ("setPrototypeOf", 2.0),
+			Self::ObjectHasOwn => ("hasOwn", 2.0),
+			Self::ObjectIs => ("is", 2.0),
+			Self::ObjectPreventExtensions => ("preventExtensions", 1.0),
+			Self::ObjectIsExtensible => ("isExtensible", 1.0),
 			Self::ObjectGetOwnPropertyDescriptors => {
 				("getOwnPropertyDescriptors", 1.0)
 			}
@@ -1048,6 +1062,10 @@ impl Builtin {
 			Self::ObjectIsSealed => ("isSealed", 1.0),
 			Self::ObjectIsFrozen => ("isFrozen", 1.0),
 			Self::ObjectToString | Self::FunctionToString => ("toString", 0.0),
+			Self::ObjectValueOf => ("valueOf", 0.0),
+			Self::HasOwnProperty => ("hasOwnProperty", 1.0),
+			Self::ObjectIsPrototypeOf => ("isPrototypeOf", 1.0),
+			Self::PropertyIsEnumerable => ("propertyIsEnumerable", 1.0),
 			Self::ObjectGetOwnPropertySymbols => ("getOwnPropertySymbols", 1.0),
 			Self::ReflectOwnKeys => ("ownKeys", 1.0),
 			Self::Symbol => ("Symbol", 0.0),

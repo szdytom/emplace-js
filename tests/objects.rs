@@ -4494,3 +4494,66 @@ fn object_spread_creates_data_properties_and_keeps_getter_progress() {
 	}
 	panic!("object spread did not finish");
 }
+#[test]
+fn object_and_array_builtin_method_metadata_has_own_name_and_length_descriptors()
+ {
+	let mut memory = vec![0; 512 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter
+		.start_module(
+			r#"
+			function check(owner, key, expectedName, expectedLength) {
+				const method = owner[key];
+				if (method.name !== expectedName || method.length !== expectedLength) throw 2;
+				const name = Object.getOwnPropertyDescriptor(method, 'name');
+				const length = Object.getOwnPropertyDescriptor(method, 'length');
+				if (!name || name.value !== expectedName || name.writable ||
+				    name.enumerable || !name.configurable) throw 3;
+				if (!length || length.value !== expectedLength || length.writable ||
+				    length.enumerable || !length.configurable) throw 4;
+			}
+			if (Function.prototype.name !== '') throw 1;
+			check(Object, 'is', 'is', 2);
+			check(Object, 'getPrototypeOf', 'getPrototypeOf', 1);
+			check(Object, 'setPrototypeOf', 'setPrototypeOf', 2);
+			check(Object, 'hasOwn', 'hasOwn', 2);
+			check(Object, 'keys', 'keys', 1);
+			check(Object, 'getOwnPropertyNames', 'getOwnPropertyNames', 1);
+			check(Object, 'defineProperty', 'defineProperty', 3);
+			check(Object, 'preventExtensions', 'preventExtensions', 1);
+			check(Object, 'isExtensible', 'isExtensible', 1);
+			check(Object, 'getOwnPropertyDescriptor', 'getOwnPropertyDescriptor', 2);
+			check(Object.prototype, 'hasOwnProperty', 'hasOwnProperty', 1);
+			check(Object.prototype, 'isPrototypeOf', 'isPrototypeOf', 1);
+			check(Object.prototype, 'propertyIsEnumerable', 'propertyIsEnumerable', 1);
+			check(Object.prototype, 'valueOf', 'valueOf', 0);
+			check(Array, 'isArray', 'isArray', 1);
+			check(Array.prototype, 'pop', 'pop', 0);
+			check(Array.prototype, 'push', 'push', 1);
+			check(Uint8Array.prototype, 'set', 'set', 1);
+			check(Uint8Array.prototype, 'slice', 'slice', 2);
+			check(Uint8Array.prototype, 'subarray', 'subarray', 2);
+			throw 42;
+		"#,
+		)
+		.unwrap();
+	for boundary in 0..1200 {
+		let status = interpreter.step(23);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("builtin method metadata checks did not finish");
+}
