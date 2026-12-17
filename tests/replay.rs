@@ -71,14 +71,17 @@ fn run_baseline(source: &str) -> Outcome {
 	Outcome { status, effects }
 }
 
-fn run_schedule(source: &str, seed: u64) -> Outcome {
+fn run_schedule(
+	source: &str,
+	seed: u64,
+	effects_before_finish: usize,
+) -> Outcome {
 	let mut memory = vec![0; MEMORY_BYTES];
 	let mut spare = vec![0; MEMORY_BYTES];
 	let mut effects = Vec::new();
 	let mut interpreter = start(&mut memory, source);
 	let mut rng = Rng::new(seed);
-	let restore_after = 1 + rng.below(12);
-	let mut positive_ticks = 0;
+	let restore_after = 1 + rng.below((effects_before_finish - 1) as u64);
 	let mut ticks = 0;
 	let mut restored = false;
 	let status = loop {
@@ -89,14 +92,15 @@ fn run_schedule(source: &str, seed: u64) -> Outcome {
 		};
 		let status = interpreter.step_with(budget, &mut effects, &BINDINGS);
 		ticks += 1;
-		if budget > 0 {
-			positive_ticks += 1;
-		}
 		if status != StepStatus::BudgetExhausted {
 			break status;
 		}
 		assert!(ticks < MAX_TICKS, "schedule seed {seed:#x} did not finish");
-		if !restored && positive_ticks >= restore_after {
+		if !restored && effects.len() as u64 >= restore_after {
+			assert!(
+				!effects.is_empty() && effects.len() < effects_before_finish,
+				"schedule seed {seed:#x} restored outside execution"
+			);
 			let mut snapshot = vec![0; interpreter.snapshot_size()];
 			interpreter.capture(&mut snapshot).unwrap();
 			core::mem::swap(&mut memory, &mut spare);
@@ -120,11 +124,14 @@ fn check_schedules(
 	baseline: &Outcome,
 	base_seed: u64,
 ) {
-	assert!(!baseline.effects.is_empty(), "{case}: no effects");
+	assert!(
+		baseline.effects.len() > 1,
+		"{case}: not enough effects to restore partway"
+	);
 	for schedule in 0..SCHEDULES {
 		let seed = base_seed
 			.wrapping_add(schedule.wrapping_mul(0x9e37_79b9_7f4a_7c15));
-		let actual = run_schedule(source, seed);
+		let actual = run_schedule(source, seed, baseline.effects.len());
 		assert_eq!(
 			actual.status, baseline.status,
 			"{case}: status differs for schedule {schedule}, seed {seed:#x}"
