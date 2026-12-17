@@ -176,7 +176,7 @@
       "description": "YAML document parsing, nested values, document editing, multi-document handling, and round trips.",
       "expect": {
         "difference": "yaml-parser-typeerror",
-        "reason": "The pinned YAML parser throws a bare TypeError in Emplace JS for every non-empty document, including scalars, sequences, and maps; Node.js parses them successfully. YAML serialization is covered separately by yamlStringify.mjs.",
+        "reason": "The YAML lexer uses the Annex B method String.prototype.substr. The same input passes with a scoped shim in yamlWithSubstr.mjs.",
         "ejs": {
           "exit": 1,
           "stdout": "",
@@ -188,6 +188,12 @@
       "scenario": "yamlStringify.mjs",
       "packages": ["yaml"],
       "description": "Block mapping, sequence, indentation, and quoting output from YAML serialization.",
+      "expect": "match"
+    },
+    {
+      "scenario": "yamlWithSubstr.mjs",
+      "packages": ["yaml"],
+      "description": "Run yamlParse with a local substr shim for the lexer.",
       "expect": "match"
     },
     {
