@@ -22,20 +22,63 @@ throw result[0] * 10 + result[1];
 
 #[test]
 fn combined_native_continuations_survive_tiny_budget_snapshots() {
-	let expected =
-		StepStatus::Failed(ScriptError::Thrown(Value::Number(402.0)));
+	check_snapshots(SOURCE, 402.0, 3, 128 * 1024);
+}
 
-	let mut direct_memory = vec![0; 128 * 1024];
+#[test]
+fn typed_array_from_resumes_bound_mapper_and_proxy_replacer() {
+	let source = r#"
+let trace = '';
+let calls = 0;
+function run() {
+  const holder = { tag: 'H' };
+  const keys = new Proxy(['b', 'a'], {
+    get(t, k, r) {
+      trace += 'g:' + String(k) + ';';
+      return Reflect.get(t, k, r);
+    }
+  });
+  const mapper = function (value, index) {
+    calls++;
+    trace += 'm:' + index + ':' + value + ':' + this.tag + ';';
+    const json = JSON.stringify({ a: 1, b: 2, c: 3 }, keys);
+    trace += 'j:' + json + ';';
+    const items = [{ toLocaleString() {
+      trace += 'L:' + (this === items[0]) + ';';
+      return 'z';
+    } }, null, undefined];
+    const text = items.toLocaleString();
+    trace += 't:' + text + ';';
+    return value + index;
+  };
+  const bytes = Uint8Array.from(arguments, mapper.bind(holder));
+  const one = 'm:0:10:H;g:length;g:0;g:1;j:{"b":2,"a":1};L:true;t:z,,;';
+  const two = 'm:1:20:H;g:length;g:0;g:1;j:{"b":2,"a":1};L:true;t:z,,;';
+  if (bytes.length !== 2 || bytes[0] !== 10 || bytes[1] !== 21 ||
+      calls !== 2 || trace !== one + two) throw 1;
+  return bytes[0] + bytes[1];
+}
+if (run(10, 20) !== 31) throw 2;
+throw 731;
+"#;
+	check_snapshots(source, 731.0, 17, 256 * 1024);
+}
+
+fn check_snapshots(source: &str, result: f64, budget: u64, bytes: usize) {
+	let expected =
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(result)));
+
+	let mut direct_memory = vec![0; bytes];
 	let mut direct = Interpreter::new(&mut direct_memory).unwrap();
-	direct.start_module(SOURCE).unwrap();
+	direct.start_module(source).unwrap();
 	assert_eq!(direct.step(1_000_000), expected, "direct run");
 
-	let mut memory = vec![0; 128 * 1024];
-	let mut destination = vec![0; 128 * 1024];
+	let mut memory = vec![0; bytes];
+	let mut destination = vec![0; bytes];
 	let mut interpreter = Interpreter::new(&mut memory).unwrap();
-	interpreter.start_module(SOURCE).unwrap();
+	interpreter.start_module(source).unwrap();
 	for boundary in 0..20_000 {
-		match interpreter.step(3) {
+		match interpreter.step(budget) {
 			StepStatus::BudgetExhausted => {}
 			status => {
 				assert_eq!(status, expected, "live snapshot run at {boundary}");
