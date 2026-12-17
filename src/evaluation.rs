@@ -7528,6 +7528,7 @@ fn invoke<C>(
 					return Ok(work);
 				}
 				generated::Step::Invalid(offset) => {
+					heap.clear_syntax_failure();
 					raise_runtime(heap, job, SYNTAX);
 					job.set_word(4, offset);
 				}

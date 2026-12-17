@@ -1150,13 +1150,10 @@ impl Compiler<'_, '_> {
 		let task = top.and_then(|record| {
 			Task::decode(record.data[0]).map(|task| (task, record.data[1]))
 		});
-		if let Some((task, _)) = task {
-			if task == Task::RegExpLiteral {
-				return Failure::new(syntax::INVALID_REGEXP, 0);
-			}
-			if matches!(task, Task::StringLiteral | Task::TemplateSegment) {
-				return Failure::new(syntax::INVALID_STRING, 0);
-			}
+		if let Some((task, _)) = task
+			&& matches!(task, Task::StringLiteral | Task::TemplateSegment)
+		{
+			return Failure::new(syntax::INVALID_STRING, 0);
 		}
 		if !same_token {
 			return Failure::NONE;
@@ -1190,12 +1187,30 @@ impl Compiler<'_, '_> {
 			{
 				return Failure::new(syntax::MISSING_BINDING, 0);
 			}
+			if task == Task::Expression && kind == Some(Token::End) {
+				let parent = top
+					.and_then(|record| self.heap.get(record.edges[0]))
+					.and_then(|record| Task::decode(record.data[0]));
+				if matches!(
+					parent,
+					Some(
+						Task::Infix
+							| Task::DeclarationEnd
+							| Task::Assignment
+							| Task::Emit
+							| Task::ConditionalThen
+							| Task::ConditionalElse
+					)
+				) {
+					return Failure::new(syntax::MISSING_EXPRESSION, 0);
+				}
+				return Failure::new(syntax::UNEXPECTED_END, 0);
+			}
 			if task == Task::Expression
 				&& matches!(
 					kind,
 					Some(
-						Token::End
-							| Token::Semicolon
+						Token::Semicolon
 							| Token::Comma
 							| Token::Colon
 							| Token::RightParen

@@ -135,9 +135,7 @@ fn diagnostics_follow_static_imports() {
 	let path = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/regex.mjs");
 	let err = run(&["-e", &format!("import '{path}';")], "", false).1;
 	assert!(
-		err.contains(
-			"regex.mjs:2:26: invalid regular expression\nconst prices = log.match("
-		),
+		err.contains("regex.mjs:2:26\nconst prices = log.match("),
 		"{err}"
 	);
 	assert!(err.ends_with("\n                         ^\n"));
@@ -213,4 +211,45 @@ fn syntax_diagnostics_follow_nested_imports_and_repl_submissions() {
 		err,
 		"SyntaxError at 1:8: missing initializer in const declaration\nconst a\n       ^\nSyntaxError at 1:4: missing expression\n1 +\n   ^\nSyntaxError at 1:1: unexpected closing delimiter ')'\n)\n^\nSyntaxError at 1:1: invalid character '@'\n@\n^\n"
 	);
+}
+
+#[test]
+fn incomplete_blocks_and_runtime_syntax_errors_do_not_misdiagnose() {
+	for (source, expected) in [
+		(
+			"if (true) {",
+			"ejs: SyntaxError at 1:12: unexpected end of input\nif (true) {\n           ^\n",
+		),
+		(
+			"function f(){return 42;",
+			"ejs: SyntaxError at 1:24: unexpected end of input\nfunction f(){return 42;\n                       ^\n",
+		),
+		(
+			"const a = [",
+			"ejs: SyntaxError at 1:12: unexpected end of input\nconst a = [\n           ^\n",
+		),
+		(
+			"const a",
+			"ejs: SyntaxError at 1:8: missing initializer in const declaration\nconst a\n       ^\n",
+		),
+		(
+			"const x = ;",
+			"ejs: SyntaxError at 1:11: missing expression\nconst x = ;\n          ^\n",
+		),
+		(
+			"@",
+			"ejs: SyntaxError at 1:1: invalid character '@'\n@\n^\n",
+		),
+		("/a/z", "ejs: SyntaxError at 1:1\n/a/z\n^\n"),
+		(
+			"new Function(\"const a\")",
+			"ejs: SyntaxError at 1:1\nnew Function(\"const a\")\n^\n",
+		),
+		(
+			"new RegExp(\"a\", \"zz\")",
+			"ejs: SyntaxError at 1:1\nnew RegExp(\"a\", \"zz\")\n^\n",
+		),
+	] {
+		assert_eq!(run(&["-e", source], "", false).1, expected, "{source}");
+	}
 }
