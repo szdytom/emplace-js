@@ -19,6 +19,7 @@ const RUN: u8 = 0;
 const PREPARE_GAP: u8 = 1;
 const PREPARE_HOLDER: u8 = 2;
 const PREPARE_THROW: u8 = 3;
+const PREPARE_REPLACER: u8 = 4;
 
 const PARENT: usize = 0;
 const VALUE: usize = 1;
@@ -30,6 +31,7 @@ const INDEX: usize = 4;
 const REMAINING: usize = 8;
 const DEPTH: usize = 12;
 const INDENT_REMAINING: usize = 16;
+const REPLACER_CURSOR: usize = 24;
 
 const READ_VALUE: u8 = 0;
 const GET_HOOK: u8 = 1;
@@ -102,21 +104,28 @@ fn frame(
 	heap.allocate(frame)
 }
 
-fn array_kind(heap: &Heap<'_>, value: Record) -> Option<bool> {
-	let mut value = value;
-	loop {
-		match value.data[0] {
-			intrinsic::ARRAY => return Some(true),
-			intrinsic::PROXY => {
-				let backing = heap.get(value.edges[1])?;
-				let (target, handler) = (backing.edges[0], backing.edges[1]);
-				if target == Id::NONE || handler == Id::NONE {
-					return None;
-				}
-				value = heap.get(target)?;
-			}
-			_ => return Some(false),
-		}
+enum ProxyTarget {
+	NextProxy(Id),
+	Array,
+	Other,
+	Revoked,
+}
+
+fn inspect_proxy(heap: &Heap<'_>, backing: Id) -> ProxyTarget {
+	let Some(backing) = heap.get(backing) else {
+		return ProxyTarget::Revoked;
+	};
+	let (target, handler) = (backing.edges[0], backing.edges[1]);
+	if target == Id::NONE || handler == Id::NONE {
+		return ProxyTarget::Revoked;
+	}
+	let Some(target) = heap.get(target) else {
+		return ProxyTarget::Revoked;
+	};
+	match target.data[0] {
+		intrinsic::PROXY => ProxyTarget::NextProxy(target.edges[1]),
+		intrinsic::ARRAY => ProxyTarget::Array,
+		_ => ProxyTarget::Other,
 	}
 }
 
@@ -128,35 +137,25 @@ pub(crate) fn start(
 		.get(arguments)
 		.unwrap_or_else(|| Record::new(Kind::Operand));
 	let candidate = heap.get(value.edges[0]);
-	let mut space = candidate.and_then(|operand| heap.get(operand.edges[0]));
-	let (mut replacer, mut key_list, mut revoked) = (None, None, false);
+	let space = candidate.and_then(|operand| heap.get(operand.edges[0]));
+	let (mut replacer, mut candidate_replacer) = (None, None);
 	if let Some(candidate) = candidate {
 		if intrinsic::callable(candidate) {
 			replacer = Some(candidate);
-		} else {
-			match array_kind(heap, candidate) {
-				Some(true) => key_list = Some(candidate),
-				Some(false) => {}
-				None => revoked = true,
-			}
+		} else if !crate::coercion::is_primitive(candidate) {
+			candidate_replacer = Some(candidate);
 		}
-	}
-	if revoked {
-		space = None;
 	}
 	heap.require(
 		7 + u32::from(replacer.is_some())
 			+ u32::from(space.is_some())
-			+ 4 * u32::from(key_list.is_some()),
+			+ u32::from(candidate_replacer.is_some()),
 	)?;
 	let mut state = Record::new(Kind::JsonStringify);
 	state.edges[OUTPUT] = text::start_output(heap)?;
 	value.edges[0] = Id::NONE;
 	intrinsic::detach_receiver(&mut value);
 	let key = text::ascii(heap, "")?;
-	if revoked {
-		state.data[0] = PREPARE_THROW;
-	}
 	if let Some(mut replacer) = replacer {
 		replacer.edges[0] = Id::NONE;
 		intrinsic::detach_receiver(&mut replacer);
@@ -169,8 +168,14 @@ pub(crate) fn start(
 		state.edges[ROOT_HOLDER] = heap.allocate(space)?;
 		state.data[0] = PREPARE_GAP;
 	}
-	if let Some(key_list) = key_list {
-		state.edges[PROPERTY_LIST] = keys::start(heap, key_list)?;
+	if let Some(mut candidate) = candidate_replacer {
+		candidate.edges[0] = Id::NONE;
+		intrinsic::detach_receiver(&mut candidate);
+		if candidate.data[0] == intrinsic::PROXY {
+			state.set_word(REPLACER_CURSOR, candidate.edges[1].get());
+		}
+		state.edges[PROPERTY_LIST] = heap.allocate(candidate)?;
+		state.data[0] = PREPARE_REPLACER;
 	}
 	let value = heap.allocate(value)?;
 	state.edges[STACK] = frame(heap, Id::NONE, key, value)?;
@@ -533,23 +538,20 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 				)?;
 			}
 		}
-		RESOLVE_ARRAY => {
-			let backing = heap.read(subtask);
-			let (target_id, handler_id) = (backing.edges[0], backing.edges[1]);
-			if target_id == Id::NONE || handler_id == Id::NONE {
-				return Ok(Step::TypeError);
+		RESOLVE_ARRAY => match inspect_proxy(heap, subtask) {
+			ProxyTarget::Revoked => return Ok(Step::TypeError),
+			ProxyTarget::NextProxy(next) => {
+				entry.edges[SUBTASK] = next;
 			}
-			let target = heap.read(target_id);
-			if target.data[0] == intrinsic::PROXY {
-				entry.edges[SUBTASK] = target.edges[1];
-			} else if target.data[0] == intrinsic::ARRAY {
+			ProxyTarget::Array => {
 				heap.require(2)?;
 				text::write_ascii(heap, writer, b"[")?;
 				entry.data[0] = ARRAY_ITEMS;
 				entry.data[CONTAINER_ARRAY] = 1;
 				entry.edges[SUBTASK] =
 					apply_arguments::start_sequence(heap, value, Mode::Json)?;
-			} else {
+			}
+			ProxyTarget::Other => {
 				heap.require(1)?;
 				text::write_ascii(heap, writer, b"{")?;
 				entry.data[0] = PROXY_KEYS;
@@ -562,7 +564,7 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 					mode: property_keys::Mode::Enumerable,
 				});
 			}
-		}
+		},
 		ARRAY_ITEMS => {
 			let sequence = entry.edges[SUBTASK];
 			heap.require(4)?;
@@ -634,6 +636,49 @@ fn prepare(
 ) -> Result<Step, MemoryError> {
 	if state.data[0] == PREPARE_THROW {
 		return Ok(Step::TypeError);
+	}
+	if state.data[0] == PREPARE_REPLACER {
+		let candidate = heap.read(state.edges[PROPERTY_LIST]);
+		let resolved = if candidate.data[0] == intrinsic::ARRAY {
+			Some(true)
+		} else if candidate.data[0] == intrinsic::PROXY {
+			let cursor = Id::new(state.word(REPLACER_CURSOR));
+			match inspect_proxy(heap, cursor) {
+				ProxyTarget::NextProxy(next) => {
+					state.set_word(REPLACER_CURSOR, next.get());
+					heap.write(id, state);
+					return Ok(Step::Pending);
+				}
+				ProxyTarget::Array => Some(true),
+				ProxyTarget::Other => Some(false),
+				ProxyTarget::Revoked => None,
+			}
+		} else {
+			Some(false)
+		};
+		state.set_word(REPLACER_CURSOR, 0);
+		match resolved {
+			Some(true) => {
+				state.edges[PROPERTY_LIST] = keys::start(heap, candidate)?;
+			}
+			Some(false) => {
+				state.edges[PROPERTY_LIST] = Id::NONE;
+			}
+			None => {
+				state.edges[PROPERTY_LIST] = Id::NONE;
+				state.edges[ROOT_HOLDER] = Id::NONE;
+				state.data[0] = PREPARE_THROW;
+				heap.write(id, state);
+				return Ok(Step::Pending);
+			}
+		}
+		state.data[0] = if state.edges[ROOT_HOLDER] != Id::NONE {
+			PREPARE_GAP
+		} else {
+			RUN
+		};
+		heap.write(id, state);
+		return Ok(Step::Pending);
 	}
 	if state.data[0] == PREPARE_GAP {
 		let value = heap.read(state.edges[ROOT_HOLDER]);
@@ -745,7 +790,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 		return is(record.edges[OUTPUT], Kind::TextBuilder)
 			&& optional(record.edges[STACK], Kind::JsonFrame)
 			&& (optional(record.edges[PROPERTY_LIST], Kind::Array)
-				|| is(record.edges[PROPERTY_LIST], Kind::JsonKeys))
+				|| is(record.edges[PROPERTY_LIST], Kind::JsonKeys)
+				|| record.data[0] == PREPARE_REPLACER
+					&& is(record.edges[PROPERTY_LIST], Kind::Operand))
 			&& record.data[GAP_LENGTH] as usize <= MAX_GAP
 			&& (record.edges[REPLACER] == Id::NONE
 				|| heap.get(record.edges[REPLACER]).is_some_and(|value| {
@@ -765,7 +812,20 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					record.edges[ROOT_HOLDER] == Id::NONE
 						&& record.edges[REPLACER] == Id::NONE
 						&& record.edges[PROPERTY_LIST] == Id::NONE
+						&& record.word(REPLACER_CURSOR) == 0
 						&& is(record.edges[STACK], Kind::JsonFrame)
+				}
+				PREPARE_REPLACER => {
+					record.edges[REPLACER] == Id::NONE
+						&& is(record.edges[PROPERTY_LIST], Kind::Operand)
+						&& optional(record.edges[ROOT_HOLDER], Kind::Operand)
+						&& is(record.edges[STACK], Kind::JsonFrame)
+						&& (record.word(REPLACER_CURSOR) == 0
+							|| heap
+								.get(Id::new(record.word(REPLACER_CURSOR)))
+								.is_some_and(|backing| {
+									backing.kind == Kind::Proxy
+								}))
 				}
 				RUN if record.edges[REPLACER] != Id::NONE => {
 					is(record.edges[ROOT_HOLDER], Kind::Object)

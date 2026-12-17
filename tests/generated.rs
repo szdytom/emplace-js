@@ -454,19 +454,19 @@ fn json_stringify_replaces_values_using_their_original_holders() {
 	check_json_snapshots(source);
 }
 
-fn check_json_snapshots(source: &str) {
+fn run_json_snapshots(source: &str, limit: usize) -> usize {
 	let mut memory = vec![0; 256 * 1024];
 	let mut destination = vec![0; 256 * 1024];
 	let mut interpreter = Interpreter::new(&mut memory).unwrap();
 	interpreter.start_module(source).unwrap();
-	for boundary in 0..1800 {
+	for boundary in 0..limit {
 		let status = interpreter.step(17);
 		if status != StepStatus::BudgetExhausted {
 			assert_eq!(
 				status,
 				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
 			);
-			return;
+			return boundary;
 		}
 		let mut snapshot = vec![0; interpreter.snapshot_size()];
 		interpreter.capture(&mut snapshot).unwrap();
@@ -477,6 +477,10 @@ fn check_json_snapshots(source: &str) {
 			});
 	}
 	panic!("JSON serialization did not finish");
+}
+
+fn check_json_snapshots(source: &str) {
+	run_json_snapshots(source, 1800);
 }
 
 #[test]
@@ -526,6 +530,7 @@ fn json_stringify_resumes_proxy_array_replacers_with_abrupt_and_revoked() {
 		let events = '';
 		const filter = new Proxy(['a'], {
 			get(target, key, receiver) {
+				if (receiver !== filter) throw 14;
 				events += String(key) + ',';
 				return Reflect.get(target, key, receiver);
 			}
@@ -572,6 +577,67 @@ fn json_stringify_resumes_proxy_array_replacers_with_abrupt_and_revoked() {
 		throw 42;
 	"#;
 	check_json_snapshots(source);
+}
+
+#[test]
+fn json_stringify_resumes_deep_proxy_array_replacers_per_link() {
+	let source = r#"
+		let outer;
+		let lengthTraps = 0;
+		let indexTraps = 0;
+		const outerHandler = {
+			get(target, key, receiver) {
+				if (receiver !== outer) throw 8;
+				if (key === 'length') { lengthTraps++; return 1; }
+				if (key === '0') { indexTraps++; return 'a'; }
+				throw 9;
+			}
+		};
+		let chain = ['a'];
+		for (let i = 0; i < 31; i++) chain = new Proxy(chain, {});
+		chain = new Proxy(chain, outerHandler);
+		outer = chain;
+		if (JSON.stringify({a: 1, b: 2}, chain) !== '{"a":1}') throw 1;
+		if (lengthTraps !== 1 || indexTraps !== 1) throw 2;
+		throw 42;
+	"#;
+	run_json_snapshots(source, 3000);
+}
+
+fn json_proxy_chain_source(depth: usize, stringify: bool) -> String {
+	let call = if stringify {
+		"if (JSON.stringify({a: 1}, chain) !== '{\"a\":1}') throw 1; if (traps !== 0) throw 2;"
+	} else {
+		""
+	};
+	format!(
+		r#"
+		let traps = 0;
+		const handler = {{ get() {{ traps++; throw 3; }} }};
+		let chain = {{a: 1}};
+		for (let i = 0; i < {depth}; i++) chain = new Proxy(chain, handler);
+		{call}
+		throw 42;
+	"#
+	)
+}
+
+#[test]
+fn json_stringify_proxy_replacer_work_scales_with_chain_depth() {
+	let shallow_without =
+		run_json_snapshots(&json_proxy_chain_source(16, false), 20000);
+	let shallow_with =
+		run_json_snapshots(&json_proxy_chain_source(16, true), 20000);
+	let deep_without =
+		run_json_snapshots(&json_proxy_chain_source(128, false), 20000);
+	let deep_with =
+		run_json_snapshots(&json_proxy_chain_source(128, true), 20000);
+	let shallow_cost = shallow_with - shallow_without;
+	let deep_cost = deep_with - deep_without;
+	assert!(
+		deep_cost >= shallow_cost + 4,
+		"shallow={shallow_cost} deep={deep_cost}"
+	);
 }
 
 #[test]
