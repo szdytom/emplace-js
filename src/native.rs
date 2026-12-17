@@ -456,6 +456,10 @@ pub(crate) enum Outcome {
 	CreateScriptReceiver {
 		derived: bool,
 	},
+	InstanceCall {
+		constructor: Record,
+		value: Record,
+	},
 	StartProxyCall {
 		function: Record,
 		arguments: Id,
@@ -4202,6 +4206,15 @@ pub(crate) fn step<C>(
 					_ => Outcome::NotCallable,
 				};
 				return (outcome, 1);
+			}
+			Builtin::FunctionHasInstance => {
+				let constructor = heap
+					.get(frame.edges[GLOBAL])
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				let value = heap
+					.get(frame.edges[ARGUMENTS])
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				return (Outcome::InstanceCall { constructor, value }, 1);
 			}
 			builtin @ (Builtin::Function
 			| Builtin::GeneratorFunction

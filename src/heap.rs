@@ -265,6 +265,7 @@ pub(crate) enum Kind {
 	ArrayPush = 237,
 	TypedArrayOf = 238,
 	TypedArrayFrom = 239,
+	HasInstance = 240,
 }
 
 impl Kind {
@@ -509,6 +510,7 @@ impl Kind {
 			237 => Self::ArrayPush,
 			238 => Self::TypedArrayOf,
 			239 => Self::TypedArrayFrom,
+			240 => Self::HasInstance,
 			_ => return None,
 		})
 	}

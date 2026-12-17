@@ -629,6 +629,9 @@ impl<'mem> Interpreter<'mem> {
 					Kind::SuperReference
 					| Kind::ClassElementState
 					| Kind::TemplateFrame => evaluation::valid(&heap, record),
+					Kind::HasInstance => {
+						evaluation::valid_instance(&heap, record)
+					}
 					Kind::LexicalReceiver => {
 						lexical::valid_receiver(&heap, record)
 					}

@@ -1,5 +1,15 @@
 # Native work chunks
 
+## `Symbol.hasInstance`
+
+`instanceof` fetches `Symbol.hasInstance` through ordinary property
+semantics, validates the handler, invokes it with the constructor as `this`,
+and coerces the result to boolean. `Function.prototype[Symbol.hasInstance]`
+checks callable receivers, unwraps bound targets through `instanceof`, reads
+`prototype`, and walks object prototypes while resuming across proxy
+getPrototypeOf traps. Each property read, handler call, or prototype level is
+one resumable step. State is retained in Kind 243 and resumed by opcode 241.
+
 `Math.max`, `Math.min`, and `Math.hypot` process up to 1,024 numeric
 operands in a step. Evaluation charges one unit per operand or one unit
 for an empty call. Strings and boxed strings use the incremental numeric

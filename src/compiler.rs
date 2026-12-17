@@ -373,10 +373,11 @@ pub(crate) enum Op {
 	BindResult,
 	ArrayJoinMethod,
 	ObjectToLocaleStringMethod,
+	InstanceOfValue,
 }
 
 impl Op {
-	const ALL: [Self; 245] = [
+	const ALL: [Self; 246] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -622,6 +623,7 @@ impl Op {
 		Self::BindResult,
 		Self::ArrayJoinMethod,
 		Self::ObjectToLocaleStringMethod,
+		Self::InstanceOfValue,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -7993,6 +7995,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						})
 				} else if record.data[0] == Op::ProxyPrototypeWalk as u8 {
 					crate::object::from_id(heap, record.edges[1]).is_some()
+				} else if record.data[0] == Op::InstanceOfValue as u8 {
+					is(record.edges[1], Kind::HasInstance)
+						&& record.edges[2..]
+							.iter()
+							.all(|&edge| edge == Id::NONE)
 				} else if record.data[0] == Op::ProxyPropertyTest as u8 {
 					heap.get(record.edges[1]).is_some_and(|target| {
 						target.kind == Kind::Operand

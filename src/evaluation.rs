@@ -1672,6 +1672,10 @@ fn advance<C>(
 				instance_of(heap, job, instruction)?;
 				return Ok(1);
 			}
+			if op == Op::InstanceOfValue {
+				instance_value(heap, job, instruction)?;
+				return Ok(1);
+			}
 			if op == Op::HasProperty {
 				property_membership(heap, job, instruction)?;
 				return Ok(1);
@@ -7069,6 +7073,80 @@ pub(crate) fn valid_property_cursor(heap: &Heap<'_>, id: Id) -> bool {
 	})
 }
 
+const INSTANCE_ENTER: u8 = 0;
+const INSTANCE_WAIT_HAS: u8 = 1;
+const INSTANCE_WAIT_HANDLER: u8 = 2;
+const INSTANCE_WAIT_PROTOTYPE: u8 = 3;
+const INSTANCE_WALK: u8 = 4;
+const INSTANCE_WAIT_WALK: u8 = 5;
+
+const INSTANCE_TOP: u8 = 0;
+const INSTANCE_ORDINARY: u8 = 1;
+const INSTANCE_FALLBACK: u8 = 2;
+
+fn instance_detached(mut value: Record) -> Record {
+	value.edges[0] = Id::NONE;
+	intrinsic::detach_receiver(&mut value);
+	value
+}
+
+fn start_instance(
+	heap: &mut Heap<'_>,
+	constructor: Record,
+	value: Record,
+	mode: u8,
+	rest: Id,
+) -> Result<Id, MemoryError> {
+	heap.require(6)?;
+	let constructor = heap.allocate(instance_detached(constructor))?;
+	let value = heap.allocate(instance_detached(value))?;
+	let mut state = Record::new(Kind::HasInstance);
+	state.data[0] = INSTANCE_ENTER;
+	state.data[1] = mode;
+	state.edges[0] = constructor;
+	state.edges[1] = value;
+	state.edges[4] = rest;
+	heap.allocate(state)
+}
+
+fn instance_prepare_receiver(
+	heap: &mut Heap<'_>,
+	value: Record,
+) -> Result<Record, MemoryError> {
+	let value = intrinsic::materialize(heap, value)?;
+	intrinsic::materialize_method_owner(heap, value)
+}
+
+fn instance_resume(state: Id, next: Id) -> Record {
+	let mut resume = Record::new(Kind::Instruction);
+	resume.data[0] = Op::InstanceOfValue as u8;
+	resume.edges[0] = next;
+	resume.edges[1] = state;
+	resume
+}
+
+fn instance_finish(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	next: Id,
+	rest: Id,
+	found: bool,
+) -> Result<(), MemoryError> {
+	heap.require(1)?;
+	let mut result = Record::new(Kind::Operand);
+	Value::Boolean(found).encode(&mut result);
+	result.edges[0] = rest;
+	job.edges[STACK] = heap.allocate(result)?;
+	job.edges[ACTIVE] = next;
+	job.edges[NATIVE] = Id::NONE;
+	Ok(())
+}
+
+fn instance_type_error(heap: &mut Heap<'_>, job: &mut Record, state: Record) {
+	job.edges[STACK] = state.edges[4];
+	raise_runtime(heap, job, TYPE);
+}
+
 fn instance_of(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
@@ -7077,108 +7155,203 @@ fn instance_of(
 	let top = job.edges[STACK];
 	let right = heap.read(top);
 	let left = heap.read(right.edges[0]);
-	if intrinsic::is_bound(right) {
-		let target = crate::bound::target(heap.read(right.edges[1]));
-		let mut target = heap.read(target);
-		target.edges[0] = right.edges[0];
-		heap.write(top, target);
-		return Ok(());
-	}
-	if !intrinsic::callable(right) {
-		raise_runtime(heap, job, TYPE);
-		return Ok(());
-	}
-	let found = if crate::coercion::is_primitive(left) {
-		false
-	} else if left.data[0] != intrinsic::PROXY
-		&& let Some(result) = intrinsic::builtin_instance(heap, left, right)
-	{
-		result
-	} else {
-		let requested = if object::backed_builtin(right) {
-			object::builtin_instance_prototype(heap, right.edges[1])
-		} else if intrinsic::Builtin::from_operand(right)
-			== Some(intrinsic::Builtin::Object)
-		{
-			object::object_prototype(heap)?
-		} else if intrinsic::Builtin::from_operand(right)
-			== Some(intrinsic::Builtin::String)
-		{
-			object::string_prototype(heap)?
-		} else if intrinsic::Builtin::from_operand(right)
-			== Some(intrinsic::Builtin::Symbol)
-		{
-			crate::symbol::prototype(heap)?
-		} else if intrinsic::Builtin::from_operand(right)
-			== Some(intrinsic::Builtin::Array)
-		{
-			object::array_prototype(heap)?
-		} else if intrinsic::Builtin::from_operand(right)
-			== Some(intrinsic::Builtin::DataView)
-		{
-			object::data_view_prototype(heap)?
-		} else if intrinsic::Builtin::from_operand(right)
-			== Some(intrinsic::Builtin::ArrayBuffer)
-		{
-			object::array_buffer_prototype(heap)?
-		} else if intrinsic::Builtin::from_operand(right)
-			== Some(intrinsic::Builtin::ErrorConstructor)
-		{
-			error::prototype(
-				heap,
-				error::Class::decode(right.data[3]).unwrap(),
-			)?
-		} else if intrinsic::is_promise_constructor(right) {
-			object::promise_prototype(heap)?
-		} else if right.data[0] == intrinsic::SCRIPT_FUNCTION
-			&& lexical::has_own_prototype(heap.read(right.edges[1]))
-		{
-			let prototype = object::function_prototype(heap, right.edges[1])?;
-			if crate::coercion::is_primitive(prototype) {
-				raise_runtime(heap, job, TYPE);
-				return Ok(());
-			}
-			object::operand_id(prototype).unwrap_or(Id::NONE)
-		} else {
-			raise_runtime(heap, job, TYPE);
-			return Ok(());
-		};
-		if (object::stores_properties(left) || left.data[0] == intrinsic::PROXY)
-			&& requested != Id::NONE
-		{
-			let cursor = job.edges[NATIVE];
-			let owner = if cursor == Id::NONE {
-				left.edges[1]
-			} else {
-				cursor
-			};
-			let object = heap.read(owner);
-			if object.kind == Kind::Proxy {
-				let proxy = object::from_id(heap, owner).unwrap();
-				return start_proxy_prototype_walk(
-					heap,
-					job,
-					instruction.edges[0],
-					requested,
-					proxy,
-					left.edges[0],
-				);
-			}
-			let next = object::prototype(heap, object)?;
-			if next != Id::NONE && next != requested {
-				job.edges[NATIVE] = next;
-				return Ok(());
-			}
-			next == requested
-		} else {
-			intrinsic::callable(left)
-				&& object::is_object_prototype(heap, requested)
-		}
-	};
-	write_scalar(heap, top, left.edges[0], Value::Boolean(found));
-	job.edges[ACTIVE] = instruction.edges[0];
+	let rest = left.edges[0];
+	let state = start_instance(heap, right, left, INSTANCE_TOP, rest)?;
+	job.edges[STACK] = rest;
+	let resume = instance_resume(state, instruction.edges[0]);
+	let resume = heap.allocate(resume)?;
+	job.edges[ACTIVE] = resume;
 	job.edges[NATIVE] = Id::NONE;
-	Ok(())
+	instance_value(heap, job, heap.read(resume))
+}
+
+fn instance_value(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	instruction: Record,
+) -> Result<(), MemoryError> {
+	let state_id = instruction.edges[1];
+	let next = instruction.edges[0];
+	let mut state = heap.read(state_id);
+	let rest = state.edges[4];
+	match state.data[0] {
+		INSTANCE_ENTER => {
+			let mut constructor = heap.read(state.edges[0]);
+			let value = heap.read(state.edges[1]);
+			let mode = state.data[1];
+			if mode == INSTANCE_TOP {
+				if crate::coercion::is_primitive(constructor) {
+					instance_type_error(heap, job, state);
+					return Ok(());
+				}
+				constructor = instance_prepare_receiver(heap, constructor)?;
+				let symbol = crate::symbol::well_known(
+					heap,
+					crate::symbol::HAS_INSTANCE,
+				)?;
+				heap.require(8)?;
+				heap.write(state.edges[0], constructor);
+				state.data[0] = INSTANCE_WAIT_HAS;
+				heap.write(state_id, state);
+				let resume = heap.allocate(instance_resume(state_id, next))?;
+				let mut base = instance_detached(constructor);
+				base.edges[0] = rest;
+				let base = heap.allocate(base)?;
+				let mut key = crate::symbol::operand(symbol);
+				key.edges[0] = base;
+				job.edges[STACK] = heap.allocate(key)?;
+				let mut get = Record::new(Kind::Instruction);
+				get.data[0] = Op::GetIndex as u8;
+				get.edges[0] = resume;
+				job.edges[ACTIVE] = heap.allocate(get)?;
+				job.edges[NATIVE] = Id::NONE;
+				return Ok(());
+			}
+			if !intrinsic::callable(constructor) {
+				if mode == INSTANCE_FALLBACK {
+					instance_type_error(heap, job, state);
+					return Ok(());
+				}
+				return instance_finish(heap, job, next, rest, false);
+			}
+			if intrinsic::is_bound(constructor) {
+				let target =
+					crate::bound::target(heap.read(constructor.edges[1]));
+				let target = instance_detached(heap.read(target));
+				heap.write(state.edges[0], target);
+				state.data[0] = INSTANCE_ENTER;
+				state.data[1] = INSTANCE_TOP;
+				heap.write(state_id, state);
+				job.edges[STACK] = rest;
+				return Ok(());
+			}
+			if crate::coercion::is_primitive(value) {
+				return instance_finish(heap, job, next, rest, false);
+			}
+			constructor = instance_prepare_receiver(heap, constructor)?;
+			heap.require(8)?;
+			heap.write(state.edges[0], constructor);
+			state.data[0] = INSTANCE_WAIT_PROTOTYPE;
+			heap.write(state_id, state);
+			let resume = heap.allocate(instance_resume(state_id, next))?;
+			job.edges[STACK] = rest;
+			schedule_named_read(heap, job, resume, constructor, "prototype")
+		}
+		INSTANCE_WAIT_HAS => {
+			let handler = heap.read(job.edges[STACK]);
+			if object::is_nullish(handler) {
+				state.data[0] = INSTANCE_ENTER;
+				state.data[1] = INSTANCE_FALLBACK;
+				heap.write(state_id, state);
+				job.edges[STACK] = rest;
+				return Ok(());
+			}
+			if !intrinsic::callable(handler) {
+				instance_type_error(heap, job, state);
+				return Ok(());
+			}
+			if intrinsic::Builtin::from_operand(handler)
+				== Some(intrinsic::Builtin::FunctionHasInstance)
+			{
+				state.data[0] = INSTANCE_ENTER;
+				state.data[1] = INSTANCE_ORDINARY;
+				heap.write(state_id, state);
+				job.edges[STACK] = rest;
+				return instance_value(heap, job, instruction);
+			}
+			heap.require(8)?;
+			let handler = heap.allocate(instance_detached(handler))?;
+			state.edges[2] = handler;
+			state.data[0] = INSTANCE_WAIT_HANDLER;
+			heap.write(state_id, state);
+			let constructor = heap.read(state.edges[0]);
+			let value = heap.read(state.edges[1]);
+			let resume = instance_resume(state_id, next);
+			job.edges[STACK] = rest;
+			call_with_arguments_to(
+				heap,
+				job,
+				resume,
+				heap.read(handler),
+				constructor,
+				&[value],
+			)
+		}
+		INSTANCE_WAIT_HANDLER => {
+			let value = heap.read(job.edges[STACK]);
+			let found = truthy(heap, &value);
+			instance_finish(heap, job, next, rest, found)
+		}
+		INSTANCE_WAIT_PROTOTYPE => {
+			let prototype = heap.read(job.edges[STACK]);
+			if crate::coercion::is_primitive(prototype) {
+				instance_type_error(heap, job, state);
+				return Ok(());
+			}
+			heap.require(2)?;
+			let prototype = heap.allocate(instance_detached(prototype))?;
+			state.edges[2] = prototype;
+			state.data[0] = INSTANCE_WALK;
+			heap.write(state_id, state);
+			job.edges[STACK] = rest;
+			instance_value(heap, job, instruction)
+		}
+		INSTANCE_WALK => {
+			for _ in 0..8 {
+				let current = heap.read(state.edges[1]);
+				if current.data[0] == intrinsic::PROXY {
+					heap.require(8)?;
+					state.data[0] = INSTANCE_WAIT_WALK;
+					heap.write(state_id, state);
+					let resume = instance_resume(state_id, next);
+					job.edges[STACK] = rest;
+					return call_with_arguments_to(
+						heap,
+						job,
+						resume,
+						intrinsic::callable_value(
+							intrinsic::Builtin::ReflectGetPrototypeOf,
+						),
+						Record::new(Kind::Operand),
+						&[current],
+					);
+				}
+				let Some(parent) =
+					object::operand_prototype(heap, current, false)?
+				else {
+					return instance_finish(heap, job, next, rest, false);
+				};
+				if parent == Id::NONE {
+					return instance_finish(heap, job, next, rest, false);
+				}
+				let parent = object::from_id(heap, parent).unwrap();
+				let prototype = heap.read(state.edges[2]);
+				if equal(&parent, &prototype) {
+					return instance_finish(heap, job, next, rest, true);
+				}
+				heap.write(state.edges[1], instance_detached(parent));
+			}
+			heap.write(state_id, state);
+			job.edges[STACK] = rest;
+			Ok(())
+		}
+		INSTANCE_WAIT_WALK => {
+			let parent = heap.read(job.edges[STACK]);
+			if crate::class::is_null(parent) {
+				return instance_finish(heap, job, next, rest, false);
+			}
+			let prototype = heap.read(state.edges[2]);
+			if equal(&parent, &prototype) {
+				return instance_finish(heap, job, next, rest, true);
+			}
+			heap.write(state.edges[1], instance_detached(parent));
+			state.data[0] = INSTANCE_WALK;
+			heap.write(state_id, state);
+			job.edges[STACK] = rest;
+			instance_value(heap, job, instruction)
+		}
+		_ => unreachable!(),
+	}
 }
 
 fn start_proxy_prototype_walk(
@@ -7642,6 +7815,24 @@ fn invoke<C>(
 				return Ok(work);
 			}
 			native::create_script_receiver(heap, frame, derived)?;
+			return Ok(work);
+		}
+		Outcome::InstanceCall { constructor, value } => {
+			let next = instruction.edges[0];
+			let rest = job.edges[STACK];
+			let state = start_instance(
+				heap,
+				constructor,
+				value,
+				INSTANCE_ORDINARY,
+				rest,
+			)?;
+			let mut resume = Record::new(Kind::Instruction);
+			resume.data[0] = Op::InstanceOfValue as u8;
+			resume.edges[0] = next;
+			resume.edges[1] = state;
+			job.edges[ACTIVE] = heap.allocate(resume)?;
+			job.edges[NATIVE] = Id::NONE;
 			return Ok(work);
 		}
 		Outcome::StartProxyCall {
@@ -15853,6 +16044,23 @@ fn valid_branch_completion(
 			} else {
 				Op::EnterLoop
 			})
+}
+
+pub(crate) fn valid_instance(heap: &Heap<'_>, record: Record) -> bool {
+	let operand = |index: usize| {
+		heap.get(record.edges[index]).is_some_and(|entry| {
+			entry.kind == Kind::Operand && intrinsic::valid_operand(heap, entry)
+		})
+	};
+	let optional =
+		|index: usize| record.edges[index] == Id::NONE || operand(index);
+	operand(0)
+		&& operand(1)
+		&& optional(2)
+		&& optional(3)
+		&& valid_stack_slot(heap, record.edges[4])
+		&& record.data[0] <= INSTANCE_WAIT_WALK
+		&& record.data[1] <= INSTANCE_FALLBACK
 }
 
 pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {

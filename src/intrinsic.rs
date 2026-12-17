@@ -314,6 +314,7 @@ pub(crate) enum Builtin {
 	ArrayToLocaleString,
 	ObjectToLocaleString,
 	TypedArrayToLocaleString,
+	FunctionHasInstance,
 }
 
 impl Builtin {
@@ -626,6 +627,7 @@ impl Builtin {
 			284 => Self::ArrayToLocaleString,
 			285 => Self::ObjectToLocaleString,
 			286 => Self::TypedArrayToLocaleString,
+			287 => Self::FunctionHasInstance,
 			_ => return None,
 		})
 	}
@@ -690,7 +692,8 @@ impl Builtin {
 		}
 		matches!(
 			self,
-			Self::HasOwnProperty
+			Self::FunctionHasInstance
+				| Self::HasOwnProperty
 				| Self::PropertyIsEnumerable
 				| Self::ObjectToString
 				| Self::FunctionToString
@@ -1049,6 +1052,7 @@ impl Builtin {
 			Self::Proxy => ("Proxy", 2.0),
 			Self::ProxyRevocable => ("revocable", 2.0),
 			Self::ProxyRevoke => ("", 0.0),
+			Self::FunctionHasInstance => ("[Symbol.hasInstance]", 1.0),
 			Self::PromiseElementResolve
 			| Self::PromiseElementReject
 			| Self::PromiseResolveFunction
@@ -1672,37 +1676,6 @@ pub(crate) fn object_tag(heap: &Heap<'_>, value: Record) -> &'static str {
 		_ if callable(value) => "[object Function]",
 		_ => "[object Object]",
 	}
-}
-
-pub(crate) fn builtin_instance(
-	heap: &Heap<'_>,
-	instance: Record,
-	constructor: Record,
-) -> Option<bool> {
-	let matches_tag = |tag| instance.data[0] == tag;
-
-	if constructor.data[0] != BUILTIN_FUNCTION {
-		return None;
-	}
-	Some(match Builtin::from_operand(constructor)? {
-		Builtin::Object
-			if !matches_tag(ORDINARY_OBJECT)
-				&& !matches_tag(PROMISE)
-				&& !matches_tag(ERROR_OBJECT) =>
-		{
-			!matches_tag(MODULE_NAMESPACE)
-		}
-		Builtin::WeakRef => matches_tag(WEAK_REFERENCE),
-		Builtin::FinalizationRegistry => matches_tag(REGISTRY),
-		Builtin::Function => {
-			callable(instance)
-				&& (instance.data[0] != SCRIPT_FUNCTION
-					|| heap.read(instance.edges[1]).data
-						[crate::lexical::FUNCTION_INTRINSIC]
-						== 0)
-		}
-		_ => return None,
-	})
 }
 
 pub(crate) fn detach_receiver(value: &mut Record) {

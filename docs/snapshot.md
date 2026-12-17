@@ -929,6 +929,14 @@ separately. Holes have no item record. A native array append retains
 its unprocessed argument cursor between ticks. Length reduction deletes
 one occupied index per step until the new length can be committed.
 
+## `instanceof` dispatch
+
+Kind 240 stores `Symbol.hasInstance` dispatch state: an operand pair for the
+constructor and value, optional handler or prototype and current prototype
+walk operands, the saved operand-stack continuation in the fifth reference,
+phase at byte 0, and mode at byte 1. Opcode 241 (`InstanceOfValue`) resumes
+property reads, handler calls, and proxy prototype walks.
+
 ## Restoration
 
 Restoration validates the header, lengths, kinds, reference targets and

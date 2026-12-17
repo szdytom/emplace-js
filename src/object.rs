@@ -120,7 +120,7 @@ const STRING_NAMES: &str = match core::str::from_utf8(&STRING_NAMES_BYTES) {
 const STRING_PROTOTYPE_SLOTS: u32 = 3
 	+ (STRING_METHODS.len() + STRING_NAME_BYTES.div_ceil(syntax::CHUNK_BYTES))
 		as u32;
-const FUNCTION_PROTOTYPE_SLOTS: u32 = 33;
+const FUNCTION_PROTOTYPE_SLOTS: u32 = 36;
 const PROMISE_PROTOTYPE_SLOTS: u32 = 12;
 const DATA_VIEW_PROTOTYPE_SLOTS: u32 =
 	12 + 2 * crate::data_view::METHODS.len() as u32;
@@ -499,6 +499,7 @@ pub(crate) fn function_prototype_slots(heap: &Heap<'_>) -> u32 {
 		0
 	} else {
 		FUNCTION_PROTOTYPE_SLOTS
+			+ crate::symbol::well_known_slots(heap, crate::symbol::HAS_INSTANCE)
 			+ OBJECT_PROTOTYPE_SLOTS * u32::from(heap.realm() == Id::NONE)
 			+ builtin_slots(heap)
 	}
@@ -539,20 +540,28 @@ pub(crate) fn function_prototype_intrinsic(
 		1.0,
 	)?;
 	publish_builtin(heap, constructor)?;
-	for (name, builtin) in [
-		("call", intrinsic::Builtin::FunctionCall),
-		("apply", intrinsic::Builtin::FunctionApply),
-		("bind", intrinsic::Builtin::FunctionBind),
-		("toString", intrinsic::Builtin::FunctionToString),
-	] {
-		add_intrinsic_property(
-			heap,
-			prototype,
-			name,
-			intrinsic::callable_value(builtin),
-			WRITABLE | CONFIGURABLE,
-		)?;
-	}
+	add_packed_intrinsics(
+		heap,
+		prototype,
+		[
+			("call", intrinsic::Builtin::FunctionCall),
+			("apply", intrinsic::Builtin::FunctionApply),
+			("bind", intrinsic::Builtin::FunctionBind),
+			("toString", intrinsic::Builtin::FunctionToString),
+		]
+		.into_iter()
+		.map(|(name, builtin)| (name, intrinsic::callable_value(builtin))),
+	)?;
+	let has_instance =
+		crate::symbol::well_known(heap, crate::symbol::HAS_INSTANCE)?;
+	set_data_property(
+		heap,
+		prototype,
+		Id::NONE,
+		PropertyKey::Symbol(has_instance),
+		intrinsic::callable_value(intrinsic::Builtin::FunctionHasInstance),
+		0,
+	)?;
 	let thrower = heap.allocate(intrinsic::callable_value(
 		intrinsic::Builtin::ThrowTypeError,
 	))?;

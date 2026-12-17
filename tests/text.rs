@@ -771,7 +771,16 @@ fn string_raw_reads_fragments_and_converts_substitutions_in_order() {
 		throw 42;
 	"#;
 	let mut memory = [0; 128 * 1024];
-	let mut destination = [0; 128 * 1024];
+	let mut direct = Interpreter::new(&mut memory).unwrap();
+	direct.start_module(source).unwrap();
+	assert_eq!(
+		drive(&mut direct),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+
+	// Leave room for `instanceof` lookups since each restore restarts collection.
+	let mut memory = vec![0; 144 * 1024];
+	let mut destination = vec![0; memory.len()];
 	let mut interpreter = Interpreter::new(&mut memory).unwrap();
 	interpreter.start_module(source).unwrap();
 	for boundary in 0..2500 {
