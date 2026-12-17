@@ -1,7 +1,7 @@
 # npm differential smoke suite
 
 This suite compares the release `ejs` binary with Node.js on small ES module
-scenarios that import eight real, version-pinned npm packages. It is a smoke
+scenarios that import fourteen real, version-pinned npm packages. It is a smoke
 check over ordinary package behavior, not a substitute for the interpreter
 conformance suite.
 
@@ -57,27 +57,37 @@ Current baseline categories:
 | --- | --- | --- |
 | `lodash-host-global-fallback` | `curryRaw.mjs`, `lodashDeep.mjs` | Node.js provides `global`; Emplace JS provides neither `global` nor `self`. `lodash-es` falls back to `Function('return this')()`, which Emplace JS rejects as non-strict generated code with a `SyntaxError`. The separate raw and self-shim scenarios keep this visible: `curry.mjs`, `arity.mjs`, and `lodashDeepSelf.mjs` assign `globalThis.self = globalThis` before a dynamic import and pass. |
 | `node-process-global` | `immerESM.mjs` | Immer's development ESM entry reads Node's `process.env.NODE_ENV` at module top level, which Emplace JS does not define. The production Immer scenarios now match Node.js. |
+| `missing-unescape-global` | `uuidV5.mjs` | uuid v5 converts input strings with the deprecated global `unescape`, which Emplace JS does not define. Node.js provides it; pure UUID operations pass separately. |
+| `yaml-parser-typeerror` | `yamlParse.mjs` | The pinned YAML parser throws a bare `TypeError` in Emplace JS for every non-empty document, while `stringify` matches Node.js. |
 
 ## Scenarios
 
 | Scenario | Package | Check | Baseline |
 | --- | --- | --- | --- |
 | `arity.mjs` | `lodash-es` | Curried function length with default and rest parameters, with self shim | Match |
+| `compareVersions.mjs` | `compare-versions` | Prerelease sorting, build metadata, validation, operators, and ranges | Match |
 | `curry.mjs` | `lodash-es` | Curried addition with self shim | Match |
 | `curryRaw.mjs` | `lodash-es` | Raw static curry import without self shim | Known difference |
 | `date.mjs` | `date-fns` | Direct month addition across leap day | Match |
 | `dateRoot.mjs` | `date-fns` | Package index formatting and month addition in UTC | Match |
 | `decimal.mjs` | `decimal.js` | Decimal addition and square root | Match |
 | `decimalExtra.mjs` | `decimal.js` | Precision 40 `acos` and `ln` | Match |
+| `escapeRegexp.mjs` | `escape-string-regexp` | Metacharacter and hyphen escaping with tokenizer assertions | Match |
+| `fractionArithmetic.mjs` | `fraction.js` | Exact rational parsing, arithmetic, gcd/lcm, and formatting | Match |
 | `immer.mjs` | `immer` | Production `produce` draft update | Match |
-| `immerLoad.mjs` | `immer` | Production ESM entry import | Match |
 | `immerESM.mjs` | `immer` | Development ESM entry import | Known difference |
+| `immerLoad.mjs` | `immer` | Production ESM entry import | Match |
+| `kleurFormat.mjs` | `kleur` | Chained, nested, and disabled ANSI formatting | Match |
 | `lodashDeep.mjs` | `lodash-es` | Raw static `cloneDeep` of a cyclic value | Known difference |
 | `lodashDeepSelf.mjs` | `lodash-es` | `cloneDeep` of a cyclic value with self shim | Match |
 | `marked.mjs` | `marked` | Basic Markdown rendering | Match |
 | `markedGfm.mjs` | `marked` | GFM table, task list, and strikethrough | Match |
 | `mitt.mjs` | `mitt` | Wildcard events and handler removal | Match |
 | `queueIter.mjs` | `yocto-queue` | Enqueue and drain iteration | Match |
+| `uuidPure.mjs` | `uuid` | Validation, version extraction, and parse/stringify boundaries | Match |
+| `uuidV5.mjs` | `uuid` | Deterministic v5 generation from DNS names | Known difference |
+| `yamlParse.mjs` | `yaml` | Document parsing, editing, and multi-document handling | Known difference |
+| `yamlStringify.mjs` | `yaml` | Mapping, sequence, indentation, and quoting output | Match |
 | `zod.mjs` | `zod` | Object schema valid and invalid inputs | Match |
 | `zodAsync.mjs` | `zod` | Async refinement and transformation | Match |
 | `zodRich.mjs` | `zod` | Coercion and nested issue paths | Match |

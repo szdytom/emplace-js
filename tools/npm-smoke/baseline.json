@@ -7,6 +7,12 @@
       "expect": "match"
     },
     {
+      "scenario": "compareVersions.mjs",
+      "packages": ["compare-versions"],
+      "description": "Semver sorting, prerelease and build metadata comparison, strict validation, operators, and range matching.",
+      "expect": "match"
+    },
+    {
       "scenario": "curry.mjs",
       "packages": ["lodash-es"],
       "description": "Curried addition after defining globalThis.self before a dynamic import.",
@@ -51,6 +57,18 @@
       "expect": "match"
     },
     {
+      "scenario": "escapeRegexp.mjs",
+      "packages": ["escape-string-regexp"],
+      "description": "Escaping regex metacharacters and hyphens, round-trip matching, tokenizer construction, and TypeError validation.",
+      "expect": "match"
+    },
+    {
+      "scenario": "fractionArithmetic.mjs",
+      "packages": ["fraction.js"],
+      "description": "Exact rational parsing, arithmetic, simplification, powers, gcd/lcm, and mixed-fraction formatting.",
+      "expect": "match"
+    },
+    {
       "scenario": "immer.mjs",
       "packages": ["immer"],
       "description": "Production Immer produce updates a draft without mutating the base.",
@@ -74,6 +92,12 @@
       "scenario": "immerLoad.mjs",
       "packages": ["immer"],
       "description": "Production Immer ESM entry exposes produce after module evaluation.",
+      "expect": "match"
+    },
+    {
+      "scenario": "kleurFormat.mjs",
+      "packages": ["kleur"],
+      "description": "Chained, nested, and background ANSI formatting plus explicit enable/disable behavior.",
       "expect": "match"
     },
     {
@@ -118,6 +142,46 @@
       "scenario": "queueIter.mjs",
       "packages": ["yocto-queue"],
       "description": "Queue enqueue and drain iterator over 100 values.",
+      "expect": "match"
+    },
+    {
+      "scenario": "uuidPure.mjs",
+      "packages": ["uuid"],
+      "description": "Pure UUID validation, version extraction, parse/stringify round trips, and NIL/MAX boundary handling.",
+      "expect": "match"
+    },
+    {
+      "scenario": "uuidV5.mjs",
+      "packages": ["uuid"],
+      "description": "Deterministic UUID v5 generation from DNS names.",
+      "expect": {
+        "difference": "missing-unescape-global",
+        "reason": "uuid v5 converts input strings with the deprecated global unescape, which Emplace JS does not define; Node.js provides unescape. Pure UUID operations are covered separately by uuidPure.mjs.",
+        "ejs": {
+          "exit": 1,
+          "stdout": "",
+          "stderrFirstLine": "ejs: ReferenceError at scenarios/uuidV5.mjs:4:1"
+        }
+      }
+    },
+    {
+      "scenario": "yamlParse.mjs",
+      "packages": ["yaml"],
+      "description": "YAML document parsing, nested values, document editing, multi-document handling, and round trips.",
+      "expect": {
+        "difference": "yaml-parser-typeerror",
+        "reason": "The pinned YAML parser throws a bare TypeError in Emplace JS for every non-empty document, including scalars, sequences, and maps; Node.js parses them successfully. YAML serialization is covered separately by yamlStringify.mjs.",
+        "ejs": {
+          "exit": 1,
+          "stdout": "",
+          "stderrFirstLine": "ejs: TypeError"
+        }
+      }
+    },
+    {
+      "scenario": "yamlStringify.mjs",
+      "packages": ["yaml"],
+      "description": "Block mapping, sequence, indentation, and quoting output from YAML serialization.",
       "expect": "match"
     },
     {
