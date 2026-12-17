@@ -14,6 +14,7 @@ mod array_length;
 mod array_mutation;
 mod array_output;
 mod array_pop;
+mod array_push;
 mod array_reorder;
 mod array_sort;
 mod array_traversal;
@@ -680,6 +681,7 @@ impl<'mem> Interpreter<'mem> {
 					Kind::UriConversion => uri::valid(&heap, record),
 					Kind::ArrayBuild => array_build::valid(&heap, record),
 					Kind::ArrayMutation => array_mutation::valid(&heap, record),
+					Kind::ArrayPush => array_push::valid(&heap, record),
 					Kind::ArrayReorder => array_reorder::valid(&heap, record),
 					Kind::ArraySort | Kind::ArrayMerge => {
 						array_sort::valid(&heap, record)

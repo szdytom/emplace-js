@@ -1737,10 +1737,17 @@ pub(crate) fn bind_explicit_receiver(
 			if callable(value) { receiver } else { Id::NONE };
 		return;
 	}
+	if builtin == Builtin::ArrayPush {
+		target.edges[SCRIPT_RECEIVER] = if value.data[0] == ARRAY {
+			value.edges[1]
+		} else {
+			receiver
+		};
+		return;
+	}
 	let tag = match builtin {
 		Builtin::WeakDeref => WEAK_REFERENCE,
 		Builtin::Register | Builtin::Unregister => REGISTRY,
-		Builtin::ArrayPush => ARRAY,
 		Builtin::Eval => {
 			target.data[2] = 0;
 			return;
@@ -1928,8 +1935,12 @@ pub(crate) fn valid_operand(heap: &Heap<'_>, operand: Record) -> bool {
 				}
 				Some(Builtin::ArrayPush) => {
 					operand.edges[2] == Id::NONE
-						|| heap.get(operand.edges[2]).is_some_and(|array| {
-							array.kind == crate::heap::Kind::Array
+						|| heap.get(operand.edges[2]).is_some_and(|target| {
+							matches!(
+								target.kind,
+								crate::heap::Kind::Array
+									| crate::heap::Kind::Operand
+							)
 						})
 				}
 				Some(_) => operand.edges[2] == Id::NONE,

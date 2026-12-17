@@ -367,10 +367,11 @@ pub(crate) enum Op {
 	ProxyDefine,
 	ProxyKeys,
 	ForInProxyResult,
+	ArrayPushValue,
 }
 
 impl Op {
-	const ALL: [Self; 239] = [
+	const ALL: [Self; 240] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -610,6 +611,7 @@ impl Op {
 		Self::ProxyDefine,
 		Self::ProxyKeys,
 		Self::ForInProxyResult,
+		Self::ArrayPushValue,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -7314,6 +7316,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::ArrayMutationValue) => {
 						is(record.edges[2], Kind::ArrayMutation)
 					}
+					Some(Op::ArrayPushValue) => {
+						is(record.edges[2], Kind::ArrayPush)
+					}
 					Some(Op::ArrayReorderValue) => {
 						is(record.edges[2], Kind::ArrayReorder)
 					}
@@ -7787,6 +7792,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							| Op::ParseIntRadix
 							| Op::ArrayBuildValue
 							| Op::ArrayMutationValue
+							| Op::ArrayPushValue
 							| Op::ArrayReorderValue
 							| Op::ArraySortValue
 							| Op::ArrayFlattenValue

@@ -1874,3 +1874,121 @@ fn array_is_array_nested_proxy_walk_survives_tiny_budget_snapshots() {
 	}
 	panic!("tiny-budget Array.isArray snapshot test did not finish");
 }
+
+#[test]
+fn generic_push_coerces_length_and_runs_accessors_against_non_arrays() {
+	let source = r#"
+		const push = Array.prototype.push;
+		const trace = [];
+		const receiver = {
+			get length() { trace.push('getLength'); return { valueOf() { trace.push('coerce'); return 1.9; } }; },
+			set length(value) { trace.push('setLength:' + value); this._length = value; },
+			set 1(value) { trace.push('set1:' + value); this.one = value; },
+			set 2(value) { trace.push('set2:' + value); this.two = value; },
+		};
+		if (push.call(receiver, 'a', 'b') !== 3 ||
+		    trace.join(',') !== 'getLength,coerce,set1:a,set2:b,setLength:3' ||
+		    receiver.one !== 'a' || receiver.two !== 'b' || receiver._length !== 3) throw 1;
+		trace.length = 0;
+		const proto = { set 0(value) { trace.push('inherited:' + value); } };
+		const child = Object.create(proto);
+		child.length = { valueOf() { trace.push('valueOf'); return -0.7; } };
+		if (push.call(child, 40) !== 1 || trace.join(',') !== 'valueOf,inherited:40' ||
+		    child.length !== 1 || Object.hasOwn(child, 0)) throw 2;
+		const dynamic = { length: 0, calls: 0,
+			set 0(value) { this.calls++; this.length = 99; },
+		};
+		if (push.call(dynamic, 42) !== 1 || dynamic.calls !== 1 || dynamic.length !== 1) throw 3;
+		const clamped = {};
+		for (const length of [2 ** 53 - 1, 2 ** 53, 2 ** 53 + 2, Infinity]) {
+			clamped.length = length;
+			if (push.call(clamped) !== 2 ** 53 - 1 || clamped.length !== 2 ** 53 - 1) throw 4;
+		}
+		const fixed = { length: 1 };
+		Object.defineProperty(fixed, 2, { value: 33, writable: false, configurable: true });
+		try { push.call(fixed, 'a', 'b'); throw 5; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		if (fixed[1] !== 'a' || fixed[2] !== 33 || fixed.length !== 1) throw 6;
+		const near = { length: 2 ** 53 - 2 };
+		try { push.call(near, 1, 2); throw 7; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		if (Object.hasOwn(near, 9007199254740990) || Object.hasOwn(near, 9007199254740991)) throw 8;
+		if (push.call(true) !== 0 || push.call(false) !== 0 || push.call(42, 'x') !== 1) throw 9;
+		try { push.call('abc'); throw 10; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		try { push.call(Object.freeze({ length: 0 })); throw 11; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		try { push.call({ get length() { throw 12; } }, 1); throw 13; }
+		catch (error) { if (error !== 12) throw error; }
+		try { push.call(null); throw 14; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		const model = {};
+		const expected = {};
+		for (let length = 0; length < 4; length++) {
+			for (let count = 0; count < 3; count++) {
+				const key = length + ':' + count;
+				model.length = length;
+				expected.length = length;
+				const args = [];
+				for (let index = 0; index < count; index++) {
+					const value = key + index;
+					args.push(value);
+					expected[length + index] = value;
+				}
+				expected.length = length + count;
+				if (push.apply(model, args) !== expected.length ||
+				    model.length !== expected.length) throw 15;
+				for (const name of Object.keys(expected)) {
+					if (model[name] !== expected[name]) throw 16;
+				}
+			}
+		}
+		throw 42;
+	"#;
+	let mut memory = vec![0; 256 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	assert_eq!(
+		interpreter.step(2_000_000),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
+fn generic_push_snapshots_at_every_work_step_without_replaying_effects() {
+	let source = r#"
+		const trace = [];
+		const target = {
+			get length() { trace.push('get'); return { valueOf() { trace.push('coerce'); return 0; } }; },
+			set 0(value) { trace.push('set0:' + value); },
+			set 1(value) { trace.push('set1:' + value); },
+			set length(value) { trace.push('length:' + value); },
+		};
+		if (Array.prototype.push.call(target, 'a', 'b') !== 2) throw 1;
+		if (trace.join(',') !== 'get,coerce,set0:a,set1:b,length:2') throw 2;
+		const limit = { length: 2 ** 53 - 1, get 9007199254740991() { trace.push('getHigh'); throw 3; } };
+		try { Array.prototype.push.call(limit, null); throw 4; }
+		catch (error) { if (!(error instanceof TypeError) || trace.includes('getHigh')) throw error; }
+		throw 42;
+	"#;
+	let mut memory = vec![0; 128 * 1024];
+	let mut destination = vec![0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in 0..20000 {
+		let status = interpreter.step(1);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected, "boundary {boundary}");
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("generic push did not finish");
+}

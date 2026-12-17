@@ -268,6 +268,7 @@ All payload integers are unsigned unless otherwise specified.
 | 234 | Proxy property definition | Original object, key, descriptor fields, optional Proxy target, optional target descriptor | Reflect flag at 0 |
 | 235 | Proxy own keys | Original Proxy, target, optional trap result array, optional target keys or filtered result, cursor | Enumeration mode at 0, target extensibility at 1 |
 | 236 | Proxy own-key cursor | Optional current item, comparison item, and required key list | |
+| 237 | Array push | Receiver operand, current argument cursor, pending length slot, count cursor | Phase at 0, 64-bit length at 8, 64-bit argument count at 16 |
 
 ## Evaluation state
 

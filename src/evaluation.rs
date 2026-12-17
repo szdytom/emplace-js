@@ -7206,10 +7206,15 @@ fn attach_receiver(
 		receiver.edges[0] = Id::NONE;
 		intrinsic::detach_receiver(&mut receiver);
 		value.edges[intrinsic::SCRIPT_RECEIVER] = heap.allocate(receiver)?;
-	} else if intrinsic::uses_array_receiver(*value)
-		&& receiver.data[0] == intrinsic::ARRAY
-	{
-		value.edges[intrinsic::SCRIPT_RECEIVER] = receiver.edges[1];
+	} else if intrinsic::uses_array_receiver(*value) {
+		if receiver.data[0] == intrinsic::ARRAY {
+			value.edges[intrinsic::SCRIPT_RECEIVER] = receiver.edges[1];
+		} else {
+			receiver.edges[0] = Id::NONE;
+			intrinsic::detach_receiver(&mut receiver);
+			value.edges[intrinsic::SCRIPT_RECEIVER] =
+				heap.allocate(receiver)?;
+		}
 	}
 	Ok(())
 }
@@ -9236,6 +9241,41 @@ fn invoke<C>(
 					return Ok(work);
 				}
 				Step::Pending => return Ok(work),
+				Step::Done(value) => {
+					job.edges[STACK] = native::push_operand(
+						heap,
+						frame,
+						job.edges[STACK],
+						value,
+					);
+					job.edges[ACTIVE] = instruction.edges[0];
+				}
+			}
+		}
+		Outcome::StartArrayPush {
+			receiver,
+			arguments,
+		} => {
+			let state = crate::array_push::start(heap, receiver, arguments)?;
+			native::set_builtin_cursor(heap, frame, state);
+			return Ok(work);
+		}
+		Outcome::StepArrayPush(state) => {
+			use crate::array_push::{self, Step};
+			match array_push::step(heap, state) {
+				Step::Pending => return Ok(work),
+				Step::Request(request) => {
+					request_array_like(
+						heap,
+						job,
+						frame,
+						state,
+						Op::ArrayPushValue,
+						request,
+					)?;
+					return Ok(work);
+				}
+				Step::TypeError => raise_runtime(heap, job, TYPE),
 				Step::Done(value) => {
 					job.edges[STACK] = native::push_operand(
 						heap,
@@ -13231,6 +13271,14 @@ fn execute(
 		}
 		Op::ArrayMutationValue => {
 			job.edges[STACK] = crate::array_mutation::receive(
+				heap,
+				instruction.edges[2],
+				job.edges[STACK],
+			);
+			job.edges[NATIVE] = instruction.edges[1];
+		}
+		Op::ArrayPushValue => {
+			job.edges[STACK] = crate::array_push::receive(
 				heap,
 				instruction.edges[2],
 				job.edges[STACK],

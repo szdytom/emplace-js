@@ -262,6 +262,7 @@ pub(crate) enum Kind {
 	ProxyDefine = 234,
 	ProxyKeys = 235,
 	ProxyKeysCursor = 236,
+	ArrayPush = 237,
 }
 
 impl Kind {
@@ -503,6 +504,7 @@ impl Kind {
 			234 => Self::ProxyDefine,
 			235 => Self::ProxyKeys,
 			236 => Self::ProxyKeysCursor,
+			237 => Self::ArrayPush,
 			_ => return None,
 		})
 	}

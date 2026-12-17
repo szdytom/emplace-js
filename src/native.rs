@@ -724,6 +724,11 @@ pub(crate) enum Outcome {
 		prepared_copy: bool,
 	},
 	StepArrayMutation(Id),
+	StartArrayPush {
+		receiver: Record,
+		arguments: Id,
+	},
+	StepArrayPush(Id),
 	StartArrayReorder {
 		method: Builtin,
 		receiver: Record,
@@ -3308,6 +3313,16 @@ pub(crate) fn step<C>(
 			}
 			Builtin::Array | Builtin::ArrayPush => {
 				let constructor = frame_builtin(frame) == Some(Builtin::Array);
+				if !constructor
+					&& heap
+						.get(frame.edges[NAME_CURSOR])
+						.is_some_and(|cursor| cursor.kind == Kind::ArrayPush)
+				{
+					return (
+						Outcome::StepArrayPush(frame.edges[NAME_CURSOR]),
+						1,
+					);
+				}
 				if frame.data[LOOKUP_GLOBALS] == 0 {
 					if constructor {
 						let args = frame.edges[ARGUMENTS];
@@ -3335,10 +3350,22 @@ pub(crate) fn step<C>(
 							1,
 						);
 					}
-					if frame.edges[GLOBAL] == Id::NONE {
+					let Some(target) = heap.get(frame.edges[GLOBAL]) else {
 						return (Outcome::NotCallable, 1);
+					};
+					if target.kind != Kind::Array {
+						if object::is_nullish(target) {
+							return (Outcome::NotCallable, 1);
+						}
+						return (
+							Outcome::StartArrayPush {
+								receiver: target,
+								arguments: frame.edges[ARGUMENTS],
+							},
+							1,
+						);
 					}
-					if !array::length_writable(heap.read(frame.edges[GLOBAL])) {
+					if !array::length_writable(target) {
 						return (Outcome::NotCallable, 1);
 					}
 					frame.edges[NAME_CURSOR] = frame.edges[ARGUMENTS];
@@ -5467,6 +5494,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								|| object::valid_constructor_reference(heap, record.edges[GLOBAL])
 						} else if object_method {
 							optional(record.edges[GLOBAL], Kind::Operand)
+						} else if phase == INVOKE_BUILTIN && matches!(builtin, Some(Builtin::ArrayPush)) {
+							record.edges[GLOBAL] == Id::NONE
+								|| is(record.edges[GLOBAL], Kind::Array)
+								|| optional(record.edges[GLOBAL], Kind::Operand)
 						} else if phase == INVOKE_BUILTIN && matches!(builtin, Some(Builtin::Array)) && record.data[LOOKUP_GLOBALS] != 0 {
 							is(record.edges[GLOBAL], Kind::Array)
 						} else if phase == INVOKE_BUILTIN
@@ -5689,6 +5720,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						if matches!(builtin, Some(Builtin::ArrayFlat | Builtin::ArrayFlatMap)) =>
 					{
 						optional(record.edges[NAME_CURSOR], Kind::ArrayFlatten)
+					}
+					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::ArrayPush)) => {
+						let cursor = record.edges[NAME_CURSOR];
+						cursor == Id::NONE
+							|| is(cursor, Kind::ArrayPush)
+							|| optional(cursor, Kind::Operand)
 					}
 					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::ArrayFrom | Builtin::ArrayOf)) => {
 						optional(record.edges[NAME_CURSOR], Kind::ArrayBuild)
