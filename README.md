@@ -64,12 +64,14 @@ some exclusions, including `Intl`, shared memory, and legacy web features.
 
 The [recorded Test262 run](docs/test262.md) at `d6cdfc8` passed 36,595 of
 38,501 in-scope cases (95.05%). The report lists exclusions, failures, and
-unverified cases. Known differences include regular expression lookbehind,
-array detection through proxies, and arrow function lengths.
+unverified cases. Known gaps include regular expression lookbehind and
+`TypedArray.from`. Use the [targeted recheck tool](tools/recheck-test262-script-failures.py)
+to rerun historical script failures against a local build.
 
 To compare the [examples](ejs/examples/) with Node.js, build the shell as
-above and run `./ejs/examples/compare.sh ./target/release/ejs`. Some examples
-intentionally demonstrate these differences.
+above and run `./ejs/examples/compare.sh ./target/release/ejs`. The
+[npm smoke suite](tools/npm-smoke/) compares scenarios from eight pinned
+packages against Node.js and tracks known host differences.
 
 ## Development
 
