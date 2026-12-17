@@ -102,7 +102,14 @@ fn diagnostic(
 	let start = start.replace('\t', "    ");
 	let end = end.replace('\t', "    ");
 	let pad = " ".repeat(start.width());
-	format!("{label} at {file}{line}:{col}\n{start}{end}\n{pad}^")
+	let note = if label == "SyntaxError" {
+		vm.failed_syntax_message()
+			.map(|message| format!(": {message}"))
+			.unwrap_or_default()
+	} else {
+		String::new()
+	};
+	format!("{label} at {file}{line}:{col}{note}\n{start}{end}\n{pad}^")
 }
 
 fn drive(

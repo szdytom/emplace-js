@@ -929,11 +929,12 @@ impl Task {
 pub(crate) enum CompileStep {
 	Running,
 	Finished(Id),
-	Syntax(u32),
+	Syntax(u32, syntax::Failure),
 }
 
 enum CompileError {
 	Syntax(u32),
+	Expected(u32, Token),
 	Memory(MemoryError),
 }
 
@@ -1086,7 +1087,10 @@ pub(crate) fn step(
 					return Ok(CompileStep::Running);
 				}
 				private_names::Check::Invalid(offset) => {
-					return Ok(CompileStep::Syntax(offset));
+					return Ok(CompileStep::Syntax(
+						offset,
+						syntax::Failure::NONE,
+					));
 				}
 				private_names::Check::Done => {}
 			}
@@ -1099,7 +1103,14 @@ pub(crate) fn step(
 			compiler.heap.write(id, compiler.state);
 			Ok(CompileStep::Running)
 		}
-		Err(CompileError::Syntax(offset)) => Ok(CompileStep::Syntax(offset)),
+		Err(CompileError::Syntax(offset)) => {
+			let failure = compiler.failure(offset, None);
+			Ok(CompileStep::Syntax(offset, failure))
+		}
+		Err(CompileError::Expected(offset, expected)) => {
+			let failure = compiler.failure(offset, Some(expected));
+			Ok(CompileStep::Syntax(offset, failure))
+		}
 		Err(CompileError::Memory(error)) => Err(error),
 	}
 }
@@ -1121,10 +1132,101 @@ impl Compiler<'_, '_> {
 	fn expect(&mut self, expected: Token) -> Result<(), CompileError> {
 		let token = self.token();
 		if token.data[0] != expected as u8 {
-			return Err(CompileError::Syntax(token.word(4)));
+			return Err(CompileError::Expected(token.word(4), expected));
 		}
 		self.consume(token);
 		Ok(())
+	}
+
+	fn failure(&self, offset: u32, expected: Option<Token>) -> syntax::Failure {
+		use syntax::Failure;
+		let token = self.token();
+		let kind = Token::decode(token.data[0]);
+		if let Some(expected) = expected {
+			return Failure::new(syntax::EXPECTED, expected as u8);
+		}
+		let same_token = offset == token.word(4);
+		let top = self.heap.get(self.state.edges[TOP]);
+		let task = top.and_then(|record| {
+			Task::decode(record.data[0]).map(|task| (task, record.data[1]))
+		});
+		if let Some((task, _)) = task {
+			if task == Task::RegExpLiteral {
+				return Failure::new(syntax::INVALID_REGEXP, 0);
+			}
+			if matches!(task, Task::StringLiteral | Task::TemplateSegment) {
+				return Failure::new(syntax::INVALID_STRING, 0);
+			}
+		}
+		if !same_token {
+			return Failure::NONE;
+		}
+		let closing = matches!(
+			kind,
+			Some(Token::RightParen | Token::RightBrace | Token::RightBracket)
+		);
+		let starts_statement = task
+			.is_some_and(|(task, _)| task != Task::Expression)
+			|| top.is_some_and(|record| {
+				self.heap.get(record.edges[0]).is_some_and(|record| {
+					Task::decode(record.data[0]) == Some(Task::Terminator)
+				})
+			});
+		if closing && starts_statement {
+			return Failure::new(
+				syntax::UNEXPECTED_CLOSING,
+				kind.map_or(0, |kind| kind as u8),
+			);
+		}
+		if let Some((task, arg)) = task {
+			if task == Task::DeclarationValue
+				&& arg & lexical::CONSTANT != 0
+				&& kind != Some(Token::Assign)
+			{
+				return Failure::new(syntax::CONST_INITIALIZER, 0);
+			}
+			if task == Task::DeclarationName
+				&& !kind.is_some_and(|kind| kind.identifier_name())
+			{
+				return Failure::new(syntax::MISSING_BINDING, 0);
+			}
+			if task == Task::Expression
+				&& matches!(
+					kind,
+					Some(
+						Token::End
+							| Token::Semicolon
+							| Token::Comma
+							| Token::Colon
+							| Token::RightParen
+							| Token::RightBrace
+							| Token::RightBracket
+					)
+				) {
+				return Failure::new(syntax::MISSING_EXPRESSION, 0);
+			}
+		}
+		if closing {
+			return Failure::new(
+				syntax::UNEXPECTED_CLOSING,
+				kind.map_or(0, |kind| kind as u8),
+			);
+		}
+		if kind == Some(Token::End) {
+			return Failure::new(syntax::UNEXPECTED_END, 0);
+		}
+		if let Some(kind) = kind
+			&& !kind.spelling().is_empty()
+			&& !matches!(
+				kind,
+				Token::Name
+					| Token::Number
+					| Token::String
+					| Token::PrivateName
+			) {
+			return Failure::new(syntax::UNEXPECTED_TOKEN, kind as u8);
+		}
+		Failure::NONE
 	}
 
 	fn push(&mut self, task: Task, arg: u8) -> Result<(), MemoryError> {

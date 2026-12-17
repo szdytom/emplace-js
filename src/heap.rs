@@ -611,6 +611,7 @@ pub(crate) struct Heap<'mem> {
 	phase: Phase,
 	weak_entries: u32,
 	ephemeron_changed: bool,
+	syntax_failure: Option<(u32, u8, u8)>,
 }
 
 impl<'mem> Heap<'mem> {
@@ -640,6 +641,7 @@ impl<'mem> Heap<'mem> {
 			phase: Phase::Idle,
 			weak_entries: 0,
 			ephemeron_changed: false,
+			syntax_failure: None,
 		})
 	}
 
@@ -666,11 +668,29 @@ impl<'mem> Heap<'mem> {
 			phase: self.phase,
 			weak_entries: self.weak_entries,
 			ephemeron_changed: self.ephemeron_changed,
+			syntax_failure: self.syntax_failure,
 		}
 	}
 
 	pub(crate) fn limit(&self) -> u32 {
 		self.limit
+	}
+	pub(crate) fn set_syntax_failure(
+		&mut self,
+		offset: u32,
+		reason: u8,
+		detail: u8,
+	) {
+		self.syntax_failure = Some((offset, reason, detail));
+	}
+
+	pub(crate) fn clear_syntax_failure(&mut self) {
+		self.syntax_failure = None;
+	}
+
+	#[cfg(feature = "std")]
+	pub(crate) fn syntax_failure(&self) -> Option<(u32, u8, u8)> {
+		self.syntax_failure
 	}
 
 	pub(crate) fn end(&self) -> u32 {

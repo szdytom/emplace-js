@@ -188,7 +188,83 @@ pub(crate) enum Token {
 	RegExp,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Failure {
+	pub reason: u8,
+	pub detail: u8,
+}
+
+impl Failure {
+	pub(crate) const NONE: Self = Self {
+		reason: 0,
+		detail: 0,
+	};
+
+	pub(crate) const fn new(reason: u8, detail: u8) -> Self {
+		Self { reason, detail }
+	}
+}
+
+pub(crate) const MISSING_EXPRESSION: u8 = 1;
+pub(crate) const CONST_INITIALIZER: u8 = 2;
+pub(crate) const MISSING_BINDING: u8 = 3;
+pub(crate) const UNEXPECTED_CLOSING: u8 = 4;
+pub(crate) const INVALID_TOKEN: u8 = 5;
+pub(crate) const EXPECTED: u8 = 6;
+pub(crate) const UNTERMINATED_STRING: u8 = 7;
+pub(crate) const UNTERMINATED_TEMPLATE: u8 = 8;
+pub(crate) const UNTERMINATED_COMMENT: u8 = 9;
+pub(crate) const UNEXPECTED_END: u8 = 10;
+pub(crate) const INVALID_NUMBER: u8 = 11;
+pub(crate) const INVALID_IDENTIFIER: u8 = 12;
+pub(crate) const INVALID_REGEXP: u8 = 13;
+pub(crate) const UNTERMINATED_REGEXP: u8 = 14;
+pub(crate) const INVALID_STRING: u8 = 15;
+pub(crate) const UNEXPECTED_TOKEN: u8 = 16;
+
 impl Token {
+	pub(crate) fn spelling(self) -> &'static str {
+		match self {
+			Self::End => "end of input",
+			Self::String => "string",
+			Self::LeftParen => "(",
+			Self::RightParen => ")",
+			Self::LeftBrace => "{",
+			Self::RightBrace => "}",
+			Self::Semicolon => ";",
+			Self::Comma => ",",
+			Self::Dot => ".",
+			Self::Colon => ":",
+			Self::Question => "?",
+			Self::Assign => "=",
+			Self::LeftBracket => "[",
+			Self::RightBracket => "]",
+			Self::While => "while",
+			Self::If => "if",
+			Self::Else => "else",
+			Self::For => "for",
+			Self::Do => "do",
+			Self::Function => "function",
+			Self::Class => "class",
+			Self::Switch => "switch",
+			Self::Case => "case",
+			Self::Default => "default",
+			Self::Try => "try",
+			Self::Catch => "catch",
+			Self::Finally => "finally",
+			Self::Return => "return",
+			Self::Throw => "throw",
+			Self::Break => "break",
+			Self::Continue => "continue",
+			Self::Var => "var",
+			Self::Let => "let",
+			Self::Const => "const",
+			Self::Name => "name",
+			Self::Number => "number",
+			_ => "",
+		}
+	}
+
 	const ALL: [Self; 106] = [
 		Self::End,
 		Self::Name,
@@ -447,6 +523,40 @@ pub(crate) enum LexStep {
 	Running,
 	Finished(Id),
 	Syntax(u32),
+}
+
+pub(crate) fn lex_failure(heap: &Heap<'_>, id: Id, json: bool) -> Failure {
+	let Some(state) = heap.get(id) else {
+		return Failure::NONE;
+	};
+	let mode = state.data[MODE];
+	let input = peek(heap, &state);
+	match mode {
+		SINGLE_QUOTE | DOUBLE_QUOTE | SINGLE_ESCAPE | DOUBLE_ESCAPE
+		| TEMPLATE | TEMPLATE_ESCAPE => {
+			if matches!(mode, TEMPLATE | TEMPLATE_ESCAPE) {
+				Failure::new(UNTERMINATED_TEMPLATE, 0)
+			} else {
+				Failure::new(UNTERMINATED_STRING, 0)
+			}
+		}
+		BLOCK_COMMENT | COMMENT_STAR => Failure::new(UNTERMINATED_COMMENT, 0),
+		DECIMAL | RADIX_INTEGER => Failure::new(INVALID_NUMBER, 0),
+		mode if (regexp::BODY..=regexp::FLAGS).contains(&mode) => {
+			if input.is_none() {
+				Failure::new(UNTERMINATED_REGEXP, 0)
+			} else {
+				Failure::new(INVALID_REGEXP, 0)
+			}
+		}
+		IDENTIFIER | COPY_PREFIX..=ESCAPE_BRACED => {
+			Failure::new(INVALID_IDENTIFIER, 0)
+		}
+		SCAN if json => Failure::new(INVALID_TOKEN, 0),
+		SCAN => Failure::new(INVALID_TOKEN, 0),
+		PUNCTUATOR => Failure::new(INVALID_TOKEN, 0),
+		_ => Failure::NONE,
+	}
 }
 
 pub(crate) fn store_source(

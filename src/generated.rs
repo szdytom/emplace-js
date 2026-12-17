@@ -298,7 +298,7 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 		}
 		COMPILE => match compiler::step(heap, active)? {
 			CompileStep::Running => {}
-			CompileStep::Syntax(offset) => return Ok(Step::Invalid(offset)),
+			CompileStep::Syntax(offset, _) => return Ok(Step::Invalid(offset)),
 			CompileStep::Finished(code) => {
 				let mut owner = heap.read(state.edges[OWNER]);
 				owner.edges[1] = code;

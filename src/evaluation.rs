@@ -7,6 +7,8 @@ use crate::linking::{self, LinkStep};
 use crate::module::{self, ModuleId};
 use crate::native::{self, HostTick, NativeBinding, Outcome};
 use crate::object::{self, PropertyKey};
+#[cfg(feature = "std")]
+use crate::syntax::Token;
 use crate::syntax::{self, LexStep};
 use crate::{
 	Interpreter, MemoryError, ObjectError, ObjectHandle, ScriptError,
@@ -210,6 +212,66 @@ impl Interpreter<'_> {
 			next = chunk.edges[0];
 		}
 		Some((module, String::from_utf8(source).ok()?))
+	}
+
+	/// Describes a parse failure recorded by the current job, when reliable.
+	#[cfg(feature = "std")]
+	pub fn failed_syntax_message(&self) -> Option<String> {
+		let (offset, reason, detail) = self.heap.syntax_failure()?;
+		let job = self.heap.get(self.heap.read(self.root).edges[JOB])?;
+		if job.data[0] != SYNTAX || job.word(4) != offset {
+			return None;
+		}
+		let (_, source) = self.failed_source()?;
+		let character = source
+			.get(offset as usize..)
+			.and_then(|rest| rest.chars().next());
+		let token = Token::decode(detail);
+		let spelling = token
+			.map(Token::spelling)
+			.filter(|spelling| !spelling.is_empty());
+		Some(match reason {
+			syntax::MISSING_EXPRESSION => "missing expression".into(),
+			syntax::CONST_INITIALIZER => {
+				"missing initializer in const declaration".into()
+			}
+			syntax::MISSING_BINDING => "expected a binding name".into(),
+			syntax::UNEXPECTED_CLOSING => format!(
+				"unexpected closing delimiter '{}'",
+				character.unwrap_or('?')
+			),
+			syntax::INVALID_TOKEN => match character {
+				Some(character) => format!("invalid character '{character}'"),
+				None => "invalid token".into(),
+			},
+			syntax::EXPECTED => {
+				let spelling = spelling?;
+				if offset as usize >= source.len() {
+					format!("unexpected end of input, expected '{spelling}'")
+				} else {
+					format!("expected '{spelling}'")
+				}
+			}
+			syntax::UNTERMINATED_STRING => "unterminated string literal".into(),
+			syntax::UNTERMINATED_TEMPLATE => {
+				"unterminated template literal".into()
+			}
+			syntax::UNTERMINATED_COMMENT => "unterminated block comment".into(),
+			syntax::UNEXPECTED_END => "unexpected end of input".into(),
+			syntax::INVALID_NUMBER => "invalid numeric literal".into(),
+			syntax::INVALID_IDENTIFIER => {
+				"invalid identifier or escape sequence".into()
+			}
+			syntax::INVALID_REGEXP => "invalid regular expression".into(),
+			syntax::UNTERMINATED_REGEXP => {
+				"unterminated regular expression".into()
+			}
+			syntax::INVALID_STRING => "invalid string literal".into(),
+			syntax::UNEXPECTED_TOKEN => {
+				format!("unexpected token '{}'", spelling?)
+			}
+			_ => return None,
+		})
 	}
 
 	/// Reads a thrown string or an error's own string `message` without
@@ -471,6 +533,7 @@ pub(crate) fn start(
 		return Err(StartError::Busy);
 	}
 
+	heap.clear_syntax_failure();
 	let graph_id = root.edges[module::GRAPH];
 	let mut graph = heap
 		.get(graph_id)
@@ -1420,7 +1483,15 @@ fn advance<C>(
 				};
 				job.data[0] = COMPILE;
 			}
-			LexStep::Syntax(offset) => syntax_error(job, offset),
+			LexStep::Syntax(offset) => {
+				let failure = syntax::lex_failure(
+					heap,
+					job.edges[ACTIVE],
+					heap.read(job.edges[CODE]).data[JSON_SOURCE] != 0,
+				);
+				heap.set_syntax_failure(offset, failure.reason, failure.detail);
+				syntax_error(job, offset);
+			}
 		},
 		COMPILE => match compiler::step(heap, job.edges[ACTIVE])? {
 			CompileStep::Running => {}
@@ -1432,7 +1503,10 @@ fn advance<C>(
 				job.edges[ACTIVE] = code;
 				job.data[0] = LINK_PREPARE;
 			}
-			CompileStep::Syntax(offset) => syntax_error(job, offset),
+			CompileStep::Syntax(offset, failure) => {
+				heap.set_syntax_failure(offset, failure.reason, failure.detail);
+				syntax_error(job, offset);
+			}
 		},
 		LINK_PREPARE => {
 			let pc = job.edges[ACTIVE];

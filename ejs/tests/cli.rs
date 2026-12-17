@@ -122,11 +122,11 @@ fn diagnostics_count_characters_and_align_the_caret() {
 fn diagnostics_hide_expression_wrappers() {
 	assert_eq!(
 		run(&["-p", "1 +"], "", false).1,
-		"ejs: SyntaxError at 1:4\n1 +\n   ^\n"
+		"ejs: SyntaxError at 1:4: missing expression\n1 +\n   ^\n"
 	);
 	assert_eq!(
 		run(&["-i"], "  missing\nconst a\n", true).1,
-		"ReferenceError at 1:3\n  missing\n  ^\nSyntaxError at 1:8\nconst a\n       ^\n"
+		"ReferenceError at 1:3\n  missing\n  ^\nSyntaxError at 1:8: missing initializer in const declaration\nconst a\n       ^\n"
 	);
 }
 
@@ -135,7 +135,9 @@ fn diagnostics_follow_static_imports() {
 	let path = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/regex.mjs");
 	let err = run(&["-e", &format!("import '{path}';")], "", false).1;
 	assert!(
-		err.contains("regex.mjs:2:26\nconst prices = log.match("),
+		err.contains(
+			"regex.mjs:2:26: invalid regular expression\nconst prices = log.match("
+		),
 		"{err}"
 	);
 	assert!(err.ends_with("\n                         ^\n"));
@@ -145,4 +147,70 @@ fn diagnostics_follow_static_imports() {
 fn dispatch_example_selects_arguments_by_function_length() {
 	let path = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/dispatch.mjs");
 	assert_eq!(run(&[path], "", true).0, "1 20\n2 13\n0 2\n");
+}
+
+#[test]
+fn syntax_diagnostics_explain_reliable_parse_failures() {
+	for (source, expected) in [
+		(
+			"const a",
+			"ejs: SyntaxError at 1:8: missing initializer in const declaration\nconst a\n       ^\n",
+		),
+		(
+			"let x = ;",
+			"ejs: SyntaxError at 1:9: missing expression\nlet x = ;\n        ^\n",
+		),
+		(
+			"}",
+			"ejs: SyntaxError at 1:1: unexpected closing delimiter '}'\n}\n^\n",
+		),
+		(
+			"@",
+			"ejs: SyntaxError at 1:1: invalid character '@'\n@\n^\n",
+		),
+		(
+			"(1",
+			"ejs: SyntaxError at 1:3: unexpected end of input, expected ')'\n(1\n  ^\n",
+		),
+		(
+			"\"abc",
+			"ejs: SyntaxError at 1:1: unterminated string literal\n\"abc\n^\n",
+		),
+		(
+			"/*",
+			"ejs: SyntaxError at 1:1: unterminated block comment\n/*\n^\n",
+		),
+		(
+			"0x",
+			"ejs: SyntaxError at 1:1: invalid numeric literal\n0x\n^\n",
+		),
+		(
+			"\"中🌏\"; 1 +",
+			"ejs: SyntaxError at 1:10: missing expression\n\"中🌏\"; 1 +\n           ^\n",
+		),
+	] {
+		assert_eq!(run(&["-e", source], "", false).1, expected, "{source}");
+	}
+}
+
+#[test]
+fn syntax_diagnostics_follow_nested_imports_and_repl_submissions() {
+	let path =
+		concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/bad-import.mjs");
+	let err = run(&["-e", &format!("import '{path}';")], "", false).1;
+	assert!(
+		err.contains(
+			"bad-syntax.mjs:1:8: missing initializer in const declaration\nconst a\n       ^\n"
+		),
+		"{err}"
+	);
+	let (_, err) = run(
+		&["-i"],
+		"const a\n1 +\n)\n@\nprint('still valid')\n.exit\n",
+		true,
+	);
+	assert_eq!(
+		err,
+		"SyntaxError at 1:8: missing initializer in const declaration\nconst a\n       ^\nSyntaxError at 1:4: missing expression\n1 +\n   ^\nSyntaxError at 1:1: unexpected closing delimiter ')'\n)\n^\nSyntaxError at 1:1: invalid character '@'\n@\n^\n"
+	);
 }
