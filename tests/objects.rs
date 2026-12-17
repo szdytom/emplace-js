@@ -3698,6 +3698,86 @@ fn json_stringify_resumes_ordinary_proxy_key_enumeration_and_traps() {
 }
 
 #[test]
+fn json_stringify_resumes_proxy_array_values_with_length_and_index_traps() {
+	let mut memory = vec![0; 512 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(r#"
+		const check = (ok, stage) => { if (!ok) throw stage; };
+		const log = [];
+		const target = [1, 2];
+		const proxy = new Proxy(target, {
+			get(t, key, receiver) {
+				log.push('get:' + String(key));
+				return Reflect.get(t, key, receiver);
+			},
+			getOwnPropertyDescriptor(t, key) {
+				log.push('gopd:' + String(key));
+				return Reflect.getOwnPropertyDescriptor(t, key);
+			},
+			ownKeys(t) { log.push('ownKeys'); return Reflect.ownKeys(t); }
+		});
+		check(JSON.stringify(proxy) === '[1,2]', 1);
+		check(log.join(',') === 'get:toJSON,get:length,get:0,get:1', 2);
+		const custom = new Proxy([], {
+			get(_t, key) { if (key === 'length') return 2; return Number(key); }
+		});
+		check(JSON.stringify(custom) === '[0,1]', 3);
+		check(JSON.stringify([[new Proxy(new Proxy(custom, {}), {})]]) === '[[[0,1]]]', 4);
+		check(JSON.stringify(proxy, null, 2) === '[\n  1,\n  2\n]', 5);
+		check(JSON.stringify({ a: new Proxy([{ x: 1 }], {}) }) === '{"a":[{"x":1}]}', 6);
+		const lengthError = new Error('length');
+		try {
+			JSON.stringify(new Proxy([], { get(_t, k) { if (k === 'length') throw lengthError; } }));
+			throw 7;
+		} catch (error) { check(error === lengthError, 8); }
+		const indexError = new Error('index');
+		try {
+			JSON.stringify({ key: new Proxy([1], {
+				get(t, k, r) { if (k === '0') throw indexError; return Reflect.get(t, k, r); }
+			}) });
+			throw 9;
+		} catch (error) { check(error === indexError, 10); }
+		const conversionError = new Error('primitive');
+		try {
+			JSON.stringify(new Proxy([], {
+				get(_t, k) { if (k === 'length') return { valueOf() { throw conversionError; } }; }
+			}));
+			throw 11;
+		} catch (error) { check(error === conversionError, 12); }
+		const revoked = Proxy.revocable([1], {});
+		revoked.revoke();
+		try { JSON.stringify(revoked.proxy); throw 13; }
+		catch (error) { check(error instanceof TypeError, 14); }
+		const innerRevoked = Proxy.revocable([1], {});
+		const outer = new Proxy(innerRevoked.proxy, {});
+		innerRevoked.revoke();
+		try { JSON.stringify(outer); throw 15; }
+		catch (error) { check(error instanceof TypeError, 16); }
+		const cyclicTarget = [];
+		const cyclic = new Proxy(cyclicTarget, {});
+		cyclicTarget.push(cyclic);
+		try { JSON.stringify(cyclic); throw 17; }
+		catch (error) { check(error instanceof TypeError, 18); }
+		check(JSON.stringify(new Proxy({ a: 1 }, {})) === '{"a":1}', 19);
+		throw 42;
+	"#).unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for _ in 0..6000 {
+		let status = interpreter.step(13);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &image).unwrap();
+	}
+	panic!("JSON.stringify proxy array serialization did not finish");
+}
+
+#[test]
 fn for_in_resumes_proxy_own_keys_and_walks_proxy_prototypes() {
 	let mut memory = vec![0; 256 * 1024];
 	let mut destination = vec![0; memory.len()];

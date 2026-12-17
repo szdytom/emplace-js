@@ -45,6 +45,8 @@ const REPLACE: u8 = 11;
 const INDENT_VALUE: u8 = 12;
 const INDENT_CLOSE: u8 = 13;
 const PROXY_KEYS: u8 = 14;
+const RESOLVE_ARRAY: u8 = 15;
+const CONTAINER_ARRAY: usize = 2;
 
 pub(crate) enum Step {
 	Pending,
@@ -298,6 +300,7 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 		.get(entry.edges[VALUE])
 		.unwrap_or_else(|| Record::new(Kind::Operand));
 	let cursor = entry.edges[CURSOR];
+	let subtask = entry.edges[SUBTASK];
 	match entry.data[0] {
 		READ_VALUE => {
 			let parent = heap.read(entry.edges[PARENT]);
@@ -361,7 +364,7 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 		}
 		INDENT_CLOSE => {
 			if write_indent(heap, writer, state, &mut entry)? {
-				let mark = if value.data[0] == intrinsic::ARRAY {
+				let mark = if entry.data[CONTAINER_ARRAY] != 0 {
 					b"]"
 				} else {
 					b"}"
@@ -470,13 +473,48 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 				heap.require(2)?;
 				text::write_ascii(heap, writer, b"[")?;
 				entry.data[0] = ARRAY_ITEMS;
+				entry.data[CONTAINER_ARRAY] = 1;
 				entry.edges[SUBTASK] =
-					apply_arguments::start_sequence(heap, value, Mode::Join)?;
+					apply_arguments::start_sequence(heap, value, Mode::Json)?;
 			} else if list != Id::NONE {
 				text::write_ascii(heap, writer, b"{")?;
 				entry.data[0] = OBJECT_VALUE;
+				entry.data[CONTAINER_ARRAY] = 0;
 				entry.edges[CURSOR] = array::first_item(heap.read(list));
 			} else if value.data[0] == intrinsic::PROXY {
+				heap.require(1)?;
+				entry.data[0] = RESOLVE_ARRAY;
+				entry.data[CONTAINER_ARRAY] = 0;
+				entry.edges[SUBTASK] = value.edges[1];
+			} else {
+				heap.require(3)?;
+				text::write_ascii(heap, writer, b"{")?;
+				entry.data[0] = OBJECT_KEYS;
+				entry.data[CONTAINER_ARRAY] = 0;
+				entry.edges[SUBTASK] = property_keys::start(
+					heap,
+					value,
+					property_keys::Mode::Enumerable,
+				)?;
+			}
+		}
+		RESOLVE_ARRAY => {
+			let backing = heap.read(subtask);
+			let (target_id, handler_id) = (backing.edges[0], backing.edges[1]);
+			if target_id == Id::NONE || handler_id == Id::NONE {
+				return Ok(Step::TypeError);
+			}
+			let target = heap.read(target_id);
+			if target.data[0] == intrinsic::PROXY {
+				entry.edges[SUBTASK] = target.edges[1];
+			} else if target.data[0] == intrinsic::ARRAY {
+				heap.require(2)?;
+				text::write_ascii(heap, writer, b"[")?;
+				entry.data[0] = ARRAY_ITEMS;
+				entry.data[CONTAINER_ARRAY] = 1;
+				entry.edges[SUBTASK] =
+					apply_arguments::start_sequence(heap, value, Mode::Json)?;
+			} else {
 				heap.require(1)?;
 				text::write_ascii(heap, writer, b"{")?;
 				entry.data[0] = PROXY_KEYS;
@@ -488,15 +526,6 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 					proxy: value,
 					mode: property_keys::Mode::Enumerable,
 				});
-			} else {
-				heap.require(3)?;
-				text::write_ascii(heap, writer, b"{")?;
-				entry.data[0] = OBJECT_KEYS;
-				entry.edges[SUBTASK] = property_keys::start(
-					heap,
-					value,
-					property_keys::Mode::Enumerable,
-				)?;
 			}
 		}
 		ARRAY_ITEMS => {
@@ -731,6 +760,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			INDENT_CLOSE => {
 				cursor == Id::NONE
 					&& subtask == Id::NONE
+					&& record.data[CONTAINER_ARRAY] <= 1
 					&& record.word(INDENT_REMAINING) <= record.word(DEPTH)
 			}
 			SERIALIZE_VALUE => cursor == Id::NONE && subtask == Id::NONE,
@@ -743,6 +773,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			OBJECT_KEYS => {
 				cursor == Id::NONE && is(subtask, Kind::PropertyKeys)
 			}
+			RESOLVE_ARRAY => cursor == Id::NONE && is(subtask, Kind::Proxy),
 			PROXY_KEYS => cursor == Id::NONE && subtask == Id::NONE,
 			OBJECT_VALUE => {
 				optional(cursor, Kind::ArrayItem) && subtask == Id::NONE

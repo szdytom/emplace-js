@@ -26,6 +26,7 @@ pub(crate) enum Mode {
 	Arguments,
 	Join,
 	TypedJoin,
+	Json,
 }
 
 pub(crate) fn start(
@@ -68,6 +69,12 @@ pub(crate) fn start_sequence(
 			list.edges[SOURCE] = id;
 			list.edges[CURSOR] = text.edges[0];
 			list.set_number(LENGTH, u64::from(text.word(0)));
+		}
+		_ if source.data[0] == intrinsic::PROXY
+			&& matches!(mode, Mode::Json) =>
+		{
+			list.data[0] = FIND_LENGTH;
+			list.edges[SOURCE] = id;
 		}
 		_ if object::stores_properties(source) => {
 			list.data[0] = FIND_LENGTH;
@@ -372,7 +379,8 @@ pub(crate) fn valid(heap: &Heap<'_>, list: Record) -> bool {
 					|| is(source, Kind::ArrayBuffer)
 					|| is(source, Kind::TypedArray)
 					|| is(source, Kind::BuiltinObject)
-					|| is(source, Kind::BoundFunction))
+					|| is(source, Kind::BoundFunction)
+					|| is(source, Kind::Proxy))
 					&& cursor == Id::NONE
 					&& optional(result, Kind::Operand)
 			}
