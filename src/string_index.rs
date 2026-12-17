@@ -37,7 +37,9 @@ pub(crate) fn start(
 	argument: Id,
 ) -> Result<Id, MemoryError> {
 	let mut state = Record::new(Kind::StringIndex);
-	state.data[0] = method as u8;
+	let [low, high] = (method as u16).to_le_bytes();
+	state.data[0] = low;
+	state.data[3] = high;
 	state.edges[SOURCE] = receiver;
 	state.edges[ARGUMENT] = if trims(method) { Id::NONE } else { argument };
 	let input = heap.read(receiver);
@@ -47,8 +49,12 @@ pub(crate) fn start(
 	heap.allocate(state)
 }
 
+fn method(state: &Record) -> Builtin {
+	Builtin::decode(u16::from_le_bytes([state.data[0], state.data[3]])).unwrap()
+}
+
 fn store_receiver(state: &mut Record, string: Id) {
-	state.data[PHASE] = if trims(Builtin::decode(state.data[0]).unwrap()) {
+	state.data[PHASE] = if trims(method(state)) {
 		START_TRIM
 	} else {
 		CONVERT_INDEX
@@ -70,7 +76,7 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, value: Record) {
 			let argument = state.edges[ARGUMENT];
 			state.edges[ARGUMENT] = Id::NONE;
 			state.data[PHASE] = START_ACCESS;
-			if uses_range(Builtin::decode(state.data[0]).unwrap()) {
+			if uses_range(method(&state)) {
 				let end =
 					heap.get(argument).map_or(Id::NONE, |first| first.edges[0]);
 				if heap.get(end).is_none_or(|value| {
@@ -103,7 +109,7 @@ pub(crate) fn advance(
 	id: Id,
 ) -> Result<Step, MemoryError> {
 	let mut state = heap.read(id);
-	let method = Builtin::decode(state.data[0]).unwrap();
+	let method = method(&state);
 	match state.data[PHASE] {
 		CONVERT_RECEIVER => {
 			Ok(Step::Convert(Op::ToString, heap.read(state.edges[SOURCE])))
@@ -156,7 +162,8 @@ pub(crate) fn advance(
 		START_RANGE => {
 			let source = heap.read(state.edges[SOURCE]);
 			let length = f64::from(source.word(0));
-			let relative = matches!(method, Builtin::StringSlice);
+			let relative =
+				matches!(method, Builtin::StringSlice | Builtin::StringSubstr);
 			let position = |offset| {
 				let index = integer(state.number(offset));
 				let index = if relative && index < 0.0 {
@@ -166,12 +173,19 @@ pub(crate) fn advance(
 				};
 				index.clamp(0.0, length) as u32
 			};
-			let start = position(POSITION);
-			let end = position(END);
-			let (start, end) = if !relative && end < start {
-				(end, start)
+			let substr = matches!(method, Builtin::StringSubstr);
+			let mut start = position(POSITION);
+			let end = if substr {
+				let count = integer(state.number(END));
+				let count = if count < 0.0 { 0.0 } else { count };
+				(f64::from(start) + count).min(length) as u32
 			} else {
-				(start, end)
+				position(END)
+			};
+			let end = if !relative && !substr && end < start {
+				core::mem::replace(&mut start, end)
+			} else {
+				end
 			};
 			begin_range(heap, id, state, source, start, end)
 		}
@@ -281,7 +295,10 @@ fn whitespace(unit: u16) -> bool {
 }
 
 fn uses_range(method: Builtin) -> bool {
-	matches!(method, Builtin::StringSlice | Builtin::StringSubstring)
+	matches!(
+		method,
+		Builtin::StringSlice | Builtin::StringSubstring | Builtin::StringSubstr
+	)
 }
 
 fn integer(bits: u64) -> f64 {
@@ -302,7 +319,8 @@ fn number(value: f64) -> Record {
 pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	let is = |id, kind| heap.get(id).is_some_and(|entry| entry.kind == kind);
 	let Some(method) =
-		Builtin::decode(record.data[0]).filter(|method| method.string_index())
+		Builtin::decode(u16::from_le_bytes([record.data[0], record.data[3]]))
+			.filter(|method| method.string_index())
 	else {
 		return false;
 	};

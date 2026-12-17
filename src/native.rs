@@ -1973,6 +1973,7 @@ pub(crate) fn step<C>(
 			| Builtin::StringCodePointAt
 			| Builtin::StringSlice
 			| Builtin::StringSubstring
+			| Builtin::StringSubstr
 			| Builtin::StringTrim
 			| Builtin::StringTrimStart
 			| Builtin::StringTrimEnd

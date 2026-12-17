@@ -317,6 +317,7 @@ pub(crate) enum Builtin {
 	FunctionHasInstance,
 	StringNormalize,
 	StringLocaleCompare,
+	StringSubstr,
 }
 
 impl Builtin {
@@ -632,6 +633,7 @@ impl Builtin {
 			287 => Self::FunctionHasInstance,
 			288 => Self::StringNormalize,
 			289 => Self::StringLocaleCompare,
+			290 => Self::StringSubstr,
 			_ => return None,
 		})
 	}
@@ -844,6 +846,7 @@ impl Builtin {
 				| Self::StringCodePointAt
 				| Self::StringSlice
 				| Self::StringSubstring
+				| Self::StringSubstr
 				| Self::StringTrim
 				| Self::StringTrimStart
 				| Self::StringTrimEnd
@@ -1136,6 +1139,7 @@ impl Builtin {
 			Self::StringCodePointAt => ("codePointAt", 1.0),
 			Self::StringSlice => ("slice", 2.0),
 			Self::StringSubstring => ("substring", 2.0),
+			Self::StringSubstr => ("substr", 2.0),
 			Self::StringConcat => ("concat", 1.0),
 			Self::StringRepeat => ("repeat", 1.0),
 			Self::StringPadStart => ("padStart", 1.0),

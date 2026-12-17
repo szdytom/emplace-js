@@ -1427,3 +1427,51 @@ fn normalization_and_locale_compare_resume_with_snapshots() {
 	}
 	panic!("Unicode normalization and comparison did not finish");
 }
+
+#[test]
+fn string_substr_applies_annex_b_bounds_and_coercions_across_restores() {
+	let source = r#"
+		let events = '';
+		const receiver = { toString() { events += 'r'; return 'α😀ω'; } };
+		const start = { valueOf() { events += 's'; return -3.9; } };
+		const length = { valueOf() { events += 'l'; return 3; } };
+		if (String.prototype.substr.call(receiver, start, length) !== '😀ω' ||
+		    events !== 'rsl') throw 1;
+		if ('abc'.substr(-1) !== 'c' || 'abc'.substr(1, 1) !== 'b' ||
+		    'abc'.substr(-5, 2) !== 'ab' || 'abc'.substr(5) !== '' ||
+		    'abc'.substr(1, -1) !== '' || 'abc'.substr(1, undefined) !== 'bc' ||
+		    'abc'.substr(1, NaN) !== '' || 'abc'.substr(Infinity) !== '' ||
+		    'abc'.substr(-Infinity, 2) !== 'ab' || 'abc'.substr(0, Infinity) !== 'abc') throw 2;
+		const descriptor = Object.getOwnPropertyDescriptor(String.prototype, 'substr');
+		if (!descriptor || !descriptor.writable || descriptor.enumerable ||
+		    !descriptor.configurable || descriptor.value !== String.prototype.substr) throw 3;
+		if (String.prototype.substr.length !== 2 || String.prototype.substr.name !== 'substr') throw 4;
+		try { new String.prototype.substr(); throw 5; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		try { String.prototype.substr.call(null); throw 6; }
+		catch (error) { if (!(error instanceof TypeError) || events !== 'rsl') throw error; }
+		throw 42;
+	"#;
+	let mut memory = vec![0; 128 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1000 {
+		let status = interpreter.step(17);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter =
+			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}");
+			});
+	}
+	panic!("string substr did not finish");
+}

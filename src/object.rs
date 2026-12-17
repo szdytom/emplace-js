@@ -60,6 +60,7 @@ const STRING_METHODS: &[(&str, intrinsic::Builtin)] = &[
 	("codePointAt", intrinsic::Builtin::StringCodePointAt),
 	("slice", intrinsic::Builtin::StringSlice),
 	("substring", intrinsic::Builtin::StringSubstring),
+	("substr", intrinsic::Builtin::StringSubstr),
 	("concat", intrinsic::Builtin::StringConcat),
 	("repeat", intrinsic::Builtin::StringRepeat),
 	("padStart", intrinsic::Builtin::StringPadStart),
