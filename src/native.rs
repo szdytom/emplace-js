@@ -1611,10 +1611,29 @@ pub(crate) fn step<C>(
 				);
 			}
 			Builtin::IsArray => {
-				let result = heap
-					.get(frame.edges[ARGUMENTS])
-					.is_some_and(|value| value.data[0] == intrinsic::ARRAY);
-				return (Outcome::Return(Value::Boolean(result)), 1);
+				let current = if frame.edges[NAME_CURSOR] == Id::NONE {
+					frame.edges[ARGUMENTS]
+				} else {
+					frame.edges[NAME_CURSOR]
+				};
+				let Some(value) = heap.get(current) else {
+					return (Outcome::Return(Value::Boolean(false)), 1);
+				};
+				if value.data[0] == intrinsic::PROXY {
+					let Some((target, _handler)) =
+						crate::proxy::parts(heap, value)
+					else {
+						return (Outcome::NotCallable, 1);
+					};
+					frame.edges[NAME_CURSOR] = target;
+				} else {
+					return (
+						Outcome::Return(Value::Boolean(
+							value.data[0] == intrinsic::ARRAY,
+						)),
+						1,
+					);
+				}
 			}
 			Builtin::Object => {
 				let arg = heap.get(frame.edges[ARGUMENTS]);

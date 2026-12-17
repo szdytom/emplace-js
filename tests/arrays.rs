@@ -1764,3 +1764,113 @@ fn array_fill_and_copy_within_resume_ordered_mutations_and_overlap() {
 	"#;
 	check_traversal_snapshots(source, "Array.fill and copyWithin");
 }
+
+#[test]
+fn array_is_array_follows_proxy_targets_and_rejects_revoked_proxies() {
+	let mut memory = vec![0; 256 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter
+		.start_module(
+			r#"
+		const array = [1];
+		let chain = array;
+		for (let index = 0; index < 48; index++) {
+			chain = new Proxy(chain, {});
+		}
+		const objectChain = new Proxy(new Proxy({}, {}), {});
+		const revokedArray = Proxy.revocable(array, {});
+		const revokedObject = Proxy.revocable({}, {});
+		revokedArray.revoke();
+		revokedObject.revoke();
+		const revokedOuter = Proxy.revocable(chain, {});
+		revokedOuter.revoke();
+		const revived = Proxy.revocable(array, {});
+		const outer = new Proxy(revived.proxy, {});
+		revived.revoke();
+		const throwsTypeError = (callback) => {
+			try {
+				callback();
+				throw 1;
+			} catch (error) {
+				if (!(error instanceof TypeError)) throw error;
+			}
+		};
+		if (Array.isArray() !== false ||
+		    Array.isArray(array) !== true ||
+		    Array.isArray(Array.prototype) !== true ||
+		    Array.isArray(new Proxy(array, {})) !== true ||
+		    Array.isArray(chain) !== true ||
+		    Array.isArray(objectChain) !== false ||
+		    Array.isArray(new Proxy(function () {}, {})) !== false ||
+		    Array.isArray(new Proxy(new Uint8Array(1), {})) !== false) throw 2;
+		throwsTypeError(() => Array.isArray(revokedArray.proxy));
+		throwsTypeError(() => Array.isArray(revokedObject.proxy));
+		throwsTypeError(() => Array.isArray(revokedOuter.proxy));
+		throwsTypeError(() => Array.isArray(outer));
+		const descriptor = Object.getOwnPropertyDescriptor(Array, "isArray");
+		if (Array.isArray.name !== "isArray" ||
+		    Array.isArray.length !== 1 ||
+		    !descriptor.writable || descriptor.enumerable ||
+		    !descriptor.configurable) throw 3;
+		throw 42;
+	"#,
+		)
+		.unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for _ in 0..4000 {
+		let status = interpreter.step(97);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+	}
+	panic!("Array.isArray proxy test did not finish");
+}
+
+#[test]
+fn array_is_array_nested_proxy_walk_survives_tiny_budget_snapshots() {
+	let source = r#"
+		const array = [];
+		let chain = array;
+		for (let index = 0; index < 24; index++) {
+			chain = new Proxy(chain, {});
+		}
+		const object = {};
+		const objectChain = new Proxy(new Proxy(object, {}), {});
+		const revoked = Proxy.revocable(array, {});
+		const nestedRevoked = Proxy.revocable(array, {});
+		const outer = new Proxy(nestedRevoked.proxy, {});
+		revoked.revoke();
+		nestedRevoked.revoke();
+		if (Array.isArray(chain) !== true ||
+		    Array.isArray(objectChain) !== false ||
+		    Array.isArray(new Proxy(array, {})) !== true) throw 1;
+		try { Array.isArray(revoked.proxy); throw 2; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		try { Array.isArray(outer); throw 3; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		throw 42;
+	"#;
+	let mut memory = vec![0; 256 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..12_000 {
+		let status = interpreter.step(1);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("tiny-budget Array.isArray snapshot test did not finish");
+}

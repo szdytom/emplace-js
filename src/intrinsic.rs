@@ -1119,6 +1119,7 @@ impl Builtin {
 			Self::ArrayBufferTransferToFixed => ("transferToFixedLength", 0.0),
 			Self::ArrayBufferSlice => ("slice", 2.0),
 			Self::ArrayConcat => ("concat", 1.0),
+			Self::IsArray => ("isArray", 1.0),
 			Self::ArrayFrom => ("from", 1.0),
 			Self::ArrayOf => ("of", 0.0),
 			Self::ArrayFill => ("fill", 1.0),
