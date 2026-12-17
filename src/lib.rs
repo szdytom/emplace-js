@@ -90,6 +90,7 @@ mod typed_array;
 mod typed_array_copy_within;
 mod typed_array_fill;
 mod typed_array_input;
+mod typed_array_of;
 mod typed_array_range;
 mod typed_array_set;
 mod uri;
@@ -314,7 +315,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 282;
+const VERSION: u32 = 283;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -830,6 +831,7 @@ impl<'mem> Interpreter<'mem> {
 					Kind::TypedArrayInput => {
 						typed_array_input::valid(&heap, record)
 					}
+					Kind::TypedArrayOf => typed_array_of::valid(&heap, record),
 					Kind::TypedArraySet => {
 						typed_array_set::valid(&heap, record)
 					}

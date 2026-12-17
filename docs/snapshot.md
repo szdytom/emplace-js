@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 282 |
+| 8 | 4 | Format version, currently 283 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -269,6 +269,7 @@ All payload integers are unsigned unless otherwise specified.
 | 235 | Proxy own keys | Original Proxy, target, optional trap result array, optional target keys or filtered result, cursor | Enumeration mode at 0, target extensibility at 1 |
 | 236 | Proxy own-key cursor | Optional current item, comparison item, and required key list | |
 | 237 | Array push | Receiver operand, current argument cursor, pending length slot, count cursor | Phase at 0, 64-bit length at 8, 64-bit argument count at 16 |
+| 238 | TypedArray.of | Constructor, arguments, target, input, cursor | Phase at 0, length at 8, position at 16, number at 24 |
 
 ## Evaluation state
 

@@ -546,6 +546,11 @@ pub(crate) enum Outcome {
 		element: buffer::Element,
 	},
 	StepTypedArrayInput(Id),
+	StartTypedArrayOf {
+		constructor: Id,
+		arguments: Id,
+	},
+	StepTypedArrayOf(Id),
 	StartTypedArraySet {
 		target: Id,
 		source: Id,
@@ -3445,6 +3450,19 @@ pub(crate) fn step<C>(
 					1,
 				);
 			}
+			Builtin::TypedArrayOf => {
+				let cursor = frame.edges[NAME_CURSOR];
+				if cursor != Id::NONE {
+					return (Outcome::StepTypedArrayOf(cursor), 1);
+				}
+				return (
+					Outcome::StartTypedArrayOf {
+						constructor: frame.edges[GLOBAL],
+						arguments: frame.edges[ARGUMENTS],
+					},
+					1,
+				);
+			}
 			Builtin::TypedArrayFill | Builtin::TypedArrayCopyWithin => {
 				let cursor = frame.edges[NAME_CURSOR];
 				let copy =
@@ -6084,6 +6102,14 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								record.data[BUILTIN_DIRECT],
 							)
 							.is_some()
+					}
+					INVOKE_BUILTIN
+						if matches!(builtin, Some(Builtin::TypedArrayOf)) =>
+					{
+						optional(
+							record.edges[NAME_CURSOR],
+							Kind::TypedArrayOf,
+						)
 					}
 					INVOKE_BUILTIN
 						if matches!(builtin, Some(Builtin::TypedArraySet)) =>

@@ -11456,6 +11456,51 @@ fn invoke<C>(
 				Step::RangeError => raise_runtime(heap, job, RANGE),
 			}
 		}
+		Outcome::StartTypedArrayOf {
+			constructor,
+			arguments,
+		} => {
+			let state =
+				crate::typed_array_of::start(heap, constructor, arguments)?;
+			native::set_builtin_cursor(heap, frame, state);
+			return Ok(work);
+		}
+		Outcome::StepTypedArrayOf(state) => {
+			use crate::typed_array_of::{self, Step};
+			match typed_array_of::step(heap, state)? {
+				Step::Pending => return Ok(work),
+				Step::Request(request) => {
+					request_array_like(
+						heap,
+						job,
+						frame,
+						state,
+						Op::TypedArrayOfValue,
+						request,
+					)?;
+					return Ok(work);
+				}
+				Step::Construct { function, length } => {
+					let mut resume = Record::new(Kind::Instruction);
+					resume.data[0] = Op::TypedArrayOfValue as u8;
+					resume.edges[1] = frame;
+					resume.edges[2] = state;
+					let function = heap.read(function);
+					construct_with_length(heap, job, resume, function, length)?;
+					return Ok(work);
+				}
+				Step::Done(result) => {
+					job.edges[STACK] = native::push_operand(
+						heap,
+						frame,
+						job.edges[STACK],
+						result,
+					);
+					job.edges[ACTIVE] = instruction.edges[0];
+				}
+				Step::TypeError => raise_runtime(heap, job, TYPE),
+			}
+		}
 		Outcome::StartTypedArraySet { target, source } => {
 			let state = crate::typed_array_set::start(heap, target, source)?;
 			native::set_builtin_cursor(heap, frame, state);
@@ -13158,6 +13203,14 @@ fn execute(
 		}
 		Op::TypedArrayCopyWithinValue => {
 			job.edges[STACK] = crate::typed_array_copy_within::receive(
+				heap,
+				instruction.edges[2],
+				job.edges[STACK],
+			);
+			job.edges[NATIVE] = instruction.edges[1];
+		}
+		Op::TypedArrayOfValue => {
+			job.edges[STACK] = crate::typed_array_of::receive(
 				heap,
 				instruction.edges[2],
 				job.edges[STACK],

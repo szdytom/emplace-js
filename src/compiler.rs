@@ -368,10 +368,11 @@ pub(crate) enum Op {
 	ProxyKeys,
 	ForInProxyResult,
 	ArrayPushValue,
+	TypedArrayOfValue,
 }
 
 impl Op {
-	const ALL: [Self; 240] = [
+	const ALL: [Self; 241] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -612,6 +613,7 @@ impl Op {
 		Self::ProxyKeys,
 		Self::ForInProxyResult,
 		Self::ArrayPushValue,
+		Self::TypedArrayOfValue,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -7510,6 +7512,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::TypedArrayCopyWithinValue) => {
 						is(record.edges[2], Kind::TypedArrayCopyWithin)
 					}
+					Some(Op::TypedArrayOfValue) => {
+						is(record.edges[2], Kind::TypedArrayOf)
+					}
 					Some(Op::YieldDelegateResult) => {
 						is(record.edges[2], Kind::GeneratorDelegation)
 							&& record.data[1] <= 1
@@ -7821,6 +7826,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							| Op::TypedArrayFillValue
 							| Op::TypedArrayRangeValue
 							| Op::TypedArrayCopyWithinValue
+							| Op::TypedArrayOfValue
 							| Op::GeneratedArgument
 							| Op::ObjectTagResult
 							| Op::BulkDescriptorValue

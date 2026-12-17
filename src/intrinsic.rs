@@ -309,6 +309,7 @@ pub(crate) enum Builtin {
 	Proxy,
 	ProxyRevocable,
 	ProxyRevoke,
+	TypedArrayOf,
 }
 
 impl Builtin {
@@ -616,6 +617,7 @@ impl Builtin {
 			279 => Self::Proxy,
 			280 => Self::ProxyRevocable,
 			281 => Self::ProxyRevoke,
+			282 => Self::TypedArrayOf,
 			_ => return None,
 		})
 	}
@@ -801,6 +803,7 @@ impl Builtin {
 				| Self::TypedArraySubarray
 				| Self::TypedArraySlice
 				| Self::TypedArrayCopyWithin
+				| Self::TypedArrayOf
 				| Self::GeneratorNext
 				| Self::GeneratorReturn
 				| Self::GeneratorThrow
@@ -1140,6 +1143,7 @@ impl Builtin {
 			Self::IsArray => ("isArray", 1.0),
 			Self::ArrayFrom => ("from", 1.0),
 			Self::ArrayOf => ("of", 0.0),
+			Self::TypedArrayOf => ("of", 0.0),
 			Self::ArrayFill => ("fill", 1.0),
 			Self::ArrayReverse => ("reverse", 0.0),
 			Self::ArrayToReversed => ("toReversed", 0.0),
