@@ -103,7 +103,139 @@ impl Interpreter<'_> {
 	/// This copies the caller's source into interpreter memory. Lexer and
 	/// compiler work begins when the host calls [`Self::step`].
 	pub fn start_module(&mut self, source: &str) -> Result<(), StartError> {
-		start(self, None, source)
+		start(self, None, source, Id::NONE)
+	}
+
+	/// Runs a new module with the last completed entry's scope as its parent.
+	/// After a failed entry, restore a checkpoint to continue the session.
+	pub fn start_repl(&mut self, source: &str) -> Result<(), StartError> {
+		let heap = &self.heap;
+		let scope = heap
+			.get(heap.read(self.root).edges[JOB])
+			.filter(|job| job.data[0] == COMPLETE)
+			.map_or(Id::NONE, |job| module_scope(heap, &job));
+		start(self, None, source, scope)
+	}
+
+	/// Checks top-level declarations against earlier submissions before linking.
+	/// While pending, advance with `step(1)` to stop at the end of compilation.
+	#[cfg(feature = "std")]
+	pub fn repl_declaration_conflict(&self) -> std::task::Poll<Option<String>> {
+		use std::task::Poll;
+		let heap = &self.heap;
+		let Some(job) = heap.get(heap.read(self.root).edges[JOB]) else {
+			return Poll::Ready(None);
+		};
+		if matches!(job.data[0], LEX | COMPILE) {
+			return Poll::Pending;
+		}
+		if job.data[0] != LINK_PREPARE {
+			return Poll::Ready(None);
+		}
+		let repeatable = |d: Record| {
+			d.data[lexical::VAR_DECLARATION] != 0
+				|| d.data[0] & lexical::HOISTED_FUNCTION != 0
+		};
+		let mut next = heap.read(job.edges[ACTIVE]).edges[1];
+		while let Some(decl) = heap.get(next) {
+			next = decl.edges[0];
+			let mut cursor = decl.edges[1];
+			let mut offset = decl.data[1];
+			let name: Vec<_> = (0..decl.word(4))
+				.map(|_| {
+					let byte;
+					(byte, cursor, offset) =
+						syntax::read_source(heap, cursor, offset);
+					byte
+				})
+				.collect();
+			let mut parent = current_scope(heap, &job);
+			while let Some(scope) = heap.get(parent) {
+				parent = scope.edges[lexical::PARENT_SCOPE];
+				let mut binding = scope.edges[lexical::BINDINGS];
+				while let Some(cell) = heap.get(binding) {
+					binding = cell.edges[0];
+					let old = heap.read(cell.edges[lexical::DEFINITION]);
+					if !(repeatable(decl) && repeatable(old))
+						&& syntax::span_matches(
+							heap,
+							old.edges[1],
+							old.data[1],
+							old.word(4),
+							&name,
+						) {
+						return Poll::Ready(Some(
+							String::from_utf8(name).unwrap(),
+						));
+					}
+				}
+			}
+		}
+		Poll::Ready(None)
+	}
+
+	/// Copies the failed entry's source for host diagnostics, following
+	/// errors propagated through static imports.
+	#[cfg(feature = "std")]
+	pub fn failed_source(&self) -> Option<(Option<ModuleId>, String)> {
+		let heap = &self.heap;
+		let mut job = heap.get(heap.read(self.root).edges[JOB])?;
+		if !is_error(job.data[0]) {
+			return None;
+		}
+		let mut seen = std::collections::HashSet::new();
+		let code = 'origin: loop {
+			seen.insert(job.edges[CODE].get());
+			let code = heap.read(job.edges[CODE]);
+			let mut next = code.edges[module::FIRST_IMPORT];
+			while let Some(import) = heap.get(next) {
+				next = import.edges[module::NEXT_IMPORT];
+				if let Some(child) = heap.get(import.edges[module::TARGET])
+					&& child.data[0] == job.data[0]
+					&& child.data[4..16] == job.data[4..16]
+					&& !seen.contains(&child.edges[CODE].get())
+				{
+					job = child;
+					continue 'origin;
+				}
+			}
+			break code;
+		};
+		let module = (code.data[0] != 0).then(|| ModuleId(code.number(8)));
+		let mut source = Vec::new();
+		let mut next = code.edges[0];
+		while let Some(chunk) = heap.get(next) {
+			source
+				.extend_from_slice(&chunk.data[1..1 + chunk.data[0] as usize]);
+			next = chunk.edges[0];
+		}
+		Some((module, String::from_utf8(source).ok()?))
+	}
+
+	/// Reads a thrown string or an error's own string `message` without
+	/// invoking accessors or running JavaScript.
+	pub fn thrown_message_utf16(
+		&self,
+	) -> Option<impl Iterator<Item = u16> + '_> {
+		let heap = &self.heap;
+		let job = heap.get(heap.read(self.root).edges[JOB])?;
+		if !catchable(job.data[0]) {
+			return None;
+		}
+		let mut value = heap.get(job.edges[NATIVE])?;
+		if value.data[0] == intrinsic::ERROR_OBJECT {
+			let mut next = object::first_property(heap.read(value.edges[1]));
+			loop {
+				let property = heap.get(next)?;
+				if object::property_key(property).matches(heap, b"message") {
+					value = object::operand(property);
+					break;
+				}
+				next = object::next_property(property);
+			}
+		}
+		(value.data[0] == intrinsic::TEXT)
+			.then(|| text::units(heap, heap.read(value.edges[1])))
 	}
 
 	/// Retains the object thrown by the current module, if any.
@@ -328,6 +460,7 @@ pub(crate) fn start(
 	interpreter: &mut Interpreter<'_>,
 	identity: Option<ModuleId>,
 	source: &str,
+	parent: Id,
 ) -> Result<(), StartError> {
 	let heap = &mut interpreter.heap;
 	let root_id = interpreter.root;
@@ -353,10 +486,19 @@ pub(crate) fn start(
 	{
 		existing
 	} else {
-		let reserved =
-			3 + u32::from(identity.is_some()) + u32::from(graph_id == Id::NONE);
+		let reserved = 3
+			+ u32::from(parent != Id::NONE)
+			+ u32::from(identity.is_some())
+			+ u32::from(graph_id == Id::NONE);
 		let source = syntax::store_source(heap, source, reserved)?;
 		let job = allocate_job(heap, source, identity, false)?;
+		if parent != Id::NONE {
+			let mut activation = Record::new(Kind::Activation);
+			activation.edges[lexical::ACT_SCOPE] = parent;
+			let mut entry = heap.read(job);
+			entry.edges[ACTIVATION] = heap.allocate(activation)?;
+			heap.write(job, entry);
+		}
 		if let Some(identity) = identity {
 			module::cache(heap, &mut graph, identity, job)?;
 		}

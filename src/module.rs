@@ -216,7 +216,7 @@ impl<'mem> Interpreter<'mem> {
 		id: ModuleId,
 		source: &str,
 	) -> Result<(), StartError> {
-		evaluation::start(self, Some(id), source)
+		evaluation::start(self, Some(id), source, Id::NONE)
 	}
 
 	/// Iterates outstanding module load requests in the order they were issued.

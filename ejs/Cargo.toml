@@ -1,0 +1,19 @@
+[package]
+name = "ejs"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "ejs"
+required-features = ["std"]
+
+[features]
+default = ["std"]
+std = ["dep:emplace-js", "dep:rustyline", "dep:ctrlc", "dep:unicode-width"]
+
+[dependencies]
+emplace-js = { path = "..", optional = true }
+rustyline = { version = "19", default-features = false, optional = true }
+ctrlc = { version = "3.5", optional = true }
+unicode-width = { version = "0.2", optional = true }

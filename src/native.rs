@@ -262,6 +262,21 @@ impl NativeFrame<'_, '_> {
 			Value::decode(&record)
 		})
 	}
+
+	/// Borrows the UTF-16 units of a string argument without coercion.
+	pub fn argument_utf16(
+		&self,
+		index: usize,
+	) -> Option<impl Iterator<Item = u16> + '_> {
+		let mut argument = self.heap.get(self.record.edges[ARGUMENTS])?;
+		for _ in 0..index {
+			argument = self.heap.get(argument.edges[0])?;
+		}
+		(argument.data[0] == intrinsic::TEXT).then(|| {
+			crate::text::units(self.heap, self.heap.read(argument.edges[1]))
+		})
+	}
+
 	/// Checks argument identity against a handle retained by this interpreter.
 	pub fn argument_is_object(
 		&self,
