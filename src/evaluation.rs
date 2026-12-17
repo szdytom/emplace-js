@@ -15084,7 +15084,11 @@ fn execute(
 			{
 				value.edges[0] = operand.edges[0];
 				property = value;
-			} else if intrinsic::callable(operand) {
+			} else if intrinsic::callable(operand)
+				&& !named(heap, instruction, b"name")
+				&& !named(heap, instruction, b"length")
+			{
+				// Function objects own `name` and `length`; never inherit them.
 				let frame = job.edges[NATIVE];
 				let key = PropertyKey::from(linking::Name::from_instruction(
 					instruction,

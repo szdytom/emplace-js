@@ -2554,6 +2554,49 @@ fn builtin_functions_read_inherited_function_prototype_properties() {
 }
 
 #[test]
+fn callable_builtins_do_not_inherit_function_prototype_name_or_length() {
+	let source = r#"
+		const proto = Function.prototype;
+		const callables = [
+			WeakRef, FinalizationRegistry, eval, Object.keys,
+			Array.prototype.push, Function.prototype.call,
+		];
+		for (const callable of callables) {
+			if (!Object.prototype.hasOwnProperty.call(callable, 'name') &&
+			    callable.name === proto.name) throw 1;
+			if (!Object.prototype.hasOwnProperty.call(callable, 'length') &&
+			    callable.length === proto.length) throw 2;
+		}
+		if (Object.name !== 'Object' || Object.length !== 1 ||
+		    Array.name !== 'Array' || Array.length !== 1 ||
+		    String.name !== 'String' || String.length !== 1) throw 3;
+		throw 42;
+	"#;
+	let mut memory = vec![0; 128 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..20_000 {
+		let status = interpreter.step(1);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("callable builtin metadata did not finish");
+}
+
+#[test]
 fn apply_reads_array_like_arguments_with_an_explicit_receiver_across_snapshots()
 {
 	let source = "
