@@ -54,15 +54,7 @@
       "scenario": "immer.mjs",
       "packages": ["immer"],
       "description": "Production Immer produce updates a draft without mutating the base.",
-      "expect": {
-        "difference": "immer-module-evaluation",
-        "reason": "Release Emplace JS currently aborts during evaluation of Immer's production ESM bundle with an uncaught TypeError before exported produce can run.",
-        "ejs": {
-          "exit": 1,
-          "stdout": "",
-          "stderrFirstLine": "ejs: TypeError"
-        }
-      }
+      "expect": "match"
     },
     {
       "scenario": "immerESM.mjs",
@@ -82,15 +74,7 @@
       "scenario": "immerLoad.mjs",
       "packages": ["immer"],
       "description": "Production Immer ESM entry exposes produce after module evaluation.",
-      "expect": {
-        "difference": "immer-module-evaluation",
-        "reason": "Release Emplace JS currently aborts during evaluation of Immer's production ESM bundle with an uncaught TypeError before exported produce can run.",
-        "ejs": {
-          "exit": 1,
-          "stdout": "",
-          "stderrFirstLine": "ejs: TypeError"
-        }
-      }
+      "expect": "match"
     },
     {
       "scenario": "lodashDeep.mjs",

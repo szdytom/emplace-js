@@ -26,7 +26,7 @@ scenario names, or a different timeout when needed:
 
 ```sh
 cd tools/npm-smoke
-python3 compare.py ../../target/release/ejs curryRaw.mjs immerLoad.mjs --timeout 30
+python3 compare.py ../../target/release/ejs curryRaw.mjs immerESM.mjs --timeout 30
 ```
 
 To reproduce one expected difference directly:
@@ -56,8 +56,7 @@ Current baseline categories:
 | Category | Scenarios | Cause |
 | --- | --- | --- |
 | `lodash-host-global-fallback` | `curryRaw.mjs`, `lodashDeep.mjs` | Node.js provides `global`; Emplace JS provides neither `global` nor `self`. `lodash-es` falls back to `Function('return this')()`, which Emplace JS rejects as non-strict generated code with a `SyntaxError`. The separate raw and self-shim scenarios keep this visible: `curry.mjs`, `arity.mjs`, and `lodashDeepSelf.mjs` assign `globalThis.self = globalThis` before a dynamic import and pass. |
-| `immer-module-evaluation` | `immer.mjs`, `immerLoad.mjs` | The release shell fails while evaluating Immer's production ESM bundle with an uncaught `TypeError` before exported `produce` can be used. |
-| `node-process-global` | `immerESM.mjs` | Immer's development ESM entry reads Node's `process.env.NODE_ENV` at module top level, which Emplace JS does not define. |
+| `node-process-global` | `immerESM.mjs` | Immer's development ESM entry reads Node's `process.env.NODE_ENV` at module top level, which Emplace JS does not define. The production Immer scenarios now match Node.js. |
 
 ## Scenarios
 
@@ -70,8 +69,8 @@ Current baseline categories:
 | `dateRoot.mjs` | `date-fns` | Package index formatting and month addition in UTC | Match |
 | `decimal.mjs` | `decimal.js` | Decimal addition and square root | Match |
 | `decimalExtra.mjs` | `decimal.js` | Precision 40 `acos` and `ln` | Match |
-| `immer.mjs` | `immer` | Production `produce` draft update | Known difference |
-| `immerLoad.mjs` | `immer` | Production ESM entry import | Known difference |
+| `immer.mjs` | `immer` | Production `produce` draft update | Match |
+| `immerLoad.mjs` | `immer` | Production ESM entry import | Match |
 | `immerESM.mjs` | `immer` | Development ESM entry import | Known difference |
 | `lodashDeep.mjs` | `lodash-es` | Raw static `cloneDeep` of a cyclic value | Known difference |
 | `lodashDeepSelf.mjs` | `lodash-es` | `cloneDeep` of a cyclic value with self shim | Match |
