@@ -8,8 +8,8 @@ use emplace_js::{
 	NativeResume, NativeStep, ScriptError, StepStatus, Value,
 };
 
-// Capturing the return scenario needs 2568 slots; keep modest headroom.
-const MEMORY_BYTES: usize = 168 * 1024;
+// Capturing the return scenario needs 2775 slots; keep modest headroom.
+const MEMORY_BYTES: usize = 176 * 1024;
 const SNAPSHOT_BYTES: usize = MEMORY_BYTES + 16;
 const TICK_LIMIT: usize = 64;
 const RESUME_TICK_LIMIT: usize = 96;
