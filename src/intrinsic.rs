@@ -653,6 +653,8 @@ impl Builtin {
 				| Self::Array
 				| Self::ArrayBuffer
 				| Self::TypedArray
+				| Self::WeakRef
+				| Self::FinalizationRegistry
 				| Self::Map
 				| Self::Set
 				| Self::WeakMap
@@ -915,6 +917,11 @@ impl Builtin {
 			Self::Min => ("min", 2.0),
 			Self::Hypot => ("hypot", 2.0),
 			Self::Random => ("random", 0.0),
+			Self::WeakRef => ("WeakRef", 1.0),
+			Self::WeakDeref => ("deref", 0.0),
+			Self::FinalizationRegistry => ("FinalizationRegistry", 1.0),
+			Self::Register => ("register", 2.0),
+			Self::Unregister => ("unregister", 1.0),
 			Self::ArrayJoin | Self::TypedArrayJoin => ("join", 1.0),
 			Self::ArrayToString => ("toString", 0.0),
 			Self::ArrayToLocaleString
@@ -1362,6 +1369,10 @@ fn materialize_value(
 			crate::typed_array::constructor(heap, None)?
 		}
 		Some(Builtin::ArrayBuffer) => object::array_buffer_constructor(heap)?,
+		Some(Builtin::WeakRef) => crate::weak::constructor(heap)?,
+		Some(Builtin::FinalizationRegistry) => {
+			crate::finalizer::constructor(heap)?
+		}
 		Some(Builtin::Proxy) => crate::proxy::constructor(heap)?,
 		Some(Builtin::Date) => crate::date::constructor(heap)?,
 		Some(Builtin::Array) if full => object::array_constructor(heap)?,
@@ -1524,6 +1535,14 @@ pub(crate) fn property(
 				}
 				_ => {}
 			}
+		}
+		if builtin == Builtin::WeakRef && name == b"prototype" {
+			return Ok(Some(object::ordinary(crate::weak::prototype(heap)?)));
+		}
+		if builtin == Builtin::FinalizationRegistry && name == b"prototype" {
+			return Ok(Some(object::ordinary(crate::finalizer::prototype(
+				heap,
+			)?)));
 		}
 		if builtin == Builtin::Symbol {
 			if name == b"prototype" {
@@ -1733,8 +1752,6 @@ pub(crate) fn object_tag(heap: &Heap<'_>, value: Record) -> &'static str {
 			"[object AsyncFunction]"
 		}
 		ERROR_OBJECT => "[object Error]",
-		WEAK_REFERENCE => "[object WeakRef]",
-		REGISTRY => "[object FinalizationRegistry]",
 		MODULE_NAMESPACE => "[object Module]",
 		_ if callable(value) => "[object Function]",
 		_ => "[object Object]",
@@ -1747,7 +1764,10 @@ pub(crate) fn detach_receiver(value: &mut Record) {
 		|| explicit_call(*value).is_some()
 		|| uses_object_receiver(*value)
 		|| uses_array_receiver(*value)
-	{
+		|| matches!(
+			Builtin::from_operand(*value),
+			Some(Builtin::WeakDeref | Builtin::Register | Builtin::Unregister)
+		) {
 		value.edges[SCRIPT_RECEIVER] = Id::NONE;
 	}
 }

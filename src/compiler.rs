@@ -386,10 +386,12 @@ pub(crate) enum Op {
 	SetCompletionUndefined,
 	MergeCompletion,
 	PopCompletion,
+	WeakRefConstruct,
+	FinalizationRegistryConstruct,
 }
 
 impl Op {
-	const ALL: [Self; 253] = [
+	const ALL: [Self; 255] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -643,6 +645,8 @@ impl Op {
 		Self::SetCompletionUndefined,
 		Self::MergeCompletion,
 		Self::PopCompletion,
+		Self::WeakRefConstruct,
+		Self::FinalizationRegistryConstruct,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -8405,6 +8409,33 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						&& record.edges[2..]
 							.iter()
 							.all(|&edge| edge == Id::NONE)
+				} else if record.data[0] == Op::WeakRefConstruct as u8 {
+					let phase = record.data[1];
+					phase <= 1
+						&& record.data[2..].iter().all(|&byte| byte == 0)
+						&& record.edges[1] == Id::NONE
+						&& crate::weak::valid_target(heap, record.edges[2])
+						&& (if phase == 0 {
+							record.edges[3] == Id::NONE
+								&& record.edges[4] == Id::NONE
+						} else {
+							optional(record.edges[3], Kind::KeepAlive)
+								&& crate::object::valid_prototype(
+									heap,
+									record.edges[4],
+								)
+						})
+				} else if record.data[0]
+					== Op::FinalizationRegistryConstruct as u8
+				{
+					record.data[1..].iter().all(|&byte| byte == 0)
+						&& record.edges[1] == Id::NONE
+						&& is(record.edges[2], Kind::Operand)
+						&& crate::intrinsic::callable(
+							heap.read(record.edges[2]),
+						)
+						&& record.edges[3] == Id::NONE
+						&& record.edges[4] == Id::NONE
 				} else if record.data[0] == Op::ProxyPropertyTest as u8 {
 					heap.get(record.edges[1]).is_some_and(|target| {
 						target.kind == Kind::Operand

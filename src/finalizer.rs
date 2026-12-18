@@ -1,5 +1,6 @@
 use crate::heap::{Heap, Id, Kind, Record};
-use crate::{MemoryError, evaluation, intrinsic, module, object};
+use crate::intrinsic::{self, Builtin};
+use crate::{MemoryError, evaluation, module, object, symbol, text, weak};
 
 pub(crate) const REGISTERED: u8 = 0;
 pub(crate) const QUEUED: u8 = 1;
@@ -7,6 +8,8 @@ const REMOVED: u8 = 2;
 
 pub(crate) const REGISTRY_HEAD: usize = 1;
 pub(crate) const REGISTRATION: usize = 2;
+pub(crate) const REGISTRY_PROTOTYPE: usize = 3;
+pub(crate) const REGISTRY_PROPERTIES: usize = 4;
 pub(crate) const LINK_NEXT: usize = 1;
 const LINK_PREVIOUS: usize = 0;
 pub(crate) const TOKEN: usize = 1;
@@ -22,6 +25,7 @@ pub(crate) fn registry(
 	heap: &mut Heap<'_>,
 	callback: Record,
 	code: Id,
+	prototype: Id,
 ) -> Result<Id, MemoryError> {
 	heap.require(2 + u32::from(heap.cleanup() == Id::NONE))?;
 	if heap.cleanup() == Id::NONE {
@@ -31,7 +35,67 @@ pub(crate) fn registry(
 	let mut registry = Record::new(Kind::Registry);
 	registry.edges[0] = heap.allocate(detach(callback))?;
 	registry.edges[2] = code;
+	registry.edges[REGISTRY_PROTOTYPE] = prototype;
+	registry.data[0] = u8::from(prototype == Id::NONE);
 	heap.allocate(registry)
+}
+
+pub(crate) fn constructor(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
+	let existing = object::find_builtin(heap, Builtin::FinalizationRegistry, 0);
+	if existing != Id::NONE {
+		return Ok(existing);
+	}
+	let function_parent = object::function_prototype_intrinsic(heap)?;
+	let parent = object::object_prototype(heap)?;
+	heap.require(
+		object::builtin_slots(heap)
+			+ 40
+			+ symbol::well_known_slots(heap, symbol::TO_STRING_TAG),
+	)?;
+	let prototype = object::with_prototype(heap, parent)?;
+	let constructor = object::allocate_builtin(
+		heap,
+		Builtin::FinalizationRegistry,
+		0,
+		function_parent,
+		prototype,
+	)?;
+	object::define_constructor_properties(
+		heap,
+		constructor,
+		prototype,
+		"FinalizationRegistry",
+		1.0,
+	)?;
+	for (name, builtin) in [
+		("register", Builtin::Register),
+		("unregister", Builtin::Unregister),
+	] {
+		object::add_intrinsic_property(
+			heap,
+			prototype,
+			name,
+			intrinsic::callable_value(builtin),
+			object::WRITABLE | object::CONFIGURABLE,
+		)?;
+	}
+	let tag = symbol::well_known(heap, symbol::TO_STRING_TAG)?;
+	let value = text::operand(text::ascii(heap, "FinalizationRegistry")?);
+	object::set_data_property(
+		heap,
+		prototype,
+		Id::NONE,
+		object::PropertyKey::Symbol(tag),
+		value,
+		object::CONFIGURABLE,
+	)?;
+	object::publish_builtin(heap, constructor)?;
+	Ok(constructor)
+}
+
+pub(crate) fn prototype(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
+	let constructor = constructor(heap)?;
+	Ok(object::builtin_instance_prototype(heap, constructor))
 }
 
 pub(crate) fn register(
@@ -133,10 +197,22 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	let optional = |id, kind| id == Id::NONE || is(id, kind);
 	match record.kind {
 		Kind::Registry => {
-			is(record.edges[0], Kind::Operand)
+			record.data[0] <= 1
+				&& record.data[31] <= 1
+				&& record.data[1..31].iter().all(|&byte| byte == 0)
+				&& record.data[32..].iter().all(|&byte| byte == 0)
+				&& is(record.edges[0], Kind::Operand)
 				&& intrinsic::callable(heap.read(record.edges[0]))
 				&& optional(record.edges[REGISTRY_HEAD], Kind::RegistryLink)
 				&& is(record.edges[2], Kind::Code)
+				&& (record.edges[REGISTRY_PROTOTYPE] == Id::NONE
+					|| object::valid_prototype(
+						heap,
+						record.edges[REGISTRY_PROTOTYPE],
+					))
+				&& (record.data[0] == 0
+					|| record.edges[REGISTRY_PROTOTYPE] == Id::NONE)
+				&& optional(record.edges[REGISTRY_PROPERTIES], Kind::Property)
 		}
 		Kind::RegistryLink => {
 			optional(record.edges[LINK_PREVIOUS], Kind::RegistryLink)
@@ -149,14 +225,13 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				REGISTERED | QUEUED => {
 					let weak_edges = if state == REGISTERED {
 						record.edges[0] == Id::NONE
-							|| object::from_id(heap, record.edges[0]).is_some()
+							|| weak::valid_target(heap, record.edges[0])
 					} else {
 						optional(record.edges[0], Kind::Registration)
 					};
 					weak_edges
 						&& (record.edges[TOKEN] == Id::NONE
-							|| object::from_id(heap, record.edges[TOKEN])
-								.is_some())
+							|| weak::valid_target(heap, record.edges[TOKEN]))
 						&& is(record.edges[2], Kind::RegistryLink)
 						&& is(record.edges[3], Kind::Registry)
 						&& is(record.edges[4], Kind::Operand)

@@ -1896,7 +1896,7 @@ fn advance<C>(
 			if coerce_numeric_text(heap, job, op)? {
 				return Ok(1);
 			}
-			execute(heap, job, instruction, op)?;
+			execute(heap, job, task, instruction, op)?;
 		}
 		_ => unreachable!(),
 	}
@@ -7932,6 +7932,18 @@ fn attach_receiver(
 		receiver.edges[0] = Id::NONE;
 		intrinsic::detach_receiver(&mut receiver);
 		value.edges[intrinsic::SCRIPT_RECEIVER] = heap.allocate(receiver)?;
+	} else if let Some(tag) = match intrinsic::Builtin::from_operand(*value) {
+		Some(intrinsic::Builtin::WeakDeref) => Some(intrinsic::WEAK_REFERENCE),
+		Some(intrinsic::Builtin::Register | intrinsic::Builtin::Unregister) => {
+			Some(intrinsic::REGISTRY)
+		}
+		_ => None,
+	} {
+		value.edges[intrinsic::SCRIPT_RECEIVER] = if receiver.data[0] == tag {
+			receiver.edges[1]
+		} else {
+			Id::NONE
+		};
 	} else if intrinsic::uses_array_receiver(*value) {
 		if receiver.data[0] == intrinsic::ARRAY {
 			value.edges[intrinsic::SCRIPT_RECEIVER] = receiver.edges[1];
@@ -12653,11 +12665,66 @@ fn invoke<C>(
 			}
 		}
 		Outcome::FinalizationRegistry(callback) => {
-			let id = finalizer::registry(heap, callback, job.edges[CODE])?;
+			let prototype = finalizer::prototype(heap)?;
+			let id = finalizer::registry(
+				heap,
+				callback,
+				job.edges[CODE],
+				prototype,
+			)?;
 			let operand = object::from_id(heap, id).unwrap();
 			job.edges[STACK] =
 				native::push_operand(heap, frame, job.edges[STACK], operand);
 			job.edges[ACTIVE] = instruction.edges[0];
+		}
+		Outcome::FinalizationRegistryPrototype(callback) => {
+			heap.require(6)?;
+			let raw = native::construction_target(heap, frame);
+			let target = object::constructor_reference(heap, raw)
+				.or_else(|| object::from_id(heap, raw))
+				.unwrap_or_else(|| Record::new(Kind::Operand));
+			let mut resume = Record::new(Kind::Instruction);
+			resume.data[0] = Op::FinalizationRegistryConstruct as u8;
+			resume.edges[0] = instruction.edges[0];
+			resume.edges[2] = callback;
+			let resume = heap.allocate(resume)?;
+			schedule_named_read(heap, job, resume, target, "prototype")?;
+			return Ok(work);
+		}
+		Outcome::WeakRefConstruct { target, custom } => {
+			let next = instruction.edges[0];
+			if custom {
+				heap.require(6)?;
+				let raw = native::construction_target(heap, frame);
+				let target_value = object::constructor_reference(heap, raw)
+					.or_else(|| object::from_id(heap, raw))
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				let mut resume = Record::new(Kind::Instruction);
+				resume.data[0] = Op::WeakRefConstruct as u8;
+				resume.edges[0] = next;
+				resume.edges[2] = target;
+				let resume = heap.allocate(resume)?;
+				schedule_named_read(
+					heap,
+					job,
+					resume,
+					target_value,
+					"prototype",
+				)?;
+			} else {
+				let prototype = weak::prototype(heap)?;
+				heap.require(3)?;
+				let mut resume = Record::new(Kind::Instruction);
+				resume.data[0] = Op::WeakRefConstruct as u8;
+				resume.data[1] = 1;
+				resume.edges[0] = next;
+				resume.edges[2] = target;
+				resume.edges[3] = task.edges[module::KEPT_OBJECTS];
+				resume.edges[4] = prototype;
+				job.edges[ACTIVE] = heap.allocate(resume)?;
+				job.edges[NATIVE] = Id::NONE;
+			}
+			return Ok(work);
 		}
 		Outcome::Register {
 			registry,
@@ -12679,7 +12746,8 @@ fn invoke<C>(
 			keep,
 			construct,
 		} => {
-			let operand = weak::complete(heap, task, target, keep, construct)?;
+			let operand =
+				weak::complete(heap, task, target, keep, construct, None)?;
 			job.edges[STACK] =
 				native::push_operand(heap, frame, job.edges[STACK], operand);
 			job.edges[ACTIVE] = instruction.edges[0];
@@ -14000,6 +14068,7 @@ fn return_from_call(
 fn execute(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
+	task: &mut Record,
 	instruction: Record,
 	op: Op,
 ) -> Result<(), MemoryError> {
@@ -14007,6 +14076,80 @@ fn execute(
 
 	match op {
 		Op::Nop | Op::OptionalEnd => {}
+		Op::WeakRefConstruct => {
+			let instruction_id = job.edges[ACTIVE];
+			let mut instruction = instruction;
+			if instruction.data[1] == 0 {
+				let top = heap.read(job.edges[STACK]);
+				let rest = top.edges[0];
+				let prototype = if crate::coercion::is_primitive(top) {
+					weak::prototype(heap)?
+				} else if let Some(prototype) = object::operand_id(top) {
+					prototype
+				} else {
+					weak::prototype(heap)?
+				};
+				instruction.edges[3] = task.edges[module::KEPT_OBJECTS];
+				instruction.edges[4] = prototype;
+				instruction.data[1] = 1;
+				job.edges[STACK] = rest;
+				heap.write(instruction_id, instruction);
+				return Ok(());
+			}
+			let target = instruction.edges[2];
+			let prototype = instruction.edges[4];
+			let cursor = instruction.edges[3];
+			let mut keep = true;
+			if cursor != Id::NONE {
+				let entry = heap.read(cursor);
+				if entry.edges[1] == target {
+					keep = false;
+				} else {
+					instruction.edges[3] = entry.edges[0];
+					heap.write(instruction_id, instruction);
+					return Ok(());
+				}
+			}
+			let rest = job.edges[STACK];
+			heap.require(2 + u32::from(keep))?;
+			let mut operand = weak::complete(
+				heap,
+				task,
+				target,
+				keep,
+				true,
+				Some(prototype),
+			)?;
+			operand.edges[0] = rest;
+			job.edges[STACK] = heap.allocate(operand)?;
+			job.edges[ACTIVE] = instruction.edges[0];
+			return Ok(());
+		}
+		Op::FinalizationRegistryConstruct => {
+			let top = heap.read(job.edges[STACK]);
+			let rest = top.edges[0];
+			let prototype = if crate::coercion::is_primitive(top) {
+				finalizer::prototype(heap)?
+			} else if let Some(prototype) = object::operand_id(top) {
+				prototype
+			} else {
+				finalizer::prototype(heap)?
+			};
+			let callback = heap.read(instruction.edges[2]);
+			let missing = u32::from(heap.cleanup() == Id::NONE);
+			heap.require(3 + missing)?;
+			let id = finalizer::registry(
+				heap,
+				callback,
+				job.edges[CODE],
+				prototype,
+			)?;
+			let mut result = object::from_id(heap, id).unwrap();
+			result.edges[0] = rest;
+			job.edges[STACK] = heap.allocate(result)?;
+			job.edges[ACTIVE] = instruction.edges[0];
+			return Ok(());
+		}
 		Op::AccessorResult => {
 			let id = job.edges[STACK];
 			let mut value = heap.read(id);

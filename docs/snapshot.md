@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 288 |
+| 8 | 4 | Format version, currently 289 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -36,7 +36,7 @@ All payload integers are unsigned unless otherwise specified.
 | 2 | Host handle | Object | 64-bit handle serial |
 | 3 | Snapshot registration | Object, next registration | 64-bit snapshot key |
 | 4 | Object | First own property, optional boxed string, symbol or BigInt, explicit prototype, optional iterator cursor, generator context or async generator state, optional Date backing, DataView backing, keyed collection backing, collection iterator cursor, wrapped iterator protocol, or helper state | Null prototype flag at 0, boxed value type at 1 (4 for BigInt), arguments object flag at 2, iterator mode at 3 (5 for a generator, 6 for an async generator), iterator callback running at 4, optional scalar value at 7, pending namespace properties at 30 (Math 1, JSON 2, Reflect 3), non-extensible flag at 31 |
-| 5 | Weak edge | Target (weak) | |
+| 5 | Weak edge | Target (weak), explicit prototype, first own property | Null prototype flag at 0, non-extensible flag at 31 |
 | 6 | Source | Next source chunk | Byte count at 0, UTF-8 bytes from 1 |
 | 7 | Lexer | Input cursor, first token, last token, token start cursor, first significant decimal digit cursor or identifier text builder | Lexer state. Identifier modes retain a builder when an escaped name or a raw astral code point needs normalization. Byte 35 marks a private identifier in progress. RegExp literal modes 22 through 26 scan the body, character class, escapes, and flags. While scanning flags the last reference and byte 16 locate the flag span, with the body byte length at 12. |
 | 8 | Token | Next token, source cursor, matching closing delimiter if known, enclosing unmatched delimiter for an opener, current unmatched delimiter on the latest lexer token | Token state. Byte 3 records whether the identifier contains a Unicode escape. The cursor and length point to the decoded WTF-8 name when needed. A private identifier includes its leading `#`. Byte 12 records the lexical context for slash disambiguation. A RegExp literal uses its third reference and byte 13 for the flags span and stores the pattern byte length at 24. A decoded module name has no next token and its source cursor points into the decoded WTF-8 name or at the opening quote for an empty name. |
@@ -74,7 +74,7 @@ All payload integers are unsigned unless otherwise specified.
 | 40 | Generated code | Active lexer, token, compiler or first parameter source chunk, code owner, captured scope or last parameter source chunk, first directive token or next chunk of converted argument text, remaining argument or first parameter token | Phase at 0, generation mode at 1, converted argument flag at 2, function context flags for direct eval at 3, dynamic function kind at 4 with ordinary (0), generator (1), async (2), and async generator (3) |
 | 41 | Date time backing | | IEEE 754 binary64 milliseconds at 0 |
 | 42 | Kept object | Next kept object, strong reference to kept object | |
-| 43 | Finalization registry | Cleanup callback operand, first registration link, owning code instance | |
+| 43 | Finalization registry | Cleanup callback operand, first registration link, owning code instance, explicit prototype, first own property | Null prototype flag at 0, non-extensible flag at 31 |
 | 44 | Finalization registration | Weak target or next queued registration, weak unregister token, registration link, owning registry, held operand | Registration state at 0 |
 | 45 | Registration link | Previous link, next link, registration | |
 | 46 | Cleanup queue | First queued registration, last queued registration | |
@@ -923,19 +923,25 @@ guest call throws during `next()`.
 
 ## Weak references
 
-A weak reference targets an object until the collector clears its first
-reference. A JavaScript job keeps objects returned by `WeakRef.deref()`
-and objects supplied to the constructor alive for the duration of that
-job. A budget pause preserves this list. An await or job completion
-clears it. A suspended weak operation also preserves the target it has
-already obtained and its cursor through the kept-object list.
+A weak reference targets an object or unregistered symbol until the
+collector clears its first reference. WeakRef and FinalizationRegistry
+instances store their explicit prototype and own properties on the same
+record, so ordinary property operations, sealing, and subclass
+prototypes survive restoration. A JavaScript job keeps targets returned
+by `WeakRef.deref()` and targets supplied to the constructor alive for
+the duration of that job. A budget pause preserves this list. An await
+or job completion clears it. A suspended weak operation also preserves
+the target it has already obtained and its cursor through the
+kept-object list. Constructor prototype lookups and kept-object scans
+resume from their saved instruction state.
 
 A finalization registration is registered (0), queued (1), or removed
-(2). When collection clears a registered target, the first reference
-becomes the queue link. The pinned cleanup queue owns eligible work
-until a normal evaluation tick schedules the callback. An unregister
-operation can remove an entry before the scheduler invokes it. A
-removed entry can remain in the queue with only its next link.
+(2). Targets and unregister tokens can be objects or unregistered
+symbols. When collection clears a registered target, the first
+reference becomes the queue link. The pinned cleanup queue owns
+eligible work until a normal evaluation tick schedules the callback. An
+unregister operation can remove an entry before the scheduler invokes
+it. A removed entry can remain in the queue with only its next link.
 
 ## Array buffers
 

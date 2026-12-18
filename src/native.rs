@@ -11,7 +11,7 @@ use crate::{
 };
 use crate::{ScriptError, evaluation};
 use crate::{array, buffer, compiler::Op, date};
-use crate::{finalizer, generated, math, property_keys};
+use crate::{finalizer, generated, math, property_keys, weak};
 
 pub(crate) const GLOBALS: usize = 2;
 const ARGUMENTS: usize = 0;
@@ -552,7 +552,12 @@ pub(crate) enum Outcome {
 		keep: bool,
 		construct: bool,
 	},
+	WeakRefConstruct {
+		target: Id,
+		custom: bool,
+	},
 	FinalizationRegistry(Record),
+	FinalizationRegistryPrototype(Id),
 	Register {
 		registry: Id,
 		target: Id,
@@ -3917,41 +3922,57 @@ pub(crate) fn step<C>(
 				);
 			}
 			Builtin::FinalizationRegistry => {
+				if frame.data[CONSTRUCT] == 0 {
+					return (Outcome::NotCallable, 1);
+				}
 				let Some(callback) = heap
 					.get(frame.edges[ARGUMENTS])
 					.filter(|&callback| intrinsic::callable(callback))
 				else {
 					return (Outcome::NotCallable, 1);
 				};
-				return if frame.data[CONSTRUCT] == 0 {
-					(Outcome::NotCallable, 1)
-				} else {
+				return if frame.edges[GLOBAL] == Id::NONE {
 					(Outcome::FinalizationRegistry(callback), 1)
+				} else {
+					(
+						Outcome::FinalizationRegistryPrototype(
+							frame.edges[ARGUMENTS],
+						),
+						1,
+					)
 				};
 			}
 			Builtin::Register => {
 				let registry = frame.edges[GLOBAL];
+				if registry == Id::NONE
+					|| heap
+						.get(registry)
+						.is_none_or(|record| record.kind != Kind::Registry)
+				{
+					return (Outcome::NotCallable, 1);
+				}
 				let Some(argument) = heap.get(frame.edges[ARGUMENTS]) else {
 					return (Outcome::NotCallable, 1);
 				};
-				let Some(target) = object::operand_id(argument) else {
+				let Some(target) = weak::can_be_held_weakly(heap, argument)
+				else {
 					return (Outcome::NotCallable, 1);
 				};
 				let held = heap
 					.get(argument.edges[0])
 					.unwrap_or_else(|| Record::new(Kind::Operand));
-				if registry == Id::NONE
-					|| object::operand_id(held) == Some(target)
-				{
+				if weak::identity(held) == Some(target) {
 					return (Outcome::NotCallable, 1);
 				}
 				let token = if let Some(argument) = heap.get(held.edges[0]) {
-					if let Some(token) = object::operand_id(argument) {
-						token
-					} else if argument.data[0] == intrinsic::PRIMITIVE
+					if argument.data[0] == intrinsic::PRIMITIVE
 						&& Value::decode(&argument) == Some(Value::Undefined)
 					{
 						Id::NONE
+					} else if let Some(token) =
+						weak::can_be_held_weakly(heap, argument)
+					{
+						token
 					} else {
 						return (Outcome::NotCallable, 1);
 					}
@@ -3970,12 +3991,16 @@ pub(crate) fn step<C>(
 			}
 			Builtin::Unregister => {
 				let registry_id = frame.edges[GLOBAL];
-				let Some(registry) = heap.get(registry_id) else {
+				let Some(registry) = heap
+					.get(registry_id)
+					.filter(|record| record.kind == Kind::Registry)
+				else {
 					return (Outcome::NotCallable, 1);
 				};
-				let Some(token) = heap
-					.get(frame.edges[ARGUMENTS])
-					.and_then(object::operand_id)
+				let Some(argument) = heap.get(frame.edges[ARGUMENTS]) else {
+					return (Outcome::NotCallable, 1);
+				};
+				let Some(token) = weak::can_be_held_weakly(heap, argument)
 				else {
 					return (Outcome::NotCallable, 1);
 				};
@@ -4000,30 +4025,37 @@ pub(crate) fn step<C>(
 					);
 				}
 			}
-			Builtin::WeakRef | Builtin::WeakDeref => {
-				let construct = frame_builtin(frame) == Some(Builtin::WeakRef);
+			Builtin::WeakRef => {
+				if frame.data[CONSTRUCT] == 0 {
+					return (Outcome::NotCallable, 1);
+				}
+				let Some(argument) = heap.get(frame.edges[ARGUMENTS]) else {
+					return (Outcome::NotCallable, 1);
+				};
+				let Some(target) = weak::can_be_held_weakly(heap, argument)
+				else {
+					return (Outcome::NotCallable, 1);
+				};
+				return (
+					Outcome::WeakRefConstruct {
+						target,
+						custom: frame.edges[GLOBAL] != Id::NONE,
+					},
+					1,
+				);
+			}
+			Builtin::WeakDeref => {
 				if frame.data[LOOKUP_GLOBALS] == 0 {
-					let target = if construct {
-						if frame.data[CONSTRUCT] == 0 {
-							return (Outcome::NotCallable, 1);
-						}
-						let Some(target) = heap
-							.get(frame.edges[ARGUMENTS])
-							.and_then(object::operand_id)
-						else {
-							return (Outcome::NotCallable, 1);
-						};
-						target
-					} else {
-						let Some(reference) = heap.get(frame.edges[GLOBAL])
-						else {
-							return (Outcome::NotCallable, 1);
-						};
-						if !heap.weak_target_live(reference.edges[0]) {
-							return (Outcome::Return(Value::Undefined), 1);
-						}
-						reference.edges[0]
+					let Some(reference) = heap
+						.get(frame.edges[GLOBAL])
+						.filter(|record| record.kind == Kind::Weak)
+					else {
+						return (Outcome::NotCallable, 1);
 					};
+					let target = reference.edges[0];
+					if target == Id::NONE || !heap.weak_target_live(target) {
+						return (Outcome::Return(Value::Undefined), 1);
+					}
 					frame.edges[GLOBAL_CURSOR] = target;
 					frame.edges[NAME_CURSOR] = kept;
 					frame.data[LOOKUP_GLOBALS] = 1;
@@ -4033,7 +4065,7 @@ pub(crate) fn step<C>(
 							Outcome::Weak {
 								target: entry.edges[1],
 								keep: false,
-								construct,
+								construct: false,
 							},
 							1,
 						);
@@ -4044,7 +4076,7 @@ pub(crate) fn step<C>(
 						Outcome::Weak {
 							target: frame.edges[GLOBAL_CURSOR],
 							keep: true,
-							construct,
+							construct: false,
 						},
 						1,
 					);
@@ -4986,6 +5018,8 @@ fn set_prototype_step(
 		intrinsic::ORDINARY_OBJECT
 		| intrinsic::ARRAY
 		| intrinsic::PROMISE
+		| intrinsic::WEAK_REFERENCE
+		| intrinsic::REGISTRY
 		| intrinsic::ERROR_OBJECT
 		| intrinsic::ARRAY_BUFFER
 		| intrinsic::TYPED_ARRAY => {}
@@ -5788,11 +5822,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					INVOKE_BUILTIN if weak_reference => {
 						optional(record.edges[NAME_CURSOR], Kind::KeepAlive)
 							&& (record.data[LOOKUP_GLOBALS] == 0
-								|| object::from_id(
+								|| weak::valid_target(
 									heap,
 									record.edges[GLOBAL_CURSOR],
-								)
-								.is_some())
+								))
 					}
 					INVOKE_BUILTIN
 						if matches!(

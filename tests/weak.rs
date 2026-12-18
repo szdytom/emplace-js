@@ -279,3 +279,248 @@ fn unregister_cancels_queued_cleanup() {
 	);
 	assert!(context.values.is_empty());
 }
+
+fn drive_snapshot_script(source: &str, budget: u64, expected: ScriptError) {
+	let mut memory = vec![0; 512 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for _ in 0..20_000 {
+		let status = interpreter.step(budget);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, StepStatus::Failed(expected));
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot).unwrap();
+	}
+	panic!("script did not finish");
+}
+
+#[test]
+fn weak_ref_and_finalization_registry_expose_es2025_prototypes_and_subclasses()
+{
+	let source = r#"
+		const checked = (condition, code) => { if (!condition) throw code; };
+		const descriptor = (owner, key) => Object.getOwnPropertyDescriptor(owner, key);
+		checked(typeof WeakRef === "function" && typeof FinalizationRegistry === "function", 1);
+		checked(WeakRef.length === 1 && WeakRef.name === "WeakRef", 2);
+		checked(Object.getPrototypeOf(WeakRef) === Function.prototype, 3);
+		checked(Object.getPrototypeOf(WeakRef.prototype) === Object.prototype, 4);
+		checked(WeakRef.prototype.constructor === WeakRef, 5);
+		checked(descriptor(WeakRef, "prototype").writable === false, 6);
+		checked(descriptor(WeakRef, "prototype").configurable === false, 7);
+		checked(descriptor(WeakRef, "name").writable === false, 8);
+		checked(descriptor(WeakRef, "length").configurable === true, 9);
+		checked(WeakRef.prototype.deref.length === 0 && WeakRef.prototype.deref.name === "deref", 10);
+		checked(descriptor(WeakRef.prototype, "deref").writable === true, 11);
+		checked(descriptor(WeakRef.prototype, Symbol.toStringTag).value === "WeakRef", 12);
+		checked(descriptor(WeakRef.prototype, Symbol.toStringTag).writable === false, 13);
+		checked(Object.prototype.toString.call(new WeakRef({})) === "[object WeakRef]", 14);
+
+		checked(FinalizationRegistry.length === 1 && FinalizationRegistry.name === "FinalizationRegistry", 15);
+		checked(Object.getPrototypeOf(FinalizationRegistry) === Function.prototype, 16);
+		checked(Object.getPrototypeOf(FinalizationRegistry.prototype) === Object.prototype, 17);
+		checked(FinalizationRegistry.prototype.constructor === FinalizationRegistry, 18);
+		checked(FinalizationRegistry.prototype.register.length === 2, 19);
+		checked(FinalizationRegistry.prototype.register.name === "register", 20);
+		checked(FinalizationRegistry.prototype.unregister.length === 1, 21);
+		checked(FinalizationRegistry.prototype.unregister.name === "unregister", 22);
+		checked(descriptor(FinalizationRegistry.prototype, Symbol.toStringTag).value === "FinalizationRegistry", 23);
+		checked(Object.prototype.toString.call(new FinalizationRegistry(() => {})) === "[object FinalizationRegistry]", 24);
+
+		const target = {};
+		const weak = new WeakRef(target);
+		checked(weak instanceof WeakRef && Object.getPrototypeOf(weak) === WeakRef.prototype, 25);
+		checked(weak.deref() === target, 26);
+		weak.extra = 41;
+		weak.deref = () => 7;
+		checked(weak.extra === 41 && weak.deref() === 7, 27);
+		delete weak.deref;
+		checked(weak.deref() === target, 28);
+
+		const symbol = Symbol("target");
+		const symbolWeak = new WeakRef(symbol);
+		checked(symbolWeak.deref() === symbol, 29);
+		checked(new WeakRef(Symbol.hasInstance).deref() === Symbol.hasInstance, 30);
+
+		let rejected = false;
+		try { WeakRef({}); } catch (error) { rejected = error instanceof TypeError; }
+		checked(rejected, 31);
+		rejected = false;
+		try { new WeakRef(Symbol.for("registered")); } catch (error) { rejected = error instanceof TypeError; }
+		checked(rejected, 32);
+
+		const newTarget = function () {}.bind(null);
+		let getterCalls = 0;
+		Object.defineProperty(newTarget, "prototype", {
+			get() {
+				getterCalls++;
+				return Array.prototype;
+			}
+		});
+		const reflected = Reflect.construct(WeakRef, [{}], newTarget);
+		checked(Object.getPrototypeOf(reflected) === Array.prototype && getterCalls === 1, 33);
+		const fallbackTarget = function () {};
+		fallbackTarget.prototype = null;
+		checked(
+			Object.getPrototypeOf(Reflect.construct(WeakRef, [{}], fallbackTarget)) === WeakRef.prototype,
+			34
+		);
+		checked(
+			Object.getPrototypeOf(Reflect.construct(FinalizationRegistry, [() => {}], fallbackTarget)) ===
+				FinalizationRegistry.prototype,
+			35
+		);
+
+		class DerivedWeakRef extends WeakRef {}
+		const derived = new DerivedWeakRef(symbol);
+		checked(derived instanceof DerivedWeakRef && derived instanceof WeakRef, 36);
+		checked(Object.getPrototypeOf(derived) === DerivedWeakRef.prototype, 37);
+		checked(derived.deref() === symbol, 38);
+
+		const registry = new FinalizationRegistry(function () {});
+		const token = {};
+		const symbolToken = Symbol("token");
+		checked(registry instanceof FinalizationRegistry, 39);
+		checked(registry.register(target, 42) === undefined, 40);
+		checked(registry.register(target, 42, token) === undefined, 41);
+		checked(registry.unregister(token) === true, 42);
+		checked(registry.unregister(token) === false, 43);
+		checked(registry.register(symbol, 1, symbol) === undefined, 44);
+		checked(registry.unregister(symbol) === true, 45);
+		checked(registry.register(Symbol.hasInstance, 2, symbolToken) === undefined, 46);
+		checked(registry.unregister(symbolToken) === true, 47);
+		rejected = false;
+		try { registry.register(target, target); } catch (error) { rejected = error instanceof TypeError; }
+		checked(rejected, 48);
+		rejected = false;
+		try { registry.register(symbol, symbol); } catch (error) { rejected = error instanceof TypeError; }
+		checked(rejected, 49);
+		rejected = false;
+		try { registry.register(Symbol.for("registered"), 1); } catch (error) { rejected = error instanceof TypeError; }
+		checked(rejected, 50);
+		rejected = false;
+		try { registry.register(target, 1, Symbol.for("registered")); } catch (error) { rejected = error instanceof TypeError; }
+		checked(rejected, 51);
+
+		for (const call of [
+			() => WeakRef.prototype.deref.call({}),
+			() => WeakRef.prototype.deref.call(registry),
+			() => FinalizationRegistry.prototype.register.call({}, target),
+			() => FinalizationRegistry.prototype.register.call(weak, target),
+			() => FinalizationRegistry.prototype.unregister.call({}, token),
+			() => FinalizationRegistry.prototype.unregister.call(token, token),
+		]) {
+			rejected = false;
+			try { call(); } catch (error) { rejected = error instanceof TypeError; }
+			checked(rejected, 52);
+		}
+
+		const sealed = new WeakRef({});
+		sealed.value = 9;
+		Object.seal(sealed);
+		checked(Object.isSealed(sealed) && sealed.value === 9, 53);
+		const frozen = new FinalizationRegistry(() => {});
+		frozen.value = 10;
+		Object.freeze(frozen);
+		checked(Object.isFrozen(frozen) && frozen.value === 10, 54);
+		const prototype = {};
+		const movable = new FinalizationRegistry(() => {});
+		Object.setPrototypeOf(movable, prototype);
+		checked(Object.getPrototypeOf(movable) === prototype, 55);
+		throw 42;
+	"#;
+	drive_snapshot_script(source, 13, ScriptError::Thrown(Value::Number(42.0)));
+}
+
+#[test]
+fn weak_ref_constructor_prototype_getter_survives_snapshots_and_gc() {
+	let source = r#"
+		let calls = 0;
+		const target = Symbol("kept");
+		const newTarget = function () {}.bind(null);
+		Object.defineProperty(newTarget, "prototype", {
+			get() {
+				calls++;
+				return WeakRef.prototype;
+			}
+		});
+		const weak = Reflect.construct(WeakRef, [target], newTarget);
+		if (calls !== 1) throw 1;
+		if (Object.getPrototypeOf(weak) !== WeakRef.prototype) throw 2;
+		if (weak.deref() !== target) throw 3;
+		let registryCalls = 0;
+		const registryNewTarget = function () {}.bind(null);
+		Object.defineProperty(registryNewTarget, "prototype", {
+			get() {
+				registryCalls++;
+				return Array.prototype;
+			}
+		});
+		const registry = Reflect.construct(
+			FinalizationRegistry,
+			[function () {}],
+			registryNewTarget
+		);
+		if (registryCalls !== 1) throw 6;
+		if (Object.getPrototypeOf(registry) !== Array.prototype) throw 7;
+		const thrownTarget = {};
+		const abrupt = function () {}.bind(null);
+		Object.defineProperty(abrupt, "prototype", {
+			get() { throw thrownTarget; }
+		});
+		try {
+			Reflect.construct(WeakRef, [{}], abrupt);
+			throw 4;
+		} catch (error) {
+			if (error !== thrownTarget) throw 5;
+		}
+		throw 42;
+	"#;
+	drive_snapshot_script(source, 9, ScriptError::Thrown(Value::Number(42.0)));
+}
+
+#[test]
+fn collector_queues_cleanup_for_symbol_targets() {
+	let mut bytes = [0; 64 * 1024];
+	let mut second = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut bytes).unwrap();
+	interpreter
+		.define_native("checkpoint", BindingId(1))
+		.unwrap();
+	interpreter.define_native("report", BindingId(2)).unwrap();
+	interpreter.start_module(
+		"let target = Symbol('target'); const registry = new FinalizationRegistry(function (held) { report(held); }); registry.register(target, 42); target = null; checkpoint(); await 0;",
+	).unwrap();
+	let mut context = CleanupContext::default();
+	assert_eq!(
+		interpreter.step_with(1000, &mut context, &CLEANUP_BINDINGS),
+		StepStatus::BudgetExhausted
+	);
+	assert_eq!(context.checkpoints, 1);
+	let mut snapshot = vec![0; interpreter.snapshot_size()];
+	for _ in 0..5000 {
+		assert_eq!(interpreter.collect_step(), Collection::InProgress);
+		interpreter.capture(&mut snapshot).unwrap();
+		let queued = snapshot[16..]
+			.as_chunks::<64>()
+			.0
+			.iter()
+			.any(|record| record[0] == 46 && record[8..12] != [0; 4]);
+		if queued {
+			assert!(context.values.is_empty());
+			let mut restored =
+				Interpreter::restore(&mut second, &snapshot).unwrap();
+			assert_eq!(
+				finalize(&mut restored, &mut context),
+				StepStatus::Complete
+			);
+			assert_eq!(context.values, [Value::Number(42.0)]);
+			return;
+		}
+	}
+	panic!("collector did not queue symbol cleanup");
+}

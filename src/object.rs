@@ -1966,6 +1966,22 @@ pub(crate) fn known_prototype(heap: &Heap<'_>, object: Record) -> Id {
 			}
 		});
 	}
+	if matches!(object.kind, Kind::Weak | Kind::Registry) {
+		if object.data[NULL_PROTOTYPE] != 0 {
+			return Id::NONE;
+		}
+		let prototype = if object.kind == Kind::Weak {
+			object.edges[crate::weak::PROTOTYPE]
+		} else {
+			object.edges[crate::finalizer::REGISTRY_PROTOTYPE]
+		};
+		if prototype != Id::NONE {
+			return prototype;
+		}
+		return heap
+			.get(heap.realm())
+			.map_or(Id::NONE, |realm| realm.edges[0]);
+	}
 	if !matches!(object.kind, Kind::Object | Kind::BuiltinObject)
 		|| object.data[NULL_PROTOTYPE] != 0
 	{
@@ -2077,6 +2093,12 @@ pub(crate) fn set_prototype(heap: &mut Heap<'_>, id: Id, parent: Id) {
 		crate::buffer::set_view_prototype(&mut owner, parent);
 	} else if owner.kind == Kind::ErrorObject {
 		crate::error::set_prototype(&mut owner, parent);
+	} else if owner.kind == Kind::Weak {
+		owner.data[NULL_PROTOTYPE] = u8::from(parent == Id::NONE);
+		owner.edges[crate::weak::PROTOTYPE] = parent;
+	} else if owner.kind == Kind::Registry {
+		owner.data[NULL_PROTOTYPE] = u8::from(parent == Id::NONE);
+		owner.edges[crate::finalizer::REGISTRY_PROTOTYPE] = parent;
 	} else {
 		owner.data[NULL_PROTOTYPE] = u8::from(parent == Id::NONE);
 		owner.edges[PROTOTYPE] = parent;
@@ -2222,6 +2244,8 @@ fn valid_constructor_variant(record: Record) -> bool {
 			| Builtin::Set
 			| Builtin::WeakMap
 			| Builtin::WeakSet
+			| Builtin::WeakRef
+			| Builtin::FinalizationRegistry
 			| Builtin::Date
 			| Builtin::Number
 			| Builtin::Iterator
@@ -2414,6 +2438,8 @@ pub(crate) fn stores_properties(value: Record) -> bool {
 			| intrinsic::ARRAY
 			| intrinsic::SCRIPT_FUNCTION
 			| intrinsic::PROMISE
+			| intrinsic::WEAK_REFERENCE
+			| intrinsic::REGISTRY
 			| intrinsic::ARRAY_BUFFER
 			| intrinsic::TYPED_ARRAY
 			| intrinsic::ERROR_OBJECT
@@ -2431,6 +2457,8 @@ fn property_slot(record: &Record) -> Option<usize> {
 		Kind::ArrayBuffer => Some(crate::buffer::PROPERTIES),
 		Kind::TypedArray => Some(crate::buffer::VIEW_PROPERTIES),
 		Kind::ErrorObject => Some(crate::error::PROPERTIES),
+		Kind::Weak => Some(crate::weak::PROPERTIES),
+		Kind::Registry => Some(crate::finalizer::REGISTRY_PROPERTIES),
 		_ => None,
 	}
 }
