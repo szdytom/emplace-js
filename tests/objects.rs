@@ -4774,3 +4774,124 @@ fn object_and_array_builtin_method_metadata_has_own_name_and_length_descriptors(
 	}
 	panic!("builtin method metadata checks did not finish");
 }
+
+#[test]
+fn object_literal_proto_semantics_resume_across_snapshots() {
+	let source = r#"
+		const proto = { inherited: 40 };
+		const object = { __proto__: proto, own: 2 };
+		if (Object.getPrototypeOf(object) !== proto || object.inherited !== 40 ||
+		    object.own !== 2 || Object.hasOwn(object, '__proto__')) throw 1;
+		const nullProto = { '__proto__': null };
+		if (Object.getPrototypeOf(nullProto) !== null ||
+		    Object.hasOwn(nullProto, '__proto__')) throw 2;
+		let log = '';
+		const side = { __proto__: (log += 'value;', proto), after: (log += 'after;', 1) };
+		if (log !== 'value;after;' || Object.getPrototypeOf(side) !== proto ||
+		    side.after !== 1) throw 3;
+		const primitive = { __proto__: 42, after: 1 };
+		if (Object.getPrototypeOf(primitive) !== Object.prototype ||
+		    Object.hasOwn(primitive, '__proto__') || primitive.after !== 1) throw 4;
+		const computed = { __proto__: proto, ['__proto__']: 8 };
+		if (Object.getPrototypeOf(computed) !== proto ||
+		    !Object.hasOwn(computed, '__proto__') || computed.__proto__ !== 8) throw 5;
+		var __proto__ = 9;
+		const shorthand = { __proto__, __proto__ };
+		if (Object.getPrototypeOf(shorthand) !== Object.prototype ||
+		    !Object.hasOwn(shorthand, '__proto__') || shorthand.__proto__ !== 9) throw 6;
+		const method = { __proto__: null, __proto__() { return 21; } };
+		if (Object.getPrototypeOf(method) !== null || method.__proto__() !== 21) throw 7;
+		const accessor = { get __proto__() { return 33; }, set __proto__(value) {} };
+		if (Object.getPrototypeOf(accessor) !== Object.prototype ||
+		    accessor.__proto__ !== 33) throw 8;
+		const anonymous = { __proto__: function () {} };
+		if (Object.getPrototypeOf(anonymous).name !== '') throw 9;
+		const original = Object.prototype.__proto__;
+		Object.defineProperty(Object.prototype, '__proto__', {
+			configurable: true,
+			set() { throw 10; }
+		});
+		const poisoned = { __proto__: proto };
+		Object.defineProperty(Object.prototype, '__proto__', {
+			configurable: true, value: original, writable: true
+		});
+		if (Object.getPrototypeOf(poisoned) !== proto ||
+		    Object.hasOwn(poisoned, '__proto__')) throw 11;
+		const dynamic = Function("'use strict'; const p = {marker: 1}; return { __proto__: p };")();
+		if (Object.getPrototypeOf(dynamic).marker !== 1) throw 12;
+		const nested = { __proto__: null, value: { __proto__: proto } };
+		if (Object.getPrototypeOf(nested) !== null ||
+		    Object.getPrototypeOf(nested.value) !== proto) throw 13;
+		const value = Object.defineProperty({}, '__proto__', { value: 7 });
+		let x, y;
+		const assigned = ({ __proto__: x, __proto__: y } = value);
+		if (assigned !== value || x !== 7 || y !== 7) throw 14;
+		try { Function("'use strict'; return { __proto__: null, __proto__: null };"); throw 15; }
+		catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+		throw 42;
+	"#;
+	let mut memory = vec![0; 256 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..4000 {
+		let status = interpreter.step(17);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("object literal __proto__ evaluation did not finish");
+}
+
+#[test]
+fn object_literal_duplicate_proto_properties_are_early_syntax_errors() {
+	for source in [
+		"({ __proto__: null, other: 1, __proto__: null });",
+		"({ __proto__: null, '__proto__': null });",
+		r#"({ '__proto__': null, __proto__: null });"#,
+		r#"({ __proto__: null, __pro\u0074o__: null });"#,
+		r#"({ __proto__: null, nested: { __proto__: 1 }, __proto__: 2 });"#,
+	] {
+		let mut memory = vec![0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		assert!(
+			matches!(
+				interpreter.step(10_000),
+				StepStatus::Failed(ScriptError::Syntax { .. })
+			),
+			"{source}"
+		);
+	}
+	for source in [
+		"({ __proto__: null, ['__proto__']: 1 });",
+		"({ __proto__: null, __proto__() {}, get __proto__() { return 1; } });",
+		"var __proto__; ({ __proto__, __proto__ });",
+	] {
+		let mut memory = vec![0; 64 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(source).unwrap();
+		let mut status = StepStatus::BudgetExhausted;
+		for _ in 0..100 {
+			status = interpreter.step(10_000);
+			if status != StepStatus::BudgetExhausted {
+				break;
+			}
+		}
+		assert!(
+			!matches!(status, StepStatus::Failed(ScriptError::Syntax { .. })),
+			"{source}: {status:?}"
+		);
+	}
+}

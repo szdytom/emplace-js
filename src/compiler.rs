@@ -124,6 +124,10 @@ const PARAMETER_SEPARATOR: u8 = 1;
 const REST_NAME: u8 = 2;
 const REST_END: u8 = 3;
 const ARROW_DEFAULT_SCAN: u8 = 4;
+const OBJECT_PROTO_STATE: usize = 3;
+const OBJECT_SEEN_PROTO: u8 = 1;
+const OBJECT_PROTO_KEY: u8 = 2;
+const OBJECT_PROTO_COLON: u8 = 4;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
@@ -374,10 +378,11 @@ pub(crate) enum Op {
 	ArrayJoinMethod,
 	ObjectToLocaleStringMethod,
 	InstanceOfValue,
+	SetPrototype,
 }
 
 impl Op {
-	const ALL: [Self; 246] = [
+	const ALL: [Self; 247] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -624,6 +629,7 @@ impl Op {
 		Self::ArrayJoinMethod,
 		Self::ObjectToLocaleStringMethod,
 		Self::InstanceOfValue,
+		Self::SetPrototype,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -2597,18 +2603,32 @@ impl Compiler<'_, '_> {
 
 	fn object_property_value(
 		&mut self,
-		task: Record,
+		task: &mut Record,
 	) -> Result<(), CompileError> {
 		let token = self.token();
 		let asynchronous = task.data[ASYNC_METHOD];
 		let accessor = task.data[ACCESSOR_METHOD];
 		let generator = task.data[OBJECT_GENERATOR];
 		if token.data[0] == Token::LeftParen as u8 {
+			task.data[OBJECT_PROTO_STATE] &=
+				!(OBJECT_PROTO_KEY | OBJECT_PROTO_COLON);
 			self.start_method(asynchronous, accessor, generator)?;
 		} else if asynchronous != 0 || accessor != 0 || generator != 0 {
 			return Err(CompileError::Syntax(token.word(4)));
 		} else {
 			self.expect(Token::Colon)?;
+			if task.data[OBJECT_PROTO_STATE] & OBJECT_PROTO_KEY != 0
+				&& task.data[2] == 0
+			{
+				if task.data[OBJECT_PROTO_STATE] & OBJECT_SEEN_PROTO != 0 {
+					return Err(CompileError::Syntax(token.word(4)));
+				}
+				task.data[OBJECT_PROTO_STATE] |=
+					OBJECT_SEEN_PROTO | OBJECT_PROTO_COLON;
+				if task.data[0] == Task::ObjectComputedKey as u8 {
+					self.append(Op::Drop)?;
+				}
+			}
 			self.push(Task::Expression, 0)?;
 		}
 		Ok(())
@@ -5271,6 +5291,7 @@ impl Compiler<'_, '_> {
 					}
 					Token::LeftBrace => {
 						self.append(Op::CreateObject)?;
+						task.data[OBJECT_PROTO_STATE] = 0;
 						self.replace(id, task, Task::ObjectKey, arg);
 					}
 					Token::Function => {
@@ -6255,6 +6276,7 @@ impl Compiler<'_, '_> {
 					&& task.data[ACCESSOR_METHOD] == 0 =>
 			{
 				self.consume(token);
+				task.data[OBJECT_PROTO_STATE] = 0;
 				self.replace(id, task, Task::Infix, arg);
 			}
 			Task::ObjectKey
@@ -6280,6 +6302,7 @@ impl Compiler<'_, '_> {
 				self.heap.write(id, task);
 			}
 			Task::ObjectKey if symbol == Token::String => {
+				task.data[OBJECT_PROTO_STATE] &= OBJECT_SEEN_PROTO;
 				task.edges[4] = text::literal(self.heap, token)?;
 				task.set_word(4, token.word(4));
 				task.data[2] = 0;
@@ -6289,12 +6312,14 @@ impl Compiler<'_, '_> {
 			Task::ObjectKey if symbol == Token::Number => {
 				let value = Value::Number(f64::from_bits(token.number(16)));
 				self.emit(Op::Push, Id::NONE, value)?;
+				task.data[OBJECT_PROTO_STATE] &= OBJECT_SEEN_PROTO;
 				task.data[2] = 0;
 				self.consume(token);
 				self.replace(id, task, Task::ObjectComputedKey, arg);
 			}
 			Task::ObjectKey if symbol == Token::LeftBracket => {
 				self.push(Task::Expression, 0)?;
+				task.data[OBJECT_PROTO_STATE] &= OBJECT_SEEN_PROTO;
 				task.data[2] = 1;
 				self.consume(token);
 				self.replace(id, task, Task::ObjectComputedKey, arg);
@@ -6306,6 +6331,7 @@ impl Compiler<'_, '_> {
 					&& task.data[ACCESSOR_METHOD] == 0 =>
 			{
 				self.push(Task::Expression, 0)?;
+				task.data[OBJECT_PROTO_STATE] &= OBJECT_SEEN_PROTO;
 				self.consume(token);
 				self.replace(id, task, Task::ObjectSpreadValue, arg);
 			}
@@ -6315,6 +6341,16 @@ impl Compiler<'_, '_> {
 				{
 					self.emit(Op::PushText, text, Value::Undefined)?;
 					task.edges[4] = Id::NONE;
+					let key = self.heap.read(text);
+					if syntax::span_matches(
+						self.heap,
+						key.edges[0],
+						0,
+						key.word(4),
+						b"__proto__",
+					) {
+						task.data[OBJECT_PROTO_STATE] |= OBJECT_PROTO_KEY;
+					}
 					self.replace(id, task, Task::ObjectComputedKey, arg);
 				}
 			}
@@ -6324,13 +6360,18 @@ impl Compiler<'_, '_> {
 					self.heap.require(2)?;
 					self.append(Op::ToPropertyKey)?;
 				}
-				self.object_property_value(task)?;
+				self.object_property_value(&mut task)?;
 				self.replace(id, task, Task::ObjectComputedValue, arg);
 			}
 			Task::ObjectKey => {
 				if !symbol.identifier_name() {
 					return Err(CompileError::Syntax(token.word(4)));
 				}
+				task.data[OBJECT_PROTO_STATE] &= OBJECT_SEEN_PROTO;
+				if syntax::matches_text(self.heap, token, b"__proto__") {
+					task.data[OBJECT_PROTO_STATE] |= OBJECT_PROTO_KEY;
+				}
+				task.data[2] = 0;
 				task.edges[3] = self.state.edges[TOKEN];
 				self.consume(token);
 				let next = Token::decode(self.token().data[0]).unwrap();
@@ -6340,10 +6381,12 @@ impl Compiler<'_, '_> {
 					&& task.data[ACCESSOR_METHOD] == 0
 					&& matches!(next, Token::Comma | Token::RightBrace)
 				{
+					task.data[OBJECT_PROTO_STATE] &=
+						!(OBJECT_PROTO_KEY | OBJECT_PROTO_COLON);
 					self.check_initializer_reference(token)?;
 					self.emit_name(Op::ResolveName, token)?;
 				} else {
-					self.object_property_value(task)?;
+					self.object_property_value(&mut task)?;
 				}
 				self.replace(id, task, Task::ObjectValue, arg);
 			}
@@ -6353,21 +6396,31 @@ impl Compiler<'_, '_> {
 				if !matches!(symbol, Token::Comma | Token::RightBrace) {
 					return Err(CompileError::Syntax(token.word(4)));
 				}
-				match Task::decode(task.data[0]).unwrap() {
-					Task::ObjectValue => {
-						let key = self.heap.read(task.edges[3]);
-						if !syntax::matches_text(self.heap, key, b"__proto__")
-							&& self.infer_name(Name::from_token(key))?
-						{
-							return Ok(());
+				let proto_setter = task.data[OBJECT_PROTO_STATE]
+					& (OBJECT_PROTO_KEY | OBJECT_PROTO_COLON)
+					== OBJECT_PROTO_KEY | OBJECT_PROTO_COLON;
+				if proto_setter {
+					self.append(Op::SetPrototype)?;
+				} else {
+					match Task::decode(task.data[0]).unwrap() {
+						Task::ObjectValue => {
+							let key = self.heap.read(task.edges[3]);
+							if !syntax::matches_text(
+								self.heap,
+								key,
+								b"__proto__",
+							) && self.infer_name(Name::from_token(key))?
+							{
+								return Ok(());
+							}
+							self.emit_name(Op::DefineProperty, key)?;
 						}
-						self.emit_name(Op::DefineProperty, key)?;
-					}
-					Task::ObjectComputedValue => {
-						self.append(Op::DefineIndex)?;
-					}
-					_ => {
-						self.append(Op::SpreadObject)?;
+						Task::ObjectComputedValue => {
+							self.append(Op::DefineIndex)?;
+						}
+						_ => {
+							self.append(Op::SpreadObject)?;
+						}
 					}
 				}
 				let instruction_id = self.state.edges[LAST];
@@ -6380,8 +6433,10 @@ impl Compiler<'_, '_> {
 				task.data[ACCESSOR_METHOD] = 0;
 				self.consume(token);
 				let next = if symbol == Token::Comma {
+					task.data[OBJECT_PROTO_STATE] &= OBJECT_SEEN_PROTO;
 					Task::ObjectKey
 				} else {
+					task.data[OBJECT_PROTO_STATE] = 0;
 					Task::Infix
 				};
 				self.replace(id, task, next, arg);

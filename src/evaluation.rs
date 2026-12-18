@@ -1704,6 +1704,23 @@ fn advance<C>(
 				job.edges[ACTIVE] = instruction.edges[0];
 				return Ok(1);
 			}
+			if op == Op::SetPrototype {
+				let value = heap.read(job.edges[STACK]);
+				let target_slot = value.edges[0];
+				let target = heap.read(target_slot);
+				let target_id = object::operand_id(target).unwrap();
+				let value = intrinsic::materialize(heap, value)?;
+				if value.data[0] == intrinsic::PRIMITIVE {
+					if matches!(Value::decode(&value), Some(Value::Null)) {
+						object::set_prototype(heap, target_id, Id::NONE);
+					}
+				} else if let Some(parent) = object::operand_id(value) {
+					object::set_prototype(heap, target_id, parent);
+				}
+				job.edges[STACK] = target_slot;
+				job.edges[ACTIVE] = instruction.edges[0];
+				return Ok(1);
+			}
 			if matches!(op, Op::DefineProperty | Op::SetProperty) {
 				let rhs = heap.read(job.edges[STACK]);
 				let target = property_owner_operand(heap, rhs.edges[0], None)?;

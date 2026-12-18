@@ -1210,3 +1210,47 @@ fn iterator_flat_map_resumes_inner_iteration_and_closes_in_order() {
 	"#,
 	);
 }
+
+#[test]
+fn iterator_helpers_close_object_literal_receivers_after_argument_errors() {
+	assert_snapshot_result(
+		r#"
+		const methods = [
+			'drop', 'every', 'filter', 'find', 'flatMap',
+			'forEach', 'map', 'reduce', 'some', 'take'
+		];
+		for (const method of methods) {
+			let closed = false;
+			const closable = {
+				__proto__: Iterator.prototype,
+				get next() { throw 99; },
+				return() { closed = true; return {}; }
+			};
+			const range = method === 'drop' || method === 'take';
+			try {
+				closable[method]({});
+				throw 1;
+			} catch (error) {
+				if (range ? !(error instanceof RangeError)
+				          : !(error instanceof TypeError)) throw error;
+			}
+			if (!closed) throw 2;
+		}
+		const sentinel = {};
+		const closable = {
+			__proto__: Iterator.prototype,
+			get next() { throw 99; },
+			return() { return {}; }
+		};
+		for (const method of ['drop', 'take']) {
+			try {
+				closable[method]({ get valueOf() { throw sentinel; } });
+				throw 3;
+			} catch (error) {
+				if (error !== sentinel) throw error;
+			}
+		}
+		throw 42;
+	"#,
+	);
+}
