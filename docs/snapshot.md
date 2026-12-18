@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 286 |
+| 8 | 4 | Format version, currently 287 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -274,6 +274,8 @@ All payload integers are unsigned unless otherwise specified.
 | 241 | String normalization | Input cursor or receiver operand or converted text, output writer or form argument or form text, mark head or kept mark head, insertion previous or flush scan or emission cursor, insertion current or kept mark tail | Phase at 0, form at 1, input byte offset at 2, decomposition index at 3, last combining class at 4, flags at 5, feed class at 6, and 32-bit pending point, starter, deferred point, mark tail, and feed point at 8, 12, 16, 20, and 24 |
 | 242 | String normalization mark | Next mark in canonical order | 32-bit code point at 0 and combining class at byte 4 |
 | 243 | String locale comparison | Receiver operand or left text, first argument or right text, optional left normalizer or left cursor, optional right normalizer or right cursor | Phase at 0, left and right cursor offsets at 1 and 2, and 32-bit remaining UTF-16 unit counts at 8 and 12 |
+| 244 | Eval completion value | Previous stack slot, value target, optional method receiver | Inline operand payload, or byte 0 is 255 and the value references are empty |
+| 245 | Branch completion | Branch target instruction (or zero), value target, optional method receiver | Inline operand payload, or byte 0 is 255 and the value references are empty |
 
 ## Evaluation state
 
@@ -969,6 +971,18 @@ literal beneath it when the value is an object or null, and leaves that object
 on the operand stack. Opcodes 247 and 248 (`StringNormalizeValue` and
 `StringCompareValue`) resume string conversions for normalization and locale
 comparison.
+
+## Eval completion control flow
+
+Kinds 244 and 245 hold inline completion values on the saved operand stack
+and in pending `break` or `continue` completions. Their first reference is
+the previous stack slot or branch target instruction, followed by the value
+target and optional method receiver. Byte 0 is 255 for an empty value, in
+which case the value references are empty. Opcodes 249 through 252 push an
+empty or undefined completion frame, set the nearest completion to
+`undefined`, merge a non-empty completion into its enclosing frame, and pop a
+completion frame. Branch completions retain their value through `finally`,
+iterator closing, and snapshots.
 
 ## Restoration
 

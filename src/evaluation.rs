@@ -88,6 +88,7 @@ const SWITCH_MATCHED: usize = 1;
 const SWITCH_SELECTOR: usize = 3;
 const SWITCH_DEFAULT_BODY: usize = 4;
 const DELAY_CLOSE_REJECTION: usize = 2;
+const COMPLETION_EMPTY: u8 = 255;
 const SCRIPT_ACTIVATION: u8 = 1;
 const PROMISE_ACTIVATION: u8 = 2;
 const ASYNC_ACTIVATION: u8 = 3;
@@ -1172,6 +1173,12 @@ fn unwind(heap: &mut Heap<'_>, job: &mut Record) -> Result<(), MemoryError> {
 			|| entry.data[0] == FINALLY_COMPLETION
 			|| (!catchable(completion) && entry.data[0] == CATCH_HANDLER)
 		{
+			if entry.kind == Kind::Handler
+				&& entry.data[0] == FINALLY_COMPLETION
+				&& matches!(completion, BREAK_COMPLETION | CONTINUE_COMPLETION)
+			{
+				normalize_branch_undefined(heap, job.edges[NATIVE]);
+			}
 			job.edges[STACK] = entry.edges[0];
 			return Ok(());
 		}
@@ -1286,23 +1293,48 @@ fn unwind(heap: &mut Heap<'_>, job: &mut Record) -> Result<(), MemoryError> {
 		}
 		if entry.data[0] == SWITCH_HANDLER {
 			job.edges[STACK] = entry.edges[0];
-			if completion == BREAK_COMPLETION && job.edges[NATIVE] == Id::NONE {
-				enter_handler(heap, job, entry);
+			if matches!(completion, BREAK_COMPLETION | CONTINUE_COMPLETION) {
+				let target = branch_target_id(heap, job.edges[NATIVE]);
+				if completion == BREAK_COMPLETION && target == Id::NONE {
+					if let Some(slot) = nearest_completion(heap, entry.edges[0])
+					{
+						let branch = heap.read(job.edges[NATIVE]);
+						if branch.data[0] != COMPLETION_EMPTY {
+							write_branch_to_completion(heap, slot, branch);
+						}
+					}
+					enter_handler(heap, job, entry);
+				} else {
+					normalize_branch_undefined(heap, job.edges[NATIVE]);
+				}
 			}
 			return Ok(());
 		}
 		if entry.data[0] == LABEL_HANDLER {
 			job.edges[STACK] = entry.edges[0];
-			if completion == BREAK_COMPLETION
-				&& job.edges[NATIVE] == entry.edges[4]
-			{
-				enter_handler(heap, job, entry);
+			if completion == BREAK_COMPLETION {
+				let target = branch_target_id(heap, job.edges[NATIVE]);
+				if target == entry.edges[4] {
+					if let Some(slot) = nearest_completion(heap, entry.edges[0])
+					{
+						let branch = heap.read(job.edges[NATIVE]);
+						write_branch_to_completion(heap, slot, branch);
+					}
+					enter_handler(heap, job, entry);
+				}
 			}
 			return Ok(());
 		}
 		if matches!(entry.data[0], LOOP_HANDLER | BINDING_ITERATOR_HANDLER) {
-			let target = job.edges[NATIVE];
+			let target =
+				if matches!(completion, BREAK_COMPLETION | CONTINUE_COMPLETION)
+				{
+					branch_target_id(heap, job.edges[NATIVE])
+				} else {
+					Id::NONE
+				};
 			let matching_loop = entry.data[0] == LOOP_HANDLER
+				&& matches!(completion, BREAK_COMPLETION | CONTINUE_COMPLETION)
 				&& (target == Id::NONE || target == entry.edges[4]);
 			if !(completion == CONTINUE_COMPLETION && matching_loop)
 				&& let Some(state) =
@@ -1318,17 +1350,47 @@ fn unwind(heap: &mut Heap<'_>, job: &mut Record) -> Result<(), MemoryError> {
 				)?;
 				return Ok(());
 			}
+			let loop_slot = if entry.data[0] == LOOP_HANDLER {
+				nearest_completion(heap, entry.edges[0])
+			} else {
+				None
+			};
 			if !matching_loop {
+				if let Some(slot) = loop_slot
+					&& matches!(
+						completion,
+						BREAK_COMPLETION | CONTINUE_COMPLETION
+					) {
+					fill_branch_from_slot(heap, job.edges[NATIVE], slot);
+				}
 				job.edges[STACK] = entry.edges[0];
+				if matches!(completion, BREAK_COMPLETION | CONTINUE_COMPLETION)
+				{
+					normalize_branch_undefined(heap, job.edges[NATIVE]);
+				}
 				return Ok(());
 			}
 			let mut entry = entry;
 			match completion {
 				BREAK_COMPLETION => {
+					if let Some(slot) = loop_slot {
+						let branch = heap.read(job.edges[NATIVE]);
+						if branch.data[0] != COMPLETION_EMPTY {
+							write_branch_to_completion(heap, slot, branch);
+						} else if heap.read(slot).data[0] == COMPLETION_EMPTY {
+							write_completion_undefined(heap, slot);
+						}
+					}
 					job.edges[STACK] = entry.edges[0];
 					enter_handler(heap, job, entry);
 				}
 				CONTINUE_COMPLETION => {
+					if let Some(slot) = loop_slot {
+						let branch = heap.read(job.edges[NATIVE]);
+						if branch.data[0] != COMPLETION_EMPTY {
+							write_branch_to_completion(heap, slot, branch);
+						}
+					}
 					entry.edges[1] = entry.edges[3];
 					enter_handler(heap, job, entry);
 				}
@@ -14900,6 +14962,46 @@ fn execute(
 			heap.write(top, value);
 			job.edges[NATIVE] = Id::NONE;
 		}
+		Op::PushCompletion => {
+			heap.require(1)?;
+			let rest = job.edges[STACK];
+			let record = if instruction.data[1] != 0 {
+				completion_undefined(rest)
+			} else {
+				completion_empty(rest)
+			};
+			job.edges[STACK] = heap.allocate(record)?;
+		}
+		Op::SetCompletionUndefined => {
+			if let Some(slot) = nearest_completion(heap, job.edges[STACK]) {
+				write_completion_undefined(heap, slot);
+			}
+		}
+		Op::MergeCompletion => {
+			let top = job.edges[STACK];
+			if let Some(record) = heap
+				.get(top)
+				.filter(|record| record.kind == Kind::Completion)
+			{
+				let rest = record.edges[0];
+				if record.data[0] != COMPLETION_EMPTY
+					&& let Some(outer) = nearest_completion(heap, rest)
+					&& let Some(value) = completion_operand(record)
+				{
+					write_completion(heap, outer, value);
+				}
+				job.edges[STACK] = rest;
+			}
+		}
+		Op::PopCompletion => {
+			let top = job.edges[STACK];
+			if heap
+				.get(top)
+				.is_some_and(|record| record.kind == Kind::Completion)
+			{
+				job.edges[STACK] = heap.read(top).edges[0];
+			}
+		}
 		Op::EnterHandler
 		| Op::EnterFinally
 		| Op::EnterLoop
@@ -15214,8 +15316,12 @@ fn execute(
 			return Ok(());
 		}
 		Op::BreakLoop | Op::ContinueLoop => {
+			heap.require(1)?;
+			let value = nearest_completion(heap, job.edges[STACK])
+				.and_then(|slot| completion_operand(heap.read(slot)));
+			let branch = branch_record(instruction.edges[1], value);
 			job.data[0] = UNWIND;
-			job.edges[NATIVE] = instruction.edges[1];
+			job.edges[NATIVE] = heap.allocate(branch)?;
 			job.data[EXCEPTION] = if op == Op::BreakLoop {
 				BREAK_COMPLETION
 			} else {
@@ -15232,6 +15338,12 @@ fn execute(
 			let handler = heap.read(job.edges[STACK]);
 			job.edges[STACK] = handler.edges[0];
 			if handler.data[HANDLER_RESULT] != 0 {
+				if matches!(
+					handler.data[HANDLER_RESULT],
+					BREAK_COMPLETION | CONTINUE_COMPLETION
+				) {
+					normalize_branch_undefined(heap, handler.edges[3]);
+				}
 				restore_completion(job, handler);
 				return Ok(());
 			}
@@ -15876,8 +15988,13 @@ fn execute(
 			heap.write(id, property);
 		}
 		Op::ReturnEval => {
-			let activation = heap.read(job.edges[ACTIVATION]);
-			let result = native::eval_result(heap, activation.edges[3]);
+			let result = nearest_completion(heap, job.edges[STACK])
+				.and_then(|slot| completion_operand(heap.read(slot)))
+				.unwrap_or_else(|| {
+					let mut value = Record::new(Kind::Operand);
+					Value::Undefined.encode(&mut value);
+					value
+				});
 			return_from_call(heap, job, Ok(result));
 			return Ok(());
 		}
@@ -15924,9 +16041,10 @@ fn execute(
 			return delegate_yield(heap, job, next);
 		}
 		Op::EvalValue => {
-			let activation = heap.read(job.edges[ACTIVATION]);
 			let operand = heap.read(job.edges[STACK]);
-			native::set_eval_result(heap, activation.edges[3], operand);
+			if let Some(slot) = nearest_completion(heap, operand.edges[0]) {
+				write_completion(heap, slot, operand);
+			}
 			job.edges[STACK] = operand.edges[0];
 		}
 		Op::ReturnUndefined => {
@@ -16143,6 +16261,112 @@ fn binary(op: Op, left: Value, right: Value) -> Value {
 	}
 }
 
+fn completion_from_operand(rest: Id, mut value: Record) -> Record {
+	value.kind = Kind::Completion;
+	value.edges[0] = rest;
+	value.edges[2] = Id::NONE;
+	value.data[2] = 0;
+	value
+}
+
+fn completion_empty(rest: Id) -> Record {
+	let mut record = Record::new(Kind::Completion);
+	record.data[0] = COMPLETION_EMPTY;
+	record.edges[0] = rest;
+	record
+}
+
+fn completion_undefined(rest: Id) -> Record {
+	let mut value = Record::new(Kind::Operand);
+	Value::Undefined.encode(&mut value);
+	completion_from_operand(rest, value)
+}
+
+fn completion_operand(record: Record) -> Option<Record> {
+	if record.data[0] == COMPLETION_EMPTY {
+		return None;
+	}
+	let mut value = record;
+	value.kind = Kind::Operand;
+	value.edges[0] = Id::NONE;
+	Some(value)
+}
+
+fn branch_record(target: Id, value: Option<Record>) -> Record {
+	match value {
+		Some(mut value) => {
+			value.kind = Kind::Branch;
+			value.edges[0] = target;
+			value
+		}
+		None => {
+			let mut branch = Record::new(Kind::Branch);
+			branch.data[0] = COMPLETION_EMPTY;
+			branch.edges[0] = target;
+			branch
+		}
+	}
+}
+
+fn branch_target_id(heap: &Heap<'_>, branch: Id) -> Id {
+	heap.read(branch).edges[0]
+}
+
+fn nearest_completion(heap: &Heap<'_>, mut stack: Id) -> Option<Id> {
+	while stack != Id::NONE {
+		let record = heap.get(stack)?;
+		if record.kind == Kind::Completion {
+			return Some(stack);
+		}
+		stack = record.edges[0];
+	}
+	None
+}
+
+fn write_completion(heap: &mut Heap<'_>, slot: Id, value: Record) {
+	let rest = heap.read(slot).edges[0];
+	heap.write(slot, completion_from_operand(rest, value));
+}
+
+fn write_completion_undefined(heap: &mut Heap<'_>, slot: Id) {
+	let rest = heap.read(slot).edges[0];
+	heap.write(slot, completion_undefined(rest));
+}
+
+fn write_completion_empty(heap: &mut Heap<'_>, slot: Id) {
+	let rest = heap.read(slot).edges[0];
+	heap.write(slot, completion_empty(rest));
+}
+
+fn write_branch_to_completion(heap: &mut Heap<'_>, slot: Id, branch: Record) {
+	match completion_operand(branch) {
+		Some(value) => write_completion(heap, slot, value),
+		None => write_completion_empty(heap, slot),
+	}
+}
+
+fn fill_branch_from_slot(heap: &mut Heap<'_>, branch_id: Id, slot: Id) {
+	let branch = heap.read(branch_id);
+	if branch.data[0] != COMPLETION_EMPTY {
+		return;
+	}
+	let slot_value = heap.read(slot);
+	if let Some(value) = completion_operand(slot_value) {
+		let target = branch.edges[0];
+		heap.write(branch_id, branch_record(target, Some(value)));
+	}
+}
+
+fn normalize_branch_undefined(heap: &mut Heap<'_>, branch_id: Id) {
+	let branch = heap.read(branch_id);
+	if branch.data[0] == COMPLETION_EMPTY {
+		let target = branch.edges[0];
+		let mut value = Record::new(Kind::Operand);
+		Value::Undefined.encode(&mut value);
+		heap.write(branch_id, branch_record(target, Some(value)));
+	}
+}
+
 pub(crate) fn valid_stack_slot(heap: &Heap<'_>, id: Id) -> bool {
 	id == Id::NONE
 		|| heap.get(id).is_some_and(|entry| {
@@ -16155,22 +16379,19 @@ pub(crate) fn valid_stack_slot(heap: &Heap<'_>, id: Id) -> bool {
 					| Kind::SuperReference
 					| Kind::TemplateFrame
 					| Kind::GeneratorDelegation
+					| Kind::Completion
 			)
 		})
 }
 
-fn valid_branch_completion(
-	heap: &Heap<'_>,
-	target: Id,
-	completion: u8,
-) -> bool {
-	target == Id::NONE
-		|| crate::compiler::branch_target(heap, target)
-			== Some(if completion == BREAK_COMPLETION {
-				Op::EnterLabel
-			} else {
-				Op::EnterLoop
-			})
+fn valid_completion_value(heap: &Heap<'_>, record: Record) -> bool {
+	record.edges[3] == Id::NONE
+		&& record.edges[4] == Id::NONE
+		&& if record.data[0] == COMPLETION_EMPTY {
+			record.edges[1] == Id::NONE && record.edges[2] == Id::NONE
+		} else {
+			intrinsic::valid_operand(heap, record)
+		}
 }
 
 pub(crate) fn valid_instance(heap: &Heap<'_>, record: Record) -> bool {
@@ -16195,6 +16416,16 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	let optional = |id, kind| id == Id::NONE || is(id, kind);
 	let stack = |id| valid_stack_slot(heap, id);
 	match record.kind {
+		Kind::Completion => {
+			stack(record.edges[0]) && valid_completion_value(heap, record)
+		}
+		Kind::Branch => {
+			(record.edges[0] == Id::NONE
+				|| crate::compiler::branch_target(heap, record.edges[0])
+					.is_some()
+				|| is(record.edges[0], Kind::Instruction))
+				&& valid_completion_value(heap, record)
+		}
 		Kind::TemplateFrame => {
 			stack(record.edges[0])
 				&& is(record.edges[1], Kind::TextBuilder)
@@ -16306,12 +16537,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							is(record.edges[NATIVE], Kind::ExportResolution)
 						}
 						UNWIND => match record.data[EXCEPTION] {
-							phase
-							@ (BREAK_COMPLETION | CONTINUE_COMPLETION) => valid_branch_completion(
-								heap,
-								record.edges[NATIVE],
-								phase,
-							),
+							BREAK_COMPLETION | CONTINUE_COMPLETION => {
+								is(record.edges[NATIVE], Kind::Branch)
+							}
 							_ => is(record.edges[NATIVE], Kind::Operand),
 						},
 						RUN => heap.get(active).is_some_and(|entry| {
@@ -16852,12 +17080,9 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								RETURN_COMPLETION => {
 									optional(record.edges[3], Kind::Operand)
 								}
-								phase @ (BREAK_COMPLETION
-								| CONTINUE_COMPLETION) => valid_branch_completion(
-									heap,
-									record.edges[3],
-									phase,
-								),
+								BREAK_COMPLETION | CONTINUE_COMPLETION => {
+									is(record.edges[3], Kind::Branch)
+								}
 								phase => {
 									(phase == BINDING_COMPLETE
 										|| catchable(phase))
@@ -16870,12 +17095,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						RETURN_COMPLETION => {
 							optional(record.edges[3], Kind::Operand)
 						}
-						phase @ (BREAK_COMPLETION | CONTINUE_COMPLETION) => {
-							valid_branch_completion(
-								heap,
-								record.edges[3],
-								phase,
-							)
+						BREAK_COMPLETION | CONTINUE_COMPLETION => {
+							is(record.edges[3], Kind::Branch)
 						}
 						phase => {
 							(phase == 0 || catchable(phase))

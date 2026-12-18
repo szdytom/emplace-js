@@ -381,10 +381,14 @@ pub(crate) enum Op {
 	SetPrototype,
 	StringNormalizeValue,
 	StringCompareValue,
+	PushCompletion,
+	SetCompletionUndefined,
+	MergeCompletion,
+	PopCompletion,
 }
 
 impl Op {
-	const ALL: [Self; 249] = [
+	const ALL: [Self; 253] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -634,6 +638,10 @@ impl Op {
 		Self::SetPrototype,
 		Self::StringNormalizeValue,
 		Self::StringCompareValue,
+		Self::PushCompletion,
+		Self::SetCompletionUndefined,
+		Self::MergeCompletion,
+		Self::PopCompletion,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -1057,7 +1065,10 @@ fn start_compilation(
 	mode: Mode,
 	parameters: Id,
 ) -> Result<Id, MemoryError> {
-	heap.require(4 + 2 * u32::from(mode == Mode::Function))?;
+	heap.require(
+		4 + 2 * u32::from(mode == Mode::Function)
+			+ u32::from(mode == Mode::Eval),
+	)?;
 	let mut compiler = Record::new(Kind::Compiler);
 	let mut context = Record::new(Kind::CompilerContext);
 	let mut open = Record::new(Kind::Instruction);
@@ -1066,6 +1077,17 @@ fn start_compilation(
 		open.edges[1] = lexical::arguments_declaration(heap)?;
 	}
 	let scope = heap.allocate(open)?;
+	let last = if mode == Mode::Eval {
+		let mut push = Record::new(Kind::Instruction);
+		push.data[0] = Op::PushCompletion as u8;
+		let push = heap.allocate(push)?;
+		let mut first = heap.read(scope);
+		first.edges[0] = push;
+		heap.write(scope, first);
+		push
+	} else {
+		scope
+	};
 	context.edges[OWNER] = owner;
 	context.data[0] = mode as u8;
 	compiler.set_word(FUNCTION_DEPTH, u32::from(mode == Mode::Function));
@@ -1087,7 +1109,7 @@ fn start_compilation(
 		} as u8;
 	}
 	compiler.edges[FIRST] = scope;
-	compiler.edges[LAST] = scope;
+	compiler.edges[LAST] = last;
 	compiler.edges[CONTEXT] = heap.allocate(context)?;
 	compiler.edges[TOP] = heap.allocate(task)?;
 	heap.allocate(compiler)
@@ -1388,7 +1410,12 @@ impl Compiler<'_, '_> {
 		reserve: u32,
 	) -> Result<(), MemoryError> {
 		let clones = task.data[LOOP_CLONES] != 0;
-		self.heap.require(2 + reserve + u32::from(clones))?;
+		let tracks = self.tracks_completion();
+		self.heap
+			.require(2 + reserve + u32::from(clones) + u32::from(tracks))?;
+		if tracks {
+			self.emit_push_completion(true)?;
+		}
 		task.edges[3] = self.append(Op::EnterLoop)?;
 		self.link_labelled_body(task.edges[0], task.edges[3]);
 		if clones {
@@ -1411,12 +1438,16 @@ impl Compiler<'_, '_> {
 		task: Record,
 		back: Id,
 	) -> Result<(), MemoryError> {
-		self.heap.require(3)?;
+		let tracks = self.tracks_completion();
+		self.heap.require(3 + u32::from(tracks))?;
 		self.emit(Op::Jump, back, Value::Undefined)?;
 		let leave = self.append(Op::LeaveLoop)?;
 		let end = self.append(Op::Nop)?;
 		self.patch(task.edges[1], leave);
 		self.patch(task.edges[3], end);
+		if tracks {
+			self.append(Op::MergeCompletion)?;
+		}
 		self.state
 			.set_word(LOOP_DEPTH, self.state.word(LOOP_DEPTH) - 1);
 		self.pop(task);
@@ -1478,9 +1509,21 @@ impl Compiler<'_, '_> {
 		};
 		let name = self.heap.read(binding);
 		let pattern = name.data[0] != Token::Name as u8;
+		let existing = kind == FOR_ITERATION_EXISTING && !pattern;
+		let tracks = self.tracks_completion();
+		let reserve = if existing {
+			0
+		} else {
+			1 + 2 * u32::from(pattern)
+				+ 2 * u32::from(kind >= FOR_ITERATION_LET)
+		};
+		self.heap.require(reserve + u32::from(tracks))?;
+		if tracks {
+			self.emit_push_completion(true)?;
+		}
 		task.data[FOR_PATTERN] = u8::from(pattern);
 		task.edges[3] = binding;
-		if kind == FOR_ITERATION_EXISTING && !pattern {
+		if existing {
 			if [b"arguments".as_slice(), b"eval"].iter().any(|name_text| {
 				syntax::matches_text(self.heap, name, name_text)
 			}) || !enumeration
@@ -1491,10 +1534,6 @@ impl Compiler<'_, '_> {
 			}
 			self.consume(name);
 		} else {
-			self.heap.require(
-				1 + 2 * u32::from(pattern)
-					+ 2 * u32::from(kind >= FOR_ITERATION_LET),
-			)?;
 			if kind >= FOR_ITERATION_LET {
 				task.edges[2] = self.enter_scope(&mut task)?;
 			}
@@ -1570,8 +1609,11 @@ impl Compiler<'_, '_> {
 		self.expect(Token::RightParen)?;
 		let lexical = kind >= FOR_ITERATION_LET;
 		let pattern = task.data[FOR_PATTERN] != 0;
+		let tracks = self.tracks_completion();
 		self.heap.require(
-			6 + 2 * u32::from(lexical) + u32::from(lexical && pattern),
+			6 + 2 * u32::from(lexical)
+				+ u32::from(lexical && pattern)
+				+ u32::from(tracks),
 		)?;
 		let target = task.edges[4];
 		let outer = task.edges[1];
@@ -1617,6 +1659,9 @@ impl Compiler<'_, '_> {
 		task.edges[4] = outer;
 		self.state
 			.set_word(LOOP_DEPTH, self.state.word(LOOP_DEPTH) + 1);
+		if tracks {
+			self.emit_push_completion(false)?;
+		}
 		self.push(Task::Statement, 2)?;
 		self.replace(id, task, Task::IterationBody, kind);
 		Ok(())
@@ -1624,16 +1669,25 @@ impl Compiler<'_, '_> {
 
 	fn finish_iteration(&mut self, task: Record) -> Result<(), MemoryError> {
 		let scope = task.edges[2];
-		self.heap.require(3 + u32::from(scope != Id::NONE))?;
+		let tracks = self.tracks_completion();
+		self.heap.require(
+			3 + u32::from(scope != Id::NONE) + 2 * u32::from(tracks),
+		)?;
 		if scope != Id::NONE {
 			self.emit(Op::CloseScope, scope, Value::Undefined)?;
 			self.leave_scope(task.edges[4]);
+		}
+		if tracks {
+			self.append(Op::MergeCompletion)?;
 		}
 		self.emit(Op::Jump, task.edges[1], Value::Undefined)?;
 		let leave = self.append(Op::LeaveLoop)?;
 		let drop = self.append(Op::Drop)?;
 		self.patch(task.edges[1], leave);
 		self.patch(task.edges[3], drop);
+		if tracks {
+			self.append(Op::MergeCompletion)?;
+		}
 		self.state
 			.set_word(LOOP_DEPTH, self.state.word(LOOP_DEPTH) - 1);
 		self.pop(task);
@@ -1650,7 +1704,8 @@ impl Compiler<'_, '_> {
 		if token.data[0] != Token::LeftBrace as u8 {
 			return Err(CompileError::Syntax(token.word(4)));
 		}
-		self.heap.require(3)?;
+		let tracks = self.tracks_completion();
+		self.heap.require(3 + u32::from(tracks))?;
 		let normal = self.append(Op::BeginFinally)?;
 		let body = self.append(Op::Nop)?;
 		self.patch(task.edges[3], body);
@@ -1658,6 +1713,9 @@ impl Compiler<'_, '_> {
 			self.patch(task.edges[2], normal);
 		} else {
 			self.disable(task.edges[1]);
+		}
+		if tracks {
+			self.emit_push_completion(false)?;
 		}
 		self.state
 			.set_word(FINALLY_DEPTH, self.state.word(FINALLY_DEPTH) + 1);
@@ -1667,19 +1725,21 @@ impl Compiler<'_, '_> {
 	}
 
 	fn records_eval_value(&self) -> bool {
-		self.mode() == Mode::Eval
-			&& self.state.word(FUNCTION_DEPTH) == 0
-			&& self.state.word(FINALLY_DEPTH) == 0
+		self.mode() == Mode::Eval && self.state.word(FUNCTION_DEPTH) == 0
 	}
 
-	fn reset_eval_value(&mut self, reserve: u32) -> Result<(), MemoryError> {
-		if self.records_eval_value() {
-			self.heap.require(reserve + 2)?;
-			self.append(Op::Push)?;
-			self.append(Op::EvalValue)?;
-		} else {
-			self.heap.require(reserve)?;
-		}
+	fn tracks_completion(&self) -> bool {
+		self.records_eval_value()
+	}
+
+	fn emit_push_completion(
+		&mut self,
+		undefined: bool,
+	) -> Result<(), MemoryError> {
+		let id = self.append(Op::PushCompletion)?;
+		let mut instruction = self.heap.read(id);
+		instruction.data[1] = u8::from(undefined);
+		self.heap.write(id, instruction);
 		Ok(())
 	}
 
@@ -3867,7 +3927,11 @@ impl Compiler<'_, '_> {
 					if next.data[0] != Token::LeftBrace as u8 {
 						return Err(CompileError::Syntax(next.word(4)));
 					}
-					self.reset_eval_value(3)?;
+					let tracks = self.tracks_completion();
+					self.heap.require(if tracks { 4 } else { 3 })?;
+					if tracks {
+						self.emit_push_completion(true)?;
+					}
 					task.edges[3] = self.append(Op::EnterFinally)?;
 					task.edges[1] = self.append(Op::EnterHandler)?;
 					self.push(Task::Statement, 2)?;
@@ -3887,13 +3951,20 @@ impl Compiler<'_, '_> {
 					self.replace(id, task, Task::ControlStart, 0);
 				}
 				Token::Switch => {
-					self.reset_eval_value(0)?;
+					if self.tracks_completion() {
+						self.heap.require(1)?;
+						self.emit_push_completion(true)?;
+					}
 					self.consume(token);
 					self.replace(id, task, Task::SwitchHead, 0);
 				}
 				Token::Do => {
 					self.consume(token);
-					self.open_loop(&mut task, 1)?;
+					let tracks = self.tracks_completion();
+					self.open_loop(&mut task, 1 + u32::from(tracks))?;
+					if tracks {
+						self.emit_push_completion(false)?;
+					}
 					self.push(Task::Statement, 2)?;
 					self.replace(id, task, Task::DoWhileTest, 0);
 				}
@@ -4072,14 +4143,22 @@ impl Compiler<'_, '_> {
 				self.replace(id, task, Task::CatchStart, 0);
 			}
 			Task::CatchStart if symbol == Token::LeftBrace => {
-				self.reset_eval_value(2)?;
+				let tracks = self.tracks_completion();
+				self.heap.require(if tracks { 2 } else { 1 })?;
+				if tracks {
+					self.append(Op::SetCompletionUndefined)?;
+				}
 				self.append(Op::Drop)?;
 				self.push(Task::Statement, 2)?;
 				self.replace(id, task, Task::CatchBody, 0);
 			}
 			Task::CatchStart => {
 				self.expect(Token::LeftParen)?;
-				self.reset_eval_value(4)?;
+				let tracks = self.tracks_completion();
+				self.heap.require(if tracks { 5 } else { 4 })?;
+				if tracks {
+					self.append(Op::SetCompletionUndefined)?;
+				}
 				self.enter_scope(&mut task)?;
 				let token = self.token();
 				if matches!(
@@ -4113,13 +4192,26 @@ impl Compiler<'_, '_> {
 				self.start_finally(id, task)?
 			}
 			Task::CatchBody => {
+				let tracks = self.tracks_completion();
+				self.heap.require(1 + u32::from(tracks))?;
 				let end = self.append(Op::Nop)?;
 				self.patch(task.edges[2], end);
 				self.disable(task.edges[3]);
+				if tracks {
+					self.append(Op::MergeCompletion)?;
+				}
 				self.pop(task);
 			}
 			Task::FinallyBody => {
+				let tracks = self.tracks_completion();
+				self.heap.require(1 + 2 * u32::from(tracks))?;
+				if tracks {
+					self.append(Op::PopCompletion)?;
+				}
 				self.append(Op::EndFinally)?;
+				if tracks {
+					self.append(Op::MergeCompletion)?;
+				}
 				self.state.set_word(
 					FINALLY_DEPTH,
 					self.state.word(FINALLY_DEPTH) - 1,
@@ -4146,25 +4238,63 @@ impl Compiler<'_, '_> {
 			}
 			Task::ControlTest => {
 				self.expect(Token::RightParen)?;
-				self.heap.require(2)?;
+				let tracks = self.tracks_completion();
+				self.heap.require(2 + u32::from(tracks))?;
 				task.edges[1] = self.append(Op::JumpFalse)?;
+				if tracks {
+					self.emit_push_completion(task.edges[2] == Id::NONE)?;
+				}
 				self.push(Task::Statement, 2)?;
 				self.replace(id, task, Task::ControlBody, 0);
 			}
 			Task::ControlBody if task.edges[2] != Id::NONE => {
+				let tracks = self.tracks_completion();
+				self.heap.require(4 + u32::from(tracks))?;
+				if tracks {
+					self.append(Op::MergeCompletion)?;
+				}
 				self.close_loop(task, task.edges[2])?;
 			}
 			Task::ControlBody if symbol == Token::Else => {
-				self.heap.require(3)?;
+				let tracks = self.tracks_completion();
+				self.heap.require(3 + 2 * u32::from(tracks))?;
+				if tracks {
+					self.append(Op::MergeCompletion)?;
+				}
 				let jump = self.append(Op::Jump)?;
 				let start = self.append(Op::Nop)?;
 				self.patch(task.edges[1], start);
+				if tracks {
+					self.emit_push_completion(true)?;
+				}
 				task.edges[1] = jump;
 				self.consume(token);
 				self.push(Task::Statement, 2)?;
 				self.replace(id, task, Task::Alternate, 0);
 			}
-			Task::ControlBody | Task::Alternate => {
+			Task::ControlBody => {
+				let tracks = self.tracks_completion();
+				if tracks {
+					self.heap.require(4)?;
+					self.append(Op::MergeCompletion)?;
+					let jump = self.append(Op::Jump)?;
+					let missing = self.append(Op::SetCompletionUndefined)?;
+					let end = self.append(Op::Nop)?;
+					self.patch(task.edges[1], missing);
+					self.patch(jump, end);
+				} else {
+					self.heap.require(1)?;
+					let end = self.append(Op::Nop)?;
+					self.patch(task.edges[1], end);
+				}
+				self.pop(task);
+			}
+			Task::Alternate => {
+				let tracks = self.tracks_completion();
+				self.heap.require(1 + u32::from(tracks))?;
+				if tracks {
+					self.append(Op::MergeCompletion)?;
+				}
 				let end = self.append(Op::Nop)?;
 				self.patch(task.edges[1], end);
 				self.pop(task);
@@ -4206,7 +4336,8 @@ impl Compiler<'_, '_> {
 						default
 					}
 					Token::RightBrace => {
-						self.heap.require(2)?;
+						let tracks = self.tracks_completion();
+						self.heap.require(2 + u32::from(tracks))?;
 						let finish = self.append(Op::FinishSwitch)?;
 						let exit = self.emit(
 							Op::CloseScope,
@@ -4214,6 +4345,9 @@ impl Compiler<'_, '_> {
 							Value::Undefined,
 						)?;
 						self.patch(task.edges[SWITCH_ENTRY], exit);
+						if tracks {
+							self.append(Op::MergeCompletion)?;
+						}
 						self.leave_scope(task.edges[1]);
 						self.state.set_word(
 							SWITCH_DEPTH,
@@ -4252,7 +4386,11 @@ impl Compiler<'_, '_> {
 			Task::DoWhileTest => {
 				self.expect(Token::While)?;
 				self.expect(Token::LeftParen)?;
-				self.heap.require(2)?;
+				let tracks = self.tracks_completion();
+				self.heap.require(2 + u32::from(tracks))?;
+				if tracks {
+					self.append(Op::MergeCompletion)?;
+				}
 				let test = self.append(Op::Nop)?;
 				self.set_continue_target(task.edges[3], test);
 				self.push(Task::Expression, 0)?;
@@ -4368,18 +4506,28 @@ impl Compiler<'_, '_> {
 			}
 			Task::ForBodyStart => {
 				self.expect(Token::RightParen)?;
-				self.heap.require(3 + u32::from(arg != 0))?;
+				let tracks = self.tracks_completion();
+				self.heap
+					.require(3 + u32::from(arg != 0) + u32::from(tracks))?;
 				if arg != 0 {
 					self.append(Op::Drop)?;
 				}
 				self.emit(Op::Jump, task.edges[2], Value::Undefined)?;
 				let body = self.append(Op::Nop)?;
 				self.patch(task.edges[4], body);
+				if tracks {
+					self.emit_push_completion(false)?;
+				}
 				self.push(Task::Statement, 2)?;
 				self.replace(id, task, Task::ForBodyEnd, 0);
 			}
 			Task::ForBodyEnd => {
 				let update = self.heap.read(task.edges[3]).edges[2];
+				let tracks = self.tracks_completion();
+				self.heap.require(4 + u32::from(tracks))?;
+				if tracks {
+					self.append(Op::MergeCompletion)?;
+				}
 				self.close_loop(task, update)?;
 			}
 			Task::ModuleImport if symbol == Token::Name => {
@@ -7455,6 +7603,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& Value::decode(&record).is_some()
 				&& (record.data[0] != Op::LogicalGate as u8
 					|| record.data[1] <= 2 && record.data[2] <= 2)
+				&& (record.data[0] != Op::PushCompletion as u8
+					|| record.data[1] <= 1)
 				&& optional(record.edges[0], Kind::Instruction)
 				&& match Op::decode(record.data[0]) {
 					Some(Op::DynamicImport) => {

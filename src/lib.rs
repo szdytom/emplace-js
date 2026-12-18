@@ -318,7 +318,7 @@ impl core::fmt::Debug for ReplaceMemoryError<'_> {
 }
 
 const MAGIC: &[u8; 8] = b"EMPLJS\0\0";
-const VERSION: u32 = 286;
+const VERSION: u32 = 287;
 const HEADER_BYTES: usize = 16;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -633,6 +633,9 @@ impl<'mem> Interpreter<'mem> {
 					| Kind::TemplateFrame => evaluation::valid(&heap, record),
 					Kind::HasInstance => {
 						evaluation::valid_instance(&heap, record)
+					}
+					Kind::Completion | Kind::Branch => {
+						evaluation::valid(&heap, record)
 					}
 					Kind::LexicalReceiver => {
 						lexical::valid_receiver(&heap, record)

@@ -269,6 +269,8 @@ pub(crate) enum Kind {
 	StringNormalize = 241,
 	StringNormalizeMark = 242,
 	StringCompare = 243,
+	Completion = 244,
+	Branch = 245,
 }
 
 impl Kind {
@@ -517,6 +519,8 @@ impl Kind {
 			241 => Self::StringNormalize,
 			242 => Self::StringNormalizeMark,
 			243 => Self::StringCompare,
+			244 => Self::Completion,
+			245 => Self::Branch,
 			_ => return None,
 		})
 	}

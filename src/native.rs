@@ -5548,22 +5548,6 @@ pub(crate) fn follow_binding(heap: &mut Heap<'_>, id: Id, target: Id) {
 	heap.write(id, frame);
 }
 
-pub(crate) fn set_eval_result(
-	heap: &mut Heap<'_>,
-	frame: Id,
-	mut value: Record,
-) {
-	value.edges[0] = Id::NONE;
-	value.edges[2] = Id::NONE;
-	value.data[2] = 0;
-	let result = heap.read(frame).edges[RESULT];
-	heap.write(result, value);
-}
-
-pub(crate) fn eval_result(heap: &Heap<'_>, frame: Id) -> Record {
-	heap.read(heap.read(frame).edges[RESULT])
-}
-
 pub(crate) fn bind_builder(heap: &Heap<'_>, frame: Id) -> Id {
 	heap.read(frame).edges[GLOBAL]
 }
