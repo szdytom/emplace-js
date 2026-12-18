@@ -1287,3 +1287,143 @@ fn string_code_construction_resumes_numeric_arguments_in_order() {
 	}
 	panic!("string code construction did not finish");
 }
+
+#[test]
+fn string_normalize_and_locale_compare_follow_unicode_and_metadata() {
+	let mut memory = [0; 160 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter
+		.start_module(
+			r#"
+		const combined = '\u00C5\u2ADC\u0958\u2126\u0344';
+		if (combined.normalize() !== '\u00C5\u2ADD\u0338\u0915\u093C\u03A9\u0308\u0301') throw 1;
+		if (combined.normalize(undefined) !== combined.normalize('NFC')) throw 2;
+		if (combined.normalize('NFD') !== 'A\u030A\u2ADD\u0338\u0915\u093C\u03A9\u0308\u0301') throw 3;
+		if (combined.normalize('NFKC') !== '\u00C5\u2ADD\u0338\u0915\u093C\u03A9\u0308\u0301') throw 4;
+		if (combined.normalize('NFKD') !== 'A\u030A\u2ADD\u0338\u0915\u093C\u03A9\u0308\u0301') throw 5;
+		const s = '\u1E9B\u0323';
+		if (s.normalize('NFC') !== '\u1E9B\u0323' || s.normalize('NFD') !== '\u017F\u0323\u0307' ||
+		    s.normalize('NFKC') !== '\u1E69' || s.normalize('NFKD') !== 's\u0323\u0307') throw 6;
+		if ('\u1100\u1161\u11A8'.normalize('NFC') !== '각' || '\u1100\u1161'.normalize('NFC') !== '가' || '가'.normalize('NFD') !== '\u1100\u1161' ||
+		    '\u0CCB'.normalize('NFC') !== '\u0CCB' || '\uFB03'.normalize('NFKC') !== 'ffi') throw 7;
+		if ('\uD800'.normalize('NFC') !== '\uD800' || 'a\uD800\u0301'.normalize('NFD') !== 'a\uD800\u0301' ||
+		    '\uD83D\uDE00'.normalize('NFC') !== '\uD83D\uDE00') throw 8;
+		for (const bad of [null, '', 'nfc', 'NFC1']) {
+			try { 'a'.normalize(bad); throw 9; }
+			catch (e) { if (e.constructor !== RangeError) throw e; }
+		}
+		let trace = '';
+		const receiver = {toString() {trace += 'r'; return combined;}};
+		const form = {toString() {trace += 'f'; return 'NFKC';}};
+		if (String.prototype.normalize.call(receiver, form) !== combined.normalize('NFKC') || trace !== 'rf') throw 10;
+		trace = '';
+		try { String.prototype.normalize.call(receiver, {toString() {trace += 'b'; throw 11;}}); throw 12; }
+		catch (e) { if (e !== 11 || trace !== 'rb') throw e; }
+		try { String.prototype.normalize.call(Symbol(), form); throw 13; }
+		catch (e) { if (!(e instanceof TypeError)) throw e; }
+		try { 'a'.normalize(Symbol()); throw 14; }
+		catch (e) { if (!(e instanceof TypeError)) throw e; }
+		for (const [name, method, length] of [
+			['normalize', String.prototype.normalize, 0],
+			['localeCompare', String.prototype.localeCompare, 1],
+		]) {
+			const descriptor = Object.getOwnPropertyDescriptor(String.prototype, name);
+			if (!descriptor || descriptor.value !== method || !descriptor.writable || descriptor.enumerable || !descriptor.configurable) throw 15;
+			const nameDescriptor = Object.getOwnPropertyDescriptor(method, 'name');
+			const lengthDescriptor = Object.getOwnPropertyDescriptor(method, 'length');
+			if (nameDescriptor.value !== name || nameDescriptor.writable || nameDescriptor.enumerable || !nameDescriptor.configurable) throw 16;
+			if (lengthDescriptor.value !== length || lengthDescriptor.writable || lengthDescriptor.enumerable || !lengthDescriptor.configurable) throw 17;
+			if (method.prototype !== undefined) throw 18;
+			try { new method(); throw 19; }
+			catch (e) { if (!(e instanceof TypeError)) throw e; }
+		}
+		const pairs = [
+			['o\u0308', 'ö'], ['ä\u0323', 'a\u0323\u0308'], ['a\u0308\u0323', 'a\u0323\u0308'],
+			['ạ\u0308', 'a\u0323\u0308'], ['ä\u0306', 'a\u0308\u0306'], ['ă\u0308', 'a\u0306\u0308'],
+			['Å', 'A\u030A'], ['x\u031B\u0323', 'x\u0323\u031B'], ['ự', 'u\u0323\u031B'],
+			['Ç', 'C\u0327'], ['Ω', 'Ω'], ['ô', 'o\u0302'], ['ṩ', 's\u0323\u0307'],
+			['ḋ\u0323', 'd\u0323\u0307'], ['ḋ\u0323', 'ḍ\u0307'], ['가', '\u1100\u1161'],
+		];
+		for (const [a, b] of pairs) {
+			if (a.localeCompare(b) !== 0 || b.localeCompare(a) !== 0) throw 20;
+		}
+		if (!('a'.localeCompare('b') < 0 && 'b'.localeCompare('a') > 0 &&
+		      'h'.localeCompare('H') === -'H'.localeCompare('h'))) throw 21;
+		trace = '';
+		const left = {toString() {trace += 'l'; return '\u00C5';}};
+		const right = {toString() {trace += 'r'; return 'A\u030A';}};
+		if (String.prototype.localeCompare.call(left, right,
+			{toString() {throw 22;}}, {toString() {throw 23;}}) !== 0 || trace !== 'lr') throw 24;
+		if ('a'.localeCompare() !== 'a'.localeCompare(undefined) ||
+		    'a'.localeCompare(undefined) !== 'a'.localeCompare('undefined')) throw 25;
+		try { String.prototype.localeCompare.call(Symbol(), right); throw 26; }
+		catch (e) { if (!(e instanceof TypeError)) throw e; }
+		try { 'a'.localeCompare(Symbol()); throw 27; }
+		catch (e) { if (!(e instanceof TypeError)) throw e; }
+		try { String.prototype.localeCompare.call(null, right); throw 28; }
+		catch (e) { if (!(e instanceof TypeError)) throw e; }
+		throw 42;
+	"#,
+		)
+		.unwrap();
+	let mut status = StepStatus::BudgetExhausted;
+	for _ in 0..100_000 {
+		status = interpreter.step(100);
+		if status != StepStatus::BudgetExhausted {
+			break;
+		}
+	}
+	assert_eq!(
+		status,
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+}
+
+#[test]
+fn normalization_and_locale_compare_resume_with_snapshots() {
+	let mut memory = vec![0; 256 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter
+		.start_module(
+			r#"
+		const marks = '\u0301\u0323'.repeat(20);
+		let normalizeCalls = 0;
+		const receiver = {
+			toString() {
+				normalizeCalls++;
+				return '\u00C5' + marks + '\u1100\u1161\u11A8' + '\u0CCB';
+			}
+		};
+		const form = {toString() {normalizeCalls++; return 'NFKD';}};
+		const normalized = String.prototype.normalize.call(receiver, form);
+		const expected = 'A' + '\u0323'.repeat(20) + '\u030A' + '\u0301'.repeat(20) +
+			'\u1100\u1161\u11A8' + '\u0CC6\u0CC2\u0CD5';
+		if (normalized !== expected || normalizeCalls !== 2) throw 1;
+		if ('\u1100\u1161\u11A8\u0CCB'.normalize('NFC') !== '각\u0CCB') throw 2;
+		let compareCalls = 0;
+		const left = {toString() {compareCalls++; return '\u00C5' + '\u0301'.repeat(12);}};
+		const right = {toString() {compareCalls++; return 'A\u030A' + '\u0301'.repeat(12);}};
+		if (String.prototype.localeCompare.call(left, right) !== 0 || compareCalls !== 2) throw 3;
+		if ('ự'.localeCompare('u\u0323\u031B') !== 0 || 'h'.localeCompare('H') <= 0) throw 4;
+		throw 42;
+	"#,
+		)
+		.unwrap();
+	let expected = StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)));
+	for boundary in 0..12000 {
+		let status = interpreter.step(13);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected, "finished at boundary {boundary}");
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		let mut restored = Interpreter::restore(&mut destination, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+		assert_eq!(drive(&mut restored), expected);
+	}
+	panic!("Unicode normalization and comparison did not finish");
+}

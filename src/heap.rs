@@ -266,6 +266,9 @@ pub(crate) enum Kind {
 	TypedArrayOf = 238,
 	TypedArrayFrom = 239,
 	HasInstance = 240,
+	StringNormalize = 241,
+	StringNormalizeMark = 242,
+	StringCompare = 243,
 }
 
 impl Kind {
@@ -511,6 +514,9 @@ impl Kind {
 			238 => Self::TypedArrayOf,
 			239 => Self::TypedArrayFrom,
 			240 => Self::HasInstance,
+			241 => Self::StringNormalize,
+			242 => Self::StringNormalizeMark,
+			243 => Self::StringCompare,
 			_ => return None,
 		})
 	}

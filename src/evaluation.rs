@@ -10227,6 +10227,71 @@ fn invoke<C>(
 				}
 			}
 		}
+		Outcome::StartStringNormalize {
+			receiver,
+			arguments,
+		} => {
+			let state =
+				crate::string_normalize::start(heap, receiver, arguments)?;
+			native::set_builtin_cursor(heap, frame, state);
+			return Ok(work);
+		}
+		Outcome::StepStringNormalize(state) => {
+			use crate::string_normalize::Step;
+			match crate::string_normalize::step(heap, state)? {
+				Step::Pending => return Ok(work),
+				Step::Range => raise_runtime(heap, job, RANGE),
+				Step::Convert(value) => {
+					let mut resume = Record::new(Kind::Instruction);
+					resume.data[0] = Op::StringNormalizeValue as u8;
+					resume.edges[1] = frame;
+					resume.edges[2] = state;
+					request_conversion(heap, job, resume, Op::ToString, value)?;
+					return Ok(work);
+				}
+				Step::Done(value) => {
+					job.edges[STACK] = native::push_operand(
+						heap,
+						frame,
+						job.edges[STACK],
+						value,
+					);
+					job.edges[ACTIVE] = instruction.edges[0];
+				}
+			}
+		}
+		Outcome::StartStringCompare {
+			receiver,
+			arguments,
+		} => {
+			let state =
+				crate::string_compare::start(heap, receiver, arguments)?;
+			native::set_builtin_cursor(heap, frame, state);
+			return Ok(work);
+		}
+		Outcome::StepStringCompare(state) => {
+			use crate::string_compare::Step;
+			match crate::string_compare::step(heap, state)? {
+				Step::Pending => return Ok(work),
+				Step::Convert(value) => {
+					let mut resume = Record::new(Kind::Instruction);
+					resume.data[0] = Op::StringCompareValue as u8;
+					resume.edges[1] = frame;
+					resume.edges[2] = state;
+					request_conversion(heap, job, resume, Op::ToString, value)?;
+					return Ok(work);
+				}
+				Step::Done(value) => {
+					job.edges[STACK] = native::push_operand(
+						heap,
+						frame,
+						job.edges[STACK],
+						value,
+					);
+					job.edges[ACTIVE] = instruction.edges[0];
+				}
+			}
+		}
 		Outcome::StartStringAssembly {
 			method,
 			receiver,
@@ -14038,6 +14103,26 @@ fn execute(
 		Op::StringUnicodeValue => {
 			let result = heap.read(job.edges[STACK]);
 			crate::string_unicode::receive(
+				heap,
+				instruction.edges[2],
+				result.edges[1],
+			);
+			job.edges[STACK] = result.edges[0];
+			job.edges[NATIVE] = instruction.edges[1];
+		}
+		Op::StringNormalizeValue => {
+			let result = heap.read(job.edges[STACK]);
+			crate::string_normalize::receive(
+				heap,
+				instruction.edges[2],
+				result.edges[1],
+			);
+			job.edges[STACK] = result.edges[0];
+			job.edges[NATIVE] = instruction.edges[1];
+		}
+		Op::StringCompareValue => {
+			let result = heap.read(job.edges[STACK]);
+			crate::string_compare::receive(
 				heap,
 				instruction.edges[2],
 				result.edges[1],

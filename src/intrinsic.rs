@@ -315,6 +315,8 @@ pub(crate) enum Builtin {
 	ObjectToLocaleString,
 	TypedArrayToLocaleString,
 	FunctionHasInstance,
+	StringNormalize,
+	StringLocaleCompare,
 }
 
 impl Builtin {
@@ -628,6 +630,8 @@ impl Builtin {
 			285 => Self::ObjectToLocaleString,
 			286 => Self::TypedArrayToLocaleString,
 			287 => Self::FunctionHasInstance,
+			288 => Self::StringNormalize,
+			289 => Self::StringLocaleCompare,
 			_ => return None,
 		})
 	}
@@ -687,6 +691,7 @@ impl Builtin {
 			|| self.string_index()
 			|| self.string_assembly()
 			|| self.string_search()
+			|| matches!(self, Self::StringNormalize | Self::StringLocaleCompare)
 		{
 			return true;
 		}
@@ -1149,6 +1154,8 @@ impl Builtin {
 			Self::StringIncludes => ("includes", 1.0),
 			Self::StringIndexOf => ("indexOf", 1.0),
 			Self::StringLastIndexOf => ("lastIndexOf", 1.0),
+			Self::StringNormalize => ("normalize", 0.0),
+			Self::StringLocaleCompare => ("localeCompare", 1.0),
 			Self::StringSplit => ("split", 2.0),
 			Self::DataView => ("DataView", 1.0),
 			Self::DataViewMethod => return crate::data_view::signature(method),

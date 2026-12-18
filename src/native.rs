@@ -845,6 +845,16 @@ pub(crate) enum Outcome {
 		mode: crate::string_unicode::Mode,
 	},
 	StepStringUnicode(Id),
+	StartStringNormalize {
+		receiver: Id,
+		arguments: Id,
+	},
+	StepStringNormalize(Id),
+	StartStringCompare {
+		receiver: Id,
+		arguments: Id,
+	},
+	StepStringCompare(Id),
 	StartStringReplace {
 		receiver: Id,
 		arguments: Id,
@@ -2003,6 +2013,40 @@ pub(crate) fn step<C>(
 						receiver,
 						mode: crate::string_unicode::Mode::for_builtin(method)
 							.unwrap(),
+					},
+					1,
+				);
+			}
+			Builtin::StringNormalize => {
+				let cursor = frame.edges[NAME_CURSOR];
+				if cursor != Id::NONE {
+					return (Outcome::StepStringNormalize(cursor), 1);
+				}
+				let receiver = frame.edges[GLOBAL];
+				if heap.get(receiver).is_none_or(object::is_nullish) {
+					return (Outcome::NotCallable, 1);
+				}
+				return (
+					Outcome::StartStringNormalize {
+						receiver,
+						arguments: frame.edges[ARGUMENTS],
+					},
+					1,
+				);
+			}
+			Builtin::StringLocaleCompare => {
+				let cursor = frame.edges[NAME_CURSOR];
+				if cursor != Id::NONE {
+					return (Outcome::StepStringCompare(cursor), 1);
+				}
+				let receiver = frame.edges[GLOBAL];
+				if heap.get(receiver).is_none_or(object::is_nullish) {
+					return (Outcome::NotCallable, 1);
+				}
+				return (
+					Outcome::StartStringCompare {
+						receiver,
+						arguments: frame.edges[ARGUMENTS],
 					},
 					1,
 				);
@@ -6024,6 +6068,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					}
 					INVOKE_BUILTIN if builtin.and_then(crate::string_unicode::Mode::for_builtin).is_some() => {
 						optional(record.edges[NAME_CURSOR], Kind::StringUnicode)
+					}
+					INVOKE_BUILTIN if builtin == Some(Builtin::StringNormalize) => {
+						optional(record.edges[NAME_CURSOR], Kind::StringNormalize)
+					}
+					INVOKE_BUILTIN if builtin == Some(Builtin::StringLocaleCompare) => {
+						optional(record.edges[NAME_CURSOR], Kind::StringCompare)
 					}
 					INVOKE_BUILTIN if matches!(builtin, Some(Builtin::StringReplace | Builtin::StringReplaceAll)) => {
 						optional(record.edges[NAME_CURSOR], Kind::StringReplace)

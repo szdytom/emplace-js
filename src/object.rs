@@ -87,6 +87,8 @@ const STRING_METHODS: &[(&str, intrinsic::Builtin)] = &[
 	("includes", intrinsic::Builtin::StringIncludes),
 	("indexOf", intrinsic::Builtin::StringIndexOf),
 	("lastIndexOf", intrinsic::Builtin::StringLastIndexOf),
+	("normalize", intrinsic::Builtin::StringNormalize),
+	("localeCompare", intrinsic::Builtin::StringLocaleCompare),
 ];
 const STRING_NAME_BYTES: usize = {
 	let mut index = 0;

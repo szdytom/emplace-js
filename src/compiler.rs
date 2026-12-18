@@ -379,10 +379,12 @@ pub(crate) enum Op {
 	ObjectToLocaleStringMethod,
 	InstanceOfValue,
 	SetPrototype,
+	StringNormalizeValue,
+	StringCompareValue,
 }
 
 impl Op {
-	const ALL: [Self; 247] = [
+	const ALL: [Self; 249] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -630,6 +632,8 @@ impl Op {
 		Self::ObjectToLocaleStringMethod,
 		Self::InstanceOfValue,
 		Self::SetPrototype,
+		Self::StringNormalizeValue,
+		Self::StringCompareValue,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -7515,6 +7519,12 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::StringUnicodeValue) => {
 						is(record.edges[2], Kind::StringUnicode)
 					}
+					Some(Op::StringNormalizeValue) => {
+						is(record.edges[2], Kind::StringNormalize)
+					}
+					Some(Op::StringCompareValue) => {
+						is(record.edges[2], Kind::StringCompare)
+					}
 					Some(Op::StringReplaceValue) => {
 						is(record.edges[2], Kind::StringReplace)
 					}
@@ -7988,6 +7998,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							| Op::ArraySortValue
 							| Op::ArrayFlattenValue
 							| Op::StringUnicodeValue
+							| Op::StringNormalizeValue
+							| Op::StringCompareValue
 							| Op::StringReplaceValue
 							| Op::RegExpReplaceValue
 							| Op::RegExpDerivedValue

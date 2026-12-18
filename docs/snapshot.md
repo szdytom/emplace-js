@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 285 |
+| 8 | 4 | Format version, currently 286 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -271,6 +271,9 @@ All payload integers are unsigned unless otherwise specified.
 | 237 | Array push | Receiver operand, current argument cursor, pending length slot, count cursor | Phase at 0, 64-bit length at 8, 64-bit argument count at 16 |
 | 238 | TypedArray.of | Constructor, arguments, target, input, cursor | Phase at 0, length at 8, position at 16, number at 24 |
 | 239 | TypedArray.from | Constructor before construction then target view, arguments, source, input, cursor | Phase at 0, source mode at 1, mapping flag at 2, length at 8, position at 16, converted element bits at 24. Element reads happen in order after construction, and iterable inputs are collected before construction. |
+| 241 | String normalization | Input cursor or receiver operand or converted text, output writer or form argument or form text, mark head or kept mark head, insertion previous or flush scan or emission cursor, insertion current or kept mark tail | Phase at 0, form at 1, input byte offset at 2, decomposition index at 3, last combining class at 4, flags at 5, feed class at 6, and 32-bit pending point, starter, deferred point, mark tail, and feed point at 8, 12, 16, 20, and 24 |
+| 242 | String normalization mark | Next mark in canonical order | 32-bit code point at 0 and combining class at byte 4 |
+| 243 | String locale comparison | Receiver operand or left text, first argument or right text, optional left normalizer or left cursor, optional right normalizer or right cursor | Phase at 0, left and right cursor offsets at 1 and 2, and 32-bit remaining UTF-16 unit counts at 8 and 12 |
 
 ## Evaluation state
 
@@ -801,6 +804,26 @@ the same default mappings in the absence of ECMA-402. The generated
 tables and their inputs stay pinned across supported targets.
 [Unicode 16.0.0 character database](https://www.unicode.org/Public/16.0.0/ucd/)
 
+`String.prototype.normalize` performs the four Unicode 16.0.0 normalization
+forms, including Hangul decomposition and composition, canonical ordering,
+compatibility decompositions, and full composition exclusions. The generated
+decomposition, combining-class, and composition tables are checked against
+the pinned UCD checksums by `tools/generate-unicode-normalize.py` and carry the
+Unicode license in `docs/unicode-license.txt`. Normalization advances through
+one input code point, decomposition point, mark insertion comparison, or mark
+emission per step. Combining marks are inserted into a stable canonically
+ordered linked list, and composition removes composed marks before the
+starter and remaining marks are emitted. All cursors, pending points, and
+mark links live in heap records so a snapshot can resume any phase.
+
+`String.prototype.localeCompare` converts both operands to strings in order
+and compares their NFD normalizations lexicographically by code point. This
+implements the ECMA-262 implementation-defined total order and recognizes
+canonical equivalence without ECMA-402 or `Intl`. The reserved locale and
+options arguments are neither read nor coerced. The two normalization states
+and the comparison cursor are retained in the comparison record across
+budget pauses and restoration.
+
 Strings encode each UTF-16 code unit independently using its one-, two-,
 or three-byte UTF-8 form. A surrogate code unit uses its three-byte form.
 A supplementary character uses the independent encodings of its two
@@ -937,13 +960,15 @@ one occupied index per step until the new length can be committed.
 Kind 240 stores `Symbol.hasInstance` dispatch state: an operand pair for the
 constructor and value, optional handler or prototype and current prototype
 walk operands, the saved operand-stack continuation in the fifth reference,
-phase at byte 0, and mode at byte 1. Opcode 241 (`InstanceOfValue`) resumes
+phase at byte 0, and mode at byte 1. Opcode 245 (`InstanceOfValue`) resumes
 property reads, handler calls, and proxy prototype walks.
 
 Opcode 246 (`SetPrototype`) implements the object literal `__proto__` property
 definition. It is atomic: it reads the top expression value, updates the object
 literal beneath it when the value is an object or null, and leaves that object
-on the operand stack.
+on the operand stack. Opcodes 247 and 248 (`StringNormalizeValue` and
+`StringCompareValue`) resume string conversions for normalization and locale
+comparison.
 
 ## Restoration
 
