@@ -482,3 +482,206 @@ fn number_decimal_formatting_rounds_exact_midpoints_and_resumes_argument_convers
 	"#;
 	check_intrinsic_snapshots(source);
 }
+
+#[test]
+fn global_intrinsic_bindings_have_real_descriptors_and_redefine_cleanly() {
+	let mut memory = vec![0; 512 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter
+		.start_module(
+			r#"
+		const names = [
+			'globalThis', 'Math', 'Date', 'Iterator', 'Promise', 'Proxy', 'JSON',
+			'Reflect', 'eval', 'Function', 'WeakRef', 'FinalizationRegistry',
+			'Array', 'Object', 'Number', 'String', 'Boolean', 'BigInt', 'RegExp',
+			'Map', 'Set', 'WeakMap', 'WeakSet', 'DataView', 'Symbol',
+			'parseFloat', 'parseInt', 'isFinite', 'isNaN', 'encodeURI',
+			'encodeURIComponent', 'decodeURI', 'decodeURIComponent', 'undefined',
+			'Infinity', 'NaN', 'ArrayBuffer', 'Error', 'EvalError', 'RangeError',
+			'ReferenceError', 'SyntaxError', 'TypeError', 'URIError',
+			'AggregateError', 'Uint8Array', 'Uint8ClampedArray', 'Int8Array',
+			'Uint16Array', 'Int16Array', 'Uint32Array', 'Int32Array',
+			'Float32Array', 'Float64Array', 'Float16Array', 'BigInt64Array',
+			'BigUint64Array'
+		];
+		const getDescriptor = Object.getOwnPropertyDescriptor;
+		const hasOwn = Object.hasOwn;
+		const deleteProperty = Reflect.deleteProperty;
+		const defineProperty = Object.defineProperty;
+		for (const name of names) {
+			const descriptor = getDescriptor(globalThis, name);
+			if (!descriptor || !hasOwn(globalThis, name) || descriptor.enumerable)
+				throw 1;
+			const fixed = name === 'undefined' || name === 'Infinity' || name === 'NaN';
+			if (descriptor.writable !== !fixed || descriptor.configurable !== !fixed)
+				throw 2;
+			if (!Object.is(descriptor.value, globalThis[name])) throw 3;
+		}
+
+		const originalArray = getDescriptor(globalThis, 'Array');
+		if (!deleteProperty(globalThis, 'Array')) throw 4;
+		if (hasOwn(globalThis, 'Array') || getDescriptor(globalThis, 'Array') !== undefined ||
+		    typeof Array !== 'undefined') throw 5;
+		let referenceError = false;
+		try { Array; } catch (error) { referenceError = error instanceof ReferenceError; }
+		if (!referenceError) throw 6;
+		const replacement = function replacement() { return 42; };
+		defineProperty(globalThis, 'Array', {
+			value: replacement, writable: true, enumerable: false, configurable: true
+		});
+		if (Array !== replacement || globalThis.Array !== replacement) throw 7;
+		Array = 20;
+		if (Array !== 20 || globalThis.Array !== 20) throw 8;
+		const partial = getDescriptor(globalThis, 'Array');
+		if (partial.value !== 20 || !partial.writable || partial.enumerable ||
+		    !partial.configurable) throw 9;
+		delete globalThis.Array;
+		if (hasOwn(globalThis, 'Array')) throw 10;
+		defineProperty(globalThis, 'Array', {
+			value: 1, writable: true, enumerable: false, configurable: true
+		});
+		defineProperty(globalThis, 'Array', {
+			value: 2, writable: true, enumerable: false, configurable: true
+		});
+		if (Array !== 2) throw 11;
+		delete globalThis.Array;
+		defineProperty(globalThis, 'Array', originalArray);
+
+		const originalJson = getDescriptor(globalThis, 'JSON');
+		delete globalThis.JSON;
+		defineProperty(globalThis, 'JSON', {get() { return 40; }, configurable: true});
+		if (JSON !== 40) throw 12;
+		try { JSON = 1; throw 13; } catch (error) { if (!(error instanceof TypeError)) throw error; }
+		delete globalThis.JSON;
+		defineProperty(globalThis, 'JSON', originalJson);
+		if (JSON !== originalJson.value) throw 14;
+
+		for (const name of ['undefined', 'Infinity', 'NaN']) {
+			const before = globalThis[name];
+			if (deleteProperty(globalThis, name)) throw 15;
+			let threw = false;
+			try { delete globalThis[name]; } catch (error) { threw = error instanceof TypeError; }
+			if (!threw) throw 16;
+			threw = false;
+			try { defineProperty(globalThis, name, {value: 1}); } catch (error) {
+				threw = error instanceof TypeError;
+			}
+			if (!threw) throw 17;
+			threw = false;
+			try { globalThis[name] = 1; } catch (error) { threw = error instanceof TypeError; }
+			if (!threw) throw 18;
+			if (!Object.is(globalThis[name], before) || !hasOwn(globalThis, name)) throw 19;
+		}
+		for (const action of [
+			() => { undefined = 1; },
+			() => { Infinity = 1; },
+			() => { NaN = 1; },
+		]) {
+			let threw = false;
+			try { action(); } catch (error) { threw = error instanceof TypeError; }
+			if (!threw) throw 20;
+		}
+		if (undefined !== void 0 || Infinity !== 1 / 0 || NaN === NaN) throw 21;
+
+		const originalGlobalThis = getDescriptor(globalThis, 'globalThis');
+		const global = globalThis;
+		delete globalThis.globalThis;
+		if (typeof globalThis !== 'undefined') throw 22;
+		let threw = false;
+		try { globalThis; } catch (error) { threw = error instanceof ReferenceError; }
+		if (!threw) throw 23;
+		defineProperty(global, 'globalThis', {value: 7, writable: true, configurable: true});
+		if (globalThis !== 7) throw 24;
+		delete global.globalThis;
+		defineProperty(global, 'globalThis', originalGlobalThis);
+		if (globalThis !== global) throw 25;
+		throw 42;
+	"#,
+		)
+		.unwrap();
+	for _ in 0..100_000 {
+		match interpreter.step(10_000) {
+			StepStatus::BudgetExhausted => {}
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(value))) => {
+				assert_eq!(value, 42.0);
+				return;
+			}
+			status => panic!("unexpected status {status:?}"),
+		}
+	}
+	panic!("global property test did not finish");
+}
+
+#[test]
+fn global_property_changes_survive_snapshots_at_every_budget_boundary() {
+	let source = r#"
+		const getDescriptor = Object.getOwnPropertyDescriptor;
+		const originalArray = getDescriptor(globalThis, 'Array');
+		const originalJSON = getDescriptor(globalThis, 'JSON');
+		const fixed = getDescriptor(globalThis, 'Infinity');
+		if (fixed.writable || fixed.enumerable || fixed.configurable ||
+		    Reflect.deleteProperty(globalThis, 'Infinity')) throw 1;
+		if (getDescriptor(globalThis, 'Array').value !== Array ||
+		    getDescriptor(globalThis, 'globalThis').value !== globalThis) throw 2;
+		delete globalThis.Array;
+		if (typeof Array !== 'undefined' || Object.hasOwn(globalThis, 'Array')) throw 3;
+		Object.defineProperty(globalThis, 'Array', {
+			value: 40, writable: true, enumerable: false, configurable: true
+		});
+		if (Array !== 40) throw 4;
+		globalThis.Array = Array + 2;
+		if (Array !== 42) throw 5;
+		delete globalThis.Array;
+		if (Object.hasOwn(globalThis, 'Array')) throw 6;
+		Object.defineProperty(globalThis, 'JSON', {get() { return 20; }, configurable: true});
+		if (JSON !== 20) throw 7;
+		delete globalThis.JSON;
+		Object.defineProperty(globalThis, 'JSON', originalJSON);
+		Object.defineProperty(globalThis, 'Array', originalArray);
+		if (Array !== originalArray.value || JSON !== originalJSON.value) throw 8;
+		throw 42;
+	"#;
+	check_intrinsic_snapshots(source);
+}
+
+#[test]
+fn global_object_creation_resumes_after_memory_replacement() {
+	let source = r#"
+		const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'Array');
+		if (!descriptor || descriptor.value !== Array || !descriptor.writable ||
+		    descriptor.enumerable || !descriptor.configurable) throw 1;
+		if (Object.getOwnPropertyDescriptor(globalThis, 'NaN').configurable) throw 2;
+		delete globalThis.Array;
+		if (typeof Array !== 'undefined') throw 3;
+		Object.defineProperty(globalThis, 'Array', {value: 42, configurable: true});
+		throw Array;
+	"#;
+	let mut small = vec![0; 9 * 1024];
+	let mut large = vec![0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut small).unwrap();
+	interpreter.start_module(source).unwrap();
+	let mut exhausted = false;
+	for _ in 0..10_000 {
+		match interpreter.step(10_000) {
+			StepStatus::BudgetExhausted => {}
+			StepStatus::MemoryExhausted => {
+				exhausted = true;
+				break;
+			}
+			status => panic!("unexpected pre-replacement status {status:?}"),
+		}
+	}
+	assert!(exhausted, "small memory did not pause global creation");
+	let mut interpreter = interpreter.replace_memory(&mut large).unwrap();
+	for _ in 0..10_000 {
+		match interpreter.step(10_000) {
+			StepStatus::BudgetExhausted => {}
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(value))) => {
+				assert_eq!(value, 42.0);
+				return;
+			}
+			status => panic!("unexpected post-replacement status {status:?}"),
+		}
+	}
+	panic!("global property test did not finish");
+}

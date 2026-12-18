@@ -1294,6 +1294,7 @@ pub(crate) fn step<C>(
 				frame.data[LOOKUP_GLOBALS] = 1;
 			} else {
 				if object::existing_global(heap) != Id::NONE
+					|| instruction.data[0] == Op::SetName as u8
 					|| syntax::span_matches(
 						heap,
 						instruction.edges[1],

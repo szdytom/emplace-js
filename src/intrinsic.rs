@@ -1218,10 +1218,14 @@ pub(crate) fn read_name(
 }
 
 pub(crate) fn global(heap: &Heap<'_>, instruction: Record) -> Option<Record> {
+	let (name, length) = read_name(heap, instruction);
+	global_name(&name[..length])
+}
+
+pub(crate) fn global_name(name: &[u8]) -> Option<Record> {
 	use crate::builtin_namespace::Namespace;
 	let mut operand = Record::new(crate::heap::Kind::Operand);
-	let (name, length) = read_name(heap, instruction);
-	match &name[..length] {
+	match name {
 		b"Math" => {
 			operand.data[0] = NAMESPACE;
 			operand.data[1] = Namespace::Math as u8;

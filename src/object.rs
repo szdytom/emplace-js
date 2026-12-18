@@ -1358,17 +1358,110 @@ pub(crate) fn existing_global(heap: &Heap<'_>) -> Id {
 		.map_or(Id::NONE, |realm| realm.edges[GLOBAL_OBJECT])
 }
 
+const GLOBAL_NAMES: &[(&str, u8)] = &[
+	("Math", WRITABLE | CONFIGURABLE),
+	("Date", WRITABLE | CONFIGURABLE),
+	("Iterator", WRITABLE | CONFIGURABLE),
+	("Promise", WRITABLE | CONFIGURABLE),
+	("Proxy", WRITABLE | CONFIGURABLE),
+	("JSON", WRITABLE | CONFIGURABLE),
+	("Reflect", WRITABLE | CONFIGURABLE),
+	("eval", WRITABLE | CONFIGURABLE),
+	("Function", WRITABLE | CONFIGURABLE),
+	("WeakRef", WRITABLE | CONFIGURABLE),
+	("FinalizationRegistry", WRITABLE | CONFIGURABLE),
+	("Array", WRITABLE | CONFIGURABLE),
+	("Object", WRITABLE | CONFIGURABLE),
+	("Number", WRITABLE | CONFIGURABLE),
+	("String", WRITABLE | CONFIGURABLE),
+	("Boolean", WRITABLE | CONFIGURABLE),
+	("BigInt", WRITABLE | CONFIGURABLE),
+	("RegExp", WRITABLE | CONFIGURABLE),
+	("Map", WRITABLE | CONFIGURABLE),
+	("Set", WRITABLE | CONFIGURABLE),
+	("WeakMap", WRITABLE | CONFIGURABLE),
+	("WeakSet", WRITABLE | CONFIGURABLE),
+	("DataView", WRITABLE | CONFIGURABLE),
+	("Symbol", WRITABLE | CONFIGURABLE),
+	("parseFloat", WRITABLE | CONFIGURABLE),
+	("parseInt", WRITABLE | CONFIGURABLE),
+	("isFinite", WRITABLE | CONFIGURABLE),
+	("isNaN", WRITABLE | CONFIGURABLE),
+	("encodeURI", WRITABLE | CONFIGURABLE),
+	("encodeURIComponent", WRITABLE | CONFIGURABLE),
+	("decodeURI", WRITABLE | CONFIGURABLE),
+	("decodeURIComponent", WRITABLE | CONFIGURABLE),
+	("undefined", 0),
+	("Infinity", 0),
+	("NaN", 0),
+	("ArrayBuffer", WRITABLE | CONFIGURABLE),
+	("Error", WRITABLE | CONFIGURABLE),
+	("EvalError", WRITABLE | CONFIGURABLE),
+	("RangeError", WRITABLE | CONFIGURABLE),
+	("ReferenceError", WRITABLE | CONFIGURABLE),
+	("SyntaxError", WRITABLE | CONFIGURABLE),
+	("TypeError", WRITABLE | CONFIGURABLE),
+	("URIError", WRITABLE | CONFIGURABLE),
+	("AggregateError", WRITABLE | CONFIGURABLE),
+	("Uint8Array", WRITABLE | CONFIGURABLE),
+	("Uint8ClampedArray", WRITABLE | CONFIGURABLE),
+	("Int8Array", WRITABLE | CONFIGURABLE),
+	("Uint16Array", WRITABLE | CONFIGURABLE),
+	("Int16Array", WRITABLE | CONFIGURABLE),
+	("Uint32Array", WRITABLE | CONFIGURABLE),
+	("Int32Array", WRITABLE | CONFIGURABLE),
+	("Float32Array", WRITABLE | CONFIGURABLE),
+	("Float64Array", WRITABLE | CONFIGURABLE),
+	("Float16Array", WRITABLE | CONFIGURABLE),
+	("BigInt64Array", WRITABLE | CONFIGURABLE),
+	("BigUint64Array", WRITABLE | CONFIGURABLE),
+];
+const GLOBAL_NAME_BYTES: usize = {
+	let mut index = 0;
+	let mut length = 0;
+	while index < GLOBAL_NAMES.len() {
+		length += GLOBAL_NAMES[index].0.len();
+		index += 1;
+	}
+	length
+};
+const GLOBAL_NAMES_BYTES: [u8; GLOBAL_NAME_BYTES] = {
+	let mut names = [0; GLOBAL_NAME_BYTES];
+	let mut offset = 0;
+	let mut index = 0;
+	while index < GLOBAL_NAMES.len() {
+		let name = GLOBAL_NAMES[index].0.as_bytes();
+		let mut byte = 0;
+		while byte < name.len() {
+			names[offset] = name[byte];
+			byte += 1;
+			offset += 1;
+		}
+		index += 1;
+	}
+	names
+};
+const GLOBAL_NAMES_TEXT: &str = match core::str::from_utf8(&GLOBAL_NAMES_BYTES)
+{
+	Ok(names) => names,
+	Err(_) => unreachable!(),
+};
+const GLOBAL_NAME_CHUNKS: u32 =
+	GLOBAL_NAME_BYTES.div_ceil(syntax::CHUNK_BYTES) as u32;
+
 pub(crate) fn global_object(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 	let global = existing_global(heap);
 	if global != Id::NONE {
 		return Ok(global);
 	}
 	heap.require(
-		3 + if heap.realm() == Id::NONE {
+		(if heap.realm() == Id::NONE {
 			OBJECT_PROTOTYPE_SLOTS
 		} else {
 			0
-		},
+		}) + 3
+			+ GLOBAL_NAME_CHUNKS
+			+ GLOBAL_NAMES.len() as u32,
 	)?;
 	object_prototype(heap)?;
 	let global = wrap(heap, None)?;
@@ -1380,6 +1473,20 @@ pub(crate) fn global_object(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 		global,
 		WRITABLE | CONFIGURABLE,
 	)?;
+	let mut cursor = syntax::store_source(heap, GLOBAL_NAMES_TEXT, 0)?;
+	let mut offset = 0;
+	for &(name, flags) in GLOBAL_NAMES {
+		let value = intrinsic::global_name(name.as_bytes()).unwrap();
+		let key = Name {
+			cursor,
+			offset,
+			length: name.len() as u32,
+		};
+		set_data_property(heap, id, Id::NONE, key, value, flags)?;
+		for _ in 0..name.len() {
+			(_, cursor, offset) = syntax::read_source(heap, cursor, offset);
+		}
+	}
 	let realm_id = heap.realm();
 	let mut realm = heap.read(realm_id);
 	realm.edges[GLOBAL_OBJECT] = id;

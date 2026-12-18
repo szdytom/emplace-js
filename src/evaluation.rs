@@ -4986,18 +4986,14 @@ fn object_property(
 			object::function_prototype(heap, target.edges[1])?
 		} else if let Some(property) = heap.get(property) {
 			object::operand(property)
-		} else if target.edges[1] != Id::NONE
-			&& target.edges[1] == object::existing_global(heap)
-			&& let Some(name) = key.name()
-		{
-			let mut result =
-				intrinsic::global(heap, name_instruction(instruction, name))
-					.unwrap_or_else(|| Record::new(Kind::Operand));
-			result.data[2] = 0;
-			intrinsic::materialize(heap, result)?
 		} else {
 			Record::new(Kind::Operand)
 		};
+		if intrinsic::Builtin::from_operand(value)
+			== Some(intrinsic::Builtin::Eval)
+		{
+			value.data[2] = 0;
+		}
 		attach_receiver(heap, &mut value, receiver)?;
 		let mut value = intrinsic::materialize(heap, value)?;
 		value.edges[0] = target.edges[0];
@@ -6942,28 +6938,6 @@ pub(crate) fn has_property(
 				object::Search::Proxy(proxy) => Proxy(proxy),
 				object::Search::Found(id) => {
 					property_presence(heap.read(id), describe)
-				}
-				object::Search::Missing
-					if target == object::existing_global(heap)
-						&& let Some(name) = name =>
-				{
-					let flags = if name_is(heap, b"undefined")
-						|| name_is(heap, b"Infinity")
-						|| name_is(heap, b"NaN")
-					{
-						0
-					} else {
-						object::WRITABLE | object::CONFIGURABLE
-					};
-					if let Some(mut value) = intrinsic::global(
-						heap,
-						name_instruction(Record::new(Kind::Instruction), name),
-					) {
-						value.data[2] = 0;
-						Present(intrinsic::materialize(heap, value)?, flags)
-					} else {
-						Absent
-					}
 				}
 				object::Search::Missing => Absent,
 			}
@@ -12573,9 +12547,7 @@ fn global_property(
 			_ => {}
 		}
 	}
-	let value = existing
-		.map(|id| object::operand(heap.read(id)))
-		.or_else(|| intrinsic::global(heap, instruction));
+	let value = existing.map(|id| object::operand(heap.read(id)));
 	let optional =
 		op == Op::ResolveName && instruction.data[compiler::OPTIONAL_NAME] != 0;
 	if value.is_none() && !optional {
@@ -12584,8 +12556,13 @@ fn global_property(
 		return Ok(true);
 	}
 	if op == Op::ResolveName {
-		let operand = value.unwrap_or_else(|| Record::new(Kind::Operand));
-		let operand = intrinsic::materialize(heap, operand)?;
+		let mut operand = value.unwrap_or_else(|| Record::new(Kind::Operand));
+		operand = intrinsic::materialize(heap, operand)?;
+		if intrinsic::Builtin::from_operand(operand)
+			== Some(intrinsic::Builtin::Eval)
+		{
+			operand.data[2] = 1;
+		}
 		job.edges[STACK] =
 			native::push_operand(heap, frame, job.edges[STACK], operand);
 	} else if let Some(property) = existing {
