@@ -5092,3 +5092,87 @@ fn nested_proxy_forwarding_resumes_inherited_lengths_and_function_prototypes() {
 	}
 	panic!("nested proxy forwarding did not finish");
 }
+
+#[test]
+fn object_literal_proto_builtins_keep_identity_and_inherited_lookup() {
+	let source = r#"
+		const builtins = {
+			Array, Object, String, Symbol, Date, Number, Boolean, BigInt,
+			RegExp, Map, Set, WeakMap, WeakSet, ArrayBuffer, DataView,
+			Promise, Proxy, Function, WeakRef, FinalizationRegistry, eval,
+			parseFloat, parseInt, isFinite, isNaN, encodeURI,
+			encodeURIComponent, decodeURI, decodeURIComponent, Math, JSON,
+			Reflect, Error, TypeError, AggregateError, Iterator,
+			Uint8Array, Float64Array,
+		};
+		for (const name in builtins) {
+			const value = builtins[name];
+			const target = { __proto__: value };
+			if (Object.getPrototypeOf(target) !== value) throw 1;
+		}
+		const array = { __proto__: Array };
+		if (array.isArray !== Array.isArray || array.from !== Array.from ||
+		    array.of !== Array.of || array.prototype !== Array.prototype ||
+		    array.name !== 'Array' || array.length !== 1 ||
+		    array.call !== Function.prototype.call || !array.isArray([])) throw 2;
+		const object = { __proto__: Object };
+		if (object.keys !== Object.keys || object.keys({a: 1}).join() !== 'a' ||
+		    object.create !== Object.create || object.getPrototypeOf !== Object.getPrototypeOf ||
+		    object.prototype !== Object.prototype) throw 3;
+		const string = { __proto__: String };
+		if (string.raw !== String.raw || string.fromCharCode !== String.fromCharCode ||
+		    string.fromCodePoint !== String.fromCodePoint ||
+		    string.prototype !== String.prototype) throw 4;
+		const symbol = { __proto__: Symbol };
+		if (symbol.for !== Symbol.for || symbol.keyFor !== Symbol.keyFor ||
+		    symbol.iterator !== Symbol.iterator || symbol.prototype !== Symbol.prototype ||
+		    Symbol.keyFor(Symbol.for('snapshot-key')) !== 'snapshot-key') throw 5;
+		const view = { __proto__: DataView };
+		if (view.prototype !== DataView.prototype || view.name !== 'DataView' ||
+		    view.length !== 1) throw 6;
+		const math = { __proto__: Math };
+		if (math.max !== Math.max || math.PI !== Math.PI || math.max(4, 5) !== 5 ||
+		    math.abs(-3) !== 3 || math.random !== Math.random) throw 7;
+		const max = { __proto__: Math.max };
+		if (Object.getPrototypeOf(max) !== Math.max || max.name !== 'max' ||
+		    max.length !== 2 || max.call !== Function.prototype.call ||
+		    max.apply !== Function.prototype.apply) throw 8;
+		const json = { __proto__: JSON };
+		if (json.parse !== JSON.parse || json.parse('20') !== 20 ||
+		    json.stringify !== JSON.stringify) throw 9;
+		const reflect = { __proto__: Reflect };
+		if (reflect.get !== Reflect.get || reflect.apply !== Reflect.apply) throw 10;
+		const method = { __proto__: Array.prototype.map };
+		if (Object.getPrototypeOf(method) !== Array.prototype.map ||
+		    method.name !== 'map' || method.length !== 1 ||
+		    method.call !== Function.prototype.call) throw 11;
+		const weak = { __proto__: WeakRef };
+		if (Object.getPrototypeOf(weak) !== WeakRef || weak.name !== 'WeakRef' ||
+		    weak.prototype !== WeakRef.prototype) throw 12;
+		const ignored = { __proto__: 1 };
+		if (Object.getPrototypeOf(ignored) !== Object.prototype) throw 13;
+		throw 42;
+	"#;
+	let mut memory = vec![0; 512 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..6000 {
+		let status = interpreter.step(23);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("built-in prototype identity test did not finish");
+}

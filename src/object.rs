@@ -431,6 +431,79 @@ pub(crate) fn object_prototype(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 	Ok(prototype)
 }
 
+pub(crate) fn object_constructor(
+	heap: &mut Heap<'_>,
+) -> Result<Id, MemoryError> {
+	let existing = find_builtin(heap, intrinsic::Builtin::Object, 0);
+	if existing != Id::NONE {
+		return Ok(existing);
+	}
+	let function = function_prototype_intrinsic(heap)?;
+	let prototype = object_prototype(heap)?;
+	heap.require(builtin_slots(heap) + 64)?;
+	let constructor = allocate_builtin(
+		heap,
+		intrinsic::Builtin::Object,
+		0,
+		function,
+		prototype,
+	)?;
+	define_constructor_metadata(heap, constructor, prototype, "Object", 1.0)?;
+	for (name, builtin) in [
+		("is", intrinsic::Builtin::ObjectIs),
+		("create", intrinsic::Builtin::ObjectCreate),
+		("assign", intrinsic::Builtin::ObjectAssign),
+		("groupBy", intrinsic::Builtin::ObjectGroupBy),
+		("fromEntries", intrinsic::Builtin::ObjectFromEntries),
+		("getPrototypeOf", intrinsic::Builtin::ObjectGetPrototypeOf),
+		("setPrototypeOf", intrinsic::Builtin::ObjectSetPrototypeOf),
+		("hasOwn", intrinsic::Builtin::ObjectHasOwn),
+		("keys", intrinsic::Builtin::ObjectKeys),
+		("values", intrinsic::Builtin::ObjectValues),
+		("entries", intrinsic::Builtin::ObjectEntries),
+		(
+			"getOwnPropertyNames",
+			intrinsic::Builtin::ObjectGetOwnPropertyNames,
+		),
+		(
+			"getOwnPropertySymbols",
+			intrinsic::Builtin::ObjectGetOwnPropertySymbols,
+		),
+		("defineProperty", intrinsic::Builtin::ObjectDefineProperty),
+		(
+			"defineProperties",
+			intrinsic::Builtin::ObjectDefineProperties,
+		),
+		(
+			"preventExtensions",
+			intrinsic::Builtin::ObjectPreventExtensions,
+		),
+		("isExtensible", intrinsic::Builtin::ObjectIsExtensible),
+		("seal", intrinsic::Builtin::ObjectSeal),
+		("freeze", intrinsic::Builtin::ObjectFreeze),
+		("isSealed", intrinsic::Builtin::ObjectIsSealed),
+		("isFrozen", intrinsic::Builtin::ObjectIsFrozen),
+		(
+			"getOwnPropertyDescriptor",
+			intrinsic::Builtin::ObjectGetOwnPropertyDescriptor,
+		),
+		(
+			"getOwnPropertyDescriptors",
+			intrinsic::Builtin::ObjectGetOwnPropertyDescriptors,
+		),
+	] {
+		add_intrinsic_property(
+			heap,
+			constructor,
+			name,
+			intrinsic::callable_value(builtin),
+			WRITABLE | CONFIGURABLE,
+		)?;
+	}
+	publish_builtin(heap, constructor)?;
+	Ok(constructor)
+}
+
 fn string_prototype_slots(heap: &Heap<'_>) -> u32 {
 	let iterator_slots =
 		crate::symbol::well_known_slots(heap, crate::symbol::ITERATOR);
@@ -495,6 +568,41 @@ pub(crate) fn string_prototype(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 	realm.edges[STRING_PROTOTYPE] = prototype;
 	heap.write(realm_id, realm);
 	Ok(prototype)
+}
+
+pub(crate) fn string_constructor(
+	heap: &mut Heap<'_>,
+) -> Result<Id, MemoryError> {
+	let existing = find_builtin(heap, intrinsic::Builtin::String, 0);
+	if existing != Id::NONE {
+		return Ok(existing);
+	}
+	let function = function_prototype_intrinsic(heap)?;
+	let prototype = string_prototype(heap)?;
+	heap.require(builtin_slots(heap) + 32)?;
+	let constructor = allocate_builtin(
+		heap,
+		intrinsic::Builtin::String,
+		0,
+		function,
+		prototype,
+	)?;
+	define_constructor_metadata(heap, constructor, prototype, "String", 1.0)?;
+	for (name, builtin) in [
+		("raw", intrinsic::Builtin::StringRaw),
+		("fromCharCode", intrinsic::Builtin::StringFromCharCode),
+		("fromCodePoint", intrinsic::Builtin::StringFromCodePoint),
+	] {
+		add_intrinsic_property(
+			heap,
+			constructor,
+			name,
+			intrinsic::callable_value(builtin),
+			WRITABLE | CONFIGURABLE,
+		)?;
+	}
+	publish_builtin(heap, constructor)?;
+	Ok(constructor)
 }
 
 pub(crate) fn function_prototype_slots(heap: &Heap<'_>) -> u32 {
@@ -725,6 +833,41 @@ pub(crate) fn array_prototype(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 	Ok(prototype)
 }
 
+pub(crate) fn array_constructor(
+	heap: &mut Heap<'_>,
+) -> Result<Id, MemoryError> {
+	let existing = find_builtin(heap, intrinsic::Builtin::Array, 0);
+	if existing != Id::NONE {
+		return Ok(existing);
+	}
+	let function = function_prototype_intrinsic(heap)?;
+	let prototype = array_prototype(heap)?;
+	heap.require(builtin_slots(heap) + 32)?;
+	let constructor = allocate_builtin(
+		heap,
+		intrinsic::Builtin::Array,
+		0,
+		function,
+		prototype,
+	)?;
+	define_constructor_metadata(heap, constructor, prototype, "Array", 1.0)?;
+	for (name, builtin) in [
+		("isArray", intrinsic::Builtin::IsArray),
+		("from", intrinsic::Builtin::ArrayFrom),
+		("of", intrinsic::Builtin::ArrayOf),
+	] {
+		add_intrinsic_property(
+			heap,
+			constructor,
+			name,
+			intrinsic::callable_value(builtin),
+			WRITABLE | CONFIGURABLE,
+		)?;
+	}
+	publish_builtin(heap, constructor)?;
+	Ok(constructor)
+}
+
 pub(crate) fn promise_prototype(
 	heap: &mut Heap<'_>,
 ) -> Result<Id, MemoryError> {
@@ -923,6 +1066,47 @@ pub(crate) fn data_view_prototype(
 	)?;
 	set_extra_intrinsic(heap, DATA_VIEW_PROTOTYPE, prototype)?;
 	Ok(prototype)
+}
+
+pub(crate) fn data_view_constructor(
+	heap: &mut Heap<'_>,
+) -> Result<Id, MemoryError> {
+	let existing = find_builtin(heap, intrinsic::Builtin::DataView, 0);
+	if existing != Id::NONE {
+		return Ok(existing);
+	}
+	let function = function_prototype_intrinsic(heap)?;
+	let prototype = data_view_prototype(heap)?;
+	heap.require(builtin_slots(heap) + 24)?;
+	let constructor = allocate_builtin(
+		heap,
+		intrinsic::Builtin::DataView,
+		0,
+		function,
+		prototype,
+	)?;
+	define_constructor_metadata(heap, constructor, prototype, "DataView", 1.0)?;
+	publish_builtin(heap, constructor)?;
+	Ok(constructor)
+}
+
+pub(crate) fn weak_constructor(
+	heap: &mut Heap<'_>,
+	builtin: intrinsic::Builtin,
+	name: &str,
+) -> Result<Id, MemoryError> {
+	let existing = find_builtin(heap, builtin, 0);
+	if existing != Id::NONE {
+		return Ok(existing);
+	}
+	let function = function_prototype_intrinsic(heap)?;
+	let parent = object_prototype(heap)?;
+	heap.require(builtin_slots(heap) + 40)?;
+	let prototype = with_prototype(heap, parent)?;
+	let constructor = allocate_builtin(heap, builtin, 0, function, prototype)?;
+	define_constructor_properties(heap, constructor, prototype, name, 1.0)?;
+	publish_builtin(heap, constructor)?;
+	Ok(constructor)
 }
 
 pub(crate) fn array_buffer_prototype(
@@ -2045,7 +2229,14 @@ fn valid_constructor_variant(record: Record) -> bool {
 			| Builtin::RegExp
 			| Builtin::PromiseConstructor
 			| Builtin::Proxy
-			| Builtin::Boolean,
+			| Builtin::Boolean
+			| Builtin::Array
+			| Builtin::Object
+			| Builtin::String
+			| Builtin::Symbol
+			| Builtin::DataView
+			| Builtin::WeakRef
+			| Builtin::FinalizationRegistry,
 		) => variant == 0,
 		_ => false,
 	}
@@ -2115,6 +2306,12 @@ pub(crate) fn valid_builtin(heap: &Heap<'_>, record: Record) -> bool {
 				})
 		} else if builtin_code(record) == Some(intrinsic::Builtin::Proxy) {
 			record.edges[BUILTIN_INSTANCE] == Id::NONE
+		} else if builtin_code(record) == Some(intrinsic::Builtin::Array) {
+			heap.get(record.edges[BUILTIN_INSTANCE])
+				.is_some_and(|instance| {
+					instance.kind == Kind::Array
+						&& instance.data[crate::array::ARRAY_INTRINSIC] == 1
+				})
 		} else if constructor {
 			kind(record.edges[BUILTIN_INSTANCE], Kind::Object)
 		} else {

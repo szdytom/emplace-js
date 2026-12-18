@@ -207,6 +207,58 @@ pub(crate) fn prototype_slots(heap: &Heap<'_>) -> u32 {
 		+ u32::from(registry.is_none())
 }
 
+pub(crate) fn constructor(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
+	let existing = object::find_builtin(heap, Builtin::Symbol, 0);
+	if existing != Id::NONE {
+		return Ok(existing);
+	}
+	let function = object::function_prototype_intrinsic(heap)?;
+	let prototype = prototype(heap)?;
+	let well_known_slots: u32 = (0..WELL_KNOWN_DESCRIPTIONS.len())
+		.map(|index| well_known_slots(heap, index) + 4)
+		.sum();
+	heap.require(object::builtin_slots(heap) + 24 + well_known_slots)?;
+	let constructor = object::allocate_builtin(
+		heap,
+		Builtin::Symbol,
+		0,
+		function,
+		prototype,
+	)?;
+	object::define_constructor_metadata(
+		heap,
+		constructor,
+		prototype,
+		"Symbol",
+		0.0,
+	)?;
+	for (name, builtin) in [
+		("for", Builtin::SymbolFor),
+		("keyFor", Builtin::SymbolKeyFor),
+	] {
+		object::add_intrinsic_property(
+			heap,
+			constructor,
+			name,
+			intrinsic::callable_value(builtin),
+			object::WRITABLE | object::CONFIGURABLE,
+		)?;
+	}
+	for (index, description) in WELL_KNOWN_DESCRIPTIONS.iter().enumerate() {
+		let name = description.strip_prefix("Symbol.").unwrap();
+		let id = well_known(heap, index)?;
+		object::add_intrinsic_property(
+			heap,
+			constructor,
+			name,
+			operand(id),
+			0,
+		)?;
+	}
+	object::publish_builtin(heap, constructor)?;
+	Ok(constructor)
+}
+
 pub(crate) fn prototype(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 	let existing = heap
 		.get(heap.symbol_registry())

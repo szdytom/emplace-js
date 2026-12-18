@@ -1001,6 +1001,7 @@ impl Builtin {
 			Self::NumberToFixed => ("toFixed", 1.0),
 			Self::NumberToExponential => ("toExponential", 1.0),
 			Self::NumberToPrecision => ("toPrecision", 1.0),
+			Self::Eval => ("eval", 1.0),
 			Self::Iterator => ("Iterator", 0.0),
 			Self::IteratorFrom => ("from", 1.0),
 			Self::IteratorWrapNext => ("next", 0.0),
@@ -1326,6 +1327,21 @@ pub(crate) fn materialize(
 	heap: &mut Heap<'_>,
 	value: Record,
 ) -> Result<Record, MemoryError> {
+	materialize_value(heap, value, false)
+}
+
+pub(crate) fn materialize_object(
+	heap: &mut Heap<'_>,
+	value: Record,
+) -> Result<Record, MemoryError> {
+	materialize_value(heap, value, true)
+}
+
+fn materialize_value(
+	heap: &mut Heap<'_>,
+	value: Record,
+	full: bool,
+) -> Result<Record, MemoryError> {
 	if value.data[0] == NAMESPACE {
 		let namespace =
 			crate::builtin_namespace::Namespace::decode(value.data[1]).unwrap();
@@ -1342,9 +1358,27 @@ pub(crate) fn materialize(
 				crate::buffer::Element::decode(value.data[3]).unwrap();
 			crate::typed_array::constructor(heap, Some(element))?
 		}
+		Some(Builtin::TypedArrayIntrinsic) if full => {
+			crate::typed_array::constructor(heap, None)?
+		}
 		Some(Builtin::ArrayBuffer) => object::array_buffer_constructor(heap)?,
 		Some(Builtin::Proxy) => crate::proxy::constructor(heap)?,
 		Some(Builtin::Date) => crate::date::constructor(heap)?,
+		Some(Builtin::Array) if full => object::array_constructor(heap)?,
+		Some(Builtin::Object) if full => object::object_constructor(heap)?,
+		Some(Builtin::String) if full => object::string_constructor(heap)?,
+		Some(Builtin::Symbol) if full => crate::symbol::constructor(heap)?,
+		Some(Builtin::DataView) if full => object::data_view_constructor(heap)?,
+		Some(Builtin::WeakRef) if full => {
+			object::weak_constructor(heap, Builtin::WeakRef, "WeakRef")?
+		}
+		Some(Builtin::FinalizationRegistry) if full => {
+			object::weak_constructor(
+				heap,
+				Builtin::FinalizationRegistry,
+				"FinalizationRegistry",
+			)?
+		}
 		Some(Builtin::Iterator) => {
 			crate::iterator_constructor::constructor(heap)?
 		}
@@ -1376,7 +1410,25 @@ pub(crate) fn materialize(
 		Some(Builtin::AsyncGeneratorFunction) => {
 			crate::async_generator::constructor(heap)?
 		}
-		Some(builtin) => object::find_builtin(heap, builtin, value.data[3]),
+		Some(builtin) => {
+			let existing = object::find_builtin(heap, builtin, value.data[3]);
+			if existing != Id::NONE {
+				existing
+			} else if full
+				&& let Some((name, length)) =
+					method_metadata(heap, builtin, value.data[3])
+			{
+				object::builtin_method(
+					heap,
+					builtin,
+					value.data[3],
+					name,
+					length,
+				)?
+			} else {
+				Id::NONE
+			}
+		}
 		None => return Ok(value),
 	};
 	if id == Id::NONE {

@@ -1771,7 +1771,7 @@ fn advance<C>(
 				let target_slot = value.edges[0];
 				let target = heap.read(target_slot);
 				let target_id = object::operand_id(target).unwrap();
-				let value = intrinsic::materialize(heap, value)?;
+				let value = intrinsic::materialize_object(heap, value)?;
 				if value.data[0] == intrinsic::PRIMITIVE {
 					if matches!(Value::decode(&value), Some(Value::Null)) {
 						object::set_prototype(heap, target_id, Id::NONE);
