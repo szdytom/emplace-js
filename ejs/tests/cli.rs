@@ -132,13 +132,22 @@ fn diagnostics_hide_expression_wrappers() {
 
 #[test]
 fn diagnostics_follow_static_imports() {
-	let path = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/regex.mjs");
+	let path =
+		concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/bad-regex.mjs");
 	let err = run(&["-e", &format!("import '{path}';")], "", false).1;
 	assert!(
-		err.contains("regex.mjs:2:26\nconst prices = log.match("),
+		err.contains("bad-regex.mjs:2:26\nconst prices = log.match("),
 		"{err}"
 	);
 	assert!(err.ends_with("\n                         ^\n"));
+}
+
+#[test]
+fn regex_examples_match_the_expected_output() {
+	for example in ["regex.mjs", "regex-portable.mjs"] {
+		let path = format!("{}/examples/{example}", env!("CARGO_MANIFEST_DIR"));
+		assert_eq!(run(&[&path], "", true).0, "24\n", "{example}");
+	}
 }
 
 #[test]
