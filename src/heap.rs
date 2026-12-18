@@ -271,6 +271,7 @@ pub(crate) enum Kind {
 	StringCompare = 243,
 	Completion = 244,
 	Branch = 245,
+	ProxyIntegrity = 246,
 }
 
 impl Kind {
@@ -521,6 +522,7 @@ impl Kind {
 			243 => Self::StringCompare,
 			244 => Self::Completion,
 			245 => Self::Branch,
+			246 => Self::ProxyIntegrity,
 			_ => return None,
 		})
 	}

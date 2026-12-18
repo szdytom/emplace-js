@@ -1,5 +1,6 @@
 use crate::evaluation::{PropertyPresence, has_property};
 use crate::heap::{Heap, Id, Kind, Record};
+use crate::proxy::descriptor as proxy_descriptor;
 use crate::{
 	MemoryError, Value, array, binding_object, coercion, intrinsic,
 	namespace_keys, object, property_keys, symbol,
@@ -11,18 +12,34 @@ const KEYS: usize = 2;
 const LOOKUP: usize = 3;
 const VALUE: usize = 4;
 const COPY: usize = 1;
+const NEXT_PHASE: usize = 2;
 
 const START_SOURCE: u8 = 0;
 const ENUMERATE: u8 = 1;
 const READ: u8 = 2;
 const WRITE: u8 = 3;
 const EXCLUDE: u8 = 4;
+const WAIT_KEYS: u8 = 5;
+const WAIT_DESCRIPTOR: u8 = 6;
+const READ_GET: u8 = 7;
+const WAIT_GET: u8 = 8;
 
 pub(crate) enum Step {
 	Pending,
 	ReadGetter {
 		getter: Record,
 		receiver: Record,
+	},
+	RequestKeys {
+		proxy: Record,
+	},
+	RequestDescriptor {
+		proxy: Record,
+		key: Record,
+	},
+	RequestGet {
+		proxy: Record,
+		key: Record,
 	},
 	Set {
 		target: Record,
@@ -186,6 +203,11 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			next_source(&mut state, source);
 			Step::Pending
 		}
+		START_SOURCE if source.data[0] == intrinsic::PROXY => {
+			state.data[0] = WAIT_KEYS;
+			state.data[NEXT_PHASE] = next_phase;
+			Step::RequestKeys { proxy: source }
+		}
 		START_SOURCE => {
 			state.edges[KEYS] = property_keys::start_any(
 				heap,
@@ -209,6 +231,10 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 				if state.data[0] == EXCLUDE {
 					exclude_key(heap, &mut state, item, exclusions)?;
 					Step::Pending
+				} else if source.data[0] == intrinsic::PROXY {
+					let (_, _, key) = array::indexed_item(item);
+					state.data[0] = WAIT_DESCRIPTOR;
+					Step::RequestDescriptor { proxy: source, key }
 				} else {
 					read_property(heap, &mut state, source, item, next_phase)?
 				}
@@ -216,6 +242,16 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 				next_source(&mut state, source);
 				Step::Pending
 			}
+		}
+		READ_GET => {
+			let Some(item) = heap.get(active) else {
+				state.data[0] = READ;
+				heap.write(id, state);
+				return Ok(Step::Pending);
+			};
+			let (_, _, key) = array::indexed_item(item);
+			state.data[0] = WAIT_GET;
+			Step::RequestGet { proxy: source, key }
 		}
 		WRITE => {
 			let (_, _, key) = array::indexed_item(heap.read(active));
@@ -241,6 +277,44 @@ pub(crate) fn receive(
 	let mut state = heap.read(id);
 	let mut value = heap.read(slot);
 	let rest = value.edges[0];
+	match state.data[0] {
+		WAIT_KEYS => {
+			if let Some(keys) = heap
+				.get(value.edges[1])
+				.filter(|record| record.kind == Kind::Array)
+			{
+				state.edges[KEYS] = array::first_item(keys);
+			}
+			state.data[0] = state.data[NEXT_PHASE];
+			heap.write(id, state);
+			return rest;
+		}
+		WAIT_DESCRIPTOR => {
+			let next_phase = state.data[NEXT_PHASE];
+			let Some(item) = heap.get(state.edges[KEYS]) else {
+				state.data[0] = if next_phase == 0 { READ } else { next_phase };
+				heap.write(id, state);
+				return rest;
+			};
+			let (next, _, _) = array::indexed_item(item);
+			let present = !proxy_descriptor::undefined(value)
+				&& proxy_descriptor::descriptor_flag(
+					heap,
+					value,
+					b"enumerable",
+				);
+			if present {
+				state.data[0] = READ_GET;
+			} else {
+				state.edges[KEYS] = next;
+				state.edges[LOOKUP] = Id::NONE;
+				state.data[0] = if next_phase == 0 { READ } else { next_phase };
+			}
+			heap.write(id, state);
+			return rest;
+		}
+		_ => {}
+	}
 	if written {
 		state.edges[KEYS] = array::indexed_item(heap.read(state.edges[KEYS])).0;
 		state.edges[VALUE] = Id::NONE;
@@ -268,14 +342,25 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 	let key = state.edges[KEYS];
 	let lookup = state.edges[LOOKUP];
 	let value = state.edges[VALUE];
+	let phase = state.data[0];
+	let actual_source = heap.get(source).map(|value| {
+		if value.kind == Kind::BindingObject {
+			binding_object::source(heap, value)
+		} else {
+			value
+		}
+	});
+	let proxy = actual_source.is_some_and(|value| {
+		value.kind == Kind::Operand && value.data[0] == intrinsic::PROXY
+	});
 	state.data[COPY] <= 1
 		&& heap.get(state.edges[TARGET]).is_some_and(|target| {
 			target.kind == Kind::Operand && !coercion::is_primitive(target)
 		})
-		&& (source == Id::NONE && state.data[0] == START_SOURCE
+		&& (source == Id::NONE && phase == START_SOURCE
 			|| is(source, Kind::Operand)
 			|| state.data[COPY] == 1 && is(source, Kind::BindingObject))
-		&& match state.data[0] {
+		&& match phase {
 			START_SOURCE => {
 				key == Id::NONE && lookup == Id::NONE && value == Id::NONE
 			}
@@ -284,7 +369,7 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 					&& lookup == Id::NONE
 					&& value == Id::NONE
 			}
-			READ => {
+			READ | READ_GET => {
 				(key == Id::NONE && lookup == Id::NONE
 					|| is(key, Kind::ArrayItem)
 						&& (lookup == Id::NONE
@@ -292,6 +377,25 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 								heap, lookup,
 							)
 							|| is(lookup, Kind::TextAccess)))
+					&& value == Id::NONE
+					&& (phase == READ || proxy && is(key, Kind::ArrayItem))
+			}
+			WAIT_KEYS => {
+				proxy
+					&& key == Id::NONE
+					&& lookup == Id::NONE
+					&& value == Id::NONE
+			}
+			WAIT_DESCRIPTOR => {
+				proxy
+					&& is(key, Kind::ArrayItem)
+					&& lookup == Id::NONE
+					&& value == Id::NONE
+			}
+			WAIT_GET => {
+				proxy
+					&& is(key, Kind::ArrayItem)
+					&& lookup == Id::NONE
 					&& value == Id::NONE
 			}
 			WRITE => {

@@ -1799,6 +1799,11 @@ fn advance<C>(
 				{
 					assign_array_length(heap, job, instruction, target, rhs)?;
 				} else if object::stores_properties(target)
+					|| matches!(op, Op::DefineProperty | Op::SetProperty)
+						&& target.data[0] == intrinsic::BUILTIN_FUNCTION
+						&& intrinsic::Builtin::from_operand(target)
+							== Some(intrinsic::Builtin::Object)
+						&& target.edges[1] == Id::NONE
 					|| op == Op::SetProperty
 						&& (matches!(
 							target.data[0],
@@ -5001,6 +5006,17 @@ fn object_property(
 	}
 	let read = matches!(op, Op::GetProperty | Op::GetIndex);
 	let assignment = matches!(op, Op::SetProperty | Op::SetIndex);
+	if !read
+		&& target.data[0] == intrinsic::BUILTIN_FUNCTION
+		&& intrinsic::Builtin::from_operand(target)
+			== Some(intrinsic::Builtin::Object)
+		&& target.edges[1] == Id::NONE
+	{
+		let id = object::object_constructor(heap)?;
+		let mut resolved = object::from_id(heap, id).unwrap();
+		resolved.edges[0] = target.edges[0];
+		target = resolved;
+	}
 	if (read || assignment) && target.data[0] == intrinsic::PROXY {
 		let input = heap.read(job.edges[STACK]);
 		let key = if op == Op::GetIndex {
@@ -5882,6 +5898,81 @@ fn call_with_argument_list(
 	Ok(())
 }
 
+fn drive_proxy_integrity(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	frame: Id,
+	instruction: Record,
+	state: Id,
+) -> Result<bool, MemoryError> {
+	use crate::proxy_integrity::{self, Step};
+	let make_resume = || {
+		let mut resume = Record::new(Kind::Instruction);
+		resume.data[0] = Op::ProxyIntegrityResult as u8;
+		resume.edges[1] = frame;
+		resume.edges[2] = state;
+		resume
+	};
+	let mut request = |heap: &mut Heap<'_>,
+	                   method: intrinsic::Builtin,
+	                   args: &[Record]|
+	 -> Result<(), MemoryError> {
+		let mut resume = make_resume();
+		resume.edges[0] = job.edges[ACTIVE];
+		let rest = job.edges[STACK];
+		request_proxy_builtin(heap, job, resume, rest, method, args)
+	};
+	match proxy_integrity::step(heap, state)? {
+		Step::Pending => Ok(true),
+		Step::RequestPreventExtensions { proxy } => {
+			request(
+				heap,
+				intrinsic::Builtin::ReflectPreventExtensions,
+				&[proxy],
+			)?;
+			Ok(true)
+		}
+		Step::RequestIsExtensible { proxy } => {
+			request(heap, intrinsic::Builtin::ReflectIsExtensible, &[proxy])?;
+			Ok(true)
+		}
+		Step::RequestOwnKeys { proxy } => {
+			request(heap, intrinsic::Builtin::ReflectOwnKeys, &[proxy])?;
+			Ok(true)
+		}
+		Step::RequestDescriptor { proxy, key } => {
+			request(
+				heap,
+				intrinsic::Builtin::ReflectGetOwnPropertyDescriptor,
+				&[proxy, key],
+			)?;
+			Ok(true)
+		}
+		Step::RequestDefine {
+			proxy,
+			key,
+			descriptor,
+		} => {
+			request(
+				heap,
+				intrinsic::Builtin::ReflectDefineProperty,
+				&[proxy, key, descriptor],
+			)?;
+			Ok(true)
+		}
+		Step::Done(result) => {
+			job.edges[STACK] =
+				native::push_operand(heap, frame, job.edges[STACK], result);
+			job.edges[ACTIVE] = instruction.edges[0];
+			Ok(false)
+		}
+		Step::TypeError => {
+			raise_runtime(heap, job, TYPE);
+			Ok(false)
+		}
+	}
+}
+
 fn drive_object_assignment(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
@@ -5897,6 +5988,42 @@ fn drive_object_assignment(
 		Step::Pending => {}
 		Step::ReadGetter { getter, receiver } => {
 			call_and_resume(heap, job, resume, getter, receiver, None)?;
+		}
+		Step::RequestKeys { proxy } => {
+			resume.edges[0] = job.edges[ACTIVE];
+			let rest = job.edges[STACK];
+			request_proxy_builtin(
+				heap,
+				job,
+				resume,
+				rest,
+				intrinsic::Builtin::ReflectOwnKeys,
+				&[proxy],
+			)?;
+		}
+		Step::RequestDescriptor { proxy, key } => {
+			resume.edges[0] = job.edges[ACTIVE];
+			let rest = job.edges[STACK];
+			request_proxy_builtin(
+				heap,
+				job,
+				resume,
+				rest,
+				intrinsic::Builtin::ReflectGetOwnPropertyDescriptor,
+				&[proxy, key],
+			)?;
+		}
+		Step::RequestGet { proxy, key } => {
+			resume.edges[0] = job.edges[ACTIVE];
+			let rest = job.edges[STACK];
+			request_proxy_builtin(
+				heap,
+				job,
+				resume,
+				rest,
+				intrinsic::Builtin::ReflectGet,
+				&[proxy, key, proxy],
+			)?;
 		}
 		Step::Set {
 			target,
@@ -7371,7 +7498,9 @@ pub(crate) fn has_property(
 				{
 					object::Search::Pending => return Ok(Pending),
 					object::Search::Proxy(proxy) => return Ok(Proxy(proxy)),
-					object::Search::Missing => return Ok(Absent),
+					object::Search::Missing => {
+						return Ok(Absent);
+					}
 					object::Search::Found(slot) => slot,
 					object::Search::ArrayLength(array) => {
 						return Ok(array_length_presence(heap, array));
@@ -8810,23 +8939,24 @@ fn invoke<C>(
 			describe,
 			box_primitives,
 			enumerable,
+			key_first,
 		} => {
-			let Some(owner) = heap.get(owner_id) else {
-				raise_runtime(heap, job, TYPE);
-				return Ok(work);
+			let owner = heap.get(owner_id);
+			let invalid_owner = || match owner {
+				Some(owner) => match owner.data[0] {
+					intrinsic::PRIMITIVE => {
+						!box_primitives
+							|| matches!(
+								Value::decode(&owner),
+								Some(Value::Undefined | Value::Null)
+							)
+					}
+					intrinsic::TEXT | intrinsic::SYMBOL => !box_primitives,
+					_ => false,
+				},
+				None => true,
 			};
-			let invalid = match owner.data[0] {
-				intrinsic::PRIMITIVE => {
-					!box_primitives
-						|| matches!(
-							Value::decode(&owner),
-							Some(Value::Undefined | Value::Null)
-						)
-				}
-				intrinsic::TEXT | intrinsic::SYMBOL => !box_primitives,
-				_ => false,
-			};
-			if invalid {
+			if !key_first && invalid_owner() {
 				raise_runtime(heap, job, TYPE);
 				return Ok(work);
 			}
@@ -8838,6 +8968,11 @@ fn invoke<C>(
 				convert_native_key(heap, job, frame, key_id, key, cursor)?;
 				return Ok(work);
 			}
+			if key_first && invalid_owner() {
+				raise_runtime(heap, job, TYPE);
+				return Ok(work);
+			}
+			let owner = owner.unwrap();
 			if owner.data[0] == intrinsic::PROXY {
 				if own {
 					use crate::proxy::descriptor::Query;
@@ -9336,6 +9471,18 @@ fn invoke<C>(
 				native::push_operand(heap, frame, job.edges[STACK], result);
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
+		Outcome::StartProxyIntegrity { input, operation } => {
+			let state = crate::proxy_integrity::start(heap, input, operation)?;
+			native::set_builtin_cursor(heap, frame, state);
+			if drive_proxy_integrity(heap, job, frame, instruction, state)? {
+				return Ok(work);
+			}
+		}
+		Outcome::StepProxyIntegrity(state) => {
+			if drive_proxy_integrity(heap, job, frame, instruction, state)? {
+				return Ok(work);
+			}
+		}
 		Outcome::StepBulkDefinitions(state) => {
 			use crate::bulk_definitions::{self, Step};
 			match bulk_definitions::step(heap, state)? {
@@ -9346,6 +9493,57 @@ fn invoke<C>(
 					resume.edges[1] = frame;
 					resume.edges[2] = state;
 					call_and_resume(heap, job, resume, getter, receiver, None)?;
+					return Ok(work);
+				}
+				Step::RequestKeys { proxy } => {
+					let mut resume = Record::new(Kind::Instruction);
+					resume.data[0] = Op::BulkDescriptorValue as u8;
+					resume.edges[0] = job.edges[ACTIVE];
+					resume.edges[1] = frame;
+					resume.edges[2] = state;
+					let rest = job.edges[STACK];
+					request_proxy_builtin(
+						heap,
+						job,
+						resume,
+						rest,
+						intrinsic::Builtin::ReflectOwnKeys,
+						&[proxy],
+					)?;
+					return Ok(work);
+				}
+				Step::RequestDescriptor { proxy, key } => {
+					let mut resume = Record::new(Kind::Instruction);
+					resume.data[0] = Op::BulkDescriptorValue as u8;
+					resume.edges[0] = job.edges[ACTIVE];
+					resume.edges[1] = frame;
+					resume.edges[2] = state;
+					let rest = job.edges[STACK];
+					request_proxy_builtin(
+						heap,
+						job,
+						resume,
+						rest,
+						intrinsic::Builtin::ReflectGetOwnPropertyDescriptor,
+						&[proxy, key],
+					)?;
+					return Ok(work);
+				}
+				Step::RequestGet { proxy, key } => {
+					let mut resume = Record::new(Kind::Instruction);
+					resume.data[0] = Op::BulkDescriptorValue as u8;
+					resume.edges[0] = job.edges[ACTIVE];
+					resume.edges[1] = frame;
+					resume.edges[2] = state;
+					let rest = job.edges[STACK];
+					request_proxy_builtin(
+						heap,
+						job,
+						resume,
+						rest,
+						intrinsic::Builtin::ReflectGet,
+						&[proxy, key, proxy],
+					)?;
 					return Ok(work);
 				}
 				Step::ReadField {
@@ -14930,6 +15128,14 @@ fn execute(
 				instruction.edges[2],
 				job.edges[STACK],
 				instruction.data[1] != 0,
+			);
+			job.edges[NATIVE] = instruction.edges[1];
+		}
+		Op::ProxyIntegrityResult => {
+			job.edges[STACK] = crate::proxy_integrity::receive(
+				heap,
+				instruction.edges[2],
+				job.edges[STACK],
 			);
 			job.edges[NATIVE] = instruction.edges[1];
 		}

@@ -388,10 +388,11 @@ pub(crate) enum Op {
 	PopCompletion,
 	WeakRefConstruct,
 	FinalizationRegistryConstruct,
+	ProxyIntegrityResult,
 }
 
 impl Op {
-	const ALL: [Self; 255] = [
+	const ALL: [Self; 256] = [
 		Self::Nop,
 		Self::Push,
 		Self::Drop,
@@ -647,6 +648,7 @@ impl Op {
 		Self::PopCompletion,
 		Self::WeakRefConstruct,
 		Self::FinalizationRegistryConstruct,
+		Self::ProxyIntegrityResult,
 	];
 
 	pub(crate) fn decode(byte: u8) -> Option<Self> {
@@ -7943,6 +7945,10 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(Op::ProxyKeys) => {
 						crate::proxy::keys::valid_resume(heap, record)
 					}
+					Some(Op::ProxyIntegrityResult) => {
+						is(record.edges[1], Kind::Native)
+							&& is(record.edges[2], Kind::ProxyIntegrity)
+					}
 					Some(Op::ProxyDefine) => {
 						crate::proxy::define::valid_resume(heap, record)
 					}
@@ -8413,6 +8419,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					Some(
 						Op::CoercionResult
 							| Op::AssignPropertyResult
+							| Op::ProxyIntegrityResult
 							| Op::ArrayLengthValue
 							| Op::BindResult
 					)

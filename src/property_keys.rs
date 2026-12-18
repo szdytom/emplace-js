@@ -79,7 +79,14 @@ pub(crate) fn start(
 	input: Record,
 	mode: Mode,
 ) -> Result<Id, MemoryError> {
-	let input = intrinsic::materialize_method_owner(heap, input)?;
+	let mut input = intrinsic::materialize_method_owner(heap, input)?;
+	if intrinsic::Builtin::from_operand(input)
+		== Some(intrinsic::Builtin::Object)
+		&& input.edges[1] == Id::NONE
+	{
+		let id = object::object_constructor(heap)?;
+		input = object::from_id(heap, id).unwrap();
+	}
 	if let Some(id) = object::operand_id(input) {
 		object::ensure_array_unscopables(heap, id)?;
 	}

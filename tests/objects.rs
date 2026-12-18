@@ -5176,3 +5176,220 @@ fn object_literal_proto_builtins_keep_identity_and_inherited_lookup() {
 	}
 	panic!("built-in prototype identity test did not finish");
 }
+
+#[test]
+fn proxy_enumeration_copying_and_integrity_traps_resume_across_snapshots() {
+	let source = r#"
+		const sym = Symbol('s');
+		const ownKeysResult = [sym, 'missing', 'hidden', 'a', '0'];
+		let log = '';
+		const target = { a: 1, hidden: 2, 0: 'zero', [sym]: 'S' };
+		Object.defineProperty(target, 'hidden', {
+			value: 2, enumerable: false, configurable: true,
+		});
+		const proxy = new Proxy(target, {
+			ownKeys() { log += 'K;'; return ownKeysResult; },
+			getOwnPropertyDescriptor(t, k) {
+				log += 'D' + String(k) + ';';
+				if (k === 'missing') return undefined;
+				return Reflect.getOwnPropertyDescriptor(t, k);
+			},
+			get(t, k, r) { log += 'G' + String(k) + ';'; return Reflect.get(t, k, r); },
+		});
+		const assigned = Object.assign({}, proxy);
+		if (log !== 'K;DSymbol(s);GSymbol(s);Dmissing;Dhidden;Da;Ga;D0;G0;' ||
+		    assigned.a !== 1 || assigned[0] !== 'zero' || assigned[sym] !== 'S' ||
+		    Object.hasOwn(assigned, 'hidden') || Object.hasOwn(assigned, 'missing'))
+			throw 1;
+		log = '';
+		const values = Object.values(proxy);
+		if (log !== 'K;Dmissing;Dhidden;Da;Ga;D0;G0;' ||
+		    values.length !== 2 || values[0] !== 1 || values[1] !== 'zero')
+			throw 2;
+		log = '';
+		const entries = Object.entries(proxy);
+		if (log !== 'K;Dmissing;Dhidden;Da;Ga;D0;G0;' ||
+		    entries.length !== 2 || entries[0][0] !== 'a' || entries[0][1] !== 1 ||
+		    entries[1][0] !== '0' || entries[1][1] !== 'zero') throw 3;
+		log = '';
+		const descriptors = Object.getOwnPropertyDescriptors(proxy);
+		if (log !== 'K;DSymbol(s);Dmissing;Dhidden;Da;D0;' ||
+		    !Object.hasOwn(descriptors, sym) || !Object.hasOwn(descriptors, 'hidden') ||
+		    Object.hasOwn(descriptors, 'missing') || descriptors.a.value !== 1 ||
+		    descriptors[0].value !== 'zero' || descriptors[sym].value !== 'S') throw 4;
+		log = '';
+		const spread = { before: 0, ...proxy, after: 1 };
+		if (log !== 'K;DSymbol(s);GSymbol(s);Dmissing;Dhidden;Da;Ga;D0;G0;' ||
+		    spread.a !== 1 || spread[0] !== 'zero' || spread[sym] !== 'S' ||
+		    spread.before !== 0 || spread.after !== 1 || Object.hasOwn(spread, 'hidden'))
+			throw 5;
+		log = '';
+		const rest = (({ [sym]: _, a: __, ...copy }) => copy)(proxy);
+		if (!/K;.*D0;/.test(log) || Object.hasOwn(rest, sym) ||
+		    Object.hasOwn(rest, 'a') || rest[0] !== 'zero' ||
+		    Object.hasOwn(rest, 'hidden') || Object.hasOwn(rest, 'missing')) throw 6;
+		if (!('length' in new Proxy(Object.create(Array.prototype), {}))) throw 7;
+		let keyError = null;
+		try {
+			Object.assign({}, new Proxy({}, { ownKeys() { throw keyError = {}; } }));
+		} catch (error) { if (error !== keyError) throw 8; }
+		if (keyError === null) throw 9;
+		const integrityKeys = [sym, 'a', 'foo'];
+		let integrityLog = '';
+		const integrityTarget = { a: 1, [sym]: 2, get foo() {} };
+		const integrity = new Proxy(integrityTarget, {
+			ownKeys() { integrityLog += 'K;'; return integrityKeys; },
+			getOwnPropertyDescriptor(t, k) {
+				integrityLog += 'D' + String(k) + ';';
+				return Reflect.getOwnPropertyDescriptor(t, k);
+			},
+			defineProperty(t, k, d) {
+				integrityLog += 'Q' + String(k) + ';';
+				if (k === 'foo') {
+					if (d.writable !== undefined || d.enumerable !== undefined ||
+					    d.get !== undefined || d.set !== undefined ||
+					    d.value !== undefined || d.configurable !== false) throw 10;
+				} else if (d.value !== undefined || d.enumerable !== undefined ||
+				    d.writable !== false || d.get !== undefined ||
+				    d.set !== undefined || d.configurable !== false) {
+					throw 11;
+				}
+				return Reflect.defineProperty(t, k, d);
+			},
+			preventExtensions(t) { integrityLog += 'P;'; return Reflect.preventExtensions(t); },
+			isExtensible(t) { integrityLog += 'E;'; return Reflect.isExtensible(t); },
+		});
+		Object.freeze(integrity);
+		if (integrityLog !== 'P;K;DSymbol(s);QSymbol(s);Da;Qa;Dfoo;Qfoo;' ||
+		    !Object.isFrozen(integrity) || !Object.isSealed(integrity)) throw 12;
+		let prevented = false;
+		const abrupt = new Proxy({}, {
+			preventExtensions() { throw { marker: 13 }; },
+		});
+		try { Object.seal(abrupt); } catch (error) {
+			if (error.marker !== 13) throw 14;
+			prevented = true;
+		}
+		if (!prevented) throw 15;
+		throw 42;
+	"#;
+	let mut memory = vec![0; 2 * 1024 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..5000 {
+		let status = interpreter.step(19);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			assert!(boundary > 100);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("proxy enumeration snapshot test did not finish");
+}
+
+#[test]
+fn proxy_key_order_preserves_trap_sequence_across_copy_operations() {
+	let mut seed = 0x1234_5678_9abc_def0u64;
+	let mut next = || {
+		seed ^= seed << 13;
+		seed ^= seed >> 7;
+		seed ^= seed << 17;
+		seed
+	};
+	for case in 0..12 {
+		let mut keys = ["0", "a", "b", "c"];
+		for index in (1..keys.len()).rev() {
+			let swap = (next() as usize) % (index + 1);
+			keys.swap(index, swap);
+		}
+		let enumerable = (next() as u8) & 0x0f;
+		let order = keys
+			.iter()
+			.map(|key| format!("'{key}'"))
+			.collect::<Vec<_>>()
+			.join(",");
+		let flags = keys
+			.iter()
+			.enumerate()
+			.map(|(index, key)| {
+				let value = match *key {
+					"0" => "0".to_string(),
+					_ => format!("'{key}'"),
+				};
+				let is_enum = enumerable & (1 << index) != 0;
+				format!(
+					"target['{key}'] = {value}; Object.defineProperty(target, '{key}', {{enumerable: {is_enum}}});"
+				)
+			})
+			.collect::<Vec<_>>()
+			.join("\n");
+		let mut expected_trace = String::from("K");
+		for (index, key) in keys.iter().enumerate() {
+			expected_trace.push_str(&format!(",D{key}"));
+			if enumerable & (1 << index) != 0 {
+				expected_trace.push_str(&format!(",G{key}"));
+			}
+		}
+		let source = format!(
+			r#"
+			const order = [{order}];
+			const target = {{}};
+			{flags}
+			let log = '';
+			const proxy = new Proxy(target, {{
+				ownKeys() {{ log += (log ? ',' : '') + 'K'; return order; }},
+				getOwnPropertyDescriptor(t, k) {{
+					log += (log ? ',' : '') + 'D' + k;
+					return Reflect.getOwnPropertyDescriptor(t, k);
+				}},
+				get(t, k, r) {{
+					log += (log ? ',' : '') + 'G' + k;
+					return Reflect.get(t, k, r);
+				}},
+			}});
+			const assigned = Object.assign({{}}, proxy);
+			if (log !== '{expected_trace}') throw 1;
+			for (const key of order) {{
+				const value = target[key];
+				if (Object.hasOwn(assigned, key) !== (value !== undefined)) {{
+					if (Object.hasOwn(assigned, key)) throw 2;
+				}}
+			}}
+			log = '';
+			const values = Object.values(proxy);
+			if (log !== '{expected_trace}') throw 3;
+			log = '';
+			const entries = Object.entries(proxy);
+			if (log !== '{expected_trace}') throw 4;
+			log = '';
+			const spread = {{ ...proxy }};
+			if (log !== '{expected_trace}') throw 5;
+			if (values.length !== entries.length) throw 6;
+			const expectedKeys = {expected_enum_count};
+			if (values.length !== expectedKeys || Object.keys(spread).length !== expectedKeys) throw 7;
+			throw 42;
+		"#,
+			expected_enum_count =
+				(0..4).filter(|&i| enumerable & (1 << i) != 0).count(),
+		);
+		let mut memory = vec![0; 256 * 1024];
+		let mut interpreter = Interpreter::new(&mut memory).unwrap();
+		interpreter.start_module(&source).unwrap();
+		assert_eq!(
+			interpreter.step(500_000),
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
+			"proxy key order case {case}"
+		);
+	}
+}

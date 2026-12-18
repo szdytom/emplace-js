@@ -152,6 +152,15 @@ fn materialize_target(
 	if value.data[0] == intrinsic::ORDINARY_OBJECT {
 		crate::builtin_namespace::populate(heap, value.edges[1])?;
 	}
+	if Builtin::from_operand(value) == Some(Builtin::Object)
+		&& value.edges[1] == Id::NONE
+	{
+		let id = object::object_constructor(heap)?;
+		let mut resolved = object::from_id(heap, id).unwrap();
+		resolved.edges[0] = value.edges[0];
+		heap.write(target, resolved);
+		return Ok(true);
+	}
 	let resolved = intrinsic::materialize_method_owner(heap, value)?;
 	if resolved.edges[1] == value.edges[1] {
 		return Ok(false);
@@ -670,6 +679,7 @@ pub(crate) enum Outcome {
 		describe: bool,
 		box_primitives: bool,
 		enumerable: bool,
+		key_first: bool,
 	},
 	ReflectGet {
 		target: Id,
@@ -900,6 +910,11 @@ pub(crate) enum Outcome {
 	StepBulkDefinitions(Id),
 	StartObjectAssign(Record),
 	StepObjectAssign(Id),
+	StartProxyIntegrity {
+		input: Record,
+		operation: Builtin,
+	},
+	StepProxyIntegrity(Id),
 	StepPropertyDefinition {
 		state: Id,
 		reflect: bool,
@@ -2351,6 +2366,22 @@ pub(crate) fn step<C>(
 			| Builtin::ObjectFreeze
 			| Builtin::ObjectIsSealed
 			| Builtin::ObjectIsFrozen) => {
+				let cursor = frame.edges[NAME_CURSOR];
+				if heap
+					.get(cursor)
+					.is_some_and(|record| record.kind == Kind::ProxyIntegrity)
+				{
+					return (Outcome::StepProxyIntegrity(cursor), 1);
+				}
+				let input = heap
+					.get(frame.edges[ARGUMENTS])
+					.unwrap_or_else(|| Record::new(Kind::Operand));
+				if input.data[0] == intrinsic::PROXY {
+					return (
+						Outcome::StartProxyIntegrity { input, operation },
+						1,
+					);
+				}
 				return (integrity_level(heap, frame_id, frame, operation), 1);
 			}
 			Builtin::ObjectDefineProperties => {
@@ -2441,6 +2472,12 @@ pub(crate) fn step<C>(
 							property,
 							Builtin::PropertyIsEnumerable
 						),
+						key_first: method
+							&& matches!(
+								property,
+								Builtin::HasOwnProperty
+									| Builtin::PropertyIsEnumerable
+							),
 					},
 					1,
 				);
@@ -5008,7 +5045,9 @@ fn set_prototype_step(
 	};
 	match target.data[0] {
 		intrinsic::MODULE_NAMESPACE => return finish(null),
-		intrinsic::TEXT | intrinsic::SYMBOL if !reflect => return finish(true),
+		intrinsic::TEXT | intrinsic::SYMBOL | intrinsic::BIGINT if !reflect => {
+			return finish(true);
+		}
 		intrinsic::PRIMITIVE if !reflect => {
 			return finish(!matches!(
 				Value::decode(&target),
@@ -5839,15 +5878,24 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						) =>
 					{
 						let cursor = record.edges[NAME_CURSOR];
-						match record.data[LOOKUP_GLOBALS] {
-							0 => optional(cursor, Kind::NamespaceKeys),
-							INTEGRITY_INDICES => {
-								optional(cursor, Kind::ArrayItem)
+						if cursor != Id::NONE
+							&& is(cursor, Kind::ProxyIntegrity)
+						{
+							crate::proxy_integrity::valid(
+								heap,
+								heap.read(cursor),
+							)
+						} else {
+							match record.data[LOOKUP_GLOBALS] {
+								0 => optional(cursor, Kind::NamespaceKeys),
+								INTEGRITY_INDICES => {
+									optional(cursor, Kind::ArrayItem)
+								}
+								INTEGRITY_PROPERTIES => {
+									optional(cursor, Kind::Property)
+								}
+								_ => false,
 							}
-							INTEGRITY_PROPERTIES => {
-								optional(cursor, Kind::Property)
-							}
-							_ => false,
 						}
 					}
 					INVOKE_BUILTIN

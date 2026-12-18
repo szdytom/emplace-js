@@ -1,4 +1,5 @@
 use crate::heap::{Heap, Id, Kind, Record};
+use crate::proxy::descriptor as proxy_descriptor;
 use crate::{
 	MemoryError, array, evaluation, intrinsic, namespace_keys, object,
 	property_definition, property_keys,
@@ -15,6 +16,10 @@ const FIND: u8 = 1;
 const COLLECT: u8 = 2;
 const REVERSE: u8 = 3;
 const APPLY: u8 = 4;
+const WAIT_KEYS: u8 = 5;
+const WAIT_DESCRIPTOR: u8 = 6;
+const READ_GET: u8 = 7;
+const WAIT_GET: u8 = 8;
 
 pub(crate) enum Step {
 	Pending,
@@ -35,6 +40,17 @@ pub(crate) enum Step {
 		cursor: Id,
 		value: Record,
 	},
+	RequestKeys {
+		proxy: Record,
+	},
+	RequestDescriptor {
+		proxy: Record,
+		key: Record,
+	},
+	RequestGet {
+		proxy: Record,
+		key: Record,
+	},
 	Done(Record),
 	Invalid,
 	Range,
@@ -49,8 +65,12 @@ pub(crate) fn start(
 	heap.require(4)?;
 	let mut state = Record::new(Kind::BulkDefinitions);
 	state.edges[TARGET] = target;
-	state.edges[KEYS] =
-		property_keys::start_any(heap, source, property_keys::Mode::All)?;
+	if source.data[0] == intrinsic::PROXY {
+		state.data[0] = WAIT_KEYS;
+	} else {
+		state.edges[KEYS] =
+			property_keys::start_any(heap, source, property_keys::Mode::All)?;
+	}
 	source.edges[0] = Id::NONE;
 	intrinsic::detach_receiver(&mut source);
 	state.edges[SOURCE] = heap.allocate(source)?;
@@ -76,14 +96,47 @@ fn collect_descriptor(
 	Ok(true)
 }
 
+fn skip_key(state: &mut Record, next: Id) {
+	state.edges[KEYS] = next;
+	state.edges[WORK] = Id::NONE;
+	state.data[0] = FIND;
+}
+
 pub(crate) fn receive(
 	heap: &mut Heap<'_>,
 	id: Id,
-	descriptor: Record,
+	value: Record,
 ) -> Result<bool, MemoryError> {
 	let mut state = heap.read(id);
-	let (_, _, key) = array::indexed_item(heap.read(state.edges[KEYS]));
-	let valid = collect_descriptor(heap, &mut state, key, descriptor)?;
+	let phase = state.data[0];
+	if phase == WAIT_KEYS {
+		let Some(keys) = heap
+			.get(value.edges[1])
+			.filter(|record| record.kind == Kind::Array)
+		else {
+			return Ok(false);
+		};
+		state.edges[KEYS] = array::first_item(keys);
+		state.data[0] = FIND;
+		heap.write(id, state);
+		return Ok(true);
+	}
+	let Some(item) = heap.get(state.edges[KEYS]) else {
+		return Ok(false);
+	};
+	let (next, _, key) = array::indexed_item(item);
+	if phase == WAIT_DESCRIPTOR {
+		let enumerable = !proxy_descriptor::undefined(value)
+			&& proxy_descriptor::descriptor_flag(heap, value, b"enumerable");
+		if enumerable {
+			state.data[0] = READ_GET;
+		} else {
+			skip_key(&mut state, next);
+		}
+		heap.write(id, state);
+		return Ok(true);
+	}
+	let valid = collect_descriptor(heap, &mut state, key, value)?;
 	heap.write(id, state);
 	Ok(valid)
 }
@@ -135,6 +188,11 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 	let mut state = heap.read(id);
 	let mut result = Step::Pending;
 	match state.data[0] {
+		WAIT_KEYS => {
+			result = Step::RequestKeys {
+				proxy: heap.read(state.edges[SOURCE]),
+			};
+		}
 		ENUMERATE => match property_keys::advance(heap, state.edges[KEYS])? {
 			namespace_keys::Step::Pending => {}
 			namespace_keys::Step::Uninitialized => result = Step::Uninitialized,
@@ -143,7 +201,31 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 				state.data[0] = FIND;
 			}
 		},
-		FIND => result = find_descriptor(heap, &mut state)?,
+		FIND => {
+			let source = heap.read(state.edges[SOURCE]);
+			if source.data[0] == intrinsic::PROXY {
+				if let Some(item) = heap.get(state.edges[KEYS]) {
+					let (_, _, key) = array::indexed_item(item);
+					state.data[0] = WAIT_DESCRIPTOR;
+					result = Step::RequestDescriptor { proxy: source, key };
+				} else {
+					state.data[0] = REVERSE;
+				}
+			} else {
+				result = find_descriptor(heap, &mut state)?;
+			}
+		}
+		READ_GET => {
+			let source = heap.read(state.edges[SOURCE]);
+			let Some(item) = heap.get(state.edges[KEYS]) else {
+				state.data[0] = FIND;
+				heap.write(id, state);
+				return Ok(Step::Pending);
+			};
+			let (_, _, key) = array::indexed_item(item);
+			state.data[0] = WAIT_GET;
+			result = Step::RequestGet { proxy: source, key };
+		}
 		COLLECT => {
 			let definition = state.edges[WORK];
 			match property_definition::step(heap, definition)? {
@@ -243,6 +325,16 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 			state.edges[DEFINITIONS],
 		)
 		&& match phase {
+			WAIT_KEYS => {
+				keys == Id::NONE
+					&& work == Id::NONE
+					&& state.edges[DEFINITIONS] == Id::NONE
+					&& heap.read(state.edges[SOURCE]).data[0]
+						== intrinsic::PROXY
+			}
+			WAIT_DESCRIPTOR | READ_GET | WAIT_GET => {
+				is(keys, Kind::ArrayItem) && work == Id::NONE
+			}
 			ENUMERATE => {
 				work == Id::NONE
 					&& state.edges[DEFINITIONS] == Id::NONE

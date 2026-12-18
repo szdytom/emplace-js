@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 291 |
+| 8 | 4 | Format version, currently 292 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -277,6 +277,7 @@ All payload integers are unsigned unless otherwise specified.
 | 243 | String locale comparison | Receiver operand or left text, first argument or right text, optional left normalizer or left cursor, optional right normalizer or right cursor | Phase at 0, left and right cursor offsets at 1 and 2, and 32-bit remaining UTF-16 unit counts at 8 and 12 |
 | 244 | Eval completion value | Previous stack slot, value target, optional method receiver | Inline operand payload, or byte 0 is 255 and the value references are empty |
 | 245 | Branch completion | Branch target instruction (or zero), value target, optional method receiver | Inline operand payload, or byte 0 is 255 and the value references are empty |
+| 246 | Proxy integrity | Proxy operand, current own-key item, optional current descriptor operand | Operation at 0 (seal, freeze, isSealed, or isFrozen), phase at 1 |
 
 ## Evaluation state
 
@@ -980,7 +981,8 @@ definition. It is atomic: it reads the top expression value, updates the object
 literal beneath it when the value is an object or null, and leaves that object
 on the operand stack. Opcodes 247 and 248 (`StringNormalizeValue` and
 `StringCompareValue`) resume string conversions for normalization and locale
-comparison.
+comparison. Opcode 255 (`ProxyIntegrityResult`) resumes proxy integrity trap calls with
+the native frame and proxy-integrity state references.
 
 ## Eval completion control flow
 

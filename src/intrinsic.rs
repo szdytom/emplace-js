@@ -1451,6 +1451,11 @@ pub(crate) fn materialize_method_owner(
 	{
 		if builtin.closure_context().is_some() {
 			object::materialize_builtin_closure(heap, value.edges[1])?;
+		} else if value.edges[1] == Id::NONE && builtin == Builtin::Object {
+			let id = object::find_builtin(heap, builtin, 0);
+			if id != Id::NONE {
+				value.edges[1] = id;
+			}
 		} else if value.edges[1] == Id::NONE
 			&& let Some((name, length)) =
 				method_metadata(heap, builtin, value.data[3])
