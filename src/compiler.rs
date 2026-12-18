@@ -1505,6 +1505,7 @@ impl Compiler<'_, '_> {
 		let mut depth = 0u32;
 		let mut started = false;
 		let mut previous_dot = false;
+		let mut target_prefix = true;
 		while id != Id::NONE {
 			let token = self.heap.read(id);
 			let kind = Token::decode(token.data[0])?;
@@ -1513,12 +1514,45 @@ impl Compiler<'_, '_> {
 					return None;
 				}
 				if started
+					&& target_prefix
 					&& !previous_dot
 					&& (kind == Token::In
 						|| kind == Token::Name
 							&& syntax::keyword(self.heap, token, b"of"))
 				{
 					return Some((id, kind == Token::In));
+				}
+				if !previous_dot
+					&& !matches!(
+						kind,
+						Token::Name
+							| Token::PrivateName
+							| Token::This
+							| Token::New
+							| Token::String
+							| Token::Number
+							| Token::BigInt
+							| Token::True
+							| Token::False
+							| Token::Null
+							| Token::Function
+							| Token::Class
+							| Token::Import
+							| Token::TemplateLiteral
+							| Token::TemplateHead
+							| Token::TemplateMiddle
+							| Token::TemplateTail
+							| Token::RegExp
+							| Token::Dot
+							| Token::OptionalChain
+							| Token::LeftParen
+							| Token::LeftBracket
+							| Token::LeftBrace
+					)
+					&& !(kind == Token::Reserved
+						&& syntax::keyword(self.heap, token, b"super"))
+				{
+					target_prefix = false;
 				}
 			}
 			match kind {

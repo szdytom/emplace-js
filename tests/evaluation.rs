@@ -645,6 +645,52 @@ fn identifier_updates_return_the_old_or_new_numeric_value() {
 	}
 }
 
+#[test]
+fn for_head_in_and_of_ambiguities_disambiguate_expressions_from_targets() {
+	let positive = r#"
+		let calls = 0;
+		for (true ? '' in (() => (calls++, {}))() : (() => { throw 1; })();
+		     false; ) {}
+		if (calls !== 1) throw 1;
+		const object = { of: [], in: [] };
+		for (object.of in { property: null }) {}
+		if (object.of !== 'property') throw 2;
+		for (object.in in { property: null }) {}
+		if (object.in !== 'property') throw 3;
+		for (object.of of [40, 2]) {}
+		if (object.of !== 2) throw 4;
+		for ((object.in in { property: null }); false; ) {}
+		let key = 0;
+		for (key ? '' in { property: 1 } : 0; false; ) {}
+		let of = 3;
+		for (of; false; ) {}
+		for (true ? of : of; false; ) {}
+		throw 42;
+	"#;
+	let mut memory = vec![0; 128 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(positive).unwrap();
+	assert_eq!(
+		run(&mut interpreter, 1),
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+	);
+	let mut memory = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter
+		.start_module("for (true ? '' in {} : 0; false; ) ;")
+		.unwrap();
+	assert_eq!(run(&mut interpreter, 1), StepStatus::Complete);
+	let negative = "for (true ? 0 : 0 in {}; false; ) ;";
+	let mut memory = [0; 64 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(negative).unwrap();
+	let outcome = run(&mut interpreter, 1);
+	assert!(
+		matches!(outcome, StepStatus::Failed(ScriptError::Syntax { .. })),
+		"{negative}: {outcome:?}"
+	);
+}
+
 fn run(interpreter: &mut Interpreter<'_>, budget: u64) -> StepStatus {
 	for _ in 0..20_000 {
 		let outcome = interpreter.step(budget);
