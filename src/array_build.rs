@@ -13,6 +13,7 @@ const OUTPUT: usize = 3;
 const VARIADIC: usize = 0;
 const PHASE: usize = 1;
 const ITERABLE: usize = 2;
+const WRITTEN: usize = 3;
 const LENGTH: usize = 8;
 
 const GET_METHOD: u8 = 0;
@@ -47,6 +48,7 @@ pub(crate) enum Step {
 		cursor: Id,
 		value: Record,
 	},
+	DefineProxy(Id),
 	Written(Option<Id>),
 	IndexLimit(Id),
 	Done(Record),
@@ -203,7 +205,13 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 	let output_id = state.edges[OUTPUT];
 	let mut output = heap.read(output_id);
 	let index = output.number(NEXT);
-	Ok(match state.data[PHASE] {
+	let phase = state.data[PHASE];
+	Ok(match phase {
+		READ if state.data[WRITTEN] != 0 => {
+			state.data[WRITTEN] = 0;
+			heap.write(id, state);
+			Step::Written(Some(input))
+		}
 		GET_METHOD => Step::Request(Request::Symbol {
 			receiver: heap.read(arguments),
 			index: symbol::ITERATOR,
@@ -260,6 +268,7 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 				Write::ConvertNumber { cursor, value } => {
 					Step::ConvertNumber { cursor, value }
 				}
+				Write::Proxy(definition) => Step::DefineProxy(definition),
 				Write::TypeError => Step::TypeError,
 				Write::Done => {
 					output.set_number(NEXT, index + 1);
@@ -295,6 +304,18 @@ fn save_operand(
 pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
 	let mut state = heap.read(id);
 	let output = state.edges[OUTPUT];
+	if state.data[PHASE] == WRITE
+		&& let Some(rest) = array_output::take_proxy_result(heap, output, slot)
+	{
+		let mut record = heap.read(output);
+		let index = record.number(NEXT);
+		record.set_number(NEXT, index + 1);
+		heap.write(output, record);
+		state.data[PHASE] = READ;
+		state.data[WRITTEN] = u8::from(state.data[ITERABLE] != 0);
+		heap.write(id, state);
+		return rest;
+	}
 	let mut value = heap.read(slot);
 	let rest = value.edges[0];
 	value.edges[0] = Id::NONE;
@@ -358,6 +379,9 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 	};
 	state.data[VARIADIC] <= 1
 		&& state.data[ITERABLE] <= 1
+		&& state.data[WRITTEN] <= 1
+		&& (state.data[WRITTEN] == 0
+			|| state.data[ITERABLE] != 0 && phase == READ)
 		&& state.edges[4] == Id::NONE
 		&& length <= MAX_LENGTH
 		&& (iterable || output.number(NEXT) <= length)

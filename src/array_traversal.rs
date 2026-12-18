@@ -43,6 +43,7 @@ const SLICE_START: u8 = 18;
 const SLICE_END: u8 = 19;
 const SLICE_LENGTH: u8 = 20;
 const SLICE_DONE: u8 = 21;
+const CHECK_ARRAY: u8 = 22;
 
 use crate::array_output::{
 	self, NEXT as OUTPUT_NEXT, RECEIVER as OUTPUT_RECEIVER,
@@ -193,6 +194,7 @@ pub(crate) enum Step {
 	ConvertNumber { cursor: Id, value: Record },
 	Call,
 	Construct { function: Record, length: u64 },
+	DefineProxy(Id),
 	Done(Record),
 	TypeError,
 	RangeError,
@@ -311,11 +313,37 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 				{
 					GET_CONSTRUCTOR
 				} else {
-					DEFAULT_OUTPUT
+					state.edges[CURSOR] = state.edges[SOURCE];
+					CHECK_ARRAY
 				};
 				heap.write(id, state);
 				Step::Pending
 			}
+		}
+		CHECK_ARRAY => {
+			let candidate = heap.read(state.edges[CURSOR]);
+			match candidate.data[0] {
+				intrinsic::PROXY => {
+					let Some((target, _)) =
+						crate::proxy::parts(heap, candidate)
+					else {
+						return Ok(Step::TypeError);
+					};
+					state.edges[CURSOR] = target;
+					heap.write(id, state);
+					return Ok(Step::Pending);
+				}
+				intrinsic::ARRAY => {
+					state.edges[CURSOR] = Id::NONE;
+					state.data[PHASE] = GET_CONSTRUCTOR;
+				}
+				_ => {
+					state.edges[CURSOR] = Id::NONE;
+					state.data[PHASE] = DEFAULT_OUTPUT;
+				}
+			}
+			heap.write(id, state);
+			Step::Pending
 		}
 		GET_CONSTRUCTOR => Step::Request(Request::Named {
 			receiver: source,
@@ -465,6 +493,10 @@ fn write_output(
 		array_output::Write::Pending => {
 			heap.write(output_id, output);
 			return Ok(Step::Pending);
+		}
+		array_output::Write::Proxy(definition) => {
+			heap.write(output_id, output);
+			return Ok(Step::DefineProxy(definition));
 		}
 		array_output::Write::TypeError => return Ok(Step::TypeError),
 		array_output::Write::Done => {}
@@ -672,9 +704,24 @@ pub(crate) fn callback(heap: &Heap<'_>, id: Id) -> Callback {
 
 pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
 	let mut state = heap.read(id);
+	let phase = state.data[PHASE];
+	if phase == WRITE_OUTPUT {
+		let output_id = state.edges[OUTPUT];
+		if let Some(rest) =
+			array_output::take_proxy_result(heap, output_id, slot)
+		{
+			let mut output = heap.read(output_id);
+			if state.data[0] == Builtin::ArrayFilter as u8 {
+				output.set_number(OUTPUT_NEXT, output.number(OUTPUT_NEXT) + 1);
+			}
+			heap.write(output_id, output);
+			advance(&mut state);
+			heap.write(id, state);
+			return rest;
+		}
+	}
 	let mut value = heap.read(slot);
 	let stack = value.edges[0];
-	let phase = state.data[PHASE];
 	let reducing = is_reduction(state.data[0]);
 	let reads_holes = reads_holes(state);
 	let mapping = state.data[0] == Builtin::ArrayMap as u8;
@@ -740,7 +787,10 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
 		}
 		SLICE_LENGTH => state.data[PHASE] = SLICE_DONE,
 		GET_CONSTRUCTOR => {
-			if undefined(value) {
+			if undefined(value)
+				|| Builtin::from_operand(value) == Some(Builtin::Array)
+			{
+				state.edges[VALUE] = Id::NONE;
 				state.data[PHASE] = DEFAULT_OUTPUT;
 			} else {
 				state.edges[VALUE] = slot;
@@ -863,10 +913,11 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 		0
 	};
 	let species_visit = if filtering_typed { length } else { first };
+	let max_phase = CHECK_ARRAY;
 	let accumulator = state.edges[ACCUMULATOR];
 	let comparison = state.edges[COMPARISON];
 	Builtin::decode(state.data[0]).is_some_and(Builtin::array_traversal)
-		&& phase <= SLICE_DONE
+		&& phase <= max_phase
 		&& state.data[TYPED] <= 1
 		&& (state.data[TYPED] == 0
 			|| crate::typed_array::traversal(state.data[0]).is_some()
@@ -884,6 +935,14 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 			SLICE_LENGTH | SLICE_DONE => slicing && visited == length,
 			START_OUTPUT => {
 				transforming && !filtering_typed && visited == first
+			}
+			CHECK_ARRAY => {
+				transforming
+					&& state.data[TYPED] == 0
+					&& visited == species_visit
+					&& heap
+						.get(state.edges[CURSOR])
+						.is_some_and(|item| item.kind == Kind::Operand)
 			}
 			GET_CONSTRUCTOR | GET_SPECIES | CONSTRUCT_OUTPUT
 			| DEFAULT_OUTPUT => transforming && visited == species_visit,
@@ -983,6 +1042,11 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 					.get(state.edges[CURSOR])
 					.is_some_and(|item| item.kind == Kind::ArrayItem)
 		} else {
-			state.edges[CURSOR] == Id::NONE && state.number(REVISION) == 0
+			(phase == CHECK_ARRAY
+				&& heap
+					.get(state.edges[CURSOR])
+					.is_some_and(|item| item.kind == Kind::Operand)
+				|| phase != CHECK_ARRAY && state.edges[CURSOR] == Id::NONE)
+				&& state.number(REVISION) == 0
 		}
 }

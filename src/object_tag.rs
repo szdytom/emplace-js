@@ -14,6 +14,7 @@ const REMAINING: usize = 4;
 const LOOKUP: u8 = 0;
 const WRITE: u8 = 1;
 const FALLBACK: u8 = 2;
+const CHECK_ARRAY: u8 = 3;
 
 pub(crate) enum Step {
 	Pending,
@@ -26,6 +27,7 @@ pub(crate) enum Step {
 		key: Record,
 		receiver: Record,
 	},
+	TypeError,
 	Done(Record),
 }
 
@@ -61,18 +63,14 @@ pub(crate) fn start(
 	} else {
 		input
 	};
-	let owner = if object::can_be_prototype(receiver) {
-		receiver.edges[1]
-	} else {
-		object::function_prototype_intrinsic(heap)?
-	};
 	heap.require(3)?;
 	receiver.edges[0] = Id::NONE;
 	intrinsic::detach_receiver(&mut receiver);
 	let mut state = Record::new(Kind::ObjectTag);
 	state.edges[RECEIVER] = heap.allocate(receiver)?;
 	state.edges[KEY] = key;
-	state.edges[SEARCH] = object::prepare_search(heap, owner, true)?;
+	state.edges[SEARCH] = state.edges[RECEIVER];
+	state.data[0] = CHECK_ARRAY;
 	heap.allocate(state)
 }
 
@@ -156,15 +154,41 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			state.data[OFFSET] = offset;
 			state.set_word(REMAINING, remaining - 1);
 		}
+		CHECK_ARRAY => {
+			let candidate = heap.read(state.edges[SEARCH]);
+			match candidate.data[0] {
+				intrinsic::PROXY => {
+					let Some((target, _)) =
+						crate::proxy::parts(heap, candidate)
+					else {
+						return Ok(Step::TypeError);
+					};
+					state.edges[SEARCH] = target;
+				}
+				_ => {
+					let name = if candidate.data[0] == intrinsic::ARRAY {
+						"[object Array]"
+					} else if object::boxed_value(heap, receiver)
+						.is_some_and(|value| value.data[0] == intrinsic::SYMBOL)
+					{
+						"[object Object]"
+					} else {
+						intrinsic::object_tag(heap, receiver)
+					};
+					let owner = if object::can_be_prototype(receiver) {
+						receiver.edges[1]
+					} else {
+						object::function_prototype_intrinsic(heap)?
+					};
+					state.edges[SEARCH] =
+						object::prepare_search(heap, owner, true)?;
+					state.edges[OUTPUT] = text::ascii(heap, name)?;
+					state.data[0] = LOOKUP;
+				}
+			}
+		}
 		FALLBACK => {
-			let name = if object::boxed_value(heap, receiver)
-				.is_some_and(|value| value.data[0] == intrinsic::SYMBOL)
-			{
-				"[object Object]"
-			} else {
-				intrinsic::object_tag(heap, receiver)
-			};
-			return Ok(Step::Done(text::operand(text::ascii(heap, name)?)));
+			return Ok(Step::Done(text::operand(state.edges[OUTPUT])));
 		}
 		_ => unreachable!(),
 	}
@@ -183,7 +207,7 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 			heap.get(state.edges[KEY]).is_some_and(|key| {
 				symbol::has_well_known_index(key, symbol::TO_STRING_TAG)
 			}) && is(state.edges[SEARCH], Kind::PropertySearch)
-				&& state.edges[OUTPUT] == Id::NONE
+				&& is(state.edges[OUTPUT], Kind::Text)
 				&& state.edges[CHUNK] == Id::NONE
 		}
 		WRITE => {
@@ -199,7 +223,19 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 					state.word(REMAINING),
 				)
 		}
-		FALLBACK => state.edges[KEY..].iter().all(|&edge| edge == Id::NONE),
+		FALLBACK => {
+			state.edges[KEY] == Id::NONE
+				&& state.edges[SEARCH] == Id::NONE
+				&& is(state.edges[OUTPUT], Kind::Text)
+				&& state.edges[CHUNK] == Id::NONE
+		}
+		CHECK_ARRAY => {
+			heap.get(state.edges[KEY]).is_some_and(|key| {
+				symbol::has_well_known_index(key, symbol::TO_STRING_TAG)
+			}) && is(state.edges[SEARCH], Kind::Operand)
+				&& state.edges[OUTPUT] == Id::NONE
+				&& state.edges[CHUNK] == Id::NONE
+		}
 		_ => false,
 	}
 }

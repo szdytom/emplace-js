@@ -2900,6 +2900,29 @@ fn construct_with_arguments(
 	install_call(heap, job, stack, resume, count, Op::Construct)
 }
 
+fn launch_proxy_definition(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	frame: Id,
+	result: Op,
+	module_state: Id,
+	definition: Id,
+) -> Result<(), MemoryError> {
+	let mut resume = Record::new(Kind::Instruction);
+	resume.data[0] = result as u8;
+	resume.edges[0] = job.edges[ACTIVE];
+	resume.edges[1] = frame;
+	resume.edges[2] = module_state;
+	let resume = heap.allocate(resume)?;
+	let mut instruction = Record::new(Kind::Instruction);
+	instruction.data[0] = Op::ProxyDefine as u8;
+	instruction.edges[0] = resume;
+	instruction.edges[2] = definition;
+	job.edges[ACTIVE] = heap.allocate(instruction)?;
+	job.edges[NATIVE] = Id::NONE;
+	Ok(())
+}
+
 fn script_construction_prototype(
 	heap: &mut Heap<'_>,
 	frame: Id,
@@ -6267,6 +6290,16 @@ fn drive_array_build(
 		Step::ConvertNumber { cursor, value } => {
 			request_property_number(heap, job, frame, cursor, value)?
 		}
+		Step::DefineProxy(definition) => {
+			launch_proxy_definition(
+				heap,
+				job,
+				frame,
+				Op::ArrayBuildValue,
+				state,
+				definition,
+			)?;
+		}
 		Step::Written(Some(protocol)) => {
 			leave_iterator_body(heap, job, protocol)
 		}
@@ -9536,6 +9569,10 @@ fn invoke<C>(
 						)?;
 						return Ok(work);
 					}
+					Step::TypeError => {
+						raise_runtime(heap, job, TYPE);
+						return Ok(work);
+					}
 					Step::Done(result) => result,
 				}
 			};
@@ -10322,6 +10359,17 @@ fn invoke<C>(
 					)?;
 					return Ok(work);
 				}
+				Step::DefineProxy(definition) => {
+					launch_proxy_definition(
+						heap,
+						job,
+						frame,
+						Op::ArrayFlattenValue,
+						cursor,
+						definition,
+					)?;
+					return Ok(work);
+				}
 				Step::Done(value) => {
 					job.edges[STACK] = native::push_operand(
 						heap,
@@ -10359,6 +10407,17 @@ fn invoke<C>(
 					resume.edges[1] = frame;
 					resume.edges[2] = cursor;
 					construct_with_length(heap, job, resume, function, 0)?;
+					return Ok(work);
+				}
+				Step::DefineProxy(definition) => {
+					launch_proxy_definition(
+						heap,
+						job,
+						frame,
+						Op::ArrayConcatValue,
+						cursor,
+						definition,
+					)?;
 					return Ok(work);
 				}
 				Step::Done(value) => {
@@ -11268,6 +11327,17 @@ fn invoke<C>(
 					resume.edges[1] = frame;
 					resume.edges[2] = cursor;
 					construct_with_length(heap, job, resume, function, length)?;
+					return Ok(work);
+				}
+				Step::DefineProxy(definition) => {
+					launch_proxy_definition(
+						heap,
+						job,
+						frame,
+						Op::ArrayTraversalResult,
+						cursor,
+						definition,
+					)?;
 					return Ok(work);
 				}
 				Step::Done(value) => {

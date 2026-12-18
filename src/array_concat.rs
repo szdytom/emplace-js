@@ -30,12 +30,15 @@ const NEXT_SOURCE: u8 = 10;
 const SET_LENGTH: u8 = 11;
 const DONE: u8 = 12;
 const INVALID: u8 = 13;
+const CHECK_RECEIVER_ARRAY: u8 = 14;
+const CHECK_SPREAD_ARRAY: u8 = 15;
 
 pub(crate) enum Step {
 	Pending,
 	Request(Request),
 	ConvertNumber { cursor: Id, value: Record },
 	Construct(Record),
+	DefineProxy(Id),
 	Done(Record),
 	TypeError,
 }
@@ -53,12 +56,13 @@ pub(crate) fn start(
 	source.edges[0] = Id::NONE;
 	intrinsic::detach_receiver(&mut source);
 	let mut state = Record::new(Kind::ArrayConcat);
+	state.edges[SOURCE] = heap.allocate(source)?;
 	state.data[0] = if source.data[0] == intrinsic::ARRAY {
 		CONSTRUCTOR
 	} else {
-		ALLOCATE
+		state.edges[CURSOR] = state.edges[SOURCE];
+		CHECK_RECEIVER_ARRAY
 	};
-	state.edges[SOURCE] = heap.allocate(source)?;
 	state.edges[ARGUMENTS] = arguments;
 	state.edges[OUTPUT] = heap.allocate(Record::new(Kind::ArrayOutput))?;
 	heap.allocate(state)
@@ -136,6 +140,50 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			state.data[0] = SPREAD;
 			Step::Pending
 		}
+		CHECK_RECEIVER_ARRAY => {
+			let candidate = heap.read(state.edges[CURSOR]);
+			match candidate.data[0] {
+				intrinsic::PROXY => {
+					let Some((target, _)) =
+						crate::proxy::parts(heap, candidate)
+					else {
+						return Ok(Step::TypeError);
+					};
+					state.edges[CURSOR] = target;
+				}
+				intrinsic::ARRAY => {
+					state.edges[CURSOR] = Id::NONE;
+					state.data[0] = CONSTRUCTOR;
+				}
+				_ => {
+					state.edges[CURSOR] = Id::NONE;
+					state.data[0] = ALLOCATE;
+				}
+			}
+			Step::Pending
+		}
+		CHECK_SPREAD_ARRAY => {
+			let candidate = heap.read(state.edges[CURSOR]);
+			match candidate.data[0] {
+				intrinsic::PROXY => {
+					let Some((target, _)) =
+						crate::proxy::parts(heap, candidate)
+					else {
+						return Ok(Step::TypeError);
+					};
+					state.edges[CURSOR] = target;
+				}
+				intrinsic::ARRAY => {
+					state.edges[CURSOR] = Id::NONE;
+					state.data[0] = READ_LENGTH;
+				}
+				_ => {
+					state.edges[CURSOR] = Id::NONE;
+					include_single(heap, &mut state, output);
+				}
+			}
+			Step::Pending
+		}
 		SPREAD if !coercion::is_primitive(source) => {
 			Step::Request(Request::Symbol {
 				receiver: source,
@@ -172,6 +220,10 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			array_output::Write::Pending => {
 				heap.write(output_id, output);
 				Step::Pending
+			}
+			array_output::Write::Proxy(definition) => {
+				heap.write(output_id, output);
+				return Ok(Step::DefineProxy(definition));
 			}
 			array_output::Write::Done => {
 				if state.data[SINGLE] != 0 {
@@ -259,15 +311,38 @@ fn present(
 
 pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
 	let mut state = heap.read(id);
+	let output_id = state.edges[OUTPUT];
+	if state.data[0] == WRITE
+		&& let Some(rest) =
+			array_output::take_proxy_result(heap, output_id, slot)
+	{
+		let mut output = heap.read(output_id);
+		if state.data[SINGLE] != 0 {
+			let position = output.number(array_output::NEXT);
+			output.set_number(array_output::NEXT, position + 1);
+			state.data[0] = NEXT_SOURCE;
+		} else {
+			advance(&mut state, &mut output);
+		}
+		heap.write(output_id, output);
+		heap.write(id, state);
+		return rest;
+	}
 	let mut value = heap.read(slot);
 	let stack = value.edges[0];
 	value.edges[0] = Id::NONE;
 	intrinsic::detach_receiver(&mut value);
 	heap.write(slot, value);
-	let output_id = state.edges[OUTPUT];
 	let mut output = heap.read(output_id);
 	match state.data[0] {
-		CONSTRUCTOR if undefined(value) => state.data[0] = ALLOCATE,
+		CONSTRUCTOR
+			if undefined(value)
+				|| intrinsic::Builtin::from_operand(value)
+					== Some(intrinsic::Builtin::Array) =>
+		{
+			state.edges[VALUE] = Id::NONE;
+			state.data[0] = ALLOCATE;
+		}
 		CONSTRUCTOR if coercion::is_primitive(value) => state.data[0] = INVALID,
 		CONSTRUCTOR => {
 			state.edges[VALUE] = slot;
@@ -287,15 +362,23 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
 			state.data[0] = SPREAD;
 		}
 		SPREAD => {
-			let spread = if undefined(value) {
-				heap.read(state.edges[SOURCE]).data[0] == intrinsic::ARRAY
+			let is_undefined = undefined(value);
+			if is_undefined
+				&& heap.read(state.edges[SOURCE]).data[0] == intrinsic::PROXY
+			{
+				state.edges[CURSOR] = state.edges[SOURCE];
+				state.data[0] = CHECK_SPREAD_ARRAY;
 			} else {
-				evaluation::truthy(heap, &value)
-			};
-			if spread {
-				state.data[0] = READ_LENGTH;
-			} else {
-				include_single(heap, &mut state, output);
+				let spread = if is_undefined {
+					heap.read(state.edges[SOURCE]).data[0] == intrinsic::ARRAY
+				} else {
+					evaluation::truthy(heap, &value)
+				};
+				if spread {
+					state.data[0] = READ_LENGTH;
+				} else {
+					include_single(heap, &mut state, output);
+				}
 			}
 		}
 		READ_LENGTH => {
@@ -331,16 +414,21 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 	let phase = state.data[0];
 	let index = state.number(INDEX);
 	let length = state.number(LENGTH);
-	phase <= INVALID
+	phase <= CHECK_SPREAD_ARRAY
 		&& state.data[SINGLE] <= 1
 		&& index <= length
 		&& length <= MAX_LENGTH
 		&& operand(state.edges[SOURCE]).is_some_and(|source| {
-			state.edges[CURSOR] == Id::NONE
-				|| source.data[0] == intrinsic::ARRAY
-					&& heap
-						.get(state.edges[CURSOR])
-						.is_some_and(|item| item.kind == Kind::ArrayItem)
+			if matches!(phase, CHECK_RECEIVER_ARRAY | CHECK_SPREAD_ARRAY) {
+				heap.get(state.edges[CURSOR])
+					.is_some_and(|item| item.kind == Kind::Operand)
+			} else {
+				state.edges[CURSOR] == Id::NONE
+					|| source.data[0] == intrinsic::ARRAY
+						&& heap
+							.get(state.edges[CURSOR])
+							.is_some_and(|item| item.kind == Kind::ArrayItem)
+			}
 		})
 		&& (state.edges[ARGUMENTS] == Id::NONE
 			|| operand(state.edges[ARGUMENTS]).is_some())
@@ -353,7 +441,8 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 			output.kind == Kind::ArrayOutput
 				&& (phase == INVALID
 					|| (output.edges[array_output::RECEIVER] != Id::NONE)
-						== (phase >= SPREAD))
+						== ((SPREAD..=INVALID).contains(&phase)
+							|| phase == CHECK_SPREAD_ARRAY))
 				&& (output.edges[array_output::VALUE] != Id::NONE)
 					== (phase == WRITE)
 				&& (phase != WRITE

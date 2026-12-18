@@ -2322,3 +2322,202 @@ fn array_to_localestring_resumes_method_lookup_and_calls_at_tiny_budgets() {
 	}
 	panic!("Array.prototype.toLocaleString snapshots did not finish");
 }
+
+#[test]
+fn inherited_array_indices_species_and_descriptors_resume_across_snapshots() {
+	let source = r#"
+		const parent = [1, 2];
+		const child = Object.create(parent);
+		if (child.length !== 2 || child[0] !== 1 || !("1" in child)) throw 1;
+		if (child.reduce((a, b) => a + b) !== 3 ||
+		    child.reduceRight((a, b) => a + b, 10) !== 13) throw 2;
+		const mapped = child.map((value, index) => value + index);
+		if (mapped.length !== 2 || mapped[0] !== 1 || mapped[1] !== 3 ||
+		    !Object.hasOwn(mapped, 1)) throw 3;
+		const filtered = child.filter((value) => value === 2);
+		if (filtered.length !== 1 || filtered[0] !== 2) throw 4;
+		if (Array.prototype.slice.call(child, 0).join(",") !== "1,2") throw 5;
+
+		const species = Object.getOwnPropertyDescriptor(Array, Symbol.species);
+		if (species === undefined || typeof species.get !== "function" ||
+		    species.get.length !== 0 || species.get.name !== "get [Symbol.species]" ||
+		    species.set !== undefined || species.enumerable || !species.configurable ||
+		    species.get.call(17) !== 17 || Array[Symbol.species] !== Array) throw 6;
+		for (const name of ["length", "name", "from", "of", "isArray"]) {
+			const descriptor = Object.getOwnPropertyDescriptor(Array, name);
+			if (descriptor === undefined || descriptor.enumerable) throw 7;
+		}
+		if (Array.name !== "Array" || Array.length !== 1 ||
+		    typeof Array.from !== "function" || typeof Array.of !== "function" ||
+		    typeof Array.isArray !== "function") throw 8;
+
+		const unscopables = Array.prototype[Symbol.unscopables];
+		if (Object.getPrototypeOf(unscopables) !== null ||
+		    unscopables.copyWithin !== true || unscopables.entries !== true ||
+		    unscopables.fill !== true || unscopables.find !== true ||
+		    unscopables.findIndex !== true || unscopables.findLast !== true ||
+		    unscopables.findLastIndex !== true || unscopables.flat !== true ||
+		    unscopables.flatMap !== true || unscopables.includes !== true ||
+		    unscopables.keys !== true || unscopables.values !== true ||
+		    unscopables.toReversed !== true || unscopables.toSorted !== true ||
+		    unscopables.toSpliced !== true || Object.hasOwn(unscopables, "with")) throw 9;
+		const unscopablesDescriptor = Object.getOwnPropertyDescriptor(
+			Array.prototype, Symbol.unscopables);
+		if (unscopablesDescriptor.writable || unscopablesDescriptor.enumerable ||
+		    !unscopablesDescriptor.configurable) throw 10;
+		throw 42;
+	"#;
+	check_traversal_snapshots(source, "inherited array descriptors");
+}
+
+#[test]
+fn proxy_array_species_traps_and_define_semantics_resume_across_snapshots() {
+	let source = r#"
+		const getLog = [];
+		const hasLog = [];
+		const handler = {
+			get(target, key, receiver) {
+				getLog.push(String(key));
+				return Reflect.get(target, key, receiver);
+			},
+			has(target, key, receiver) {
+				hasLog.push(String(key));
+				return Reflect.has(target, key, receiver);
+			},
+		};
+		const tier2 = new Proxy([4, 3], handler);
+		const tier1 = new Proxy([2, [3, [4, 2], 2], 5, tier2, 6], handler);
+		Array.prototype.flat.call(tier1, 3);
+		if (getLog.join(",") !== "length,constructor,0,1,2,3,length,0,1,4") throw 1;
+		if (hasLog.join(",") !== "0,1,2,3,0,1,4") throw 2;
+		getLog.length = 0;
+		hasLog.length = 0;
+		Array.prototype.flatMap.call(tier1, (value) => value);
+		if (getLog.join(",") !== "length,constructor,0,1,2,3,length,0,1,4") throw 3;
+		if (hasLog.join(",") !== "0,1,2,3,0,1,4") throw 4;
+
+		const target = [];
+		const nestedProxy = new Proxy(new Proxy(target, {}), {});
+		const Ctor = function() {};
+		target.constructor = function() {};
+		target.constructor[Symbol.species] = Ctor;
+		for (const [method, args] of [
+			[Array.prototype.map, [function() {}]],
+			[Array.prototype.filter, [function() {}]],
+			[Array.prototype.slice, []],
+			[Array.prototype.concat, []],
+		]) {
+			const result = method.call(nestedProxy, ...args);
+			if (Object.getPrototypeOf(result) !== Ctor.prototype) throw 5;
+		}
+		if ([].concat(new Proxy([], {})).length !== 0) throw 6;
+		const spreadable = {};
+		spreadable[Symbol.isConcatSpreadable] = true;
+		spreadable.length = 0;
+		if ([].concat(new Proxy(spreadable, {})).length !== 0) throw 7;
+		const revoked = Proxy.revocable([], {
+			get(target, key, receiver) {
+				if (key === Symbol.isConcatSpreadable) revoked.revoke();
+				return Reflect.get(target, key, receiver);
+			},
+		});
+		let concatRevoked = false;
+		try { [].concat(revoked.proxy); } catch (error) {
+			concatRevoked = error instanceof TypeError;
+		}
+		if (!concatRevoked) throw 8;
+
+		const marker = {};
+		let defined = false;
+		function DefiningConstructor() {
+			return new Proxy({}, {
+				defineProperty(target, key, descriptor) {
+					if (key === "0" && descriptor.value === marker) defined = true;
+					return Reflect.defineProperty(target, key, descriptor);
+				},
+			});
+		}
+		Array.of.call(DefiningConstructor, marker);
+		if (!defined) throw 9;
+		function ThrowingConstructor() {
+			return new Proxy({}, {
+				defineProperty() { throw marker; },
+			});
+		}
+		let abrupt = false;
+		try { Array.of.call(ThrowingConstructor, 1); } catch (error) {
+			abrupt = error === marker;
+		}
+		if (!abrupt) throw 10;
+
+		const log = [];
+		const source = [0, 1];
+		source.constructor = {
+			[Symbol.species]: function(length) {
+				return new Proxy(new Array(length), new Proxy({}, {
+					get(target, key, receiver) {
+						log.push(String(key));
+						return Reflect.get(target, key, receiver);
+					},
+				}));
+			},
+		};
+		const removed = source.splice(0);
+		if (log.join(",") !==
+		    "defineProperty,defineProperty,set,getOwnPropertyDescriptor,defineProperty") throw 11;
+		if (removed.length !== 2 || removed[0] !== 0 || removed[1] !== 1) throw 12;
+
+		const noJoin = [];
+		noJoin.join = undefined;
+		if (Array.prototype.toString.call(new Proxy(noJoin, {})) !== "[object Array]") throw 13;
+		const toStringRevoked = Proxy.revocable([], {
+			get(target, key, receiver) {
+				toStringRevoked.revoke();
+				return Reflect.get(target, key, receiver);
+			},
+		});
+		let toStringThrew = false;
+		try { Array.prototype.toString.call(toStringRevoked.proxy); } catch (error) {
+			toStringThrew = error instanceof TypeError;
+		}
+		if (!toStringThrew) throw 14;
+		if (Object.prototype.toString.call(new Proxy([], {})) !== "[object Array]") throw 15;
+		const objectTagRevoked = Proxy.revocable([], {
+			get(target, key, receiver) {
+				objectTagRevoked.revoke();
+				return Reflect.get(target, key, receiver);
+			},
+		});
+		if (Object.prototype.toString.call(objectTagRevoked.proxy) !== "[object Array]") throw 16;
+		const objectTagGone = Proxy.revocable([], {});
+		objectTagGone.revoke();
+		let objectTagThrew = false;
+		try { Object.prototype.toString.call(objectTagGone.proxy); } catch (error) {
+			objectTagThrew = error instanceof TypeError;
+		}
+		if (!objectTagThrew) throw 17;
+		throw 42;
+	"#;
+	let mut memory = vec![0; 1024 * 1024];
+	let mut destination = vec![0; 1024 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..4000 {
+		let status = interpreter.step(53);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("proxy array species and traps did not finish");
+}

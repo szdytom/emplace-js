@@ -51,6 +51,7 @@ pub(crate) const MATCH_ALL: usize = 5;
 pub(crate) const REPLACE: usize = 6;
 pub(crate) const SEARCH: usize = 7;
 pub(crate) const SPLIT: usize = 9;
+pub(crate) const UNSCOPABLES: usize = 12;
 
 pub(crate) fn well_known_index(name: &[u8]) -> Option<usize> {
 	WELL_KNOWN_DESCRIPTIONS

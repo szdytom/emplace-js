@@ -80,6 +80,9 @@ pub(crate) fn start(
 	mode: Mode,
 ) -> Result<Id, MemoryError> {
 	let input = intrinsic::materialize_method_owner(heap, input)?;
+	if let Some(id) = object::operand_id(input) {
+		object::ensure_array_unscopables(heap, id)?;
+	}
 	heap.require(2)?;
 	let mut state = Record::new(Kind::PropertyKeys);
 	state.edges[RESULT] = array::allocate(heap, 0)?;

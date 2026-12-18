@@ -9,6 +9,7 @@ pub(crate) const ARRAY_INTRINSIC: usize = 4;
 const LENGTH_READONLY: usize = 5;
 const JOINING: usize = 6;
 const CUSTOM_PROTOTYPE: usize = 7;
+const UNSCOPABLES_READY: usize = 16;
 const NEXT: usize = 0;
 const PREVIOUS: usize = 1;
 const INDEX: usize = 24;
@@ -54,6 +55,16 @@ pub(crate) fn set_joining(heap: &mut Heap<'_>, id: Id, joining: bool) {
 
 pub(crate) fn revision(array: Record) -> u64 {
 	array.number(REVISION)
+}
+
+pub(crate) fn unscopables_ready(array: Record) -> bool {
+	array.data[UNSCOPABLES_READY] != 0
+}
+
+pub(crate) fn mark_unscopables_ready(heap: &mut Heap<'_>, id: Id) {
+	let mut array = heap.read(id);
+	array.data[UNSCOPABLES_READY] = 1;
+	heap.write(id, array);
 }
 
 pub(crate) fn prototype_override(array: Record) -> Option<Id> {
@@ -418,6 +429,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& record.data[LENGTH_READONLY] <= 1
 				&& record.data[JOINING] <= 1
 				&& record.data[CUSTOM_PROTOTYPE] <= 1
+				&& record.data[UNSCOPABLES_READY] <= 1
 				&& (record.edges[PROTOTYPE] == Id::NONE
 					|| record.data[CUSTOM_PROTOTYPE] == 1
 						&& object::valid_prototype(

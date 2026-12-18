@@ -833,6 +833,65 @@ pub(crate) fn array_prototype(heap: &mut Heap<'_>) -> Result<Id, MemoryError> {
 	Ok(prototype)
 }
 
+pub(crate) fn ensure_array_unscopables(
+	heap: &mut Heap<'_>,
+	id: Id,
+) -> Result<(), MemoryError> {
+	let Some(record) = heap.get(id) else {
+		return Ok(());
+	};
+	if record.kind != Kind::Array
+		|| record.data[crate::array::ARRAY_INTRINSIC] == 0
+		|| crate::array::unscopables_ready(record)
+		|| extra_intrinsic(heap, ARRAY_PROTOTYPE) != id
+	{
+		return Ok(());
+	}
+	let symbol = crate::symbol::well_known(heap, crate::symbol::UNSCOPABLES)?;
+	heap.require(32)?;
+	let unscopables = array_unscopables(heap)?;
+	set_data_property(
+		heap,
+		id,
+		Id::NONE,
+		PropertyKey::Symbol(symbol),
+		unscopables,
+		CONFIGURABLE,
+	)?;
+	crate::array::mark_unscopables_ready(heap, id);
+	Ok(())
+}
+
+fn array_unscopables(heap: &mut Heap<'_>) -> Result<Record, MemoryError> {
+	const NAMES: &[&str] = &[
+		"copyWithin",
+		"entries",
+		"fill",
+		"find",
+		"findIndex",
+		"findLast",
+		"findLastIndex",
+		"flat",
+		"flatMap",
+		"includes",
+		"keys",
+		"values",
+		"toReversed",
+		"toSorted",
+		"toSpliced",
+	];
+	let object = with_prototype(heap, Id::NONE)?;
+	let mut value = Record::new(Kind::Operand);
+	Value::Boolean(true).encode(&mut value);
+	add_packed_intrinsics_with_flags(
+		heap,
+		object,
+		NAMES.iter().map(|&name| (name, value)),
+		DATA_ATTRIBUTES,
+	)?;
+	Ok(ordinary(object))
+}
+
 pub(crate) fn array_constructor(
 	heap: &mut Heap<'_>,
 ) -> Result<Id, MemoryError> {
@@ -864,6 +923,7 @@ pub(crate) fn array_constructor(
 			WRITABLE | CONFIGURABLE,
 		)?;
 	}
+	add_species_getter(heap, constructor)?;
 	publish_builtin(heap, constructor)?;
 	Ok(constructor)
 }
@@ -1268,6 +1328,20 @@ pub(crate) fn add_packed_intrinsics(
 	owner: Id,
 	methods: impl Iterator<Item = (&'static str, Record)> + Clone,
 ) -> Result<(), MemoryError> {
+	add_packed_intrinsics_with_flags(
+		heap,
+		owner,
+		methods,
+		WRITABLE | CONFIGURABLE,
+	)
+}
+
+pub(crate) fn add_packed_intrinsics_with_flags(
+	heap: &mut Heap<'_>,
+	owner: Id,
+	methods: impl Iterator<Item = (&'static str, Record)> + Clone,
+	flags: u8,
+) -> Result<(), MemoryError> {
 	let mut names = [0; 512];
 	let mut length = 0;
 	for (name, _) in methods.clone() {
@@ -1284,14 +1358,7 @@ pub(crate) fn add_packed_intrinsics(
 			offset,
 			length: name.len() as u32,
 		};
-		set_data_property(
-			heap,
-			owner,
-			Id::NONE,
-			key,
-			value,
-			WRITABLE | CONFIGURABLE,
-		)?;
+		set_data_property(heap, owner, Id::NONE, key, value, flags)?;
 		for _ in 0..name.len() {
 			(_, cursor, offset) = syntax::read_source(heap, cursor, offset);
 		}
@@ -2121,6 +2188,9 @@ pub(crate) fn is_extensible(object: Record) -> bool {
 }
 
 pub(crate) fn prevent_extensions(heap: &mut Heap<'_>, id: Id) -> bool {
+	if ensure_array_unscopables(heap, id).is_err() {
+		return false;
+	}
 	let mut object = heap.read(id);
 	if property_slot(&object).is_some() {
 		object.data[NON_EXTENSIBLE] = 1;
@@ -2552,6 +2622,7 @@ pub(crate) fn prepare_search(
 	object: Id,
 	inherit: bool,
 ) -> Result<Id, MemoryError> {
+	ensure_array_unscopables(heap, object)?;
 	crate::builtin_namespace::populate(heap, object)?;
 	let mut search = Record::new(Kind::PropertySearch);
 	let record = heap.read(object);

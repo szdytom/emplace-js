@@ -1375,7 +1375,7 @@ fn materialize_value(
 		}
 		Some(Builtin::Proxy) => crate::proxy::constructor(heap)?,
 		Some(Builtin::Date) => crate::date::constructor(heap)?,
-		Some(Builtin::Array) if full => object::array_constructor(heap)?,
+		Some(Builtin::Array) => object::array_constructor(heap)?,
 		Some(Builtin::Object) if full => object::object_constructor(heap)?,
 		Some(Builtin::String) if full => object::string_constructor(heap)?,
 		Some(Builtin::Symbol) if full => crate::symbol::constructor(heap)?,

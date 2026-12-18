@@ -30,6 +30,9 @@ const MAP: u8 = 10;
 const CLASSIFY: u8 = 11;
 const WRITE: u8 = 12;
 const INVALID: u8 = 13;
+const CHECK_ARRAY: u8 = 14;
+const CLASSIFY_ARRAY: u8 = 15;
+const CHILD_LENGTH: u8 = 16;
 
 pub(crate) enum Step {
 	Pending,
@@ -44,6 +47,7 @@ pub(crate) enum Step {
 		receiver: Record,
 		arguments: [Record; 3],
 	},
+	DefineProxy(Id),
 	Done(Record),
 	Type,
 }
@@ -121,14 +125,35 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			state.data[PHASE] = if !mapped && !undefined(argument) {
 				CONVERT_DEPTH
 			} else {
-				CONSTRUCTOR
+				state.edges[4] = cursor.edges[SOURCE];
+				CHECK_ARRAY
 			};
 			Step::Pending
 		}
 		CONVERT_DEPTH => Step::Request(Request::Number(argument)),
-		CONSTRUCTOR if source.data[0] != intrinsic::ARRAY => {
-			state.data[PHASE] = ALLOCATE;
-			Step::Pending
+		CHECK_ARRAY => {
+			let candidate = heap.read(state.edges[4]);
+			match candidate.data[0] {
+				intrinsic::PROXY => {
+					let Some((target, _)) =
+						crate::proxy::parts(heap, candidate)
+					else {
+						return Ok(Step::Type);
+					};
+					state.edges[4] = target;
+					Step::Pending
+				}
+				intrinsic::ARRAY => {
+					state.edges[4] = Id::NONE;
+					state.data[PHASE] = CONSTRUCTOR;
+					Step::Pending
+				}
+				_ => {
+					state.edges[4] = Id::NONE;
+					state.data[PHASE] = ALLOCATE;
+					Step::Pending
+				}
+			}
 		}
 		CONSTRUCTOR => Step::Request(Request::Named {
 			receiver: source,
@@ -192,6 +217,10 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 				advance(heap, scan_id, cursor);
 				state.edges[SCAN] = child;
 				state.data[PHASE] = PRESENT;
+				state.edges[VALUE] = Id::NONE;
+			} else if depth > 0.0 && value.data[0] == intrinsic::PROXY {
+				state.edges[4] = pending;
+				state.data[PHASE] = CLASSIFY_ARRAY;
 			} else {
 				if output_index >= MAX_LENGTH {
 					return Ok(Step::Type);
@@ -199,10 +228,47 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 				output.edges[array_output::VALUE] = pending;
 				heap.write(output_id, output);
 				state.data[PHASE] = WRITE;
+				state.edges[VALUE] = Id::NONE;
 			}
-			state.edges[VALUE] = Id::NONE;
 			Step::Pending
 		}
+		CLASSIFY_ARRAY => {
+			let candidate = heap.read(state.edges[4]);
+			match candidate.data[0] {
+				intrinsic::PROXY => {
+					let Some((target, _)) =
+						crate::proxy::parts(heap, candidate)
+					else {
+						return Ok(Step::Type);
+					};
+					state.edges[4] = target;
+					Step::Pending
+				}
+				intrinsic::ARRAY => {
+					state.edges[4] = Id::NONE;
+					let depth = f64::from_bits(cursor.number(DEPTH));
+					let child =
+						heap.allocate(scan(pending, scan_id, 0, depth - 1.0))?;
+					advance(heap, scan_id, cursor);
+					state.edges[SCAN] = child;
+					state.edges[VALUE] = Id::NONE;
+					state.data[PHASE] = CHILD_LENGTH;
+					Step::Pending
+				}
+				_ => {
+					state.edges[4] = Id::NONE;
+					if output_index >= MAX_LENGTH {
+						return Ok(Step::Type);
+					}
+					output.edges[array_output::VALUE] = pending;
+					heap.write(output_id, output);
+					state.edges[VALUE] = Id::NONE;
+					state.data[PHASE] = WRITE;
+					Step::Pending
+				}
+			}
+		}
+		CHILD_LENGTH => Step::Request(Request::Length(source)),
 		WRITE => match array_output::write(heap, &mut output, output_index)? {
 			array_output::Write::ConvertNumber { cursor, value } => {
 				Step::ConvertNumber { cursor, value }
@@ -210,6 +276,10 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			array_output::Write::Pending => {
 				heap.write(output_id, output);
 				Step::Pending
+			}
+			array_output::Write::Proxy(definition) => {
+				heap.write(output_id, output);
+				return Ok(Step::DefineProxy(definition));
 			}
 			array_output::Write::Done => {
 				output.set_number(array_output::NEXT, output_index + 1);
@@ -232,11 +302,31 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
 	let scan_id = state.edges[SCAN];
 	let mut cursor = heap.read(scan_id);
 	let phase = state.data[PHASE];
+	let output_id = state.edges[OUTPUT];
+	if phase == WRITE
+		&& let Some(rest) =
+			array_output::take_proxy_result(heap, output_id, slot)
+	{
+		let mut output = heap.read(output_id);
+		let next = output.number(array_output::NEXT);
+		output.set_number(array_output::NEXT, next + 1);
+		heap.write(output_id, output);
+		advance(heap, scan_id, cursor);
+		state.data[PHASE] = PRESENT;
+		heap.write(id, state);
+		return rest;
+	}
 	let mut value = heap.read(slot);
 	let rest = value.edges[0];
 	if matches!(
 		phase,
-		READ_LENGTH | CONSTRUCTOR | SPECIES | CONSTRUCT | ELEMENT | MAP
+		READ_LENGTH
+			| CONSTRUCTOR
+			| SPECIES
+			| CONSTRUCT
+			| ELEMENT
+			| MAP
+			| CHILD_LENGTH
 	) {
 		value.edges[0] = Id::NONE;
 		intrinsic::detach_receiver(&mut value);
@@ -259,9 +349,22 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, slot: Id) -> Id {
 			let depth = coercion::integer_or_infinity(number).max(0.0);
 			cursor.set_number(DEPTH, depth.to_bits());
 			heap.write(scan_id, cursor);
-			CONSTRUCTOR
+			state.edges[4] = cursor.edges[SOURCE];
+			CHECK_ARRAY
 		}
-		CONSTRUCTOR if undefined(value) => ALLOCATE,
+		CHILD_LENGTH => {
+			let length = to_length(Value::decode(&value).unwrap().numeric());
+			cursor.set_number(LENGTH, length);
+			heap.write(scan_id, cursor);
+			PRESENT
+		}
+		CONSTRUCTOR
+			if undefined(value)
+				|| intrinsic::Builtin::from_operand(value)
+					== Some(intrinsic::Builtin::Array) =>
+		{
+			ALLOCATE
+		}
 		CONSTRUCTOR if coercion::is_primitive(value) => INVALID,
 		CONSTRUCTOR => {
 			state.edges[VALUE] = slot;
@@ -321,7 +424,10 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 				source.kind == Kind::Operand
 					&& !coercion::is_primitive(source)
 					&& (parent == Id::NONE
-						|| source.data[0] == intrinsic::ARRAY)
+						|| matches!(
+							source.data[0],
+							intrinsic::ARRAY | intrinsic::PROXY
+						))
 			});
 	}
 	let phase = state.data[PHASE];
@@ -342,19 +448,32 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 		remaining -= 1;
 		cursor = scan.edges[PARENT];
 	}
+	let candidate = state.edges[4];
 	is(state.edges[SCAN], Kind::ArrayFlattenSource)
-		&& phase <= INVALID
+		&& phase <= CHILD_LENGTH
 		&& state.data[MAPPED] <= 1
-		&& state.edges[4] == Id::NONE
+		&& if matches!(phase, CHECK_ARRAY | CLASSIFY_ARRAY) {
+			is(candidate, Kind::Operand)
+		} else {
+			candidate == Id::NONE
+		}
 		&& (args == Id::NONE || is(args, Kind::Operand))
-		&& if mapped && matches!(phase, CONSTRUCTOR..=WRITE) {
+		&& if mapped
+			&& (matches!(phase, CONSTRUCTOR..=WRITE)
+				|| matches!(phase, CHECK_ARRAY | CLASSIFY_ARRAY | CHILD_LENGTH))
+		{
 			heap.get(args).is_some_and(intrinsic::callable)
 		} else {
 			phase != MAP && (!mapped || phase != CONVERT_DEPTH)
 		}
 		&& if matches!(
 			phase,
-			CONVERT_LENGTH | SPECIES | CONSTRUCT | MAP | CLASSIFY
+			CONVERT_LENGTH
+				| SPECIES
+				| CONSTRUCT
+				| MAP
+				| CLASSIFY
+				| CLASSIFY_ARRAY
 		) {
 			is(state.edges[VALUE], Kind::Operand)
 		} else {
@@ -363,7 +482,8 @@ pub(crate) fn valid(heap: &Heap<'_>, state: Record) -> bool {
 		&& heap.get(state.edges[OUTPUT]).is_some_and(|output| {
 			output.kind == Kind::ArrayOutput
 				&& (output.edges[array_output::RECEIVER] != Id::NONE)
-					== matches!(phase, PRESENT..=WRITE)
+					== (matches!(phase, PRESENT..=WRITE)
+						|| matches!(phase, CLASSIFY_ARRAY | CHILD_LENGTH))
 				&& (output.edges[array_output::VALUE] != Id::NONE)
 					== (phase == WRITE)
 				&& (phase != WRITE

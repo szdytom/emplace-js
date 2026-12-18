@@ -28,8 +28,32 @@ pub(crate) fn initialize(
 pub(crate) enum Write {
 	Pending,
 	ConvertNumber { cursor: Id, value: Record },
+	Proxy(Id),
 	Done,
 	TypeError,
+}
+
+pub(crate) fn take_proxy_result(
+	heap: &mut Heap<'_>,
+	output_id: Id,
+	slot: Id,
+) -> Option<Id> {
+	let output = heap.read(output_id);
+	let definition = output.edges[DEFINITION];
+	if definition == Id::NONE || heap.read(definition).kind != Kind::ProxyDefine
+	{
+		return None;
+	}
+	let mut value = heap.read(slot);
+	let rest = value.edges[0];
+	value.edges[0] = Id::NONE;
+	intrinsic::detach_receiver(&mut value);
+	heap.write(slot, value);
+	let mut output = heap.read(output_id);
+	output.edges[VALUE] = Id::NONE;
+	output.edges[DEFINITION] = Id::NONE;
+	heap.write(output_id, output);
+	Some(rest)
 }
 
 pub(crate) fn keep(heap: &mut Heap<'_>, id: Id, element: Id) {
@@ -66,6 +90,23 @@ pub(crate) fn write(
 	if output.data[DEFAULT] != 0 && index < u64::from(u32::MAX) {
 		array::insert_at_tail(heap, receiver.edges[1], index as u32, value)?;
 	} else if output.edges[DEFINITION] == Id::NONE {
+		if receiver.data[0] == intrinsic::PROXY {
+			heap.require(4)?;
+			let mut number = Record::new(Kind::Operand);
+			Value::Number(index as f64).encode(&mut number);
+			let key = text::primitive_text(heap, number)?.unwrap();
+			let source =
+				crate::proxy::descriptor::assignment(heap, value, true)?;
+			let definition = crate::proxy::define::start(
+				heap,
+				receiver,
+				text::operand(key),
+				source,
+				false,
+			)?;
+			output.edges[DEFINITION] = definition;
+			return Ok(Write::Proxy(definition));
+		}
 		if !object::stores_properties(receiver) {
 			return Ok(Write::TypeError);
 		}
@@ -80,6 +121,8 @@ pub(crate) fn write(
 			value,
 		)?;
 		return Ok(Write::Pending);
+	} else if heap.read(output.edges[DEFINITION]).kind == Kind::ProxyDefine {
+		return Ok(Write::Proxy(output.edges[DEFINITION]));
 	} else {
 		match property_definition::step(heap, output.edges[DEFINITION])? {
 			Step::Pending => return Ok(Write::Pending),
@@ -113,7 +156,10 @@ pub(crate) fn valid(heap: &Heap<'_>, output: Record) -> bool {
 		&& (output.edges[DEFINITION] == Id::NONE
 			|| output.edges[VALUE] != Id::NONE
 				&& heap.get(output.edges[DEFINITION]).is_some_and(|entry| {
-					entry.kind == Kind::PropertyDefinition
+					matches!(
+						entry.kind,
+						Kind::PropertyDefinition | Kind::ProxyDefine
+					)
 				}))
 		&& (output.data[DEFAULT] == 0
 			|| receiver.is_some_and(|entry| entry.data[0] == intrinsic::ARRAY))
