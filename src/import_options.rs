@@ -17,11 +17,7 @@ const INVALID: u8 = 4;
 
 pub(crate) enum Step {
 	Pending,
-	ReadGetter {
-		getter: Record,
-		receiver: Record,
-		cursor: Id,
-	},
+	OwnValue { cursor: Id, step: own_values::Step },
 	Ready(Id),
 	Invalid,
 	Uninitialized,
@@ -67,14 +63,13 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 	match state.data[0] {
 		COLLECT => match own_values::step(heap, cursor)? {
 			own_values::Step::Pending => return Ok(Step::Pending),
-			own_values::Step::ReadGetter { getter, receiver } => {
-				return Ok(Step::ReadGetter {
-					getter,
-					receiver,
-					cursor,
-				});
-			}
 			own_values::Step::Uninitialized => return Ok(Step::Uninitialized),
+			step @ (own_values::Step::ReadGetter { .. }
+			| own_values::Step::ProxyKeys { .. }
+			| own_values::Step::ProxyDescriptor { .. }
+			| own_values::Step::ProxyGet { .. }) => {
+				return Ok(Step::OwnValue { cursor, step });
+			}
 			own_values::Step::Done(entries) => {
 				state.edges[REQUEST] =
 					module::prepare_attributes(heap, request)?;

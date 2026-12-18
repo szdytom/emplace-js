@@ -904,6 +904,118 @@ fn dynamic_import_reads_inherited_options_and_own_enumerable_attributes() {
 }
 
 #[test]
+fn proxy_attribute_enumeration_and_own_values_survive_restore() {
+	let mut memory = vec![0; 512 * 1024];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter
+		.start_module(
+			r#"
+			const symbol = Symbol('s');
+			const events = [];
+			const reason = {};
+			const proxy = new Proxy({}, {
+				ownKeys() {
+					events.push('keys');
+					return [symbol, 'hidden', 'type', 'absent'];
+				},
+				getOwnPropertyDescriptor(target, key) {
+					events.push('desc:' + String(key));
+					if (key === 'hidden') {
+						return { configurable: true, enumerable: false, value: 'x' };
+					}
+					if (key === 'type') {
+						return { configurable: true, enumerable: true, value: 'reported' };
+					}
+					return undefined;
+				},
+				get(target, key) {
+					events.push('get:' + String(key));
+					return 'json';
+				}
+			});
+			const loaded = import('./data.json', { with: proxy });
+			if (events.join(',') !==
+				'keys,desc:hidden,desc:type,get:type,desc:absent') throw 1;
+			if ((await loaded).default !== 262) throw 2;
+			const rejected = import('./unused.js', {
+				with: new Proxy({}, { ownKeys() { throw reason; } })
+			});
+			try { await rejected; throw 3; }
+			catch (error) { if (error !== reason) throw error; }
+			const revocable = Proxy.revocable({}, {});
+			revocable.revoke();
+			const revoked = import('./unused.js', { with: revocable.proxy });
+			try { await revoked; throw 8; }
+			catch (error) { if (!(error instanceof TypeError)) throw error; }
+			const target = { [symbol]: 'sym', visible: 2, hidden: 3 };
+			Object.defineProperty(target, 'hidden', { enumerable: false });
+			const enumProxy = new Proxy(target, {
+				ownKeys(t) { return Reflect.ownKeys(t); },
+				getOwnPropertyDescriptor(t, key) {
+					return Object.getOwnPropertyDescriptor(t, key);
+				},
+				get(t, key, receiver) { return Reflect.get(t, key, receiver); }
+			});
+			if (Object.keys(enumProxy).join(',') !== 'visible') throw 4;
+			if (Object.values(enumProxy).join(',') !== '2') throw 5;
+			const entries = Object.entries(enumProxy);
+			if (entries.length !== 1 || entries[0][0] !== 'visible' ||
+				entries[0][1] !== 2) throw 6;
+			const descriptors = Object.getOwnPropertyDescriptors(enumProxy);
+			if (descriptors.visible.value !== 2 ||
+				descriptors.hidden.value !== 3 ||
+				descriptors.hidden.enumerable !== false ||
+				descriptors[symbol].value !== 'sym' ||
+				descriptors[symbol].enumerable !== true) throw 7;
+			throw 42;
+			"#,
+		)
+		.unwrap();
+	let mut provided = false;
+	for _ in 0..5000 {
+		match interpreter.step(3) {
+			StepStatus::BudgetExhausted => {}
+			StepStatus::WaitingForModule(request) => {
+				assert!(!provided);
+				provided = true;
+				let pending = interpreter.pending_module_load().unwrap();
+				let attributes: Vec<_> = pending
+					.attributes()
+					.map(|attribute| {
+						(
+							String::from_utf16(
+								&attribute.key_utf16().collect::<Vec<_>>(),
+							)
+							.unwrap(),
+							String::from_utf16(
+								&attribute.value_utf16().collect::<Vec<_>>(),
+							)
+							.unwrap(),
+						)
+					})
+					.collect();
+				assert_eq!(
+					attributes,
+					[("type".to_owned(), "json".to_owned())]
+				);
+				interpreter
+					.provide_json_module(request, ModuleId(2), "262")
+					.unwrap();
+			}
+			StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))) => {
+				assert!(provided);
+				return;
+			}
+			status => panic!("unexpected status {status:?}"),
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		interpreter = Interpreter::restore(&mut memory, &snapshot).unwrap();
+	}
+	panic!("proxy attribute enumeration did not settle");
+}
+
+#[test]
 fn unsupported_dynamic_import_attributes_reject_with_type_error() {
 	struct LoaderWithoutAttributes;
 	impl ModuleLoader for LoaderWithoutAttributes {

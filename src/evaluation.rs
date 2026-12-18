@@ -1979,6 +1979,61 @@ fn coerce_property_operand(
 		|| format_integer_slot(heap, job, slot, value)?)
 }
 
+fn drive_own_values_step(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	outer: Id,
+	state: Id,
+	step: crate::own_values::Step,
+) -> Result<Option<Record>, MemoryError> {
+	use crate::own_values::Step;
+	let mut resume = Record::new(Kind::Instruction);
+	resume.data[0] = Op::OwnValueResult as u8;
+	resume.edges[0] = job.edges[ACTIVE];
+	resume.edges[1] = outer;
+	resume.edges[2] = state;
+	match step {
+		Step::Pending => Ok(None),
+		Step::Done(result) => Ok(Some(result)),
+		Step::Uninitialized => {
+			raise_runtime(heap, job, REFERENCE);
+			Ok(None)
+		}
+		Step::ReadGetter { getter, receiver } => {
+			call_and_resume(heap, job, resume, getter, receiver, None)?;
+			Ok(None)
+		}
+		Step::ProxyKeys { proxy, mode } => {
+			heap.require(1)?;
+			let next = heap.allocate(resume)?;
+			start_proxy_keys(heap, job, next, proxy, mode)?;
+			Ok(None)
+		}
+		Step::ProxyDescriptor { proxy, key } => {
+			heap.require(1)?;
+			let next = heap.allocate(resume)?;
+			start_proxy_descriptor(
+				heap,
+				job,
+				next,
+				proxy,
+				key,
+				crate::proxy::descriptor::Query::Descriptor,
+			)?;
+			if job.data[0] == RUN {
+				crate::own_values::expect_proxy_descriptor(heap, state);
+			}
+			Ok(None)
+		}
+		Step::ProxyGet { proxy, key } => {
+			heap.require(1)?;
+			let next = heap.allocate(resume)?;
+			start_proxy_get(heap, job, next, proxy, key, proxy, false)?;
+			Ok(None)
+		}
+	}
+}
+
 fn execute_dynamic_import(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
@@ -1991,18 +2046,9 @@ fn execute_dynamic_import(
 		let slot = heap.read(top).edges[2];
 		let payload = match import_options::step(heap, state)? {
 			import_options::Step::Pending => return Ok(()),
-			import_options::Step::ReadGetter {
-				getter,
-				receiver,
-				cursor,
-			} => {
-				let mut resume = Record::new(Kind::Instruction);
-				resume.data[0] = Op::OwnValueResult as u8;
-				resume.edges[1] = state;
-				resume.edges[2] = cursor;
-				return call_and_resume(
-					heap, job, resume, getter, receiver, None,
-				);
+			import_options::Step::OwnValue { cursor, step } => {
+				drive_own_values_step(heap, job, state, cursor, step)?;
+				return Ok(());
 			}
 			import_options::Step::Uninitialized => {
 				raise_runtime(heap, job, REFERENCE);
@@ -9010,22 +9056,11 @@ fn invoke<C>(
 			job.edges[ACTIVE] = instruction.edges[0];
 		}
 		Outcome::StepPropertyValues(cursor) => {
-			use crate::own_values::Step;
-			let result = match crate::own_values::step(heap, cursor)? {
-				Step::Pending => return Ok(work),
-				Step::ReadGetter { getter, receiver } => {
-					let mut resume = Record::new(Kind::Instruction);
-					resume.data[0] = Op::OwnValueResult as u8;
-					resume.edges[1] = frame;
-					resume.edges[2] = cursor;
-					call_and_resume(heap, job, resume, getter, receiver, None)?;
-					return Ok(work);
-				}
-				Step::Uninitialized => {
-					raise_runtime(heap, job, REFERENCE);
-					return Ok(work);
-				}
-				Step::Done(result) => result,
+			let step = crate::own_values::step(heap, cursor)?;
+			let Some(result) =
+				drive_own_values_step(heap, job, frame, cursor, step)?
+			else {
+				return Ok(work);
 			};
 			job.edges[STACK] =
 				native::push_operand(heap, frame, job.edges[STACK], result);
