@@ -130,7 +130,8 @@ Implement `Math.random()` using xoroshiro128++ initialized from a host-supplied 
 ### First-release exceptions
 
 - Defer `SharedArrayBuffer` and `Atomics`. Ordinary `ArrayBuffer` and typed arrays remain in scope. [ES2025 structured data](https://262.ecma-international.org/16.0/#sec-structured-data)
-- Defer the legacy web compatibility features defined in Annex B. [ES2025 Annex B](https://262.ecma-international.org/16.0/#sec-additional-ecmascript-features-for-web-browsers)
+- Defer the legacy web compatibility features defined in Annex B, except
+  `String.prototype.substr`. [ES2025 Annex B](https://262.ecma-international.org/16.0/#sec-additional-ecmascript-features-for-web-browsers)
 - Defer `Intl` and the ECMA-402 internationalization API. Retain the applicable ECMA-262 behavior of built-ins with locale-sensitive methods. [ECMA-402 specification](https://402.ecma-international.org/)
 
 ## Release validation

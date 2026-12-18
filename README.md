@@ -61,6 +61,8 @@ remaining budget, so a tick has no hard wall-clock deadline. See
 
 Host entries run as strict ES modules. The target is ECMAScript 2025 with
 some exclusions, including `Intl`, shared memory, and legacy web features.
+`String.prototype.substr` is available for compatibility with existing
+packages. The formal Test262 scope still excludes Annex B.
 
 The [recorded Test262 run](docs/test262.md) at `ef74055` passed 37,254 of
 38,501 in-scope cases (96.76%). The report lists exclusions, failures, and

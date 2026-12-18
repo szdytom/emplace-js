@@ -438,8 +438,8 @@ substitution before proceeding to the next indexed property.
 String indexing converts the receiver and position in separate steps.
 The access cursor advances by one UTF-16 code unit per step. `codePointAt`
 checks the following unit when the selected unit begins a surrogate pair.
-`slice` and `substring` convert both positions before copying. `substr`
-is the narrow Annex B compatibility exception: it converts start and
+`slice` and `substring` convert both positions before copying.
+`substr` converts start and
 length in order and derives the selected end from the clamped start and
 nonnegative length. Their range cursor advances through the original
 UTF-16 units as the writer builds the selected substring.
