@@ -6,6 +6,26 @@ and execution protocol come from the pinned suite. [Pinned Test262
 interpretation guide](https://github.com/tc39/test262/blob/6a73fa8f114611269ce4442e8f19a31239cb3827/INTERPRETING.md)
 [ECMAScript 2025](https://262.ecma-international.org/16.0/)
 
+## Standard and extended run (2026-12-18)
+
+At commit `ef74055`, the standard and extended run without exhaustive retries
+passed **37,254 of 38,501 cases (96.76%)**. It used Rust 1.100.0, Node.js
+v24.22.3, and a local extracted archive pinned to the revision in
+`tools/test262.rev` without Git metadata.
+
+| Counted cases | Passed | Known failures | Unverified | Total |
+| --- | ---: | ---: | ---: | ---: |
+| Module | 684 | 0 | 0 | 684 |
+| Strict Script candidates | 36,570 | 863 | 384 | 37,817 |
+| Total | 37,254 | 863 | 384 | 38,501 |
+
+Known failures include the 530 cases that reached a resource limit. Compared
+with `efb2b4d`, 318 Script candidates moved from failure to pass, with no
+regressions. The resource-limited and unverified sets are unchanged. The
+historical release results below, individual TSVs, exhaustive retry table, and
+detailed module, expression, and Script probe sections remain tied to
+`d6cdfc8`.
+
 ## Release results
 
 The release build at interpreter and inventory runner commit `d6cdfc8`
