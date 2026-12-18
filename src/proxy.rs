@@ -4,6 +4,7 @@ use crate::{MemoryError, Value, coercion, object, symbol, text};
 
 const TARGET: usize = 0;
 const HANDLER: usize = 1;
+const PRIVATE_STORE: usize = 2;
 const CALLABLE: u8 = 1;
 const CONSTRUCTABLE: u8 = 2;
 
@@ -123,6 +124,23 @@ pub(crate) fn revoke(heap: &mut Heap<'_>, id: Id) {
 	}
 }
 
+pub(crate) fn private_store(
+	heap: &mut Heap<'_>,
+	proxy: Id,
+	create: bool,
+) -> Result<Id, MemoryError> {
+	let record = heap.read(proxy);
+	if record.edges[PRIVATE_STORE] != Id::NONE || !create {
+		return Ok(record.edges[PRIVATE_STORE]);
+	}
+	heap.require(1)?;
+	let store = object::with_prototype(heap, Id::NONE)?;
+	let mut record = heap.read(proxy);
+	record.edges[PRIVATE_STORE] = store;
+	heap.write(proxy, record);
+	Ok(store)
+}
+
 pub(crate) fn parts(heap: &Heap<'_>, value: Record) -> Option<(Id, Record)> {
 	let proxy = heap.read(value.edges[1]);
 	heap.get(proxy.edges[HANDLER])
@@ -209,7 +227,11 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	match record.kind {
 		Kind::Proxy => {
 			matches!(record.data[0], 0 | 1 | 3)
-				&& record.edges[2..].iter().all(|&edge| edge == Id::NONE)
+				&& record.edges[3..].iter().all(|&edge| edge == Id::NONE)
+				&& (record.edges[PRIVATE_STORE] == Id::NONE
+					|| heap
+						.get(record.edges[PRIVATE_STORE])
+						.is_some_and(|entry| entry.kind == Kind::Object))
 				&& if record.edges[TARGET] == Id::NONE {
 					record.edges[HANDLER] == Id::NONE
 				} else {

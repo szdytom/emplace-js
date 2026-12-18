@@ -80,6 +80,7 @@ const LOOP_CLONES: usize = 24;
 const FOR_IN: usize = 25;
 const FOR_PATTERN: usize = 26;
 const FOR_AWAIT: usize = 27;
+const FOR_TARGET_EXPRESSION: u8 = 2;
 const ENCLOSING_LOOPS: usize = 28;
 const ENCLOSING_ASYNC: usize = 32;
 const FUNCTION_ASYNC: usize = 33;
@@ -802,10 +803,11 @@ enum Task {
 	LabelStart,
 	LabelBody,
 	LabelJump,
+	IterationTarget,
 }
 
 impl Task {
-	const ALL: [Self; 141] = [
+	const ALL: [Self; 142] = [
 		Self::Statements,
 		Self::Statement,
 		Self::ControlStart,
@@ -947,6 +949,7 @@ impl Task {
 		Self::LabelStart,
 		Self::LabelBody,
 		Self::LabelJump,
+		Self::IterationTarget,
 	];
 
 	fn decode(byte: u8) -> Option<Self> {
@@ -1493,6 +1496,61 @@ impl Compiler<'_, '_> {
 			.then_some((binding, following.data[0] == Token::In as u8))
 	}
 
+	fn expression_iteration_target(&self) -> Option<(Id, bool)> {
+		let mut id = self.state.edges[TOKEN];
+		let mut depth = 0u32;
+		let mut started = false;
+		let mut previous_dot = false;
+		while id != Id::NONE {
+			let token = self.heap.read(id);
+			let kind = Token::decode(token.data[0])?;
+			if depth == 0 {
+				if matches!(kind, Token::Semicolon | Token::End) {
+					return None;
+				}
+				if started
+					&& !previous_dot
+					&& (kind == Token::In
+						|| kind == Token::Name
+							&& syntax::keyword(self.heap, token, b"of"))
+				{
+					return Some((id, kind == Token::In));
+				}
+			}
+			match kind {
+				Token::LeftParen | Token::LeftBracket | Token::LeftBrace => {
+					depth += 1;
+				}
+				Token::RightParen | Token::RightBracket | Token::RightBrace => {
+					depth = depth.saturating_sub(1);
+				}
+				_ => {}
+			}
+			if depth == 0 {
+				started = true;
+				previous_dot =
+					matches!(kind, Token::Dot | Token::OptionalChain);
+			}
+			id = token.edges[0];
+		}
+		None
+	}
+
+	fn start_expression_iteration_header(
+		&mut self,
+		id: Id,
+		mut task: Record,
+		head: Id,
+		enumeration: bool,
+	) -> Result<(), MemoryError> {
+		self.heap.require(1)?;
+		task.data[FOR_PATTERN] = FOR_TARGET_EXPRESSION;
+		task.data[FOR_IN] = u8::from(enumeration);
+		task.edges[3] = head;
+		self.replace(id, task, Task::IterationHead, FOR_ITERATION_EXISTING);
+		Ok(())
+	}
+
 	fn start_iteration_header(
 		&mut self,
 		id: Id,
@@ -1608,7 +1666,8 @@ impl Compiler<'_, '_> {
 	) -> Result<(), CompileError> {
 		self.expect(Token::RightParen)?;
 		let lexical = kind >= FOR_ITERATION_LET;
-		let pattern = task.data[FOR_PATTERN] != 0;
+		let expression = task.data[FOR_PATTERN] == FOR_TARGET_EXPRESSION;
+		let pattern = task.data[FOR_PATTERN] == 1;
 		let tracks = self.tracks_completion();
 		self.heap.require(
 			6 + 2 * u32::from(lexical)
@@ -1631,6 +1690,19 @@ impl Compiler<'_, '_> {
 		self.link_labelled_body(task.edges[0], handler);
 		let next = self.append(Op::NextIteration)?;
 		self.set_continue_target(handler, next);
+		if expression {
+			let body_start = self.state.edges[TOKEN];
+			task.edges[1] = next;
+			task.edges[2] = handler;
+			task.edges[3] = name;
+			task.edges[4] = body_start;
+			self.state
+				.set_word(LOOP_DEPTH, self.state.word(LOOP_DEPTH) + 1);
+			self.replace(id, task, Task::IterationTarget, kind);
+			self.state.edges[TOKEN] = name;
+			self.push_expression(0, true)?;
+			return Ok(());
+		}
 		task.edges[2] = if lexical {
 			let scope = self.enter_scope(&mut task)?;
 			let mut open = self.heap.read(scope);
@@ -1664,6 +1736,68 @@ impl Compiler<'_, '_> {
 		}
 		self.push(Task::Statement, 2)?;
 		self.replace(id, task, Task::IterationBody, kind);
+		Ok(())
+	}
+
+	fn finish_iteration_target(
+		&mut self,
+		id: Id,
+		mut task: Record,
+	) -> Result<(), CompileError> {
+		let terminal = self.state.edges[LAST];
+		let reference = self.heap.read(terminal);
+		let offset = self.token().word(4);
+		let tracks = self.tracks_completion();
+		self.heap.require(5 + u32::from(tracks))?;
+		match Op::decode(reference.data[0]) {
+			Some(Op::ResolveName) => {
+				if Self::forbidden_assignment_name(self.heap, reference) {
+					return Err(CompileError::Syntax(offset));
+				}
+				let mut setter = reference;
+				setter.data[0] = Op::SetName as u8;
+				setter.data[OPTIONAL_NAME] = 0;
+				self.heap.write(terminal, setter);
+			}
+			Some(Op::GetProperty) => {
+				self.disable(terminal);
+				let rotate = self.append(Op::RotateBindingInputs)?;
+				let mut instruction = self.heap.read(rotate);
+				instruction.data[BINDING_TARGET_SLOTS] = 1;
+				instruction.data[BINDING_SOURCE_SLOTS] = 1;
+				self.heap.write(rotate, instruction);
+				let mut setter = reference;
+				setter.data[0] = Op::SetProperty as u8;
+				setter.edges[0] = Id::NONE;
+				self.emit_instruction(setter)?;
+			}
+			Some(Op::GetIndex) => {
+				self.disable(terminal);
+				let rotate = self.append(Op::RotateBindingInputs)?;
+				let mut instruction = self.heap.read(rotate);
+				instruction.data[BINDING_TARGET_SLOTS] = 2;
+				instruction.data[BINDING_SOURCE_SLOTS] = 1;
+				self.heap.write(rotate, instruction);
+				let mut setter = Record::new(Kind::Instruction);
+				setter.data[0] = Op::SetIndex as u8;
+				self.emit_instruction(setter)?;
+			}
+			_ => return Err(CompileError::Syntax(offset)),
+		}
+		self.append(Op::Drop)?;
+		let next = task.edges[1];
+		let handler = task.edges[2];
+		let body_start = task.edges[4];
+		self.state.edges[TOKEN] = body_start;
+		task.edges[1] = next;
+		task.edges[2] = Id::NONE;
+		task.edges[3] = handler;
+		task.edges[4] = Id::NONE;
+		if tracks {
+			self.emit_push_completion(false)?;
+		}
+		self.push(Task::Statement, 2)?;
+		self.replace(id, task, Task::IterationBody, FOR_ITERATION_EXISTING);
 		Ok(())
 	}
 
@@ -2159,7 +2293,13 @@ impl Compiler<'_, '_> {
 		initializer.data[CLASS_INITIALIZER_BLOCK] = u8::from(block);
 		if !block {
 			let name = self.heap.read(parent).edges[3];
-			if is_private_token(self.heap, name) {
+			if self.heap.get(name).is_some_and(|token| {
+				token.kind == Kind::Token
+					&& matches!(
+						Token::decode(token.data[0]),
+						Some(Token::Name | Token::PrivateName)
+					)
+			}) {
 				initializer.edges[4] = name;
 			}
 		}
@@ -4420,11 +4560,27 @@ impl Compiler<'_, '_> {
 					enumeration,
 				)?;
 			}
+			Task::ForStart
+				if let Some((separator, enumeration)) =
+					self.expression_iteration_target() =>
+			{
+				if task.data[FOR_AWAIT] != 0 && enumeration {
+					return Err(CompileError::Syntax(token.word(4)));
+				}
+				let head = self.state.edges[TOKEN];
+				self.state.edges[TOKEN] = separator;
+				self.start_expression_iteration_header(
+					id,
+					task,
+					head,
+					enumeration,
+				)?;
+			}
 			Task::ForStart if task.data[FOR_AWAIT] != 0 => {
 				return Err(CompileError::Syntax(token.word(4)));
 			}
 			Task::IterationHead => {
-				let pattern = task.data[FOR_PATTERN] != 0;
+				let pattern = task.data[FOR_PATTERN] == 1;
 				self.heap.require(1 + 2 * u32::from(pattern))?;
 				if !self.iteration_separator(token) {
 					return Err(CompileError::Syntax(token.word(4)));
@@ -4440,6 +4596,7 @@ impl Compiler<'_, '_> {
 				self.push(Task::Expression, 0)?;
 				self.replace(id, task, Task::IterationSource, arg);
 			}
+			Task::IterationTarget => self.finish_iteration_target(id, task)?,
 			Task::IterationSource => {
 				if symbol == Token::Comma && task.data[FOR_IN] != 0 {
 					self.continue_sequence(token)?;
@@ -7483,7 +7640,18 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						&& is(record.edges[3], Kind::Instruction)
 						&& (record.edges[4] == Id::NONE
 							|| record.data[CLASS_INITIALIZER_BLOCK] == 0
-								&& is_private_token(heap, record.edges[4]))
+								&& heap.get(record.edges[4]).is_some_and(
+									|token| {
+										token.kind == Kind::Token
+											&& matches!(
+												Token::decode(token.data[0]),
+												Some(
+													Token::Name
+														| Token::PrivateName
+												)
+											)
+									},
+								))
 						&& record.data[CLASS_INITIALIZER_BLOCK] <= 1
 						&& record.data[ENCLOSING_NO_RETURN] <= 1
 				}
@@ -7570,8 +7738,19 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 										record.edges[4] == Id::NONE
 									}
 							}
+							FOR_TARGET_EXPRESSION => {
+								is(record.edges[3], Kind::Token)
+									&& record.edges[4] == Id::NONE
+							}
 							_ => false,
 						}
+				}
+				Task::IterationTarget => {
+					record.data[1] <= FOR_ITERATION_CONST
+						&& is(record.edges[1], Kind::Instruction)
+						&& is(record.edges[2], Kind::Instruction)
+						&& is(record.edges[3], Kind::Token)
+						&& is(record.edges[4], Kind::Token)
 				}
 				Task::IterationBody => {
 					record.data[1] <= FOR_ITERATION_CONST
@@ -8105,7 +8284,16 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				} else if record.data[0] == Op::AccessorResult as u8 {
 					is(record.edges[1], Kind::Operand)
 				} else if record.data[0] == Op::ClassElementResult as u8 {
-					is(record.edges[1], Kind::ClassElementState)
+					record.data[1] <= 1
+						&& is(record.edges[1], Kind::ClassElementState)
+						&& if record.data[1] == 0 {
+							record.edges[2] == Id::NONE
+						} else {
+							crate::evaluation::valid_stack_slot(
+								heap,
+								record.edges[2],
+							)
+						}
 				} else if record.data[0] == Op::TypedArrayWriteValue as u8 {
 					is(record.edges[1], Kind::TypedArray)
 				} else if record.data[0] == Op::TypedArrayDefinitionValue as u8

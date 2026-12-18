@@ -1705,6 +1705,145 @@ fn updates_preserve_numeric_values_and_targets_across_snapshots() {
 }
 
 #[test]
+fn proxy_receivers_keep_public_define_traps_and_private_class_elements_across_snapshots()
+ {
+	let source = r#"
+		let trace = '';
+		class ProxyBase {
+			constructor() {
+				return new Proxy(this, {
+					defineProperty(target, key, descriptor) {
+						trace += 'd:' + String(key) + ':' + descriptor.value + ':' +
+							descriptor.writable + descriptor.enumerable +
+							descriptor.configurable + ';';
+						return Reflect.defineProperty(target, key, descriptor);
+					},
+					get(target, key) {
+						trace += 'g:' + String(key) + ';';
+						return target[key];
+					},
+				});
+			}
+		}
+		class Test extends ProxyBase {
+			f = 3;
+			#p = 4;
+			#m() { return this.#p + 1; }
+			get #g() { return this.#p; }
+			method() { return this.#m() + this.#g; }
+			setP(value) { this.#p = value; return this.#p; }
+		}
+		const t = new Test();
+		if (t.f !== 3 || t.method() !== 9 || t.setP(5) !== 5 ||
+		    t.method() !== 11 || trace !==
+			'd:f:3:truetruetrue;g:f;g:method;g:setP;g:method;') throw 1;
+		class ThrowingBase {
+			constructor() {
+				return new Proxy(this, {
+					defineProperty() { throw 99; },
+				});
+			}
+		}
+		class Rejected extends ThrowingBase { field = 1; }
+		try { new Rejected(); throw 2; }
+		catch (error) { if (error !== 99) throw error; }
+		class Named {
+			static #field = () => 'Test262';
+			static field = function() { return 42; };
+			static read() { return this.#field; }
+			get #value() { return 7; }
+			set #value(next) { this.saved = next; }
+			check() {
+				this.#value = 5;
+				if (this.saved !== 5 || this.#value !== 7) throw 4;
+				if (this.hasOwnProperty('#value') || '#value' in this) throw 5;
+				return true;
+			}
+		}
+		if (Named.read().name !== '#field' || Named.field.name !== 'field' ||
+		    !new Named().check()) throw 6;
+		class Looping {
+			#field;
+			sum() {
+				let total = 0;
+				for (this.#field of [1, 2, 3]) total += this.#field;
+				for (this.#field in { a: 0 }) total += this.#field.length;
+				return total;
+			}
+		}
+		if (new Looping().sum() !== 7) throw 7;
+		try { Looping.prototype.sum.call({}); throw 8; }
+		catch (error) { if (!(error instanceof TypeError)) throw error; }
+		throw 42;
+	"#;
+	let mut memory = vec![0; 384 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..2500 {
+		let status = interpreter.step(23);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter =
+			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("proxy class element evaluation did not finish");
+}
+
+#[test]
+fn for_in_and_for_of_member_targets_resume_across_snapshots() {
+	let source = r#"
+		let order = '';
+		const holder = {};
+		function receiver() { order += 'r'; return holder; }
+		for (receiver().x of [40, 2]) {}
+		if (holder.x !== 2 || order !== 'rr') throw 1;
+		for (holder.y in { a: null }) {
+			if (holder.y !== 'a') throw 2;
+		}
+		let parenthesized;
+		for ((parenthesized) of [42]) {}
+		if (parenthesized !== 42) throw 3;
+		for ((holder.z) in { b: null }) {
+			if (holder.z !== 'b') throw 4;
+		}
+		throw 42;
+	"#;
+	let mut memory = vec![0; 128 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1500 {
+		let status = interpreter.step(19);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
+			);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter =
+			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("member iteration target evaluation did not finish");
+}
+
+#[test]
 fn updates_require_valid_assignment_targets() {
 	for source in [
 		"++1;",

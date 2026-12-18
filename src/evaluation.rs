@@ -2608,7 +2608,10 @@ fn index_property(
 		return Ok(());
 	}
 	if let Some(key) = PropertyKey::from_operand(heap, index) {
-		if key.is_private(heap) && !object::stores_properties(base) {
+		if key.is_private(heap)
+			&& !object::stores_properties(base)
+			&& base.data[0] != intrinsic::PROXY
+		{
 			raise_runtime(heap, job, TYPE);
 			return Ok(());
 		}
@@ -4937,7 +4940,7 @@ fn object_property(
 	let key = key.into();
 	let private = key.is_private(heap);
 	let input = heap.read(target_id);
-	let (target, receiver) = if input.kind == Kind::SuperReference {
+	let (mut target, receiver) = if input.kind == Kind::SuperReference {
 		let Some(mut target) = object::from_id(heap, input.edges[1]) else {
 			raise_runtime(heap, job, TYPE);
 			return Ok(());
@@ -4947,6 +4950,16 @@ fn object_property(
 	} else {
 		(input, input)
 	};
+	if private && target.data[0] == intrinsic::PROXY {
+		let store = crate::proxy::private_store(heap, target.edges[1], false)?;
+		if store == Id::NONE {
+			raise_runtime(heap, job, TYPE);
+			return Ok(());
+		}
+		let original = target;
+		target = object::ordinary(store);
+		target.edges[0] = original.edges[0];
+	}
 	let frame = job.edges[NATIVE];
 	if heap
 		.get(frame)
@@ -4966,10 +4979,6 @@ fn object_property(
 	let read = matches!(op, Op::GetProperty | Op::GetIndex);
 	let assignment = matches!(op, Op::SetProperty | Op::SetIndex);
 	if (read || assignment) && target.data[0] == intrinsic::PROXY {
-		if private {
-			raise_runtime(heap, job, TYPE);
-			return Ok(());
-		}
 		let input = heap.read(job.edges[STACK]);
 		let key = if op == Op::GetIndex {
 			input
@@ -5203,7 +5212,7 @@ fn object_property(
 					heap,
 					job,
 					setter,
-					target,
+					receiver,
 					value,
 					instruction.edges[0],
 				);
@@ -6533,6 +6542,75 @@ fn queue_class_element(
 	Ok(())
 }
 
+fn class_field_key_record(
+	heap: &mut Heap<'_>,
+	key: Id,
+) -> Result<Option<Record>, MemoryError> {
+	let record = heap.read(key);
+	match record.kind {
+		Kind::Operand
+			if matches!(
+				record.data[0],
+				intrinsic::TEXT | intrinsic::SYMBOL
+			) =>
+		{
+			Ok(Some(record))
+		}
+		Kind::Instruction if record.data[0] == Op::AddClassField as u8 => {
+			let name = crate::linking::Name::from_instruction(record);
+			let builder = text::copy_name(heap, name)?;
+			loop {
+				match text::step(heap, builder)? {
+					text::Build::Running => {}
+					text::Build::Done(text) => {
+						return Ok(Some(text::operand(text)));
+					}
+					text::Build::Invalid => return Ok(None),
+				}
+			}
+		}
+		_ => Ok(None),
+	}
+}
+
+fn start_class_proxy_field(
+	heap: &mut Heap<'_>,
+	job: &mut Record,
+	frame: Id,
+	receiver: Record,
+	key: Id,
+	value: Record,
+) -> Result<(), MemoryError> {
+	let Some(key) = class_field_key_record(heap, key)? else {
+		raise_runtime(heap, job, TYPE);
+		return Ok(());
+	};
+	let descriptor =
+		object::descriptor_object(heap, value, object::DATA_ATTRIBUTES)?;
+	heap.require(8)?;
+	let old_stack = job.edges[STACK];
+	let mut scratch = Record::new(Kind::Operand);
+	scratch.edges[0] = old_stack;
+	let scratch = heap.allocate(scratch)?;
+	let mut resume = Record::new(Kind::Instruction);
+	resume.data[0] = Op::ClassElementResult as u8;
+	resume.data[1] = 1;
+	resume.edges[0] = job.edges[ACTIVE];
+	resume.edges[1] = frame;
+	resume.edges[2] = old_stack;
+	let resume = heap.allocate(resume)?;
+	let definition =
+		crate::proxy::define::start(heap, receiver, key, descriptor, false)?;
+	let mut proxy = Record::new(Kind::Instruction);
+	proxy.data[0] = Op::ProxyDefine as u8;
+	proxy.edges[0] = resume;
+	proxy.edges[2] = definition;
+	job.edges[ACTIVE] = heap.allocate(proxy)?;
+	job.edges[STACK] = scratch;
+	job.edges[NATIVE] = Id::NONE;
+	Ok(())
+}
+
 fn initialize_class_elements(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
@@ -6555,14 +6633,18 @@ fn initialize_class_elements(
 	}
 	let mut state = heap.read(frame);
 	if let Some(method) = heap.get(state.edges[3]) {
-		if !object::stores_properties(receiver) {
+		let owner = if receiver.data[0] == intrinsic::PROXY {
+			crate::proxy::private_store(heap, receiver_id, true)?
+		} else if object::stores_properties(receiver) {
+			receiver_id
+		} else {
 			raise_runtime(heap, job, TYPE);
 			return Ok(());
-		}
+		};
 		let search = state.edges[4];
 		let key = object::property_key(method);
 		if search == Id::NONE {
-			state.edges[4] = object::prepare_search(heap, receiver_id, false)?;
+			state.edges[4] = object::prepare_search(heap, owner, false)?;
 		} else {
 			match object::search(heap, search, key)? {
 				object::Search::Proxy(_) => unreachable!(),
@@ -6578,7 +6660,7 @@ fn initialize_class_elements(
 			if let Some(accessor) = object::accessor(method) {
 				object::set_accessor_property(
 					heap,
-					receiver_id,
+					owner,
 					Id::NONE,
 					key,
 					accessor,
@@ -6587,7 +6669,7 @@ fn initialize_class_elements(
 			} else {
 				object::set_data_property(
 					heap,
-					receiver_id,
+					owner,
 					Id::NONE,
 					key,
 					object::operand(method),
@@ -6617,22 +6699,41 @@ fn initialize_class_elements(
 		return call_and_resume(heap, job, resume, initializer, receiver, None);
 	}
 	if key != Id::NONE {
-		use crate::property_definition::{self, Step};
-		let definition = state.edges[2];
-		if definition == Id::NONE {
-			if !object::stores_properties(receiver) {
+		use crate::property_definition::Step;
+		let private = crate::class::field_key(heap, heap.read(key))
+			.is_some_and(|key| key.is_private(heap));
+		let value = heap
+			.get(state.edges[1])
+			.unwrap_or_else(|| Record::new(Kind::Operand));
+		if !private && receiver.data[0] == intrinsic::PROXY {
+			return start_class_proxy_field(
+				heap, job, frame, receiver, key, value,
+			);
+		}
+		let target = if private {
+			if receiver.data[0] == intrinsic::PROXY {
+				crate::proxy::private_store(heap, receiver_id, true)?
+			} else if object::stores_properties(receiver) {
+				receiver_id
+			} else {
 				raise_runtime(heap, job, TYPE);
 				return Ok(());
 			}
-			let value = heap
-				.get(state.edges[1])
-				.unwrap_or_else(|| Record::new(Kind::Operand));
-			state.edges[2] =
-				property_definition::start_data(heap, receiver_id, key, value)?;
+		} else if object::stores_properties(receiver) {
+			receiver_id
+		} else {
+			raise_runtime(heap, job, TYPE);
+			return Ok(());
+		};
+		let definition = state.edges[2];
+		if definition == Id::NONE {
+			state.edges[2] = crate::property_definition::start_data(
+				heap, target, key, value,
+			)?;
 			heap.write(frame, state);
 			return Ok(());
 		}
-		match property_definition::step(heap, definition)? {
+		match crate::property_definition::step(heap, definition)? {
 			Step::Pending => return Ok(()),
 			Step::Done(true) => {}
 			Step::ConvertNumber { cursor, value } => {
@@ -7162,6 +7263,20 @@ pub(crate) fn has_property(
 	let owner = intrinsic::materialize_method_owner(heap, owner)?;
 	let property_key = PropertyKey::from_operand(heap, key).unwrap();
 	let own = own || property_key.is_private(heap);
+	if property_key.is_private(heap) && owner.data[0] == intrinsic::PROXY {
+		let store = crate::proxy::private_store(heap, owner.edges[1], false)?;
+		if store == Id::NONE {
+			return Ok(Absent);
+		}
+		return has_property(
+			heap,
+			object::ordinary(store),
+			key,
+			cursor,
+			true,
+			describe,
+		);
+	}
 	let name = property_key.name();
 	let target = owner.edges[1];
 	if !own && owner.data[0] == intrinsic::PROXY {
@@ -15898,10 +16013,20 @@ fn execute(
 		Op::ClassElementResult => {
 			let frame = instruction.edges[1];
 			let mut state = heap.read(frame);
-			state.edges[1] = job.edges[STACK];
-			job.edges[STACK] = heap.read(state.edges[1]).edges[0];
-			job.edges[NATIVE] = frame;
-			heap.write(frame, state);
+			if instruction.data[1] != 0 {
+				job.edges[STACK] = instruction.edges[2];
+				if let Some(field) = heap.get(state.edges[0]) {
+					state.edges[0] = crate::class::element_parts(field).0;
+					state.edges[1..].fill(Id::NONE);
+				}
+				job.edges[NATIVE] = frame;
+				heap.write(frame, state);
+			} else {
+				state.edges[1] = job.edges[STACK];
+				job.edges[STACK] = heap.read(state.edges[1]).edges[0];
+				job.edges[NATIVE] = frame;
+				heap.write(frame, state);
+			}
 		}
 		Op::BindSuperReceiver => {
 			let receiver = current_receiver(heap, job);

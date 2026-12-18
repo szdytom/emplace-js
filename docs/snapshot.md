@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 287 |
+| 8 | 4 | Format version, currently 288 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -41,8 +41,8 @@ All payload integers are unsigned unless otherwise specified.
 | 7 | Lexer | Input cursor, first token, last token, token start cursor, first significant decimal digit cursor or identifier text builder | Lexer state. Identifier modes retain a builder when an escaped name or a raw astral code point needs normalization. Byte 35 marks a private identifier in progress. RegExp literal modes 22 through 26 scan the body, character class, escapes, and flags. While scanning flags the last reference and byte 16 locate the flag span, with the body byte length at 12. |
 | 8 | Token | Next token, source cursor, matching closing delimiter if known, enclosing unmatched delimiter for an opener, current unmatched delimiter on the latest lexer token | Token state. Byte 3 records whether the identifier contains a Unicode escape. The cursor and length point to the decoded WTF-8 name when needed. A private identifier includes its leading `#`. Byte 12 records the lexical context for slash disambiguation. A RegExp literal uses its third reference and byte 13 for the flags span and stores the pattern byte length at 24. A decoded module name has no next token and its source cursor points into the decoded WTF-8 name or at the opening quote for an empty name. |
 | 9 | Compiler | Current token, first instruction, last instruction, top task, compiler context | 32-bit function, finally, loop, and switch nesting depths at 0, 4, 8, and 20, function context flags at 15, static block return restriction at 16 |
-| 10 | Compiler task | Next task and task-specific references | Task state. Label handling stores a name comparison, target instruction, label token, and enclosing task cursor in the second through fifth references. Object literal tasks record seen and current non-computed `__proto__` forms in byte 3. |
-| 11 | Instruction | Next instruction, opcode-specific target, lexical code owner or export aliases, persistent module environment, compiler block metadata or cached import.meta object | Opcode at 0, value or call metadata, generator function entry flag for `OpenScope` at 1, function context flags for `Call` at 2, private key flag for `GetIndex` at 3, dynamic function arity for `OpenScope` at 20 |
+| 10 | Compiler task | Next task and task-specific references | Task state. Label handling stores a name comparison, target instruction, label token, and enclosing task cursor in the second through fifth references. Object literal tasks record seen and current non-computed `__proto__` forms in byte 3. An iteration target stores its next and handler instructions, then the target-expression head token and body-start token in the second through fifth references. |
+| 11 | Instruction | Next instruction, opcode-specific target, lexical code owner or export aliases, persistent module environment, compiler block metadata or cached import.meta object | Opcode at 0, value or call metadata, generator function entry flag for `OpenScope` at 1, function context flags for `Call` at 2, private key flag for `GetIndex` at 3, dynamic function arity for `OpenScope` at 20, proxy class-element resume flag for `ClassElementResult` at 1 with the saved operand stack in the third reference |
 | 12 | Evaluation | Code instance, active phase, operand stack, JavaScript activation, native frame or completion operand | Phase at 0, memory recovery phase at 1, async job flag at 2, exception or await state at 3, error offset at 4 or thrown value, dependency task slot at 16, pending dependency and completion flags at 20 and 21, dependency revision at 24 |
 | 13 | Operand | Next operand, referenced value, optional method receiver | Value or callable. Built-in callable codes are 16-bit identifiers with their low byte at 1 and high byte at 4. Byte 2 marks direct eval and byte 3 holds an optional subtype. |
 | 14 | Global name | Next name, name source, optional object | Global binding state |
@@ -257,7 +257,7 @@ All payload integers are unsigned unless otherwise specified.
 | 223 | RegExp Unicode set string unit | Optional next code point | 32-bit code point at 4 |
 | 224 | RegExp Unicode set candidate | Candidate endpoint, optional set match frame, optional control frame saved while backtracking | Input scan, membership test, or match phase at 0 |
 | 225 | RegExp Unicode set endpoint | Previous endpoint, input chunk | Input chunk offset at 0, 32-bit code point count at 4, consumed UTF-16 code unit count at 8, last code point at 12, and optional Unicode property trie node at 16 |
-| 226 | Proxy | Target and handler operands, both absent after revocation | Callable and constructable flags at 0 |
+| 226 | Proxy | Target and handler operands, both absent after revocation, optional private property store | Callable and constructable flags at 0 |
 | 227 | Proxy revoker | Optional proxy retained until revocation | |
 | 228 | Proxy property read | Target, property key, receiver, optional trap result | Attach receiver flag at 0 |
 | 229 | Proxy invocation | Target operand, optional call receiver or construction target, next argument, optional trap argument array | Construction flag at 0 |
@@ -867,8 +867,11 @@ nested classes. Static private methods are installed on the constructor
 before static fields and blocks run.
 For an instance, construction installs the saved methods and accessors
 before proceeding to the fields. Private elements use internal keys
-in the receiver's own property list. Property enumeration and integrity
-checks skip these keys.
+in the receiver's own property list. A Proxy receiver keeps its private
+elements in the optional private property store in its third reference,
+so proxy handlers do not observe them. Public fields defined on a Proxy
+invoke its define trap through the property definition continuation.
+Property enumeration and integrity checks skip private keys.
 
 ## Regular expressions
 
