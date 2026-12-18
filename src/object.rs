@@ -1090,25 +1090,6 @@ pub(crate) fn data_view_constructor(
 	Ok(constructor)
 }
 
-pub(crate) fn weak_constructor(
-	heap: &mut Heap<'_>,
-	builtin: intrinsic::Builtin,
-	name: &str,
-) -> Result<Id, MemoryError> {
-	let existing = find_builtin(heap, builtin, 0);
-	if existing != Id::NONE {
-		return Ok(existing);
-	}
-	let function = function_prototype_intrinsic(heap)?;
-	let parent = object_prototype(heap)?;
-	heap.require(builtin_slots(heap) + 40)?;
-	let prototype = with_prototype(heap, parent)?;
-	let constructor = allocate_builtin(heap, builtin, 0, function, prototype)?;
-	define_constructor_properties(heap, constructor, prototype, name, 1.0)?;
-	publish_builtin(heap, constructor)?;
-	Ok(constructor)
-}
-
 pub(crate) fn array_buffer_prototype(
 	heap: &mut Heap<'_>,
 ) -> Result<Id, MemoryError> {
@@ -2258,9 +2239,7 @@ fn valid_constructor_variant(record: Record) -> bool {
 			| Builtin::Object
 			| Builtin::String
 			| Builtin::Symbol
-			| Builtin::DataView
-			| Builtin::WeakRef
-			| Builtin::FinalizationRegistry,
+			| Builtin::DataView,
 		) => variant == 0,
 		_ => false,
 	}

@@ -1380,16 +1380,6 @@ fn materialize_value(
 		Some(Builtin::String) if full => object::string_constructor(heap)?,
 		Some(Builtin::Symbol) if full => crate::symbol::constructor(heap)?,
 		Some(Builtin::DataView) if full => object::data_view_constructor(heap)?,
-		Some(Builtin::WeakRef) if full => {
-			object::weak_constructor(heap, Builtin::WeakRef, "WeakRef")?
-		}
-		Some(Builtin::FinalizationRegistry) if full => {
-			object::weak_constructor(
-				heap,
-				Builtin::FinalizationRegistry,
-				"FinalizationRegistry",
-			)?
-		}
 		Some(Builtin::Iterator) => {
 			crate::iterator_constructor::constructor(heap)?
 		}
