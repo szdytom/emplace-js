@@ -821,3 +821,64 @@ fn logical_and_conditional_expressions_only_evaluate_selected_operands() {
 		);
 	}
 }
+
+#[test]
+fn primitive_property_assignment_forwards_to_proxy_prototypes_and_resumes() {
+	let source = r#"
+		let threw = false;
+		try { 2n.extra = 0; } catch (error) { threw = error instanceof TypeError; }
+		if (!threw) throw 7;
+		function attach(prototype, expected, label) {
+			let calls = 0;
+			const spy = new Proxy({}, {
+				set(_target, key, value, receiver) {
+					if (key !== 'test262' || value !== null || receiver !== expected) throw 1;
+					calls++;
+					return true;
+				},
+			});
+			Object.setPrototypeOf(prototype, spy);
+			return () => { if (calls !== 1) throw label; };
+		}
+		const symbol = Symbol();
+		let check = attach(Number.prototype, 0, 2);
+		0..test262 = null;
+		check();
+		check = attach(String.prototype, '', 3);
+		''.test262 = null;
+		check();
+		check = attach(Boolean.prototype, true, 4);
+		true.test262 = null;
+		check();
+		check = attach(Symbol.prototype, symbol, 5);
+		symbol.test262 = null;
+		check();
+		check = attach(BigInt.prototype, 1n, 6);
+		1n.test262 = null;
+		check();
+		throw 42;
+	"#;
+	let mut memory = vec![0; 384 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..1600 {
+		let status = interpreter.step(13);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
+				"boundary {boundary}"
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("primitive property assignment did not finish");
+}

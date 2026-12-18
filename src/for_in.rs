@@ -151,8 +151,14 @@ pub(crate) fn step(
 			match object::search(heap, cursor, name)? {
 				object::Search::Proxy(_) => unreachable!(),
 				object::Search::Pending => return Ok(Step::Pending),
-				object::Search::Found(_) => state.edges[KEYS] = next,
-				object::Search::Missing => state.data[PHASE] = VISIT,
+				object::Search::Found(_)
+				| object::Search::ArrayLength(_)
+				| object::Search::TypedElement(_, _) => {
+					state.edges[KEYS] = next;
+				}
+				object::Search::Missing | object::Search::TypedInvalid(_) => {
+					state.data[PHASE] = VISIT;
+				}
 			}
 			state.edges[LOOKUP] = Id::NONE;
 		}
@@ -188,7 +194,7 @@ pub(crate) fn step(
 			return Ok(Step::Pending);
 		}
 		PropertyPresence::Uninitialized => return Ok(Step::Uninitialized),
-		PropertyPresence::Absent => false,
+		PropertyPresence::Absent | PropertyPresence::TypedInvalid(_) => false,
 		PropertyPresence::Present(_, flags) => {
 			let enumerable = flags & object::ENUMERABLE != 0;
 			heap.require(1 + u32::from(enumerable))?;

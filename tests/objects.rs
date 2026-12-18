@@ -4895,3 +4895,61 @@ fn object_literal_duplicate_proto_properties_are_early_syntax_errors() {
 		);
 	}
 }
+
+#[test]
+fn nested_proxy_forwarding_resumes_inherited_lengths_and_function_prototypes() {
+	let source = r#"
+		const stringTarget = new Proxy(new String('str'), {});
+		const stringProxy = new Proxy(stringTarget, {});
+		const zero = Object.getOwnPropertyDescriptor(stringProxy, '0');
+		const length = Object.getOwnPropertyDescriptor(stringProxy, 'length');
+		if (!zero || zero.value !== 's' || zero.writable ||
+		    !zero.enumerable || zero.configurable) throw 1;
+		if (!length || length.value !== 3 || length.writable ||
+		    length.enumerable || length.configurable) throw 2;
+		function Original(a, b) {}
+		const functionTarget = new Proxy(Original, {});
+		const functionProxy = new Proxy(functionTarget, {set: undefined});
+		const prototype = Object.getOwnPropertyDescriptor(functionProxy, 'prototype');
+		if (!prototype || typeof prototype.value !== 'object' || !prototype.writable ||
+		    prototype.enumerable || prototype.configurable) throw 3;
+		if (!Reflect.set(functionProxy, 'prototype', null) || Original.prototype !== null) throw 4;
+		if (Reflect.set(functionProxy, 'length', 2)) throw 5;
+		const arrayTarget = new Proxy(Object.create(Array.prototype), {});
+		const arrayProxy = new Proxy(arrayTarget, {});
+		if ('missing' in arrayProxy || !('length' in arrayProxy) ||
+		    !Reflect.has(arrayProxy, 'length') || ('length' in Object.create(Array.prototype)) !== true) throw 6;
+		let calls = 0;
+		const inner = new Proxy({}, {
+			set(_target, key) { calls++; return key === 'foo'; },
+		});
+		const outer = new Proxy(inner, {set: undefined});
+		if (!Reflect.set(Object.create(outer), 'foo', 1) || calls !== 1) throw 7;
+		if (Reflect.set(outer, 'bar', 2) || calls !== 2) throw 8;
+		if (!Reflect.set(outer, 'foo', 3) || calls !== 3) throw 9;
+		throw 42;
+	"#;
+	let mut memory = vec![0; 384 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..2400 {
+		let status = interpreter.step(17);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
+				"boundary {boundary}"
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("nested proxy forwarding did not finish");
+}

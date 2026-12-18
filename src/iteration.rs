@@ -223,7 +223,10 @@ pub(crate) fn step(
 					object::Search::Found(property) => {
 						Some(heap.read(property))
 					}
-					object::Search::Missing => None,
+					object::Search::Missing
+					| object::Search::ArrayLength(_)
+					| object::Search::TypedElement(_, _)
+					| object::Search::TypedInvalid(_) => None,
 				}
 			} else if object::array_index_prototype(heap, source) != Id::NONE {
 				entry.edges[LOOKUP] =

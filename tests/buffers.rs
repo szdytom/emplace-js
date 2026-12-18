@@ -2501,3 +2501,123 @@ fn typed_array_to_locale_string_checks_receiver_and_uses_internal_length() {
 		StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0)))
 	);
 }
+
+#[test]
+fn typed_array_set_observes_receivers_and_rejects_invalid_numeric_indices() {
+	let source = r#"
+		function checkNumber() {
+			let calls = 0;
+			const value = {valueOf() { calls++; return 7; }};
+			const TA = Uint8Array;
+			Object.defineProperty(TA.prototype, 0, {
+				get() { throw 1; },
+				set() { throw 2; },
+				configurable: true,
+			});
+			let target = new TA([0]);
+			let receiver = Object.create(target);
+			receiver[0] = value;
+			if (calls !== 0 || target[0] !== 0 || receiver[0] !== value) throw 3;
+			target = new TA([0]);
+			receiver = new Proxy(Object.create(target), {
+				defineProperty(object, key, descriptor) {
+					Object.defineProperty(object, key, descriptor);
+					return true;
+				},
+			});
+			receiver[0] = value;
+			if (calls !== 0 || target[0] !== 0 || receiver[0] !== value) throw 4;
+			target = new TA([0]);
+			receiver = Object.preventExtensions(Object.create(target));
+			let threw = false;
+			try { receiver[0] = value; } catch (error) { threw = error instanceof TypeError; }
+			if (!threw || calls !== 0 || receiver.hasOwnProperty(0)) throw 5;
+			target = new TA([0]);
+			receiver = Object.setPrototypeOf([], target);
+			receiver[0] = value;
+			if (calls !== 0 || receiver[0] !== value || receiver.length !== 1 || target[0] !== 0) throw 6;
+			target = new TA([0]);
+			receiver = Object.setPrototypeOf([], target);
+			receiver[1] = value;
+			if (calls !== 0 || receiver.hasOwnProperty(1) || receiver.length !== 0) throw 7;
+			target = new TA([0]);
+			receiver = Object.setPrototypeOf(new String(''), target);
+			receiver[0] = value;
+			if (calls !== 0 || receiver[0] !== value || target[0] !== 0) throw 8;
+			target = new TA([0]);
+			receiver = Object.setPrototypeOf(new String(''), target);
+			receiver[1] = value;
+			if (calls !== 0 || receiver.hasOwnProperty(1)) throw 9;
+			Object.defineProperty(TA.prototype, 1.5, {
+				get() { throw 10; },
+				set() { throw 11; },
+				configurable: true,
+			});
+			target = new TA([0]);
+			receiver = Object.create(target);
+			receiver[1.5] = value;
+			if (calls !== 0 || receiver.hasOwnProperty(1.5)) throw 12;
+			if (!delete TA.prototype[1.5]) throw 13;
+			delete TA.prototype[0];
+		}
+		function checkBigInt() {
+			let calls = 0;
+			const value = {valueOf() { calls++; return 2n; }};
+			const TA = BigInt64Array;
+			Object.defineProperty(TA.prototype, 0, {
+				get() { throw 20; },
+				set() { throw 21; },
+				configurable: true,
+			});
+			const target = new TA([0n]);
+			const receiver = Object.create(target);
+			receiver[0] = value;
+			if (calls !== 0 || target[0] !== 0n || receiver[0] !== value) throw 22;
+			const invalid = new TA([0n]);
+			const invalidReceiver = Object.setPrototypeOf([], invalid);
+			invalidReceiver[1] = value;
+			if (calls !== 0 || invalidReceiver.hasOwnProperty(1) || invalidReceiver.length !== 0) throw 23;
+			delete TA.prototype[0];
+		}
+		checkNumber();
+		checkBigInt();
+		let conversions = 0;
+		const box = {valueOf() { conversions++; return 1; }};
+		const view = new Int32Array(10);
+		if (!Reflect.set(Object.create(view), 100, box, view) || conversions !== 1) throw 30;
+		let skipped = 0;
+		const skippedBox = {valueOf() { skipped++; return 1; }};
+		const source = new Uint8Array([0]);
+		const plain = {};
+		if (!Reflect.set(source, 5, skippedBox, plain) || skipped !== 0 ||
+		    plain.hasOwnProperty(5) || !Reflect.set(source, '1.5', skippedBox, plain) ||
+		    skipped !== 0 || plain.hasOwnProperty('1.5')) throw 31;
+		let direct = 0;
+		const directBox = {valueOf() { direct++; return 7; }};
+		if (!Reflect.set(source, 5, directBox, source) || direct !== 1) throw 32;
+		throw 42;
+	"#;
+	let mut memory = vec![0; 512 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..3200 {
+		let status = interpreter.step(19);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
+				"boundary {boundary}"
+			);
+			return;
+		}
+		let mut snapshot = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut snapshot).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter = Interpreter::restore(&mut memory, &snapshot)
+			.unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("typed array receiver writes did not finish");
+}

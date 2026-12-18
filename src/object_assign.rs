@@ -151,11 +151,13 @@ fn exclude_key(
 	match object::search(heap, cursor, key)? {
 		object::Search::Proxy(_) => unreachable!(),
 		object::Search::Pending => {}
-		object::Search::Found(_) => {
+		object::Search::Found(_)
+		| object::Search::ArrayLength(_)
+		| object::Search::TypedElement(_, _) => {
 			state.edges[KEYS] = next;
 			state.edges[LOOKUP] = Id::NONE;
 		}
-		object::Search::Missing => {
+		object::Search::Missing | object::Search::TypedInvalid(_) => {
 			state.edges[LOOKUP] = Id::NONE;
 			state.data[0] = READ;
 		}

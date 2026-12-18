@@ -302,6 +302,9 @@ fn read_options(
 					return Ok(Step::Invalid);
 				}
 			}
+			object::Search::ArrayLength(_)
+			| object::Search::TypedElement(_, _)
+			| object::Search::TypedInvalid(_) => unreachable!(),
 		}
 		return Ok(Step::Pending);
 	}
@@ -347,7 +350,7 @@ fn read_options(
 			&& lexical::has_own_prototype(heap.read(target))
 			&& key.matches(heap, b"prototype")
 		{
-			return Ok(Step::Invalid);
+			return check_function_prototype(heap, state, target);
 		}
 		if kind == Kind::Array {
 			if key.matches(heap, b"length") {
@@ -455,6 +458,39 @@ fn write_typed_index(
 			Step::Pending
 		},
 	)
+}
+
+fn check_function_prototype(
+	heap: &mut Heap<'_>,
+	state: &mut Record,
+	target: Id,
+) -> Result<Step, MemoryError> {
+	let writable = lexical::prototype_writable(heap.read(target));
+	let fields = state.data[PRESENT];
+	let attributes = state.data[ATTRIBUTES];
+	if fields & ACCESSOR_FIELDS != 0
+		|| fields & object::CONFIGURABLE != 0
+			&& attributes & object::CONFIGURABLE != 0
+		|| fields & object::ENUMERABLE != 0
+			&& attributes & object::ENUMERABLE != 0
+	{
+		return Ok(Step::Done(false));
+	}
+	if fields & object::WRITABLE != 0
+		&& (attributes & object::WRITABLE != 0) != writable
+	{
+		return Ok(Step::Done(false));
+	}
+	if fields & HAS_VALUE != 0 {
+		let value = heap.read(state.edges[NEW_VALUE]);
+		let current = object::function_prototype(heap, target)?;
+		if writable {
+			object::assign_function_prototype(heap, target, value)?;
+		} else if !evaluation::same_value(&current, &value) {
+			return Ok(Step::Done(false));
+		}
+	}
+	Ok(Step::Done(true))
 }
 
 fn check_string_property(
@@ -614,7 +650,10 @@ fn check_ordinary(
 	let cursor = state.edges[CURSOR];
 	let private = key.is_private(heap);
 	let property = match object::search(heap, cursor, key)? {
-		object::Search::Proxy(_) => unreachable!(),
+		object::Search::Proxy(_)
+		| object::Search::ArrayLength(_)
+		| object::Search::TypedElement(_, _)
+		| object::Search::TypedInvalid(_) => unreachable!(),
 		object::Search::Pending => return Ok(Step::Pending),
 		object::Search::Missing
 			if !private

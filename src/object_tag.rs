@@ -137,6 +137,9 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 					}
 					store_tag(heap, &mut state, object::operand(property))?;
 				}
+				object::Search::ArrayLength(_)
+				| object::Search::TypedElement(_, _)
+				| object::Search::TypedInvalid(_) => unreachable!(),
 			}
 		}
 		WRITE => {

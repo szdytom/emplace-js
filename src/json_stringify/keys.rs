@@ -86,8 +86,11 @@ pub(super) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 				match object::search(heap, cursor, name)? {
 					object::Search::Proxy(_) => unreachable!(),
 					object::Search::Pending => return Ok(Step::Pending),
-					object::Search::Found(_) => {}
-					object::Search::Missing => {
+					object::Search::Found(_)
+					| object::Search::ArrayLength(_)
+					| object::Search::TypedElement(_, _) => {}
+					object::Search::Missing
+					| object::Search::TypedInvalid(_) => {
 						heap.require(2)?;
 						object::set_property(
 							heap,

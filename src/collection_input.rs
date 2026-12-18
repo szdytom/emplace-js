@@ -127,7 +127,10 @@ fn put_property(
 		object::Search::Proxy(_) => unreachable!(),
 		object::Search::Pending => return Ok(Step::Pending),
 		object::Search::Found(property) => property,
-		object::Search::Missing => Id::NONE,
+		object::Search::Missing
+		| object::Search::ArrayLength(_)
+		| object::Search::TypedElement(_, _)
+		| object::Search::TypedInvalid(_) => Id::NONE,
 	};
 	let value = heap.read(state.edges[ENTRY]);
 	object::set_data_property(

@@ -141,6 +141,9 @@ pub(crate) enum Search {
 	Found(Id),
 	Proxy(Id),
 	Missing,
+	ArrayLength(Id),
+	TypedElement(Id, u32),
+	TypedInvalid(Id),
 }
 
 #[derive(Clone, Copy)]
@@ -2364,6 +2367,25 @@ pub(crate) fn search(
 ) -> Result<Search, MemoryError> {
 	let mut search = heap.read(id);
 	let key = key.into();
+	let owner = search.edges[PROTOTYPE_OWNER];
+	if let Some(record) = heap.get(owner)
+		&& let Some(name) = key.name()
+	{
+		if record.kind == Kind::Array && key.matches(heap, b"length") {
+			return Ok(Search::ArrayLength(owner));
+		}
+		if record.kind == Kind::TypedArray
+			&& crate::text::canonical_numeric_name(heap, name)
+		{
+			let index = crate::text::index_name(heap, name).filter(|&index| {
+				index < crate::buffer::element_count(heap, record)
+			});
+			return Ok(match index {
+				Some(index) => Search::TypedElement(owner, index),
+				None => Search::TypedInvalid(owner),
+			});
+		}
+	}
 	if search.data[0] == ARRAY_ELEMENTS {
 		if let Some(index) = key
 			.name()

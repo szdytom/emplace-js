@@ -257,7 +257,8 @@ fn find_method(
 					read_method(heap, state, receiver, value)
 				}
 				PropertyPresence::Uninitialized => Step::Uninitialized,
-				PropertyPresence::Absent => {
+				PropertyPresence::Absent
+				| PropertyPresence::TypedInvalid(_) => {
 					next_method(state);
 					Step::Pending
 				}
@@ -301,7 +302,10 @@ fn find_method(
 		object::Search::Found(id) => {
 			read_method(heap, state, receiver, heap.read(id))
 		}
-		object::Search::Missing => {
+		object::Search::Missing
+		| object::Search::ArrayLength(_)
+		| object::Search::TypedElement(_, _)
+		| object::Search::TypedInvalid(_) => {
 			next_method(state);
 			Step::Pending
 		}

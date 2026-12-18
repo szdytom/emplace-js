@@ -1802,8 +1802,12 @@ fn advance<C>(
 					|| op == Op::SetProperty
 						&& (matches!(
 							target.data[0],
-							intrinsic::BIGINT | intrinsic::PROXY
-						) || crate::boolean::primitive(target).is_some())
+							intrinsic::TEXT
+								| intrinsic::SYMBOL
+								| intrinsic::BIGINT
+								| intrinsic::PROXY
+						) || crate::number::primitive(target).is_some()
+							|| crate::boolean::primitive(target).is_some())
 				{
 					object_property(
 						heap,
@@ -4359,6 +4363,20 @@ fn array_index(
 		Record::new(Kind::Operand)
 	};
 	let frame = job.edges[NATIVE];
+	if heap
+		.get(frame)
+		.is_some_and(|record| record.kind == Kind::ByteAccess)
+	{
+		let Some(mut value) = crate::buffer::access_element(heap, frame, None)?
+		else {
+			return Ok(());
+		};
+		value.edges[0] = base.edges[0];
+		heap.write(top, value);
+		job.edges[ACTIVE] = next;
+		job.edges[NATIVE] = Id::NONE;
+		return Ok(());
+	}
 	if frame == Id::NONE {
 		if let Some(index) = text::index_key(heap, index) {
 			job.edges[NATIVE] =
@@ -4396,7 +4414,42 @@ fn array_index(
 					object::Search::Found(property) => {
 						Some(heap.read(property))
 					}
-					object::Search::Missing => None,
+					object::Search::ArrayLength(array) => {
+						let mut result = if write {
+							value
+						} else {
+							array::length_operand(heap, array)
+						};
+						result.edges[0] = base.edges[0];
+						heap.write(top, result);
+						job.edges[ACTIVE] = next;
+						job.edges[NATIVE] = Id::NONE;
+						return Ok(());
+					}
+					object::Search::TypedElement(view, index) => {
+						if write {
+							None
+						} else {
+							let mut key = Record::new(Kind::Operand);
+							Value::Number(f64::from(index)).encode(&mut key);
+							let access =
+								crate::buffer::start_access(heap, view, key)?;
+							if access != Id::NONE {
+								job.edges[NATIVE] = access;
+								return Ok(());
+							}
+							None
+						}
+					}
+					object::Search::TypedInvalid(_) if write => {
+						value.edges[0] = base.edges[0];
+						heap.write(top, value);
+						job.edges[ACTIVE] = next;
+						job.edges[NATIVE] = Id::NONE;
+						return Ok(());
+					}
+					object::Search::Missing
+					| object::Search::TypedInvalid(_) => None,
 				}
 			}
 		};
@@ -4895,6 +4948,21 @@ fn object_property(
 		(input, input)
 	};
 	let frame = job.edges[NATIVE];
+	if heap
+		.get(frame)
+		.is_some_and(|record| record.kind == Kind::ByteAccess)
+	{
+		let Some(mut value) = crate::buffer::access_element(heap, frame, None)?
+		else {
+			return Ok(());
+		};
+		let id = job.edges[STACK];
+		value.edges[0] = target.edges[0];
+		heap.write(id, value);
+		job.edges[ACTIVE] = instruction.edges[0];
+		job.edges[NATIVE] = Id::NONE;
+		return Ok(());
+	}
 	let read = matches!(op, Op::GetProperty | Op::GetIndex);
 	let assignment = matches!(op, Op::SetProperty | Op::SetIndex);
 	if (read || assignment) && target.data[0] == intrinsic::PROXY {
@@ -5032,6 +5100,12 @@ fn object_property(
 		raise_runtime(heap, job, TYPE);
 		return Ok(());
 	}
+	enum VirtualProperty {
+		ArrayLength(Id),
+		TypedElement(Id, u32),
+		TypedInvalid(Id),
+	}
+	let mut virtual_property = None;
 	let property = if function_prototype {
 		Id::NONE
 	} else if frame == Id::NONE {
@@ -5065,6 +5139,19 @@ fn object_property(
 			}
 			object::Search::Found(id) => id,
 			object::Search::Missing => Id::NONE,
+			object::Search::ArrayLength(array) => {
+				virtual_property = Some(VirtualProperty::ArrayLength(array));
+				Id::NONE
+			}
+			object::Search::TypedElement(view, index) => {
+				virtual_property =
+					Some(VirtualProperty::TypedElement(view, index));
+				Id::NONE
+			}
+			object::Search::TypedInvalid(view) => {
+				virtual_property = Some(VirtualProperty::TypedInvalid(view));
+				Id::NONE
+			}
 		}
 	};
 	if private && property == Id::NONE {
@@ -5072,6 +5159,29 @@ fn object_property(
 		return Ok(());
 	}
 	let id = job.edges[STACK];
+	if read && let Some(virtual_property) = virtual_property {
+		let mut value = match virtual_property {
+			VirtualProperty::ArrayLength(array) => {
+				array::length_operand(heap, array)
+			}
+			VirtualProperty::TypedElement(view, index) => {
+				let mut key = Record::new(Kind::Operand);
+				Value::Number(f64::from(index)).encode(&mut key);
+				let access = crate::buffer::start_access(heap, view, key)?;
+				if access != Id::NONE {
+					job.edges[NATIVE] = access;
+					return Ok(());
+				}
+				Record::new(Kind::Operand)
+			}
+			VirtualProperty::TypedInvalid(_) => Record::new(Kind::Operand),
+		};
+		value.edges[0] = target.edges[0];
+		heap.write(id, value);
+		job.edges[ACTIVE] = instruction.edges[0];
+		job.edges[NATIVE] = Id::NONE;
+		return Ok(());
+	}
 	if let Some(accessor) = heap.get(property).and_then(object::accessor) {
 		if read
 			&& let Some(getter) = object::accessor_method(heap, accessor, false)
@@ -5131,6 +5241,60 @@ fn object_property(
 		let mut value = heap.read(id);
 		if function_prototype {
 			object::assign_function_prototype(heap, target.edges[1], value)?;
+		} else if let Some(virtual_property) = virtual_property {
+			match virtual_property {
+				VirtualProperty::ArrayLength(array) => {
+					if !array::length_writable(heap.read(array))
+						|| target.edges[1] == array
+						|| !object::is_extensible(heap.read(target.edges[1]))
+					{
+						raise_runtime(heap, job, TYPE);
+						return Ok(());
+					}
+					object::set_property(
+						heap,
+						target.edges[1],
+						Id::NONE,
+						key,
+						value,
+					)?;
+				}
+				VirtualProperty::TypedElement(view, index) => {
+					if target.edges[1] == view {
+						return convert_typed_index_value(
+							heap,
+							job,
+							view,
+							Some(index),
+							value,
+							op == Op::SetIndex,
+						);
+					}
+					if !object::is_extensible(heap.read(target.edges[1])) {
+						raise_runtime(heap, job, TYPE);
+						return Ok(());
+					}
+					object::set_property(
+						heap,
+						target.edges[1],
+						Id::NONE,
+						key,
+						value,
+					)?;
+				}
+				VirtualProperty::TypedInvalid(view) => {
+					if target.edges[1] == view {
+						return convert_typed_index_value(
+							heap,
+							job,
+							view,
+							None,
+							value,
+							op == Op::SetIndex,
+						);
+					}
+				}
+			}
 		} else {
 			let mut property = property;
 			if assignment && let Some(current) = heap.get(property) {
@@ -5272,6 +5436,11 @@ fn set_super_property(
 						receiver,
 					);
 				}
+				object::Search::ArrayLength(array) => {
+					array::length_writable(heap.read(array))
+				}
+				object::Search::TypedElement(_, _) => true,
+				object::Search::TypedInvalid(_) => false,
 				object::Search::Missing => true,
 				object::Search::Found(id) => {
 					let property = heap.read(id);
@@ -5354,6 +5523,12 @@ fn set_super_property(
 			object::Search::Found(id) if writable_own_data(heap.read(id)) => id,
 			object::Search::Missing if object::is_extensible(target) => {
 				Id::NONE
+			}
+			object::Search::ArrayLength(_)
+			| object::Search::TypedElement(_, _)
+			| object::Search::TypedInvalid(_) => {
+				raise_runtime(heap, job, TYPE);
+				return Ok(());
 			}
 			_ => {
 				raise_runtime(heap, job, TYPE);
@@ -6152,7 +6327,10 @@ fn set_iterator_property(
 		object::search_known_name(heap, cursor, b"constructor")?
 	};
 	match search {
-		object::Search::Proxy(_) => unreachable!(),
+		object::Search::Proxy(_)
+		| object::Search::ArrayLength(_)
+		| object::Search::TypedElement(_, _)
+		| object::Search::TypedInvalid(_) => unreachable!(),
 		object::Search::Pending => return Ok(()),
 		object::Search::Missing if object::is_extensible(heap.read(owner)) => {
 			if let Some(key) = key {
@@ -6389,11 +6567,13 @@ fn initialize_class_elements(
 			match object::search(heap, search, key)? {
 				object::Search::Proxy(_) => unreachable!(),
 				object::Search::Pending => return Ok(()),
-				object::Search::Found(_) => {
+				object::Search::Found(_)
+				| object::Search::ArrayLength(_)
+				| object::Search::TypedElement(_, _) => {
 					raise_runtime(heap, job, TYPE);
 					return Ok(());
 				}
-				object::Search::Missing => {}
+				object::Search::Missing | object::Search::TypedInvalid(_) => {}
 			}
 			if let Some(accessor) = object::accessor(method) {
 				object::set_accessor_property(
@@ -6550,7 +6730,10 @@ fn define_class_method(
 		return Ok(());
 	}
 	let property = match object::search(heap, search, property_key)? {
-		object::Search::Proxy(_) => unreachable!(),
+		object::Search::Proxy(_)
+		| object::Search::ArrayLength(_)
+		| object::Search::TypedElement(_, _)
+		| object::Search::TypedInvalid(_) => unreachable!(),
 		object::Search::Pending => return Ok(()),
 		object::Search::Found(property) => property,
 		object::Search::Missing => Id::NONE,
@@ -6744,6 +6927,9 @@ fn delete_own_property(
 				object::Search::Proxy(_) => unreachable!(),
 				object::Search::Pending => None,
 				object::Search::Missing => Some(true),
+				object::Search::ArrayLength(_)
+				| object::Search::TypedElement(_, _)
+				| object::Search::TypedInvalid(_) => Some(false),
 				object::Search::Found(property) => {
 					let configurable = object::attributes(heap.read(property))
 						& object::CONFIGURABLE
@@ -6905,7 +7091,7 @@ fn property_membership(
 				crate::proxy::property::Test::Has,
 			);
 		}
-		PropertyPresence::Absent => false,
+		PropertyPresence::Absent | PropertyPresence::TypedInvalid(_) => false,
 		PropertyPresence::Present(..) => true,
 		PropertyPresence::Uninitialized => unreachable!(),
 	};
@@ -6920,7 +7106,39 @@ pub(crate) enum PropertyPresence {
 	Proxy(Id),
 	Absent,
 	Present(Record, u8),
+	TypedInvalid(Id),
 	Uninitialized,
+}
+
+fn typed_element_presence(
+	heap: &mut Heap<'_>,
+	view: Id,
+	key: Record,
+	cursor: &mut Id,
+	describe: bool,
+) -> Result<PropertyPresence, MemoryError> {
+	if !describe {
+		return Ok(PropertyPresence::Present(
+			Record::new(Kind::Operand),
+			object::DATA_ATTRIBUTES,
+		));
+	}
+	let access = crate::buffer::start_access(heap, view, key)?;
+	if access == Id::NONE {
+		return Ok(PropertyPresence::Present(
+			Record::new(Kind::Operand),
+			object::DATA_ATTRIBUTES,
+		));
+	}
+	*cursor = access;
+	Ok(PropertyPresence::Pending)
+}
+
+fn array_length_presence(heap: &Heap<'_>, array: Id) -> PropertyPresence {
+	PropertyPresence::Present(
+		array::length_operand(heap, array),
+		object::WRITABLE * u8::from(array::length_writable(heap.read(array))),
+	)
 }
 
 fn property_presence(property: Record, describe: bool) -> PropertyPresence {
@@ -6950,6 +7168,20 @@ pub(crate) fn has_property(
 		return Ok(Proxy(target));
 	}
 	let empty = Record::new(Kind::Operand);
+	if heap
+		.get(*cursor)
+		.is_some_and(|record| record.kind == Kind::ByteAccess)
+	{
+		return Ok(
+			if let Some(value) =
+				crate::buffer::access_element(heap, *cursor, None)?
+			{
+				Present(value, object::DATA_ATTRIBUTES)
+			} else {
+				Pending
+			},
+		);
+	}
 	let is_array = owner.data[0] == intrinsic::ARRAY;
 	if owner.data[0] == intrinsic::TYPED_ARRAY
 		&& let Some(index) = text::index_key(heap, key)
@@ -6993,6 +7225,17 @@ pub(crate) fn has_property(
 					object::Search::Proxy(proxy) => return Ok(Proxy(proxy)),
 					object::Search::Missing => return Ok(Absent),
 					object::Search::Found(slot) => slot,
+					object::Search::ArrayLength(array) => {
+						return Ok(array_length_presence(heap, array));
+					}
+					object::Search::TypedElement(view, _) => {
+						return typed_element_presence(
+							heap, view, key, cursor, describe,
+						);
+					}
+					object::Search::TypedInvalid(view) => {
+						return Ok(PropertyPresence::TypedInvalid(view));
+					}
 				}
 			}
 		};
@@ -7063,6 +7306,17 @@ pub(crate) fn has_property(
 				object::Search::Proxy(proxy) => Proxy(proxy),
 				object::Search::Found(id) => {
 					property_presence(heap.read(id), describe)
+				}
+				object::Search::ArrayLength(array) => {
+					return Ok(array_length_presence(heap, array));
+				}
+				object::Search::TypedElement(view, _) => {
+					return typed_element_presence(
+						heap, view, key, cursor, describe,
+					);
+				}
+				object::Search::TypedInvalid(view) => {
+					return Ok(PropertyPresence::TypedInvalid(view));
 				}
 				object::Search::Missing => Absent,
 			}
@@ -7149,6 +7403,17 @@ pub(crate) fn has_property(
 					object::Search::Missing => Absent,
 					object::Search::Found(id) => {
 						property_presence(heap.read(id), describe)
+					}
+					object::Search::ArrayLength(array) => {
+						array_length_presence(heap, array)
+					}
+					object::Search::TypedElement(view, _) => {
+						return typed_element_presence(
+							heap, view, key, cursor, describe,
+						);
+					}
+					object::Search::TypedInvalid(view) => {
+						PropertyPresence::TypedInvalid(view)
 					}
 				}
 			}
@@ -8471,7 +8736,8 @@ fn invoke<C>(
 					object::descriptor_object(heap, value, flags)?
 				}
 				presence @ (PropertyPresence::Present(..)
-				| PropertyPresence::Absent)
+				| PropertyPresence::Absent
+				| PropertyPresence::TypedInvalid(_))
 					if !describe =>
 				{
 					let present = matches!(presence, PropertyPresence::Present(_, flags) if !enumerable || flags & object::ENUMERABLE != 0);
@@ -8479,7 +8745,8 @@ fn invoke<C>(
 					Value::Boolean(present).encode(&mut value);
 					value
 				}
-				PropertyPresence::Absent => Record::new(Kind::Operand),
+				PropertyPresence::Absent
+				| PropertyPresence::TypedInvalid(_) => Record::new(Kind::Operand),
 				PropertyPresence::Uninitialized => {
 					raise_runtime(heap, job, REFERENCE);
 					return Ok(work);
@@ -8559,7 +8826,8 @@ fn invoke<C>(
 					return Ok(work);
 				}
 				PropertyPresence::Present(value, _) => value,
-				PropertyPresence::Absent => Record::new(Kind::Operand),
+				PropertyPresence::Absent
+				| PropertyPresence::TypedInvalid(_) => Record::new(Kind::Operand),
 				PropertyPresence::Uninitialized => {
 					raise_runtime(heap, job, REFERENCE);
 					return Ok(work);
@@ -8686,6 +8954,20 @@ fn invoke<C>(
 						return Ok(work);
 					}
 					PropertyPresence::Absent => false,
+					PropertyPresence::TypedInvalid(view) => {
+						if receiver.edges[1] == view {
+							let state =
+								property_definition::start_typed_assignment(
+									heap,
+									view,
+									operand.edges[1],
+									value,
+								)?;
+							native::set_builtin_cursor(heap, frame, state);
+							return Ok(work);
+						}
+						break 'assignment true;
+					}
 					PropertyPresence::Proxy(proxy) => {
 						let proxy = object::from_id(heap, proxy).unwrap();
 						start_proxy_set(
@@ -12694,7 +12976,10 @@ fn global_property(
 		object::Search::Proxy(_) => unreachable!(),
 		object::Search::Pending => return Ok(false),
 		object::Search::Found(property) => Some(property),
-		object::Search::Missing => None,
+		object::Search::Missing
+		| object::Search::ArrayLength(_)
+		| object::Search::TypedElement(_, _)
+		| object::Search::TypedInvalid(_) => None,
 	};
 	if let Some(accessor) =
 		existing.and_then(|id| object::accessor(heap.read(id)))
@@ -15763,8 +16048,11 @@ fn execute(
 				match object::search(heap, cursor, key)? {
 					object::Search::Proxy(_) => unreachable!(),
 					object::Search::Pending => return Ok(()),
-					object::Search::Found(_) => {}
-					object::Search::Missing => {
+					object::Search::Found(_)
+					| object::Search::ArrayLength(_)
+					| object::Search::TypedElement(_, _) => {}
+					object::Search::Missing
+					| object::Search::TypedInvalid(_) => {
 						object::set_property(
 							heap,
 							exclusions,
@@ -15955,7 +16243,10 @@ fn execute(
 							);
 						}
 						object::Search::Found(property) => Some(property),
-						object::Search::Missing => None,
+						object::Search::Missing
+						| object::Search::ArrayLength(_)
+						| object::Search::TypedElement(_, _)
+						| object::Search::TypedInvalid(_) => None,
 					}
 				};
 				job.edges[NATIVE] = Id::NONE;
