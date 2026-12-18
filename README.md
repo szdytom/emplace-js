@@ -64,7 +64,8 @@ some exclusions, including `Intl`, shared memory, and legacy web features.
 
 The [recorded Test262 run](docs/test262.md) at `d6cdfc8` passed 36,595 of
 38,501 in-scope cases (95.05%). The report lists exclusions, failures, and
-unverified cases. Regular expression lookbehind remains unsupported.
+unverified cases. Regular expression lookbehind is supported, including
+variable-length patterns, captures, and backreferences.
 Use the [targeted recheck tool](tools/recheck-test262-script-failures.py)
 to rerun historical script failures against a local build.
 

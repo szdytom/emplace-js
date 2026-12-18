@@ -292,6 +292,12 @@ fn write_index(
 	true
 }
 
+pub(super) const BACKWARD: u8 = 0x80;
+
+pub(super) fn is_backward(record: Record) -> bool {
+	record.data[0] & BACKWARD != 0
+}
+
 fn is(heap: &Heap<'_>, id: Id, kind: Kind) -> bool {
 	heap.get(id).is_some_and(|record| record.kind == kind)
 }
@@ -517,7 +523,10 @@ impl Op {
 	];
 
 	fn decode(value: u8) -> Option<Self> {
-		Self::ALL.get(usize::from(value)).copied()
+		if value & !(BACKWARD | 0x0f) != 0 {
+			return None;
+		}
+		Self::ALL.get(usize::from(value & 0x0f)).copied()
 	}
 
 	fn instruction(self) -> Record {
@@ -529,7 +538,8 @@ impl Op {
 
 fn instruction_is(heap: &Heap<'_>, id: Id, op: Op) -> bool {
 	heap.get(id).is_some_and(|record| {
-		record.kind == Kind::RegExpInstruction && record.data[0] == op as u8
+		record.kind == Kind::RegExpInstruction
+			&& Op::decode(record.data[0]) == Some(op)
 	})
 }
 

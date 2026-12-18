@@ -868,6 +868,120 @@ pub(crate) fn read_unit(heap: &Heap<'_>, id: Id, offset: u8) -> (u16, Id, u8) {
 	(unit, next, offset)
 }
 
+fn previous_chunk_before(heap: &Heap<'_>, text: Id, target: Id) -> Option<Id> {
+	let head = heap.read(text).edges[0];
+	if head == target {
+		return None;
+	}
+	let mut cursor = head;
+	while cursor != Id::NONE {
+		let next = heap.read(cursor).edges[0];
+		if next == target {
+			return Some(cursor);
+		}
+		cursor = next;
+	}
+	None
+}
+
+fn previous_byte(
+	heap: &Heap<'_>,
+	text: Id,
+	mut chunk: Id,
+	mut offset: u8,
+) -> Option<(u8, Id, u8)> {
+	if chunk == Id::NONE {
+		if offset != 0 {
+			return None;
+		}
+		chunk = previous_chunk_before(heap, text, Id::NONE)?;
+		let length = heap.read(chunk).data[0];
+		if length == 0 {
+			return None;
+		}
+		offset = length - 1;
+	} else if offset == 0 {
+		chunk = previous_chunk_before(heap, text, chunk)?;
+		let length = heap.read(chunk).data[0];
+		if length == 0 {
+			return None;
+		}
+		offset = length - 1;
+	} else {
+		offset -= 1;
+	}
+	Some((
+		heap.read(chunk).data[1 + usize::from(offset)],
+		chunk,
+		offset,
+	))
+}
+
+fn previous_unit(
+	heap: &Heap<'_>,
+	text: Id,
+	mut chunk: Id,
+	mut offset: u8,
+) -> Option<(u16, Id, u8)> {
+	let mut reverse = [0u8; 4];
+	let mut length = 0;
+	loop {
+		let (byte, next_chunk, next_offset) =
+			previous_byte(heap, text, chunk, offset)?;
+		reverse[length] = byte;
+		length += 1;
+		chunk = next_chunk;
+		offset = next_offset;
+		if byte & 0xc0 != 0x80 {
+			break;
+		}
+		if length == reverse.len() {
+			return None;
+		}
+	}
+	let lead = reverse[length - 1];
+	let unit = match length {
+		1 if lead < 0x80 => u32::from(lead),
+		2 if (0xc2..=0xdf).contains(&lead) => {
+			(u32::from(lead & 0x1f) << 6) | u32::from(reverse[0] & 0x3f)
+		}
+		3 if (0xe0..=0xef).contains(&lead) => {
+			(u32::from(lead & 0x0f) << 12)
+				| (u32::from(reverse[1] & 0x3f) << 6)
+				| u32::from(reverse[0] & 0x3f)
+		}
+		_ => return None,
+	};
+	Some((unit as u16, chunk, offset))
+}
+
+/// Reads the code point immediately before a forward cursor boundary.
+pub(crate) fn read_previous(
+	heap: &Heap<'_>,
+	text: Id,
+	chunk: Id,
+	offset: u8,
+	unicode: bool,
+) -> Option<(u32, Id, u8)> {
+	let (first, first_chunk, first_offset) =
+		previous_unit(heap, text, chunk, offset)?;
+	if !unicode || !(0xdc00..=0xdfff).contains(&first) {
+		return Some((u32::from(first), first_chunk, first_offset));
+	}
+	let Some((second, second_chunk, second_offset)) =
+		previous_unit(heap, text, first_chunk, first_offset)
+	else {
+		return Some((u32::from(first), first_chunk, first_offset));
+	};
+	if (0xd800..=0xdbff).contains(&second) {
+		let point = 0x10000
+			+ (u32::from(second - 0xd800) << 10)
+			+ u32::from(first - 0xdc00);
+		Some((point, second_chunk, second_offset))
+	} else {
+		Some((u32::from(first), first_chunk, first_offset))
+	}
+}
 pub(crate) fn units<'view>(
 	heap: &'view Heap<'_>,
 	text: Record,

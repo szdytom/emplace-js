@@ -41,7 +41,10 @@ const LAST_ATOM: usize = 4;
 const LAST_CAPTURES: usize = 4;
 const GROUP_FLAGS: usize = 0;
 const GROUP_HAS_BRANCHES: usize = 1;
+const GROUP_BACKWARD: usize = 2;
 const GROUP_BASE: usize = 8;
+const LAST_TAIL: usize = 12;
+const ATOM_CONTINUATION: usize = 16;
 const SET_SYNTAX: &[u8] = b"()[]{}/-\\|";
 const SET_RESERVED: &[u8] = b"&-!#%,:;<=>@`~";
 const SET_RESERVED_PAIRS: &[u8] = b"&!#$%*+,.:;<=>?@^`~";
@@ -51,6 +54,7 @@ enum GroupKind {
 	Plain,
 	Modified { add: u8, remove: u8 },
 	LookAhead { negated: bool },
+	LookBehind { negated: bool },
 }
 
 pub(crate) enum Step {
@@ -98,8 +102,14 @@ fn choice(
 ) -> Result<(), MemoryError> {
 	let group_id = state.edges[GROUP];
 	let mut group = heap.read(group_id);
+	let backward = group.data[GROUP_BACKWARD] != 0;
+	if backward && group.edges[TAIL] == Id::NONE {
+		let marker = group.edges[CHOICE];
+		link(heap, marker, group.edges[JOIN]);
+	} else {
+		link(heap, group.edges[TAIL], group.edges[JOIN]);
+	}
 	let other = heap.allocate(Op::Next.instruction())?;
-	link(heap, group.edges[TAIL], group.edges[JOIN]);
 	let choice = group.edges[CHOICE];
 	let mut head = heap.read(choice);
 	head.data[0] = Op::Choice as u8;
@@ -112,7 +122,7 @@ fn choice(
 	heap.write(state.edges[PROGRAM], program);
 	heap.write(choice, head);
 	group.edges[CHOICE] = other;
-	group.edges[TAIL] = other;
+	group.edges[TAIL] = if backward { Id::NONE } else { other };
 	group.edges[LAST_ATOM] = Id::NONE;
 	group.data[GROUP_HAS_BRANCHES] = 1;
 	heap.write(group_id, group);
@@ -134,10 +144,44 @@ fn begin_atom(
 	captures: u32,
 ) -> Result<Id, MemoryError> {
 	let start = heap.allocate(Op::Next.instruction())?;
-	link(heap, group.edges[TAIL], start);
+	if group.data[GROUP_BACKWARD] != 0 {
+		let marker = group.edges[CHOICE];
+		let old = heap.read(marker).edges[NEXT];
+		link(heap, marker, start);
+		group.set_word(ATOM_CONTINUATION, old.get());
+	} else {
+		link(heap, group.edges[TAIL], start);
+	}
 	group.edges[LAST_ATOM] = start;
 	group.set_word(LAST_CAPTURES, captures);
 	Ok(start)
+}
+
+fn finish_backward_atom(heap: &mut Heap<'_>, group: &mut Record, tail: Id) {
+	let continuation = Id::new(group.word(ATOM_CONTINUATION));
+	link(heap, tail, continuation);
+	group.set_word(ATOM_CONTINUATION, 0);
+	if group.edges[TAIL] == Id::NONE {
+		group.edges[TAIL] = tail;
+	}
+	group.set_word(LAST_TAIL, tail.get());
+}
+
+fn prepend_nonquantifiable(
+	heap: &mut Heap<'_>,
+	group: &mut Record,
+	head: Id,
+	tail: Id,
+) {
+	let marker = group.edges[CHOICE];
+	let old = heap.read(marker).edges[NEXT];
+	link(heap, marker, head);
+	link(heap, tail, old);
+	if group.edges[TAIL] == Id::NONE {
+		group.edges[TAIL] = tail;
+	}
+	group.edges[LAST_ATOM] = Id::NONE;
+	group.set_word(LAST_TAIL, 0);
 }
 
 fn atom(
@@ -151,6 +195,29 @@ fn atom(
 	let group_id = state.edges[GROUP];
 	let mut group = heap.read(group_id);
 	node.data[LOCAL_FLAGS] = group.data[GROUP_FLAGS];
+	if group.data[GROUP_BACKWARD] != 0 {
+		node.data[0] |= BACKWARD;
+		if quantifiable {
+			let start =
+				begin_atom(heap, &mut group, program.word(CAPTURE_COUNT))?;
+			let body = heap.allocate(node)?;
+			link(heap, start, body);
+			finish_backward_atom(heap, &mut group, body);
+			heap.write(group_id, group);
+			return Ok(body);
+		}
+		let body = heap.allocate(node)?;
+		let marker = group.edges[CHOICE];
+		let old = heap.read(marker).edges[NEXT];
+		link(heap, marker, body);
+		link(heap, body, old);
+		if group.edges[TAIL] == Id::NONE {
+			group.edges[TAIL] = body;
+		}
+		group.edges[LAST_ATOM] = Id::NONE;
+		heap.write(group_id, group);
+		return Ok(body);
+	}
 	let start = if quantifiable {
 		begin_atom(heap, &mut group, program.word(CAPTURE_COUNT))?
 	} else {
@@ -174,54 +241,105 @@ fn open_group(
 	let parent_id = state.edges[GROUP];
 	let mut parent = heap.read(parent_id);
 	let captures = program.word(CAPTURE_COUNT);
-	let start = if matches!(kind, GroupKind::LookAhead { .. }) {
+	let parent_backward = parent.data[GROUP_BACKWARD] != 0;
+	if matches!(
+		kind,
+		GroupKind::LookAhead { .. } | GroupKind::LookBehind { .. }
+	) {
+		let (negated, inner_backward) = match kind {
+			GroupKind::LookAhead { negated } => (negated, false),
+			GroupKind::LookBehind { negated } => (negated, true),
+			_ => unreachable!(),
+		};
+		let entry = heap.allocate(Op::Next.instruction())?;
+		let mut tail = Op::LookAheadEnd.instruction();
+		tail.data[NEGATED] = u8::from(negated);
+		let join = heap.allocate(tail)?;
+		let mut head = Op::LookAhead.instruction();
+		head.edges[NEXT] = entry;
+		head.edges[ALTERNATE] = join;
+		let body = heap.allocate(head)?;
 		parent.edges[LAST_ATOM] = Id::NONE;
-		parent.edges[TAIL]
-	} else {
-		begin_atom(heap, &mut parent, captures)?
-	};
+		if parent_backward {
+			prepend_nonquantifiable(heap, &mut parent, body, join);
+		} else {
+			link(heap, parent.edges[TAIL], body);
+			parent.edges[TAIL] = join;
+		}
+		heap.write(parent_id, parent);
+		let mut group = Record::new(Kind::RegExpGroup);
+		group.edges = [
+			parent_id,
+			entry,
+			join,
+			if inner_backward { Id::NONE } else { entry },
+			Id::NONE,
+		];
+		group.data[GROUP_FLAGS] = parent.data[GROUP_FLAGS];
+		group.data[GROUP_BACKWARD] = u8::from(inner_backward);
+		group.set_word(GROUP_BASE, captures);
+		state.edges[GROUP] = heap.allocate(group)?;
+		return Ok(());
+	}
 	let entry = heap.allocate(Op::Next.instruction())?;
 	let (join, body) = match kind {
 		GroupKind::Capture => {
 			let capture = captures + 1;
-			let mut head = Op::CaptureStart.instruction();
-			head.edges[NEXT] = entry;
-			head.set_word(ARGUMENT, capture);
-			let head = heap.allocate(head)?;
 			program.set_word(CAPTURE_COUNT, capture);
 			heap.write(state.edges[PROGRAM], program);
-			let mut tail = Op::CaptureEnd.instruction();
-			tail.set_word(ARGUMENT, capture);
-			(heap.allocate(tail)?, head)
+			if parent_backward {
+				let mut head = Op::CaptureEnd.instruction();
+				head.edges[NEXT] = entry;
+				head.set_word(ARGUMENT, capture);
+				let head = heap.allocate(head)?;
+				let mut tail = Op::CaptureStart.instruction();
+				tail.set_word(ARGUMENT, capture);
+				(heap.allocate(tail)?, head)
+			} else {
+				let mut head = Op::CaptureStart.instruction();
+				head.edges[NEXT] = entry;
+				head.set_word(ARGUMENT, capture);
+				let head = heap.allocate(head)?;
+				let mut tail = Op::CaptureEnd.instruction();
+				tail.set_word(ARGUMENT, capture);
+				(heap.allocate(tail)?, head)
+			}
 		}
 		GroupKind::Plain | GroupKind::Modified { .. } => {
 			(heap.allocate(Op::Next.instruction())?, entry)
 		}
-		GroupKind::LookAhead { negated } => {
-			let mut tail = Op::LookAheadEnd.instruction();
-			tail.data[NEGATED] = u8::from(negated);
-			let tail = heap.allocate(tail)?;
-			let mut head = Op::LookAhead.instruction();
-			head.edges[NEXT] = entry;
-			head.edges[ALTERNATE] = tail;
-			(tail, heap.allocate(head)?)
+		GroupKind::LookAhead { .. } | GroupKind::LookBehind { .. } => {
+			unreachable!()
 		}
 	};
-	link(heap, start, body);
-	parent.edges[TAIL] = join;
+	if parent_backward {
+		let start = begin_atom(heap, &mut parent, captures)?;
+		link(heap, start, body);
+		finish_backward_atom(heap, &mut parent, join);
+	} else {
+		let start = begin_atom(heap, &mut parent, captures)?;
+		link(heap, start, body);
+		parent.edges[TAIL] = join;
+	}
 	heap.write(parent_id, parent);
 	let mut group = Record::new(Kind::RegExpGroup);
-	group.edges = [parent_id, entry, join, entry, Id::NONE];
+	group.edges = [
+		parent_id,
+		entry,
+		join,
+		if parent_backward { Id::NONE } else { entry },
+		Id::NONE,
+	];
 	let flags = parent.data[GROUP_FLAGS];
 	group.data[GROUP_FLAGS] = match kind {
 		GroupKind::Modified { add, remove } => (flags | add) & !remove,
 		_ => flags,
 	};
+	group.data[GROUP_BACKWARD] = u8::from(parent_backward);
 	group.set_word(GROUP_BASE, program.word(CAPTURE_COUNT));
 	state.edges[GROUP] = heap.allocate(group)?;
 	Ok(())
 }
-
 fn repeat(
 	heap: &mut Heap<'_>,
 	state: &mut Record,
@@ -241,11 +359,27 @@ fn repeat(
 		Some((b'?', after)) => (true, after),
 		_ => (false, next),
 	};
+	let backward = group.data[GROUP_BACKWARD] != 0;
+	let atom_tail = if backward {
+		Id::new(group.word(LAST_TAIL))
+	} else {
+		group.edges[TAIL]
+	};
+	let continuation = if backward {
+		heap.read(atom_tail).edges[NEXT]
+	} else {
+		Id::NONE
+	};
 	let mut end = Op::RepeatEnd.instruction();
 	end.edges[NEXT] = head;
 	let end = heap.allocate(end)?;
 	let exit = heap.allocate(Op::Next.instruction())?;
-	link(heap, group.edges[TAIL], end);
+	if backward {
+		link(heap, atom_tail, end);
+		link(heap, exit, continuation);
+	} else {
+		link(heap, group.edges[TAIL], end);
+	}
 	let mut start = heap.read(head);
 	start.data[0] = Op::Repeat as u8;
 	start.data[NEGATED] = u8::from(lazy);
@@ -255,14 +389,20 @@ fn repeat(
 	start.set_word(FIRST_CAPTURE, group.word(LAST_CAPTURES) + 1);
 	start.set_word(END_CAPTURE, program.word(CAPTURE_COUNT) + 1);
 	heap.write(head, start);
-	group.edges[TAIL] = exit;
+	if backward {
+		if group.edges[TAIL] == atom_tail {
+			group.edges[TAIL] = exit;
+		}
+		group.set_word(LAST_TAIL, 0);
+	} else {
+		group.edges[TAIL] = exit;
+	}
 	group.edges[LAST_ATOM] = Id::NONE;
 	heap.write(group_id, group);
 	state.data[MODE] = PATTERN_BODY;
 	seek(state, next);
 	Ok(true)
 }
-
 fn hex(
 	heap: &Heap<'_>,
 	mut position: Position,
@@ -689,19 +829,31 @@ pub(super) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				}
 		}
 		Kind::RegExpGroup => {
+			let backward = record.data[GROUP_BACKWARD] != 0;
 			optional(heap, record.edges[PARENT], Kind::RegExpGroup)
 				&& record.data[GROUP_FLAGS] & !SCOPED_FLAGS == 0
 				&& record.data[GROUP_HAS_BRANCHES] <= 1
+				&& record.data[GROUP_BACKWARD] <= 1
 				&& record.word(GROUP_BASE) < heap.end()
-				&& record.edges[CHOICE..=TAIL]
-					.iter()
-					.all(|&id| is(heap, id, Kind::RegExpInstruction))
+				&& is(heap, record.edges[CHOICE], Kind::RegExpInstruction)
+				&& is(heap, record.edges[JOIN], Kind::RegExpInstruction)
+				&& if backward {
+					optional(heap, record.edges[TAIL], Kind::RegExpInstruction)
+				} else {
+					is(heap, record.edges[TAIL], Kind::RegExpInstruction)
+				}
 				&& optional(
 					heap,
 					record.edges[LAST_ATOM],
 					Kind::RegExpInstruction,
 				)
 				&& record.word(LAST_CAPTURES) < heap.end()
+				&& (record.word(LAST_TAIL) == 0
+					|| is(
+						heap,
+						Id::new(record.word(LAST_TAIL)),
+						Kind::RegExpInstruction,
+					))
 		}
 		_ => false,
 	}
@@ -1008,6 +1160,21 @@ fn pattern_step(
 						},
 						body,
 					),
+					b'<' => {
+						let Some((kind, after)) = body.ascii(heap) else {
+							return Ok(false);
+						};
+						match kind {
+							b'=' => (
+								GroupKind::LookBehind { negated: false },
+								after,
+							),
+							b'!' => {
+								(GroupKind::LookBehind { negated: true }, after)
+							}
+							_ => return Ok(false),
+						}
+					}
 					_ => {
 						let Some(modified) = modifiers(heap, prefix) else {
 							return Ok(false);
@@ -1027,7 +1194,12 @@ fn pattern_step(
 			if group.edges[PARENT] == Id::NONE {
 				return Ok(false);
 			}
-			link(heap, group.edges[TAIL], group.edges[JOIN]);
+			if group.data[GROUP_BACKWARD] != 0 && group.edges[TAIL] == Id::NONE
+			{
+				link(heap, group.edges[CHOICE], group.edges[JOIN]);
+			} else {
+				link(heap, group.edges[TAIL], group.edges[JOIN]);
+			}
 			finish_scope(heap, group, program.word(CAPTURE_COUNT));
 			state.edges[GROUP] = group.edges[PARENT];
 		}

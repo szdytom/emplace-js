@@ -26,9 +26,15 @@ const ASSERTION_FAILED: usize = 3;
 const INDEX: usize = 4;
 const PREVIOUS: usize = 8;
 const REFERENCE_COUNT: usize = 12;
+const CAPTURE_START_INDEX: usize = 16;
+const CAPTURE_START_CHUNK: usize = 20;
+const CAPTURE_START_OFFSET: usize = 24;
+const CAPTURE_END_CHUNK: usize = 28;
+const CAPTURE_END_OFFSET: usize = 32;
 const CLASS_RANGES: u8 = 1;
 const REFERENCE_END: u8 = 2;
-const REFERENCE_START: u8 = 3;
+const REFERENCE_AFTER_START: u8 = 8;
+const REFERENCE_AFTER_END: u8 = 9;
 const REFERENCE_TEXT: u8 = 4;
 const CLASS_SET: u8 = 5;
 const CLASS_STRINGS: u8 = 6;
@@ -238,12 +244,59 @@ fn reference_cursor(position: Record) -> Position {
 	}
 }
 
+fn retreat(
+	heap: &Heap<'_>,
+	input: Id,
+	position: &mut Record,
+	point: u32,
+	chunk: Id,
+	offset: u8,
+	unicode: bool,
+) {
+	position.edges[INPUT_CHUNK] = chunk;
+	position.data[OFFSET] = offset;
+	let index = position.word(INDEX) - width(point);
+	position.set_word(INDEX, index);
+	let previous = if index == 0 {
+		NO_POINT
+	} else {
+		text::read_previous(heap, input, chunk, offset, unicode)
+			.map_or(NO_POINT, |(point, ..)| point)
+	};
+	position.set_word(PREVIOUS, previous);
+}
+
+fn finish_reference(position: &mut Record, backward: bool) -> Option<bool> {
+	let start = position.word(CAPTURE_START_INDEX);
+	let end = position.word(REFERENCE_COUNT);
+	let remaining = end.saturating_sub(start);
+	if remaining == 0 {
+		return Some(true);
+	}
+	if backward {
+		position.edges[SCAN_OR_NEXT_CHOICE] =
+			Id::new(position.word(CAPTURE_END_CHUNK));
+		position.data[REFERENCE_OFFSET] =
+			u8::try_from(position.word(CAPTURE_END_OFFSET)).unwrap();
+	} else {
+		position.edges[SCAN_OR_NEXT_CHOICE] =
+			Id::new(position.word(CAPTURE_START_CHUNK));
+		position.data[REFERENCE_OFFSET] =
+			u8::try_from(position.word(CAPTURE_START_OFFSET)).unwrap();
+	}
+	position.set_word(REFERENCE_COUNT, remaining);
+	position.data[SCAN] = REFERENCE_TEXT;
+	None
+}
+
 fn backreference_step(
 	heap: &Heap<'_>,
+	input: Id,
 	position: &mut Record,
 	group: u32,
 	character: Option<(u32, Position)>,
 	flags: u8,
+	backward: bool,
 ) -> Option<bool> {
 	let mode = position.data[SCAN];
 	if mode == 0 {
@@ -251,10 +304,49 @@ fn backreference_step(
 		position.edges[SCAN_OR_NEXT_CHOICE] = position.edges[CAPTURES];
 		return None;
 	}
+	let unicode = flags & UNICODE_MODE != 0;
 	if mode == REFERENCE_TEXT {
 		let remaining = position.word(REFERENCE_COUNT);
+		if backward {
+			let capture = reference_cursor(*position);
+			let Some((captured, capture_chunk, capture_offset)) =
+				text::read_previous(
+					heap,
+					input,
+					capture.chunk,
+					capture.offset,
+					unicode,
+				)
+			else {
+				return Some(false);
+			};
+			let current = input_cursor(*position);
+			let Some((point, chunk, offset)) = text::read_previous(
+				heap,
+				input,
+				current.chunk,
+				current.offset,
+				unicode,
+			) else {
+				return Some(false);
+			};
+			let units = width(captured);
+			if units > remaining
+				|| canonical(captured, flags) != canonical(point, flags)
+			{
+				return Some(false);
+			}
+			retreat(heap, input, position, point, chunk, offset, unicode);
+			position.edges[SCAN_OR_NEXT_CHOICE] = capture_chunk;
+			position.data[REFERENCE_OFFSET] = capture_offset;
+			if remaining == units {
+				return Some(true);
+			}
+			position.set_word(REFERENCE_COUNT, remaining - units);
+			return None;
+		}
 		let Some((captured, next_capture)) =
-			reference_cursor(*position).read(heap, flags & UNICODE_MODE != 0)
+			reference_cursor(*position).read(heap, unicode)
 		else {
 			return Some(false);
 		};
@@ -276,31 +368,49 @@ fn backreference_step(
 		position.set_word(REFERENCE_COUNT, remaining - units);
 		return None;
 	}
+	if mode != REFERENCE_END
+		&& mode != REFERENCE_AFTER_START
+		&& mode != REFERENCE_AFTER_END
+	{
+		return Some(true);
+	}
 	let (part, previous) =
 		capture(heap, position.edges[SCAN_OR_NEXT_CHOICE], group);
 	position.edges[SCAN_OR_NEXT_CHOICE] = previous;
 	match part {
-		CapturePart::End(end) if mode == REFERENCE_END => {
-			position.data[SCAN] = REFERENCE_START;
-			position.set_word(REFERENCE_COUNT, end);
-		}
-		CapturePart::Start(start, cursor) if mode == REFERENCE_START => {
-			let remaining =
-				position.word(REFERENCE_COUNT).saturating_sub(start);
-			if remaining == 0 {
-				return Some(true);
+		CapturePart::Missing => return Some(true),
+		CapturePart::Start(start, cursor) => {
+			position.set_word(CAPTURE_START_INDEX, start);
+			position.set_word(CAPTURE_START_CHUNK, cursor.chunk.get());
+			position.set_word(CAPTURE_START_OFFSET, u32::from(cursor.offset));
+			match mode {
+				REFERENCE_END => {
+					position.data[SCAN] = REFERENCE_AFTER_START;
+				}
+				REFERENCE_AFTER_END => {
+					return finish_reference(position, backward);
+				}
+				_ => {}
 			}
-			position.data[SCAN] = REFERENCE_TEXT;
-			position.edges[SCAN_OR_NEXT_CHOICE] = cursor.chunk;
-			position.data[REFERENCE_OFFSET] = cursor.offset;
-			position.set_word(REFERENCE_COUNT, remaining);
 		}
-		CapturePart::Missing | CapturePart::Start(..) => return Some(true),
-		_ => {}
+		CapturePart::End(end, cursor) => {
+			position.set_word(REFERENCE_COUNT, end);
+			position.set_word(CAPTURE_END_CHUNK, cursor.chunk.get());
+			position.set_word(CAPTURE_END_OFFSET, u32::from(cursor.offset));
+			match mode {
+				REFERENCE_END => {
+					position.data[SCAN] = REFERENCE_AFTER_END;
+				}
+				REFERENCE_AFTER_START => {
+					return finish_reference(position, backward);
+				}
+				_ => {}
+			}
+		}
+		CapturePart::Skip => {}
 	}
 	None
 }
-
 fn choose(
 	heap: &mut Heap<'_>,
 	matcher: &mut Record,
@@ -350,20 +460,22 @@ fn match_class_strings(
 	position: &mut Record,
 	node: Record,
 	first: Option<u32>,
+	text: Id,
 	flags: u8,
 ) -> Result<Option<bool>, MemoryError> {
 	let input = input_cursor(*position);
+	let backward = is_backward(node);
 	let state = position.edges[SCAN_OR_NEXT_CHOICE];
 	if state == Id::NONE {
-		if !class_strings::can_start(heap, node, first) {
+		if !backward && !class_strings::can_start(heap, node, first) {
 			return Ok(Some(false));
 		}
 		position.edges[SCAN_OR_NEXT_CHOICE] =
-			class_strings::start(heap, input)?;
+			class_strings::start(heap, input, backward)?;
 		position.data[SCAN] = CLASS_STRINGS;
 		return Ok(None);
 	}
-	match class_strings::step(heap, state, node, input, first, flags)? {
+	match class_strings::step(heap, state, node, input, first, text, flags)? {
 		class_strings::Step::Pending => Ok(None),
 		class_strings::Step::Miss => Ok(Some(false)),
 		class_strings::Step::Matched {
@@ -387,8 +499,23 @@ fn match_class_strings(
 			if consumed != 0 {
 				position.edges[INPUT_CHUNK] = end.chunk;
 				position.data[OFFSET] = end.offset;
-				position.set_word(INDEX, position.word(INDEX) + consumed);
-				position.set_word(PREVIOUS, last_point);
+				if backward {
+					let index = position.word(INDEX) - consumed;
+					position.set_word(INDEX, index);
+					let unicode = flags & UNICODE_MODE != 0;
+					let previous = if index == 0 {
+						NO_POINT
+					} else {
+						text::read_previous(
+							heap, text, end.chunk, end.offset, unicode,
+						)
+						.map_or(NO_POINT, |(point, ..)| point)
+					};
+					position.set_word(PREVIOUS, previous);
+				} else {
+					position.set_word(INDEX, position.word(INDEX) + consumed);
+					position.set_word(PREVIOUS, last_point);
+				}
 			}
 			Ok(Some(true))
 		}
@@ -425,7 +552,7 @@ fn capture_event(
 	let mut event = Record::new(Kind::RegExpCapture);
 	event.edges[0] = position.edges[CAPTURES];
 	event.data[EVENT_TYPE] = mode;
-	if mode == OPEN {
+	if mode != CLEAR {
 		let input = input_cursor(position);
 		event.edges[OPEN_INPUT] = input.chunk;
 		event.data[OPEN_OFFSET] = input.offset;
@@ -512,10 +639,27 @@ pub(super) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 	let mut position = heap.read(current);
 	let node = heap.read(position.edges[INSTRUCTION]);
 	let op = Op::decode(node.data[0]).unwrap();
+	let backward = is_backward(node);
 	let flags = (program_flags & !SCOPED_FLAGS) | node.data[LOCAL_FLAGS];
 	let input = input_cursor(position);
 	let character = input.read(heap, unicode);
 	let point = character.map(|(point, _)| point);
+	let back_character = if backward {
+		text::read_previous(
+			heap,
+			matcher.edges[INPUT],
+			input.chunk,
+			input.offset,
+			unicode,
+		)
+	} else {
+		None
+	};
+	let match_point = if backward {
+		back_character.map(|(point, _, _)| point)
+	} else {
+		point
+	};
 	let mut outcome = Step::Pending;
 	let matched = match op {
 		Op::Accept => {
@@ -546,25 +690,26 @@ pub(super) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 			&mut position,
 			node.data[NEGATED] != 0,
 		),
-		Op::Character => point.is_some_and(|point| {
+		Op::Character => match_point.is_some_and(|point| {
 			canonical(point, flags) == canonical(node.word(ARGUMENT), flags)
 		}),
-		Op::Any => {
-			point.is_some_and(|point| flags & DOT_ALL != 0 || !line(point))
-		}
+		Op::Any => match_point
+			.is_some_and(|point| flags & DOT_ALL != 0 || !line(point)),
 		Op::Class => {
 			let matched = if node.data[CLASS_SET_NODE] == 0 {
-				class_step(heap, &mut position, node, point, flags)
+				class_step(heap, &mut position, node, match_point, flags)
 			} else if node.data[CLASS_SET_NODE] == 2 {
+				let text_id = matcher.edges[INPUT];
 				match_class_strings(
 					heap,
 					&mut matcher,
 					&mut position,
 					node,
-					point,
+					match_point,
+					text_id,
 					flags,
 				)?
-			} else if let Some(point) = point {
+			} else if let Some(point) = match_point {
 				position.data[SCAN] = CLASS_SET;
 				class_set::match_step(
 					heap,
@@ -592,10 +737,12 @@ pub(super) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 		Op::Backreference => {
 			let Some(matched) = backreference_step(
 				heap,
+				matcher.edges[INPUT],
 				&mut position,
 				node.word(ARGUMENT),
 				character,
 				flags,
+				backward,
 			) else {
 				heap.write(current, position);
 				return Ok(Step::Pending);
@@ -645,21 +792,36 @@ pub(super) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 		if matches!(op, Op::Character | Op::Any)
 			|| op == Op::Class && node.data[CLASS_SET_NODE] != 2
 		{
-			let (point, next) = character.unwrap();
-			advance(&mut position, point, next);
+			if backward {
+				let (point, chunk, offset) = back_character.unwrap();
+				retreat(
+					heap,
+					matcher.edges[INPUT],
+					&mut position,
+					point,
+					chunk,
+					offset,
+					unicode,
+				);
+			} else {
+				let (point, next) = character.unwrap();
+				advance(&mut position, point, next);
+			}
 		}
 	} else {
 		outcome = fail(heap, &mut matcher, &mut position, program);
 	}
-	heap.write(current, position);
-	heap.write(id, matcher);
+	if !matches!(outcome, Step::Miss) {
+		heap.write(current, position);
+		heap.write(id, matcher);
+	}
 	Ok(outcome)
 }
 
 pub(super) enum CapturePart {
 	Missing,
 	Start(u32, Position),
-	End(u32),
+	End(u32, Position),
 	Skip,
 }
 
@@ -681,7 +843,13 @@ pub(super) fn capture(
 				offset: event.data[OPEN_OFFSET],
 			},
 		),
-		CLOSE if number == group => CapturePart::End(value),
+		CLOSE if number == group => CapturePart::End(
+			value,
+			Position {
+				chunk: event.edges[OPEN_INPUT],
+				offset: event.data[OPEN_OFFSET],
+			},
+		),
 		CLEAR if (number..value).contains(&group) => CapturePart::Missing,
 		_ => CapturePart::Skip,
 	};
@@ -696,6 +864,17 @@ fn assertion_marker(heap: &Heap<'_>, id: Id) -> bool {
 	heap.get(id).is_some_and(|position| {
 		position.kind == Kind::RegExpPosition
 			&& position.data[ASSERTION_FAILED] == 1
+	})
+}
+
+fn stored_cursor_valid(
+	heap: &Heap<'_>,
+	record: Record,
+	chunk_word: usize,
+	offset_word: usize,
+) -> bool {
+	u8::try_from(record.word(offset_word)).is_ok_and(|offset| {
+		syntax::valid_cursor(heap, Id::new(record.word(chunk_word)), offset)
 	})
 }
 
@@ -734,7 +913,7 @@ pub(super) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			let string_class = || {
 				heap.get(instruction).is_some_and(|node| {
 					node.kind == Kind::RegExpInstruction
-						&& node.data[0] == Op::Class as u8
+						&& Op::decode(node.data[0]) == Some(Op::Class)
 						&& node.data[CLASS_SET_NODE] == 2
 				})
 			};
@@ -762,7 +941,7 @@ pub(super) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						record.edges[SCAN_OR_NEXT_CHOICE],
 						Kind::RegExpRange,
 					),
-					REFERENCE_END | REFERENCE_START => {
+					REFERENCE_END => {
 						instruction_is(heap, instruction, Op::Backreference)
 							&& optional(
 								heap,
@@ -770,10 +949,49 @@ pub(super) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 								Kind::RegExpCapture,
 							)
 					}
+					REFERENCE_AFTER_START => {
+						instruction_is(heap, instruction, Op::Backreference)
+							&& optional(
+								heap,
+								record.edges[SCAN_OR_NEXT_CHOICE],
+								Kind::RegExpCapture,
+							)
+							&& stored_cursor_valid(
+								heap,
+								record,
+								CAPTURE_START_CHUNK,
+								CAPTURE_START_OFFSET,
+							)
+					}
+					REFERENCE_AFTER_END => {
+						instruction_is(heap, instruction, Op::Backreference)
+							&& optional(
+								heap,
+								record.edges[SCAN_OR_NEXT_CHOICE],
+								Kind::RegExpCapture,
+							)
+							&& stored_cursor_valid(
+								heap,
+								record,
+								CAPTURE_END_CHUNK,
+								CAPTURE_END_OFFSET,
+							)
+					}
 					REFERENCE_TEXT => {
 						instruction_is(heap, instruction, Op::Backreference)
-							&& record.edges[SCAN_OR_NEXT_CHOICE] != Id::NONE
 							&& reference_cursor(record).valid(heap)
+							&& stored_cursor_valid(
+								heap,
+								record,
+								CAPTURE_START_CHUNK,
+								CAPTURE_START_OFFSET,
+							)
+							&& stored_cursor_valid(
+								heap,
+								record,
+								CAPTURE_END_CHUNK,
+								CAPTURE_END_OFFSET,
+							)
 							&& record.word(REFERENCE_COUNT) != 0
 					}
 					CLASS_SET => {
@@ -783,7 +1001,7 @@ pub(super) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							Kind::RegExpSetMatch,
 						) && heap.get(instruction).is_some_and(|node| {
 							node.kind == Kind::RegExpInstruction
-								&& node.data[0] == Op::Class as u8
+								&& Op::decode(node.data[0]) == Some(Op::Class)
 								&& node.data[CLASS_SET_NODE] == 1
 						})
 					}
@@ -811,7 +1029,8 @@ pub(super) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				&& heap.get(record.edges[REPEAT_INSTRUCTION]).is_some_and(
 					|instruction| {
 						instruction.kind == Kind::RegExpInstruction
-							&& instruction.data[0] == Op::Repeat as u8
+							&& Op::decode(instruction.data[0])
+								== Some(Op::Repeat)
 							&& (1..=instruction.word(LIMIT))
 								.contains(&record.word(ITERATIONS))
 					},
@@ -828,7 +1047,11 @@ pub(super) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 						offset: record.data[OPEN_OFFSET],
 					}
 					.valid(heap),
-					CLOSE => record.edges[OPEN_INPUT] == Id::NONE,
+					CLOSE => Position {
+						chunk: record.edges[OPEN_INPUT],
+						offset: record.data[OPEN_OFFSET],
+					}
+					.valid(heap),
 					CLEAR => {
 						record.edges[OPEN_INPUT] == Id::NONE
 							&& record.word(GROUP_NUMBER)

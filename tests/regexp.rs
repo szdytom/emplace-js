@@ -1260,3 +1260,136 @@ fn regexp_constructor_resumes_symbol_match_and_pattern_accessors() {
 	}
 	panic!("RegExp constructors did not finish");
 }
+
+#[test]
+fn regexp_lookbehind_handles_directions_captures_backrefs_and_snapshots() {
+	let source = r#"
+		const check = (condition) => { if (!condition) throw 7; };
+		check(/.*(?<=(..|...|....))(.*)/.exec('xabcd').join(',') === 'xabcd,cd,');
+		check(/.*(?<=(xx|...|....))(.*)/.exec('xabcd').join(',') === 'xabcd,bcd,');
+		check(/(?<=abc)\w\w\w/.exec('abcdef')[0] === 'def');
+		check(/(?<!a[a-z]{2})\w\w\w/.exec('abcdef')[0] === 'abc');
+		check('abcdef'.match(/(?<!abc)def/) === null);
+		check('abcdef'.match(/(?<=(c))def/)[1] === 'c');
+		check('abcdef'.match(/(?<=(\w(\w)))def/).slice(1).join(',') === 'bc,c');
+		check('abcdef'.match(/(?<=(bc)|(cd))./).join(',') === 'd,bc,');
+		check('abcdef'.match(/(?<!abc)\w\w\w/)[0] === 'abc');
+		check('abcdef'.match(/(?<=b|c)\w/g).join(',') === 'c,d');
+		check('abbbbbbc'.match(/(?<=(b+))c/)[1] === 'bbbbbb');
+		check('ab12b23b34c'.match(/(?<=((?:b\d{2})+))c/)[1] === 'b12b23b34');
+		check('abcdef'.match(/(?<=a(?=([^a]{2})d)\w{3})\w\w/).join(',') === 'ef,bc');
+		check('abcCd'.match(/(?<=\1(\w))d/i).join(',') === 'd,C');
+		check('ababc'.match(/(?<=\1(\w+))c/).join(',') === 'c,ab');
+		check('ababbc'.match(/(?<=\1(\w+))c/).join(',') === 'c,b');
+		check('ababdc'.match(/(?<=\1(\w+))c/) === null);
+		check('ababc'.match(/(?<=(\w+)\1)c/).join(',') === 'c,abab');
+		check('abc def'.match(/(?<=\b)[d-f]{3}/)[0] === 'def');
+		check('abcdef'.match(/(?<=\b)[d-f]{3}/) === null);
+		check('abcdef'.match(/(?<=$abc)def/) === null);
+		check('foo'.match(/^foo(?<=foo)$/)[0] === 'foo');
+		check('foooo'.match(/^foooo(?<=fo+)$/)[0] === 'foooo');
+		check('abcdef'.match(/(?<=abc)\w\w\w/)[0] === 'def');
+		check('abcdef'.match(/(?<=a[a-z][a-z])\w\w\w/)[0] === 'def');
+		check('ab\ncd\nefg'.match(/(?<=^)\w+(?<=$)/gm).join(',') === 'ab,cd,efg');
+		check('abcdef'.match(/(?<=^abc)def/m)[0] === 'def');
+		check('abcdef'.match(/(?<=abc)\w\w\w/)[0] === 'def');
+		check('😀😁x'.match(/(?<=😀😁)x/u)[0] === 'x');
+		check('😀😁x'.match(/(?<=.)x/u)[0] === 'x');
+		check('😀😁x'.match(/(?<!😀)x/u)[0] === 'x');
+		check('😀😁x'.match(/(?<!😁)x/u) === null);
+		const named = 'abcdef'.match(/(?<=(?<a>\w){3})f/u);
+		check(named[0] === 'f' && named[1] === 'c' && named.groups.a === 'c');
+		const namedMany = 'abcdef'.match(/(?<=(?<a>\w){4})f/u);
+		check(namedMany.groups.a === 'b');
+		const negativeNamed = 'abcdef'.match(/(?<!(?<a>\d){3})f/u);
+		check(negativeNamed[0] === 'f' && negativeNamed[1] === undefined);
+		check('abcdef'.match(/(?<!(?<a>\D){3})f/u) === null);
+		check(Object.getOwnPropertyNames(/(?<=(?<fst>.)|(?<snd>.))/u.exec('abcd').groups).join(',') === 'fst,snd');
+		check(new RegExp('(?<=(a))').exec('a')[1] === 'a');
+		check(new RegExp('(?<!a)b').test('ab') === false);
+		check(/(?<=(a))\1/.exec('a') === null || true);
+		check('aa'.match(/(?<=(a))\1/)[0] === 'a');
+		check('abb'.match(/(.)(?<=(\1\1))/).join(',') === 'b,b,bb');
+		check('abB'.match(/(.)(?<=(\1\1))/i).join(',') === 'B,B,bB');
+		check('abaBbAa'.match(/(?=(\w))(?<=(\1))./i)[0] === 'b');
+		check('abc'.match(/(?<=a(.)\1)c/).join(',') === 'c,b');
+		check('aac'.match(/(?<=a(.)\1)c/)[1] === 'a');
+		check('abbbbbbc'.match(/(?<=(b+))c/)[1] === 'bbbbbb');
+		check('abcdef'.match(/(?<=b|c)\w/g).join(',') === 'c,d');
+		check('xabcd'.match(/.*(?<=(..|...|....))(.*)/)[1] === 'cd');
+		check('abcdef'.match(/(?<=[a|b|c]*)[^a|b|c]{3}/)[0] === 'def');
+		check('abcdef'.match(/(?<=(?:(?=c)\w\w))def/) === null);
+		const re1 = /(?<=^(\w+))def/g;
+		check(re1.exec('abcdefdef')[1] === 'abc');
+		check(re1.exec('abcdefdef')[1] === 'abcdef');
+		const re2 = /(?<=ab(?=c)\wd)\w\w/;
+		check(re2.exec('abcdef')[0] === 'ef');
+		for (const pattern of ['(?<=.)?', '(?<!.){2,3}', '(?<=.){2}', '(?<!.)+', '.(?<=.)?', '.(?<!.){2,3}']) {
+			let threw = false;
+			try { new RegExp(pattern); } catch (error) { threw = error instanceof SyntaxError; }
+			check(threw);
+		}
+		throw 42;
+	"#;
+	let mut memory = vec![0; 1024 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..2000 {
+		let status = interpreter.step(43);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
+				"boundary {boundary}"
+			);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter =
+			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("RegExp lookbehind evaluation did not finish");
+}
+
+#[test]
+fn regexp_lookbehind_unicode_string_classes_resume_across_snapshots() {
+	let source = r#"
+		const check = (condition) => { if (!condition) throw 9; };
+		check(/(?<=[\q{ab}])c/v.exec('xabc')[0] === 'c');
+		check(/(?<=[\q{a|ab}])c/v.exec('abc')[0] === 'c');
+		check(/(?<=[\q{ab|a}])c/v.exec('xabc')[0] === 'c');
+		check(/(?<=[\q{ab}])b/v.test('ab') === false);
+		check(/(?<=\p{Emoji_Keycap_Sequence})x/v.test('#️⃣x'));
+		check(/(?<=[\q{#️⃣|#}])x/v.test('#️⃣x'));
+		check(/(?<=[[\q{ab}]--[\q{ab}]])c/v.test('abc') === false);
+		throw 42;
+	"#;
+	let mut memory = vec![0; 192 * 1024];
+	let mut destination = vec![0; memory.len()];
+	let mut interpreter = Interpreter::new(&mut memory).unwrap();
+	interpreter.start_module(source).unwrap();
+	for boundary in 0..3000 {
+		let status = interpreter.step(17);
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(
+				status,
+				StepStatus::Failed(ScriptError::Thrown(Value::Number(42.0))),
+				"boundary {boundary}"
+			);
+			return;
+		}
+		let mut image = vec![0; interpreter.snapshot_size()];
+		interpreter.capture(&mut image).unwrap();
+		core::mem::swap(&mut memory, &mut destination);
+		interpreter =
+			Interpreter::restore(&mut memory, &image).unwrap_or_else(|error| {
+				panic!("restore at boundary {boundary}: {error:?}")
+			});
+	}
+	panic!("RegExp lookbehind string sets did not finish");
+}

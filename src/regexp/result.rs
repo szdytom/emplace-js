@@ -17,6 +17,7 @@ const FIND_START: u8 = 1;
 const COPY: u8 = 2;
 const NAMED: u8 = 3;
 const UPDATE_NAMED: u8 = 4;
+const FIND_OTHER: u8 = 5;
 const UPDATE_NAME: usize = 0;
 const PROPERTY: usize = 1;
 const INDEX_PROPERTY: usize = 2;
@@ -308,16 +309,24 @@ pub(super) fn step(
 		use matching::CapturePart;
 		let (part, next) = matching::capture(heap, state.edges[EVENT], group);
 		state.edges[EVENT] = next;
-		match part {
-			CapturePart::End(end) if state.data[MODE] == FIND_END => {
+		match (state.data[MODE], part) {
+			(FIND_END, CapturePart::End(end, _)) => {
 				state.set_word(END, end);
 				state.data[MODE] = FIND_START;
 			}
-			CapturePart::Start(start, _) if state.data[MODE] == FIND_START => {
+			(FIND_END, CapturePart::Start(start, _)) => {
+				state.set_word(START, start);
+				state.data[MODE] = FIND_OTHER;
+			}
+			(FIND_START, CapturePart::Start(start, _)) => {
 				let end = state.word(END);
 				prepare_copy(heap, &mut state, input, start, end);
 			}
-			CapturePart::Missing => {
+			(FIND_OTHER, CapturePart::End(end, _)) => {
+				let start = state.word(START);
+				prepare_copy(heap, &mut state, input, start, end);
+			}
+			(_, CapturePart::Missing) => {
 				append(
 					heap,
 					&mut state,
@@ -351,7 +360,7 @@ pub(super) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 					&& (record.word(INDEX) == record.word(END)
 						|| position.chunk != Id::NONE)
 			}
-			FIND_START | FIND_END => {
+			FIND_START | FIND_END | FIND_OTHER => {
 				record.edges[WRITER] == Id::NONE
 					&& record.edges[CHUNK] == Id::NONE
 					&& record.data[OFFSET] == 0
