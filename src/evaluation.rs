@@ -10840,6 +10840,17 @@ fn invoke<C>(
 					)?;
 					return Ok(work);
 				}
+				Step::ProxyKeys { proxy, mode } => {
+					heap.require(3)?;
+					let mut next = Record::new(Kind::Instruction);
+					next.data[0] = Op::JsonReviveValue as u8;
+					next.edges[0] = job.edges[ACTIVE];
+					next.edges[1] = frame;
+					next.edges[2] = state;
+					let next = heap.allocate(next)?;
+					start_proxy_keys(heap, job, next, proxy, mode)?;
+					return Ok(work);
+				}
 				Step::Call {
 					callback,
 					holder,
@@ -10902,6 +10913,8 @@ fn invoke<C>(
 					}
 					return Ok(work);
 				}
+				Step::TypeError => raise_runtime(heap, job, TYPE),
+				Step::ReferenceError => raise_runtime(heap, job, REFERENCE),
 				Step::Done(value) => {
 					job.edges[STACK] = native::push_operand(
 						heap,

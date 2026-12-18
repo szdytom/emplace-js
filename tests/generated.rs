@@ -321,6 +321,182 @@ fn json_parse_can_restore_each_lexer_compiler_and_execution_step() {
 }
 
 #[test]
+fn json_parse_resumes_proxy_revivers_with_abrupt_completions_and_revoked() {
+	let source = r#"
+		const check = (ok, stage) => { if (!ok) throw stage; };
+		const sentinel = {};
+		let visits = 0;
+		const revoked = Proxy.revocable([], {});
+		revoked.revoke();
+		try {
+			JSON.parse('[null, null]', function (key, value) {
+				if (key === '0') this[1] = revoked.proxy;
+				visits += 1;
+				return value;
+			});
+			throw 1;
+		} catch (error) { check(error instanceof TypeError, 2); }
+		check(visits === 1, 3);
+
+		const innerRevoked = Proxy.revocable([], {});
+		const outerRevoked = new Proxy(innerRevoked.proxy, {});
+		innerRevoked.revoke();
+		try {
+			JSON.parse('[0, 0]', function () { this[1] = outerRevoked; });
+			throw 4;
+		} catch (error) { check(error instanceof TypeError, 5); }
+
+		const objectProxy = new Proxy({length: 0, other: 0}, {});
+		const arrayProxy = new Proxy([], {});
+		const arrayProxyProxy = new Proxy(arrayProxy, {});
+		const visitProxy = (proxy, expected) => {
+			let visited = false;
+			JSON.parse('[null, null]', function (name, value) {
+				if (name === 'other') visited = true;
+				this[1] = proxy;
+				return value;
+			});
+			check(visited === expected, 6);
+		};
+		visitProxy(objectProxy, true);
+		visitProxy(arrayProxy, false);
+		visitProxy(arrayProxyProxy, false);
+
+		const lengthError = new Proxy([], {
+			get(target, key, receiver) {
+				if (key === 'length') throw sentinel;
+				return Reflect.get(target, key, receiver);
+			}
+		});
+		try { JSON.parse('[0,0]', function () { this[1] = lengthError; }); throw 7; }
+		catch (error) { check(error === sentinel, 8); }
+
+		const lengthCoerce = new Proxy([], {
+			get(target, key, receiver) {
+				if (key === 'length') return {valueOf() { throw sentinel; }};
+				return Reflect.get(target, key, receiver);
+			}
+		});
+		try { JSON.parse('[0,0]', function () { this[1] = lengthCoerce; }); throw 9; }
+		catch (error) { check(error === sentinel, 10); }
+
+		const arrayDefine = new Proxy([null], {
+			defineProperty() { throw sentinel; }
+		});
+		try {
+			JSON.parse('["first", null]', function (_, value) {
+				if (value === 'first') this[1] = arrayDefine;
+				return value;
+			});
+			throw 11;
+		} catch (error) { check(error === sentinel, 12); }
+
+		const arrayDelete = new Proxy([0], {
+			deleteProperty() { throw sentinel; }
+		});
+		try { JSON.parse('[0,0]', function () { this[1] = arrayDelete; }); throw 13; }
+		catch (error) { check(error === sentinel, 14); }
+
+		const objectDefine = new Proxy({0: null}, {
+			defineProperty() { throw sentinel; }
+		});
+		try {
+			JSON.parse('["first", null]', function (_, value) {
+				if (value === 'first') this[1] = objectDefine;
+				return value;
+			});
+			throw 15;
+		} catch (error) { check(error === sentinel, 16); }
+
+		const objectDelete = new Proxy({a: 1}, {
+			deleteProperty() { throw sentinel; }
+		});
+		try { JSON.parse('[0,0]', function () { this[1] = objectDelete; }); throw 17; }
+		catch (error) { check(error === sentinel, 18); }
+
+		const ownKeysError = new Proxy({}, {
+			ownKeys() { throw sentinel; }
+		});
+		try { JSON.parse('[0,0]', function () { this[1] = ownKeysError; }); throw 19; }
+		catch (error) { check(error === sentinel, 20); }
+
+		const descriptorError = new Proxy({a: 1}, {
+			getOwnPropertyDescriptor() { throw sentinel; }
+		});
+		try { JSON.parse('[0,0]', function () { this[1] = descriptorError; }); throw 21; }
+		catch (error) { check(error === sentinel, 22); }
+
+		const ignoredDefine = new Proxy([null], {
+			defineProperty() { return false; }
+		});
+		let injectedDefine = false;
+		JSON.parse('[0, null]', function (name, value) {
+			if (name === '0' && !injectedDefine) {
+				injectedDefine = true;
+				this[1] = ignoredDefine;
+			}
+			return value;
+		});
+		const ignoredDelete = new Proxy({a: 1}, {
+			deleteProperty() { return false; }
+		});
+		JSON.parse('[0, null]', function (name, value) {
+			if (name === '0') this[1] = ignoredDelete;
+		});
+
+		throw 42;
+	"#;
+	run_json_snapshots_with_budget(source, 4000, 113);
+}
+
+#[test]
+fn json_parse_proxy_reviver_snapshots_each_boundary() {
+	let source = r#"
+		const array = new Proxy([null], {
+			get(target, key, receiver) {
+				return Reflect.get(target, key, receiver);
+			},
+			defineProperty(target, key, descriptor) {
+				return Reflect.defineProperty(target, key, descriptor);
+			},
+			deleteProperty(target, key) {
+				return Reflect.deleteProperty(target, key);
+			}
+		});
+		const object = new Proxy({a: 1}, {
+			ownKeys(target) { return Reflect.ownKeys(target); },
+			getOwnPropertyDescriptor(target, key) {
+				return Reflect.getOwnPropertyDescriptor(target, key);
+			},
+			defineProperty(target, key, descriptor) {
+				return Reflect.defineProperty(target, key, descriptor);
+			},
+			deleteProperty(target, key) {
+				return Reflect.deleteProperty(target, key);
+			}
+		});
+		let arrayInjected = false;
+		JSON.parse('[0, null]', function (name, value) {
+			if (name === '0' && !arrayInjected) {
+				arrayInjected = true;
+				this[1] = array;
+			}
+			return value;
+		});
+		let objectInjected = false;
+		JSON.parse('[0, null]', function (name, value) {
+			if (name === '0' && !objectInjected) {
+				objectInjected = true;
+				this[1] = object;
+			}
+			return value;
+		});
+		throw 42;
+	"#;
+	run_json_snapshots_with_budget(source, 1500, 7);
+}
+
+#[test]
 fn json_stringify_handles_order_escaping_omission_and_cycles() {
 	for source in [
 		r#"const value = JSON.parse('{"b":1,"9":2,"2":3,"a":4}');
@@ -455,12 +631,20 @@ fn json_stringify_replaces_values_using_their_original_holders() {
 }
 
 fn run_json_snapshots(source: &str, limit: usize) -> usize {
-	let mut memory = vec![0; 256 * 1024];
-	let mut destination = vec![0; 256 * 1024];
+	run_json_snapshots_with_budget(source, limit, 17)
+}
+
+fn run_json_snapshots_with_budget(
+	source: &str,
+	limit: usize,
+	budget: u64,
+) -> usize {
+	let mut memory = vec![0; 512 * 1024];
+	let mut destination = vec![0; 512 * 1024];
 	let mut interpreter = Interpreter::new(&mut memory).unwrap();
 	interpreter.start_module(source).unwrap();
 	for boundary in 0..limit {
-		let status = interpreter.step(17);
+		let status = interpreter.step(budget);
 		if status != StepStatus::BudgetExhausted {
 			assert_eq!(
 				status,

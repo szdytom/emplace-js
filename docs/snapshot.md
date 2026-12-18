@@ -8,7 +8,7 @@ offsets below are byte offsets. Reserved bytes must be zero.
 | Offset | Width | Meaning |
 | ---: | ---: | --- |
 | 0 | 8 | Magic bytes `45 4d 50 4c 4a 53 00 00` |
-| 8 | 4 | Format version, currently 284 |
+| 8 | 4 | Format version, currently 285 |
 | 12 | 4 | Number of slots in the image |
 
 The header is followed by exactly the stated number of 64-byte slots. A slot
@@ -176,7 +176,7 @@ All payload integers are unsigned unless otherwise specified.
 | 142 | Date setter | Date time backing, optional next argument, optional fourth converted numeric operand | Method and consumed argument count at 0 and 1, initial binary64 time at 4, and the first three converted numbers at 12, 20, and 28. |
 | 143 | JSON key collection | Array-like reader, output key array, object of seen names, optional pending key operand, optional property lookup | Phase at 0. |
 | 144 | JSON revival | Reviver operand, active traversal frame | |
-| 145 | JSON revival frame | Optional parent frame, holder operand, key text, optional original or replacement operand, optional property enumeration or next key | Phase at 0, next array element index and captured array length at 4 and 8. |
+| 145 | JSON revival frame | Optional parent frame, holder operand, key text, optional original or replacement operand, optional property enumeration or next key or pending length | Phase at 0, 64-bit next array element index at 8, captured array length at 16, and active Proxy backing at 24. |
 | 146 | Iterator acquisition | Iterator protocol, optional prototype cursor | Prototype traversal flag at 0. |
 | 147 | Iterator consumer | Direct iterator protocol, optional callback, optional current element, optional reduction accumulator or output array | Method at 0, phase at 1, 64-bit callback index at 8. |
 | 148 | Iterator auxiliary prototypes | Wrapped iterator prototype, Iterator helper prototype | |
@@ -352,7 +352,10 @@ built result while examining either operand.
 
 JSON parsing converts its input before lexing. With a reviver, a
 post-order traversal reads each property, calls the reviver, and applies
-the result before visiting the next sibling.
+the result before visiting the next sibling. Array detection unwraps one
+Proxy link per step, throwing on a revoked link. Proxy own-key collection,
+array length conversion, property definition, and deletion retain their
+pending operation across host ticks and abrupt completions.
 
 `StartIteration` stores the key enumeration flag at payload byte 1 and
 the asynchronous iteration flag at byte 2. The asynchronous protocol

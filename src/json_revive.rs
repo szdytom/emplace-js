@@ -1,4 +1,4 @@
-use crate::apply_arguments::Request;
+use crate::apply_arguments::{Request, to_length};
 use crate::heap::{Heap, Id, Kind, Record};
 use crate::{
 	MemoryError, Value, array, coercion, intrinsic, linking, object,
@@ -13,20 +13,29 @@ const HOLDER: usize = 1;
 const KEY: usize = 2;
 const VALUE: usize = 3;
 const CURSOR: usize = 4;
-const INDEX: usize = 4;
-const LENGTH: usize = 8;
+const INDEX: usize = 8;
+const LENGTH: usize = 16;
+const PROXY: usize = 24;
 
 const READ: u8 = 0;
 const INSPECT: u8 = 1;
-const ENUMERATE: u8 = 2;
-const ARRAY: u8 = 3;
-const OBJECT: u8 = 4;
-const CALL: u8 = 5;
-const APPLY: u8 = 6;
+const IS_ARRAY: u8 = 2;
+const LENGTH_READ: u8 = 3;
+const LENGTH_CONVERT: u8 = 4;
+const ARRAY: u8 = 5;
+const ENUMERATE: u8 = 6;
+const PROXY_KEYS: u8 = 7;
+const OBJECT: u8 = 8;
+const CALL: u8 = 9;
+const APPLY: u8 = 10;
 
 pub(crate) enum Step {
 	Pending,
 	Read(Request),
+	ProxyKeys {
+		proxy: Record,
+		mode: property_keys::Mode,
+	},
 	Call {
 		callback: Record,
 		holder: Record,
@@ -39,6 +48,33 @@ pub(crate) enum Step {
 		replacement: Record,
 	},
 	Done(Record),
+	TypeError,
+	ReferenceError,
+}
+
+enum ProxyTarget {
+	NextProxy(Id),
+	Array,
+	Other,
+	Revoked,
+}
+
+fn inspect_proxy(heap: &Heap<'_>, backing: Id) -> ProxyTarget {
+	let Some(backing) = heap.get(backing) else {
+		return ProxyTarget::Revoked;
+	};
+	let (target, handler) = (backing.edges[0], backing.edges[1]);
+	if target == Id::NONE || handler == Id::NONE {
+		return ProxyTarget::Revoked;
+	}
+	let Some(target) = heap.get(target) else {
+		return ProxyTarget::Revoked;
+	};
+	match target.data[0] {
+		intrinsic::PROXY => ProxyTarget::NextProxy(target.edges[1]),
+		intrinsic::ARRAY => ProxyTarget::Array,
+		_ => ProxyTarget::Other,
+	}
 }
 
 fn push(
@@ -90,6 +126,28 @@ pub(crate) fn receive(heap: &mut Heap<'_>, id: Id, value: Id) -> Id {
 			};
 			heap.write(frame, entry);
 		}
+		LENGTH_READ => {
+			operand.edges[0] = Id::NONE;
+			intrinsic::detach_receiver(&mut operand);
+			heap.write(value, operand);
+			entry.edges[CURSOR] = value;
+			entry.data[0] = LENGTH_CONVERT;
+			heap.write(frame, entry);
+		}
+		LENGTH_CONVERT => {
+			let number = Value::decode(&operand).unwrap().numeric();
+			entry.set_number(LENGTH, to_length(number));
+			entry.set_number(INDEX, 0);
+			entry.edges[CURSOR] = Id::NONE;
+			entry.data[0] = ARRAY;
+			heap.write(frame, entry);
+		}
+		PROXY_KEYS => {
+			let keys = heap.read(operand.edges[1]);
+			entry.edges[CURSOR] = array::first_item(keys);
+			entry.data[0] = OBJECT;
+			heap.write(frame, entry);
+		}
 		APPLY => {
 			state.edges[FRAME] = entry.edges[PARENT];
 			heap.write(id, state);
@@ -112,13 +170,15 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 		}
 		INSPECT => {
 			let value = heap.read(entry.edges[VALUE]);
-			if value.data[0] == intrinsic::ARRAY {
-				entry.set_word(LENGTH, array::length(heap, value.edges[1]));
-				entry.data[0] = ARRAY;
-			} else if coercion::is_primitive(value) {
+			if coercion::is_primitive(value) {
 				entry.data[0] = CALL;
+			} else if value.data[0] == intrinsic::PROXY {
+				entry.set_word(PROXY, value.edges[1].get());
+				entry.data[0] = IS_ARRAY;
+			} else if value.data[0] == intrinsic::ARRAY {
+				entry.data[0] = LENGTH_READ;
 			} else {
-				entry.edges[CURSOR] = property_keys::start(
+				entry.edges[CURSOR] = property_keys::start_any(
 					heap,
 					value,
 					property_keys::Mode::Enumerable,
@@ -126,28 +186,68 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 				entry.data[0] = ENUMERATE;
 			}
 		}
-		ENUMERATE => {
-			let Some(keys) = property_keys::step(heap, entry.edges[CURSOR])?
-			else {
-				return Ok(Step::Pending);
-			};
-			entry.edges[CURSOR] = array::first_item(heap.read(keys.edges[1]));
-			entry.data[0] = OBJECT;
+		IS_ARRAY => {
+			let cursor = entry.word(PROXY);
+			match inspect_proxy(heap, Id::new(cursor)) {
+				ProxyTarget::Revoked => return Ok(Step::TypeError),
+				ProxyTarget::NextProxy(next) => {
+					entry.set_word(PROXY, next.get());
+				}
+				ProxyTarget::Array => {
+					entry.set_word(PROXY, 0);
+					entry.data[0] = LENGTH_READ;
+				}
+				ProxyTarget::Other => {
+					entry.set_word(PROXY, 0);
+					entry.data[0] = PROXY_KEYS;
+					let proxy = heap.read(entry.edges[VALUE]);
+					heap.write(current, entry);
+					heap.write(id, state);
+					return Ok(Step::ProxyKeys {
+						proxy,
+						mode: property_keys::Mode::Enumerable,
+					});
+				}
+			}
+		}
+		LENGTH_READ => {
+			return Ok(Step::Read(Request::Named {
+				receiver: heap.read(entry.edges[VALUE]),
+				name: "length",
+			}));
+		}
+		LENGTH_CONVERT => {
+			return Ok(Step::Read(Request::Number(
+				heap.read(entry.edges[CURSOR]),
+			)));
 		}
 		ARRAY => {
-			let index = entry.word(INDEX);
-			if index == entry.word(LENGTH) {
+			let index = entry.number(INDEX);
+			if index == entry.number(LENGTH) {
 				entry.data[0] = CALL;
 			} else {
 				heap.require(3)?;
 				let mut key = Record::new(Kind::Operand);
-				Value::Number(f64::from(index)).encode(&mut key);
+				Value::Number(index as f64).encode(&mut key);
 				let key = text::primitive_text(heap, key)?.unwrap();
 				state.edges[FRAME] =
 					push(heap, current, entry.edges[VALUE], key)?;
-				entry.set_word(INDEX, index + 1);
+				entry.set_number(INDEX, index + 1);
 			}
 		}
+		ENUMERATE => match property_keys::advance(heap, entry.edges[CURSOR])? {
+			crate::namespace_keys::Step::Pending => {
+				return Ok(Step::Pending);
+			}
+			crate::namespace_keys::Step::Uninitialized => {
+				return Ok(Step::ReferenceError);
+			}
+			crate::namespace_keys::Step::Done(keys) => {
+				entry.edges[CURSOR] =
+					array::first_item(heap.read(keys.edges[1]));
+				entry.data[0] = OBJECT;
+			}
+		},
 		OBJECT => {
 			if let Some(item) = heap.get(entry.edges[CURSOR]) {
 				let (next, _, key) = array::indexed_item(item);
@@ -194,21 +294,52 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 			&& record.edges[RESULT..].iter().all(|&id| id == Id::NONE);
 	}
 	let cursor = record.edges[CURSOR];
+	let phase = record.data[0];
+	let proxy = record.word(PROXY);
 	optional(record.edges[PARENT], Kind::JsonReviveFrame)
 		&& is(record.edges[HOLDER], Kind::Operand)
 		&& is(record.edges[KEY], Kind::Text)
-		&& if record.data[0] == READ {
-			record.edges[VALUE] == Id::NONE
-		} else {
-			is(record.edges[VALUE], Kind::Operand)
-		}
-		&& match record.data[0] {
-			ENUMERATE => is(cursor, Kind::PropertyKeys),
-			OBJECT => optional(cursor, Kind::ArrayItem),
-			ARRAY => {
-				cursor == Id::NONE && record.word(INDEX) <= record.word(LENGTH)
+		&& match phase {
+			READ => {
+				record.edges[VALUE] == Id::NONE
+					&& cursor == Id::NONE
+					&& proxy == 0
 			}
-			READ | INSPECT | CALL | APPLY => cursor == Id::NONE,
+			INSPECT | LENGTH_READ | CALL | APPLY | PROXY_KEYS => {
+				is(record.edges[VALUE], Kind::Operand)
+					&& cursor == Id::NONE
+					&& proxy == 0
+			}
+			IS_ARRAY => {
+				is(record.edges[VALUE], Kind::Operand)
+					&& cursor == Id::NONE
+					&& proxy != 0
+					&& heap
+						.get(Id::new(proxy))
+						.is_some_and(|backing| backing.kind == Kind::Proxy)
+			}
+			LENGTH_CONVERT => {
+				is(record.edges[VALUE], Kind::Operand)
+					&& is(cursor, Kind::Operand)
+					&& proxy == 0
+			}
+			ARRAY => {
+				is(record.edges[VALUE], Kind::Operand)
+					&& cursor == Id::NONE
+					&& proxy == 0
+					&& record.number(INDEX) <= record.number(LENGTH)
+			}
+			ENUMERATE => {
+				is(record.edges[VALUE], Kind::Operand)
+					&& (is(cursor, Kind::PropertyKeys)
+						|| is(cursor, Kind::NamespaceKeys))
+					&& proxy == 0
+			}
+			OBJECT => {
+				is(record.edges[VALUE], Kind::Operand)
+					&& optional(cursor, Kind::ArrayItem)
+					&& proxy == 0
+			}
 			_ => false,
 		}
 }
