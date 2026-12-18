@@ -58,7 +58,6 @@ Current baseline categories:
 | `lodash-host-global-fallback` | `curryRaw.mjs`, `lodashDeep.mjs` | Node.js provides `global`; Emplace JS provides neither `global` nor `self`. `lodash-es` falls back to `Function('return this')()`, which Emplace JS rejects as non-strict generated code with a `SyntaxError`. The separate raw and self-shim scenarios keep this visible: `curry.mjs`, `arity.mjs`, and `lodashDeepSelf.mjs` assign `globalThis.self = globalThis` before a dynamic import and pass. |
 | `node-process-global` | `immerESM.mjs` | Immer's development ESM entry reads Node's `process.env.NODE_ENV` at module top level, which Emplace JS does not define. The production Immer scenarios now match Node.js. |
 | `missing-unescape-global` | `uuidV5.mjs` | uuid v5 converts input strings with the deprecated global `unescape`, which Emplace JS does not define. Node.js provides it; pure UUID operations pass separately. |
-| `yaml-parser-typeerror` | `yamlParse.mjs` | The lexer calls the Annex B method `String.prototype.substr`. The same scenario passes with a local shim. |
 
 ## Scenarios
 
@@ -69,6 +68,7 @@ Current baseline categories:
 | `curry.mjs` | `lodash-es` | Curried addition with self shim | Match |
 | `curryRaw.mjs` | `lodash-es` | Raw static curry import without self shim | Known difference |
 | `date.mjs` | `date-fns` | Direct month addition across leap day | Match |
+| `dateParseISO.mjs` | `date-fns` | Parse an ISO date with a trailing Z timezone | Match |
 | `dateRoot.mjs` | `date-fns` | Package index formatting and month addition in UTC | Match |
 | `decimal.mjs` | `decimal.js` | Decimal addition and square root | Match |
 | `decimalExtra.mjs` | `decimal.js` | Precision 40 `acos` and `ln` | Match |
@@ -87,9 +87,8 @@ Current baseline categories:
 | `uuidPure.mjs` | `uuid` | Validation, version extraction, and parse/stringify boundaries | Match |
 | `uuidV5.mjs` | `uuid` | Deterministic v5 generation from DNS names | Known difference |
 | `uuidV5Bytes.mjs` | `uuid` | DNS UUID from the same name supplied as bytes | Match |
-| `yamlParse.mjs` | `yaml` | Document parsing, editing, and multi-document handling | Known difference |
+| `yamlParse.mjs` | `yaml` | Document parsing, editing, and multi-document handling | Match |
 | `yamlStringify.mjs` | `yaml` | Mapping, sequence, indentation, and quoting output | Match |
-| `yamlWithSubstr.mjs` | `yaml` | Repeat the parse scenario with a local `substr` shim | Match |
 | `zod.mjs` | `zod` | Object schema valid and invalid inputs | Match |
 | `zodAsync.mjs` | `zod` | Async refinement and transformation | Match |
 | `zodRich.mjs` | `zod` | Coercion and nested issue paths | Match |

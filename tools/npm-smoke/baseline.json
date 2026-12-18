@@ -39,6 +39,12 @@
       "expect": "match"
     },
     {
+      "scenario": "dateParseISO.mjs",
+      "packages": ["date-fns"],
+      "description": "Parse an ISO date with a trailing Z timezone through the package module.",
+      "expect": "match"
+    },
+    {
       "scenario": "dateRoot.mjs",
       "packages": ["date-fns"],
       "description": "Formatting and month addition through the package index under UTC.",
@@ -174,26 +180,12 @@
       "scenario": "yamlParse.mjs",
       "packages": ["yaml"],
       "description": "YAML document parsing, nested values, document editing, multi-document handling, and round trips.",
-      "expect": {
-        "difference": "yaml-parser-typeerror",
-        "reason": "The YAML lexer uses the Annex B method String.prototype.substr. The same input passes with a scoped shim in yamlWithSubstr.mjs.",
-        "ejs": {
-          "exit": 1,
-          "stdout": "",
-          "stderrFirstLine": "ejs: TypeError"
-        }
-      }
+      "expect": "match"
     },
     {
       "scenario": "yamlStringify.mjs",
       "packages": ["yaml"],
       "description": "Block mapping, sequence, indentation, and quoting output from YAML serialization.",
-      "expect": "match"
-    },
-    {
-      "scenario": "yamlWithSubstr.mjs",
-      "packages": ["yaml"],
-      "description": "Run yamlParse with a local substr shim for the lexer.",
       "expect": "match"
     },
     {
