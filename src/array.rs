@@ -337,6 +337,30 @@ pub(crate) enum Search {
 	Missing { before: Id, after: Id },
 }
 
+// Only skip the pure linked-list traversal. The matching item and any
+// prototype lookup still go through `search` and the regular evaluator.
+pub(crate) fn skip_before(heap: &mut Heap<'_>, cursor: Id, budget: u64) -> u64 {
+	let Some(mut scan) =
+		heap.get(cursor).filter(|r| r.kind == Kind::ArraySearch)
+	else {
+		return 0;
+	};
+	let index = scan.word(0);
+	let mut work = 0;
+	while work < budget
+		&& let Some(item) = heap.get(scan.edges[0])
+		&& item.word(INDEX) < index
+	{
+		scan.edges[1] = scan.edges[0];
+		scan.edges[0] = item.edges[NEXT];
+		work += 1;
+	}
+	if work != 0 {
+		heap.write(cursor, scan);
+	}
+	work
+}
+
 pub(crate) fn search(heap: &mut Heap<'_>, cursor: Id) -> Search {
 	let mut scan = heap.read(cursor);
 	let next = scan.edges[0];

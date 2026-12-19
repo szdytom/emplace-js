@@ -55,3 +55,37 @@ fn sparse_array_mutations_match_a_slot_model() {
 		);
 	}
 }
+
+#[test]
+fn indexed_scans_charge_the_same_work_at_each_budget() {
+	let source = "const a=[];
+        for(let i=0;i<75;i++) a.push(i);
+        delete a[51];
+        let sum=0;
+        for(let i=0;i<60;i++) sum+=a[i*17%75]??0;
+        throw sum;";
+	let run = |budget| {
+		let mut memory = vec![0; 512 * 1024];
+		let mut vm = Interpreter::new(&mut memory).unwrap();
+		vm.start_module(source).unwrap();
+		for ticks in 0..100_000 {
+			let status = vm.step(budget);
+			if status != StepStatus::BudgetExhausted {
+				return (ticks, status);
+			}
+		}
+		panic!("unfinished search");
+	};
+	let (work, result) = run(1);
+	let sum = (0..60)
+		.map(|i| i * 17 % 75)
+		.filter(|i| *i != 51)
+		.sum::<i32>();
+	assert_eq!(
+		result,
+		StepStatus::Failed(ScriptError::Thrown(Value::Number(f64::from(sum))))
+	);
+	for budget in [2, 13, 61, 256, 10000] {
+		assert_eq!(run(budget), (work / budget, result));
+	}
+}

@@ -500,7 +500,7 @@ impl Interpreter<'_> {
 							&& matches!(job.data[0], LEX | COMPILE);
 						let cost = advance(
 							heap, &mut job, &mut task, &mut graph, task_id,
-							&mut host,
+							&mut host, budget,
 						)?;
 						if !source
 							|| budget <= cost
@@ -1568,6 +1568,7 @@ fn advance<C>(
 	graph: &mut Record,
 	task_id: Id,
 	host: &mut HostTick<'_, C>,
+	budget: u64,
 ) -> Result<u64, MemoryError> {
 	match job.data[0] {
 		LEX => match syntax::step(heap, job.edges[ACTIVE])? {
@@ -1765,7 +1766,11 @@ fn advance<C>(
 			}
 			if matches!(op, Op::GetIndex | Op::SetIndex | Op::DefineIndex) {
 				index_property(heap, job, instruction, op)?;
-				return Ok(1);
+				return Ok(1 + array::skip_before(
+					heap,
+					job.edges[NATIVE],
+					budget - 1,
+				));
 			}
 			if op == Op::UpdateValue {
 				prepare_update(heap, job, instruction)?;
