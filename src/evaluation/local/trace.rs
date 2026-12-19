@@ -4,16 +4,15 @@
 use super::*;
 
 const LOCALS: usize = 16;
-const REGISTERS: usize = LOCALS + 16;
+const REGISTERS: usize = LOCALS + 2 * LIMIT;
 const LIMIT: usize = 64;
 
 #[derive(Clone, Copy)]
 enum Action {
 	Copy(usize, usize),
-	Literal(usize, Value),
-	Binary(usize, Op),
-	Update(usize, bool, bool),
-	Guard(u64, Id),
+	Binary(usize, Op, usize, usize),
+	Update(usize, usize, bool),
+	Guard(usize, u64, Id),
 }
 
 pub(super) fn run(
@@ -28,12 +27,12 @@ pub(super) fn run(
 	let start = job.edges[ACTIVE];
 	let entry = heap.read(handler.edges[4]).edges[0];
 	let clones = heap.read(entry).data[0] == Op::CloneLoopScope as u8;
-	if start
-		!= if clones {
-			heap.read(entry).edges[0]
-		} else {
-			entry
-		} {
+	let head = if clones {
+		heap.read(entry).edges[0]
+	} else {
+		entry
+	};
+	if start != head {
 		return None;
 	}
 	let scope = current_scope(heap, job);
@@ -42,10 +41,12 @@ pub(super) fn run(
 	let mut values = [Value::Undefined; REGISTERS];
 	let mut actions = [Action::Copy(0, 0); LIMIT];
 	let mut count = 0;
-	let mut depth = LOCALS;
+	let mut stack = [0; LIMIT];
+	let mut depth = 0;
 	let mut pc = start;
 	let mut work = 0;
-	for _ in 0..LIMIT {
+	for index in 0..LIMIT {
+		let tmp = LOCALS + 2 * index;
 		let inst = heap.get(pc)?;
 		pc = inst.edges[0];
 		let op = Op::decode(inst.data[0])?;
@@ -60,7 +61,7 @@ pub(super) fn run(
 			Op::CloseScope if heap.read(inst.edges[1]).edges[1] == Id::NONE => {
 				continue;
 			}
-			Op::CloneLoopScope if clones && depth == LOCALS => {
+			Op::CloneLoopScope if clones && depth == 0 => {
 				// The first iteration already has a fresh environment. No
 				// supported operation can capture it. One binding also keeps
 				// the lookup order unchanged when cloning would reverse it.
@@ -77,7 +78,7 @@ pub(super) fn run(
 				if pc != start {
 					continue;
 				}
-				if depth != LOCALS || work > budget {
+				if depth != 0 || work > budget {
 					return None;
 				}
 				let spent = execute_loop(
@@ -96,13 +97,22 @@ pub(super) fn run(
 				}
 				return Some(spent);
 			}
-			Op::JumpFalse if depth == LOCALS + 1 => {
+			Op::JumpFalse if depth == 1 => {
+				// An alternative path through a loop update could have
+				// captured the current environment on an earlier iteration.
+				if clones
+					&& heap.read(inst.edges[1]).data[0] != Op::LeaveLoop as u8
+				{
+					return None;
+				}
 				depth -= 1;
-				Action::Guard(work, inst.edges[1])
+				Action::Guard(stack[0], work, inst.edges[1])
 			}
 			Op::Push => {
+				values[tmp] = Value::decode(&inst)?;
+				stack[depth] = tmp;
 				depth += 1;
-				Action::Literal(depth - 1, Value::decode(&inst)?)
+				continue;
 			}
 			Op::ResolveName | Op::SetName => {
 				let (id, cost) = lookup(heap, scope, &inst, 64)?;
@@ -118,43 +128,47 @@ pub(super) fn run(
 					locals[slot] = id;
 				}
 				if op == Op::ResolveName {
+					stack[depth] = slot;
 					depth += 1;
-					Action::Copy(depth - 1, slot)
-				} else if depth > LOCALS {
-					written[slot] = true;
-					Action::Copy(slot, depth - 1)
-				} else {
+					continue;
+				}
+				// A nested assignment must not overwrite an earlier read.
+				if depth == 0 || stack[..depth - 1].contains(&slot) {
 					return None;
 				}
+				written[slot] = true;
+				Action::Copy(slot, stack[depth - 1])
 			}
-			Op::Drop if depth > LOCALS => {
+			Op::Drop if depth > 0 => {
 				depth -= 1;
 				continue;
 			}
 			Op::UpdateValue
-				if depth > LOCALS
+				if depth > 0
 					&& inst.data[compiler::UPDATE_REFERENCE_SLOTS] == 0 =>
 			{
 				let arithmetic = heap.read(pc);
 				pc = arithmetic.edges[0];
-				let postfix = inst.data[compiler::UPDATE_POSTFIX] != 0;
-				let input = depth - 1;
-				depth += usize::from(postfix);
+				let input = stack[depth - 1];
+				if inst.data[compiler::UPDATE_POSTFIX] != 0 {
+					stack[depth - 1] = tmp + 1;
+					depth += 1;
+				}
+				stack[depth - 1] = tmp;
 				Action::Update(
+					tmp,
 					input,
-					postfix,
 					arithmetic.data[0] == Op::Subtract as u8,
 				)
 			}
-			_ if depth >= LOCALS + 2 && arithmetic(op) => {
+			_ if depth >= 2 && arithmetic(op) => {
 				depth -= 1;
-				Action::Binary(depth - 1, op)
+				let a = stack[depth - 1];
+				stack[depth - 1] = tmp;
+				Action::Binary(tmp, op, a, stack[depth])
 			}
 			_ => return None,
 		};
-		if depth > REGISTERS {
-			return None;
-		}
 		actions[count] = action;
 		count += 1;
 	}
@@ -173,20 +187,17 @@ fn execute_loop(
 		for &action in actions {
 			match action {
 				Action::Copy(dst, src) => values[dst] = values[src],
-				Action::Literal(dst, v) => values[dst] = v,
-				Action::Binary(i, op) => {
-					values[i] = binary(op, values[i], values[i + 1])
+				Action::Binary(dst, op, a, b) => {
+					values[dst] = binary(op, values[a], values[b])
 				}
-				Action::Update(i, postfix, subtract) => {
-					let v = values[i].numeric();
-					if postfix {
-						values[i] = Value::Number(v);
-					}
-					values[i + usize::from(postfix)] =
+				Action::Update(dst, src, subtract) => {
+					let v = values[src].numeric();
+					values[dst + 1] = Value::Number(v);
+					values[dst] =
 						Value::Number(if subtract { v - 1.0 } else { v + 1.0 });
 				}
-				Action::Guard(cost, target) => {
-					if !values[LOCALS].truthy() {
+				Action::Guard(reg, cost, target) => {
+					if !values[reg].truthy() {
 						job.edges[ACTIVE] = target;
 						return budget - left + cost;
 					}

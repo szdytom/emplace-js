@@ -46,6 +46,7 @@ fn scalar_loops_match_single_stepping() {
 		"let x=0; for(let i=0;i<40;i++){if(i<15) x+=i; else x-=i;} throw x;",
 		"let x=0; for(let i=0;i<30;i++){if(i>17) break; x+=i;} throw x;",
 		"let x=0; for(let i=0;i<10;i++){x+=i; if(i>5) x='';} throw x.length;",
+		"let f; for(let i=0;i<20; i>0 ? i++ : (f=()=>i,i++)){} throw f();",
 		"let f; for(let i=(f=()=>i,0);i<23;i++){} throw f();",
 		"let f; for(let i=0;i<100;i++){if (i===42) f=()=>i;} throw f();",
 		"let x=0; for(let i=0; i<3;i++){for(let j=0;j<9;j++){x+=i*j;}} throw x;",
