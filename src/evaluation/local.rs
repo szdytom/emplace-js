@@ -152,6 +152,32 @@ pub(super) fn run(
 			continue;
 		}
 		match op {
+			Op::OpenScope
+			| Op::CloseScope
+			| Op::BindParameter
+			| Op::Initialize
+			| Op::CloneLoopScope => {
+				loop {
+					left -= 1;
+					if scope_step(heap, job, instruction, op).is_err() {
+						job.data[1] = recovery_phase(heap);
+						return budget - left;
+					}
+					if left == 0 || job.edges[NATIVE] == Id::NONE {
+						break;
+					}
+				}
+				continue;
+			}
+			Op::UpdateValue
+				if heap.read(top).data[0] == intrinsic::PRIMITIVE =>
+			{
+				if prepare_update(heap, job, instruction).is_err() {
+					break;
+				}
+				left -= 1;
+				continue;
+			}
 			Op::GetProperty | Op::SetProperty => {
 				let input = heap.read(top);
 				let owner = if op == Op::SetProperty {

@@ -494,10 +494,22 @@ impl Interpreter<'_> {
 						module::reset_scan(&mut graph);
 						return Ok(1);
 					}
-					advance(
-						heap, &mut job, &mut task, &mut graph, task_id,
-						&mut host,
-					)
+					// Parsing and compilation cannot switch the active task.
+					loop {
+						let source = job.data[1] == NORMAL
+							&& matches!(job.data[0], LEX | COMPILE);
+						let cost = advance(
+							heap, &mut job, &mut task, &mut graph, task_id,
+							&mut host,
+						)?;
+						if !source
+							|| budget <= cost
+							|| !matches!(job.data[0], LEX | COMPILE)
+						{
+							return Ok(cost);
+						}
+						budget -= cost;
+					}
 				});
 			let (phase, work) = match result {
 				Ok(progress) => progress,
@@ -512,6 +524,14 @@ impl Interpreter<'_> {
 			self.heap.write(graph_id, graph);
 			budget = budget.saturating_sub(work);
 		}
+	}
+}
+
+fn recovery_phase(heap: &Heap<'_>) -> u8 {
+	if heap.is_collecting() {
+		FINISH_COLLECTION
+	} else {
+		COLLECT
 	}
 }
 
@@ -535,14 +555,7 @@ fn with_recovery(
 		_ => match step(heap) {
 			Ok(work) => Ok((NORMAL, work)),
 			Err(_) if phase == RETRY => Err(StepStatus::MemoryExhausted),
-			Err(_) => Ok((
-				if heap.is_collecting() {
-					FINISH_COLLECTION
-				} else {
-					COLLECT
-				},
-				1,
-			)),
+			Err(_) => Ok((recovery_phase(heap), 1)),
 		},
 	}
 }
@@ -17088,6 +17101,7 @@ pub(crate) fn same_value(left: &Record, right: &Record) -> bool {
 	}
 }
 
+#[inline(always)]
 fn binary(op: Op, left: Value, right: Value) -> Value {
 	let a = left.numeric();
 	let b = right.numeric();
