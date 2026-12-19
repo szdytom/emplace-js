@@ -87,3 +87,41 @@ fn ordinary_property_access_respects_aliasing_and_descriptors() {
 		}
 	}
 }
+
+#[test]
+fn loop_registers_survive_collection_and_snapshot_boundaries() {
+	let source = "let p={x:0,y:2}; for(let i=0;i<1024;i++) {p.x+=p.y; p.y+=i;} throw p.x;";
+	let expected = evaluate(source, 1).0;
+	let mut memory = vec![0; 256 * 1024];
+	let mut vm = Interpreter::new(&mut memory).unwrap();
+	vm.start_module(source).unwrap();
+	let mut seed = 271828_u32;
+	for tick in 0..256 {
+		seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+		let status = vm.step(1 + u64::from(seed % 4096));
+		if status != StepStatus::BudgetExhausted {
+			assert_eq!(status, expected);
+			return;
+		}
+		vm.collect_step();
+		if tick % 5 == 0 {
+			let mut image = vec![0; vm.snapshot_size()];
+			vm.capture(&mut image).unwrap();
+			vm = Interpreter::restore(&mut memory, &image).unwrap();
+		}
+	}
+	panic!("loop did not finish");
+}
+
+#[test]
+fn infinite_scalar_loop_yields_even_after_restore() {
+	let mut memory = vec![0; 128 * 1024];
+	let mut vm = Interpreter::new(&mut memory).unwrap();
+	vm.start_module("let x=0; while(true) { x+=1; }").unwrap();
+	for _ in 0..5 {
+		assert_eq!(vm.step(8192), StepStatus::BudgetExhausted);
+		let mut image = vec![0; vm.snapshot_size()];
+		vm.capture(&mut image).unwrap();
+		vm = Interpreter::restore(&mut memory, &image).unwrap();
+	}
+}
