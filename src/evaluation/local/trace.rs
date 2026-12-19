@@ -15,6 +15,21 @@ enum Action {
 	Guard(usize, u64, Id),
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Input {
+	Object(Id),
+	Scalar(usize),
+}
+
+impl Input {
+	fn scalar(self) -> Option<usize> {
+		match self {
+			Self::Scalar(reg) => Some(reg),
+			Self::Object(_) => None,
+		}
+	}
+}
+
 pub(super) fn run(
 	heap: &mut Heap<'_>,
 	job: &mut Record,
@@ -41,7 +56,7 @@ pub(super) fn run(
 	let mut values = [Value::Undefined; REGISTERS];
 	let mut actions = [Action::Copy(0, 0); LIMIT];
 	let mut count = 0;
-	let mut stack = [0; LIMIT];
+	let mut stack = [Input::Scalar(0); LIMIT];
 	let mut depth = 0;
 	let mut pc = start;
 	let mut work = 0;
@@ -92,7 +107,13 @@ pub(super) fn run(
 					if written[i] {
 						let mut operand = Record::new(Kind::Operand);
 						values[i].encode(&mut operand);
-						lexical::store(heap, id, heap.read(id), operand);
+						let mut cell = heap.read(id);
+						if cell.kind == Kind::Property {
+							object::record_value(&mut cell, operand);
+							heap.write(id, cell);
+						} else {
+							lexical::store(heap, id, cell, operand);
+						}
 					}
 				}
 				return Some(spent);
@@ -106,38 +127,73 @@ pub(super) fn run(
 					return None;
 				}
 				depth -= 1;
-				Action::Guard(stack[0], work, inst.edges[1])
+				Action::Guard(stack[0].scalar()?, work, inst.edges[1])
 			}
 			Op::Push => {
 				values[tmp] = Value::decode(&inst)?;
-				stack[depth] = tmp;
+				stack[depth] = Input::Scalar(tmp);
 				depth += 1;
 				continue;
 			}
-			Op::ResolveName | Op::SetName => {
-				let (id, cost) = lookup(heap, scope, &inst, 64)?;
+			Op::Duplicate if depth > 0 => {
+				stack[depth] = stack[depth - 1];
+				depth += 1;
+				continue;
+			}
+			Op::ResolveName
+			| Op::SetName
+			| Op::GetProperty
+			| Op::SetProperty => {
+				let (id, cost) =
+					if matches!(op, Op::GetProperty | Op::SetProperty) {
+						let index =
+							depth.checked_sub(if op == Op::GetProperty {
+								1
+							} else {
+								2
+							})?;
+						let Input::Object(owner) = stack[index] else {
+							return None;
+						};
+						depth -= 1;
+						if op == Op::SetProperty {
+							stack[index] = stack[depth];
+						}
+						property(heap, owner, inst, 64)?
+					} else {
+						lookup(heap, scope, &inst, 64)?
+					};
 				work += cost - 1;
 				let slot =
 					locals.iter().position(|&v| v == id || v == Id::NONE)?;
 				if locals[slot] == Id::NONE {
 					let cell = heap.read(id);
+					if op == Op::ResolveName
+						&& cell.data[0] == intrinsic::ORDINARY_OBJECT
+					{
+						stack[depth] = Input::Object(cell.edges[2]);
+						depth += 1;
+						continue;
+					}
 					if cell.data[0] != intrinsic::PRIMITIVE {
 						return None;
 					}
 					values[slot] = Value::decode(&cell)?;
 					locals[slot] = id;
 				}
-				if op == Op::ResolveName {
-					stack[depth] = slot;
+				if matches!(op, Op::ResolveName | Op::GetProperty) {
+					stack[depth] = Input::Scalar(slot);
 					depth += 1;
 					continue;
 				}
 				// A nested assignment must not overwrite an earlier read.
-				if depth == 0 || stack[..depth - 1].contains(&slot) {
+				if depth == 0
+					|| stack[..depth - 1].contains(&Input::Scalar(slot))
+				{
 					return None;
 				}
 				written[slot] = true;
-				Action::Copy(slot, stack[depth - 1])
+				Action::Copy(slot, stack[depth - 1].scalar()?)
 			}
 			Op::Drop if depth > 0 => {
 				depth -= 1;
@@ -149,12 +205,12 @@ pub(super) fn run(
 			{
 				let arithmetic = heap.read(pc);
 				pc = arithmetic.edges[0];
-				let input = stack[depth - 1];
+				let input = stack[depth - 1].scalar()?;
 				if inst.data[compiler::UPDATE_POSTFIX] != 0 {
-					stack[depth - 1] = tmp + 1;
+					stack[depth - 1] = Input::Scalar(tmp + 1);
 					depth += 1;
 				}
-				stack[depth - 1] = tmp;
+				stack[depth - 1] = Input::Scalar(tmp);
 				Action::Update(
 					tmp,
 					input,
@@ -163,9 +219,9 @@ pub(super) fn run(
 			}
 			_ if depth >= 2 && arithmetic(op) => {
 				depth -= 1;
-				let a = stack[depth - 1];
-				stack[depth - 1] = tmp;
-				Action::Binary(tmp, op, a, stack[depth])
+				let a = stack[depth - 1].scalar()?;
+				stack[depth - 1] = Input::Scalar(tmp);
+				Action::Binary(tmp, op, a, stack[depth].scalar()?)
 			}
 			_ => return None,
 		};

@@ -13,13 +13,13 @@ fn lookup(
 	limit: u64,
 ) -> Option<(Id, u64)> {
 	let mut work = 1;
-	let length = instruction.word(16);
+	let name = linking::Name::from_instruction(*instruction);
 	while scope != Id::NONE && work < limit {
 		let env = heap.read(scope);
 		work += 1;
 		scope = env.edges[lexical::PARENT_SCOPE];
 		let mut binding = env.edges[lexical::BINDINGS];
-		'cells: while binding != Id::NONE {
+		while binding != Id::NONE {
 			if work == limit {
 				return None;
 			}
@@ -28,25 +28,15 @@ fn lookup(
 			let definition = heap.read(cell.edges[lexical::DEFINITION]);
 			let id = binding;
 			binding = cell.edges[0];
+			let candidate = linking::Name {
+				cursor: definition.edges[1],
+				offset: definition.data[1],
+				length: definition.word(4),
+			};
 			if definition.data[lexical::HIDDEN_EXPORT] != 0
-				|| definition.word(4) != length
+				|| !same_name(heap, name, candidate, &mut work, limit)?
 			{
 				continue;
-			}
-			let (mut a, mut i) = (instruction.edges[1], instruction.data[1]);
-			let (mut b, mut j) = (definition.edges[1], definition.data[1]);
-			for _ in 0..length {
-				if work == limit {
-					return None;
-				}
-				work += 1;
-				let (x, next, offset) = syntax::read_source(heap, a, i);
-				(a, i) = (next, offset);
-				let (y, next, offset) = syntax::read_source(heap, b, j);
-				(b, j) = (next, offset);
-				if x != y {
-					continue 'cells;
-				}
 			}
 			let flags = definition.data[0];
 			if cell.data[lexical::INITIALIZED] == 0
@@ -58,6 +48,69 @@ fn lookup(
 			}
 			return Some((id, work));
 		}
+	}
+	None
+}
+
+fn same_name(
+	heap: &Heap<'_>,
+	mut a: linking::Name,
+	mut b: linking::Name,
+	work: &mut u64,
+	limit: u64,
+) -> Option<bool> {
+	if a.length != b.length {
+		return Some(false);
+	}
+	for _ in 0..a.length {
+		if *work == limit {
+			return None;
+		}
+		*work += 1;
+		let (x, next, offset) = syntax::read_source(heap, a.cursor, a.offset);
+		(a.cursor, a.offset) = (next, offset);
+		let (y, next, offset) = syntax::read_source(heap, b.cursor, b.offset);
+		(b.cursor, b.offset) = (next, offset);
+		if x != y {
+			return Some(false);
+		}
+	}
+	Some(true)
+}
+
+// Only direct scalar data properties. Misses require the full prototype,
+// descriptor and receiver machinery.
+fn property(
+	heap: &Heap<'_>,
+	owner: Id,
+	instruction: Record,
+	limit: u64,
+) -> Option<(Id, u64)> {
+	let object = heap.read(owner);
+	if object.kind != Kind::Object
+		|| object::boxed_string(heap, object).is_some()
+	{
+		return None;
+	}
+	let query = linking::Name::from_instruction(instruction);
+	let mut id = object::first_property(object);
+	let mut work = 1;
+	while id != Id::NONE && work < limit {
+		work += 1;
+		let candidate = heap.read(id);
+		if let Some(key) = object::property_key(candidate).name()
+			&& same_name(heap, query, key, &mut work, limit)?
+		{
+			if object::accessor(candidate).is_some()
+				|| candidate.data[0] != intrinsic::PRIMITIVE
+				|| (instruction.data[0] == Op::SetProperty as u8
+					&& object::attributes(candidate) & object::WRITABLE == 0)
+			{
+				return None;
+			}
+			return Some((id, work));
+		}
+		id = object::next_property(candidate);
 	}
 	None
 }
@@ -99,6 +152,40 @@ pub(super) fn run(
 			continue;
 		}
 		match op {
+			Op::GetProperty | Op::SetProperty => {
+				let input = heap.read(top);
+				let owner = if op == Op::SetProperty {
+					if input.data[0] != intrinsic::PRIMITIVE {
+						break;
+					}
+					heap.read(input.edges[0])
+				} else {
+					input
+				};
+				if owner.kind != Kind::Operand
+					|| owner.data[0] != intrinsic::ORDINARY_OBJECT
+				{
+					break;
+				}
+				let Some((id, work)) =
+					property(heap, owner.edges[1], instruction, left.min(64))
+				else {
+					break;
+				};
+				let mut cell = heap.read(id);
+				let mut value = if op == Op::GetProperty {
+					object::operand(cell)
+				} else {
+					object::record_value(&mut cell, input);
+					heap.write(id, cell);
+					input
+				};
+				value.edges[0] = owner.edges[0];
+				heap.write(top, value);
+				left -= work;
+				job.edges[ACTIVE] = instruction.edges[0];
+				continue;
+			}
 			Op::ResolveName | Op::SetName => {
 				let Some((binding, work)) = lookup(
 					heap,
