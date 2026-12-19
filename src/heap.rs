@@ -1054,6 +1054,9 @@ impl<'mem> Heap<'mem> {
 				{
 					record.edges[0] = Id::NONE;
 				}
+				if record.kind == Kind::ArrayBuffer {
+					crate::buffer::clear_cursor(&mut record);
+				}
 				record.encode(slot);
 				slot[2] = self.slot(id)[2];
 			}

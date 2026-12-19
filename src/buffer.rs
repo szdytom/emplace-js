@@ -18,6 +18,8 @@ const CUSTOM_PROTOTYPE: usize = 14;
 const MAXIMUM: usize = 8;
 const RESIZABLE: usize = 12;
 const DETACHED: usize = 13;
+const CACHED_PAGE: usize = 4;
+const PAGE_INDEX: usize = 16;
 const RESIZE_BUFFER: usize = 0;
 const RESIZE_FIRST: usize = 1;
 const RESIZE_LAST: usize = 2;
@@ -448,6 +450,7 @@ pub(crate) fn resize_step(
 	}
 	buffer.set_word(LENGTH, length);
 	buffer.set_word(4, length.div_ceil(PAGE));
+	clear_cursor(&mut buffer);
 	heap.write(target, buffer);
 	let mut finished = Record::new(Kind::BufferResize);
 	finished.data[0] = RESIZE_DONE;
@@ -548,6 +551,7 @@ fn finish_transfer(
 	target_id: Id,
 ) -> Record {
 	let mut source = heap.read(source_id);
+	clear_cursor(&mut source);
 	source.edges[..2].fill(Id::NONE);
 	source.set_word(LENGTH, 0);
 	source.set_word(4, 0);
@@ -868,6 +872,12 @@ pub(crate) fn start_raw_access(
 	start_access_kind(heap, buffer, position, RAW_64, big_endian)
 }
 
+// The cursor only points into the current page list and is omitted from snapshots.
+pub(crate) fn clear_cursor(owner: &mut Record) {
+	owner.edges[CACHED_PAGE] = Id::NONE;
+	owner.set_word(PAGE_INDEX, 0);
+}
+
 fn start_access_kind(
 	heap: &mut Heap<'_>,
 	buffer: Id,
@@ -875,10 +885,25 @@ fn start_access_kind(
 	kind: u8,
 	big_endian: bool,
 ) -> Result<Id, MemoryError> {
-	let buffer = heap.read(buffer);
+	let mut owner = heap.read(buffer);
+	let target = position / PAGE;
+	let cached = owner.edges[CACHED_PAGE];
+	let (mut index, mut page) =
+		if cached != Id::NONE && owner.word(PAGE_INDEX) <= target {
+			(owner.word(PAGE_INDEX), cached)
+		} else {
+			(0, owner.edges[0])
+		};
+	if index < target {
+		page = heap.read(page).edges[0];
+		index += 1;
+		owner.edges[CACHED_PAGE] = page;
+		owner.set_word(PAGE_INDEX, index);
+		heap.write(buffer, owner);
+	}
 	let mut access = Record::new(Kind::ByteAccess);
-	access.edges[0] = buffer.edges[0];
-	access.set_word(0, position / PAGE);
+	access.edges[0] = page;
+	access.set_word(0, target - index);
 	access.set_word(4, position % PAGE);
 	access.data[ELEMENT] = kind;
 	access.data[BIG_ENDIAN] = u8::from(big_endian);
@@ -1046,7 +1071,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 							heap,
 							record.edges[PROTOTYPE],
 						))
-				&& record.edges[4] == Id::NONE
+				&& record.edges[CACHED_PAGE] == Id::NONE
+				&& record.word(PAGE_INDEX) == 0
 				&& record.data[crate::object::NON_EXTENSIBLE] <= 1
 		}
 		Kind::Bytes => {
