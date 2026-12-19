@@ -396,25 +396,26 @@ impl Interpreter<'_> {
 					return StepStatus::BudgetExhausted;
 				}
 				let phase = graph.data[module::RECOVERY];
-				let result = with_recovery(&mut self.heap, phase, |heap| {
-					if priority != Id::NONE {
-						if module::scan_task(heap, &mut graph, priority) {
-							reaction::clear_priority(heap);
+				let result =
+					with_recovery(&mut self.heap, budget, phase, |heap| {
+						if priority != Id::NONE {
+							if module::scan_task(heap, &mut graph, priority) {
+								reaction::clear_priority(heap);
+							}
+						} else if microtask {
+							let code = heap.read(root.edges[JOB]).edges[CODE];
+							reaction::run_ready(heap, &mut graph, code)?;
+							module::reset_scan(&mut graph);
+						} else if cleanup {
+							finalizer::run_ready(heap, &mut graph)?;
+						} else if ready {
+							module::run_ready(heap, &mut graph)?;
+							module::reset_scan(&mut graph);
+						} else {
+							module::scan_task(heap, &mut graph, Id::NONE);
 						}
-					} else if microtask {
-						let code = heap.read(root.edges[JOB]).edges[CODE];
-						reaction::run_ready(heap, &mut graph, code)?;
-						module::reset_scan(&mut graph);
-					} else if cleanup {
-						finalizer::run_ready(heap, &mut graph)?;
-					} else if ready {
-						module::run_ready(heap, &mut graph)?;
-						module::reset_scan(&mut graph);
-					} else {
-						module::scan_task(heap, &mut graph, Id::NONE);
-					}
-					Ok(1)
-				});
+						Ok(1)
+					});
 				let (phase, work) = match result {
 					Ok(progress) => progress,
 					Err(status) => return status,
@@ -443,55 +444,61 @@ impl Interpreter<'_> {
 					continue;
 				}
 			}
-			let result = with_recovery(&mut self.heap, job.data[1], |heap| {
-				if blocked(heap, job, &graph) {
-					if job.data[0] == DEPENDENCY_WAIT
-						&& has_evaluation_parent(&task)
-					{
-						module::detach_evaluation(heap, &mut graph, &mut task)?;
-					} else {
-						module::park(heap, &mut graph);
+			let result =
+				with_recovery(&mut self.heap, budget, job.data[1], |heap| {
+					if blocked(heap, job, &graph) {
+						if job.data[0] == DEPENDENCY_WAIT
+							&& has_evaluation_parent(&task)
+						{
+							module::detach_evaluation(
+								heap, &mut graph, &mut task,
+							)?;
+						} else {
+							module::park(heap, &mut graph);
+						}
+						return Ok(1);
 					}
-					return Ok(1);
-				}
-				if terminal(job) || matches!(job.data[0], LOADED_GRAPH | LINKED)
-				{
-					let module_task = matches!(
-						task.data[0],
-						module::EVALUATION_TASK | module::DETACHED_EVALUATION
-					);
-					if module_task
-						&& terminal(job)
-						&& job.data[COMPLETION_NOTIFIED] == 0
+					if terminal(job)
+						|| matches!(job.data[0], LOADED_GRAPH | LINKED)
 					{
-						job.data[COMPLETION_NOTIFIED] = 1;
-						let revision =
-							graph.number(module::EVALUATION_REVISION);
-						graph.set_number(
-							module::EVALUATION_REVISION,
-							revision.wrapping_add(1),
+						let module_task = matches!(
+							task.data[0],
+							module::EVALUATION_TASK
+								| module::DETACHED_EVALUATION
 						);
+						if module_task
+							&& terminal(job)
+							&& job.data[COMPLETION_NOTIFIED] == 0
+						{
+							job.data[COMPLETION_NOTIFIED] = 1;
+							let revision =
+								graph.number(module::EVALUATION_REVISION);
+							graph.set_number(
+								module::EVALUATION_REVISION,
+								revision.wrapping_add(1),
+							);
+						}
+						if task.data[0] != module::ASYNC_TASK
+							|| task.edges[module::PARENTS] == Id::NONE
+						{
+							task.edges[module::KEPT_OBJECTS] = Id::NONE;
+						}
+						if !terminal(job)
+							|| !module_task
+							|| !module::settle_one_subscriber(heap, job)?
+						{
+							return_to_parent(
+								heap, &mut graph, &mut task, &mut job, task_id,
+							)?;
+						}
+						module::reset_scan(&mut graph);
+						return Ok(1);
 					}
-					if task.data[0] != module::ASYNC_TASK
-						|| task.edges[module::PARENTS] == Id::NONE
-					{
-						task.edges[module::KEPT_OBJECTS] = Id::NONE;
-					}
-					if !terminal(job)
-						|| !module_task
-						|| !module::settle_one_subscriber(heap, job)?
-					{
-						return_to_parent(
-							heap, &mut graph, &mut task, &mut job, task_id,
-						)?;
-					}
-					module::reset_scan(&mut graph);
-					return Ok(1);
-				}
-				advance(
-					heap, &mut job, &mut task, &mut graph, task_id, &mut host,
-				)
-			});
+					advance(
+						heap, &mut job, &mut task, &mut graph, task_id,
+						&mut host,
+					)
+				});
 			let (phase, work) = match result {
 				Ok(progress) => progress,
 				Err(status) => return status,
@@ -510,13 +517,20 @@ impl Interpreter<'_> {
 
 fn with_recovery(
 	heap: &mut Heap<'_>,
+	budget: u64,
 	phase: u8,
 	step: impl FnOnce(&mut Heap<'_>) -> Result<u64, MemoryError>,
 ) -> Result<(u8, u64), StepStatus> {
 	match phase {
 		FINISH_COLLECTION | COLLECT => {
-			let advanced = u8::from(heap.collect_step());
-			Ok((phase + advanced, 1))
+			// Collection cannot switch the active job. Stop at the phase
+			// boundary and charge every collector step.
+			for work in 1..=budget {
+				if heap.collect_step() {
+					return Ok((phase + 1, work));
+				}
+			}
+			Ok((phase, budget))
 		}
 		_ => match step(heap) {
 			Ok(work) => Ok((NORMAL, work)),
