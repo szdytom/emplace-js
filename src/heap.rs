@@ -17,10 +17,6 @@ impl Id {
 	pub(crate) fn get(self) -> u32 {
 		self.0
 	}
-
-	fn offset(self) -> usize {
-		(self.0 as usize - 1) * SLOT_BYTES
-	}
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -275,6 +271,7 @@ pub(crate) enum Kind {
 }
 
 impl Kind {
+	#[inline]
 	fn decode(byte: u8) -> Option<Self> {
 		Some(match byte {
 			1 => Self::Root,
@@ -576,14 +573,21 @@ impl Record {
 		self.data[offset..offset + 8].copy_from_slice(&number.to_le_bytes());
 	}
 
+	#[inline(always)]
 	fn decode(slot: &[u8]) -> Option<Self> {
 		let kind = Kind::decode(slot[0])?;
-		let edges =
-			core::array::from_fn(|index| Id(read_word(slot, 8 + index * 4)));
+		let edges = [
+			Id(read_word(slot, 8)),
+			Id(read_word(slot, 12)),
+			Id(read_word(slot, 16)),
+			Id(read_word(slot, 20)),
+			Id(read_word(slot, 24)),
+		];
 		let data = slot[SLOT_BYTES - DATA_BYTES..].try_into().unwrap();
 		Some(Self { kind, edges, data })
 	}
 
+	#[inline(always)]
 	fn encode(&self, slot: &mut [u8]) {
 		slot[0] = self.kind as u8;
 		for (index, edge) in self.edges.iter().enumerate() {
@@ -593,10 +597,12 @@ impl Record {
 	}
 }
 
+#[inline]
 fn read_word(bytes: &[u8], offset: usize) -> u32 {
 	u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
 }
 
+#[inline]
 fn write_word(bytes: &mut [u8], offset: usize, value: u32) {
 	bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
 }
@@ -713,13 +719,14 @@ impl<'mem> Heap<'mem> {
 		self.end
 	}
 
-	fn slot(&self, id: Id) -> &[u8] {
-		&self.memory[id.offset()..id.offset() + SLOT_BYTES]
+	#[inline]
+	fn slot(&self, id: Id) -> &[u8; SLOT_BYTES] {
+		&self.memory.as_chunks::<SLOT_BYTES>().0[id.0 as usize - 1]
 	}
 
-	fn slot_mut(&mut self, id: Id) -> &mut [u8] {
-		let offset = id.offset();
-		&mut self.memory[offset..offset + SLOT_BYTES]
+	#[inline]
+	fn slot_mut(&mut self, id: Id) -> &mut [u8; SLOT_BYTES] {
+		&mut self.memory.as_chunks_mut::<SLOT_BYTES>().0[id.0 as usize - 1]
 	}
 
 	pub(crate) fn require(&self, count: u32) -> Result<(), MemoryError> {
@@ -730,6 +737,7 @@ impl<'mem> Heap<'mem> {
 		}
 	}
 
+	#[inline]
 	pub(crate) fn allocate(
 		&mut self,
 		record: Record,
@@ -748,16 +756,18 @@ impl<'mem> Heap<'mem> {
 		self.weak_entries += u32::from(record.kind == Kind::WeakKeyEntry);
 		let color = self.color;
 		let slot = self.slot_mut(id);
-		slot.fill(0);
+		slot[2..8].fill(0);
 		slot[1] = color;
 		self.write(id, record);
 		Ok(id)
 	}
 
+	#[inline(always)]
 	pub(crate) fn read(&self, id: Id) -> Record {
 		Record::decode(self.slot(id)).unwrap()
 	}
 
+	#[inline(always)]
 	pub(crate) fn get(&self, id: Id) -> Option<Record> {
 		if id == Id::NONE || id.0 > self.end {
 			return None;
@@ -765,16 +775,21 @@ impl<'mem> Heap<'mem> {
 		Record::decode(self.slot(id))
 	}
 
+	#[inline(always)]
 	pub(crate) fn write(&mut self, id: Id, record: Record) {
 		record.encode(self.slot_mut(id));
 		if self.phase != Phase::Idle && self.slot(id)[1] == self.color {
-			for (index, edge) in record.edges.into_iter().enumerate() {
-				if record.is_strong(index) {
-					self.shade(edge);
-				}
-			}
-			self.trace_ephemeron(record);
+			self.trace_edges(record);
 		}
+	}
+
+	fn trace_edges(&mut self, record: Record) {
+		for (index, edge) in record.edges.into_iter().enumerate() {
+			if record.is_strong(index) {
+				self.shade(edge);
+			}
+		}
+		self.trace_ephemeron(record);
 	}
 
 	pub(crate) fn pin(&mut self, id: Id, pinned: bool) {
