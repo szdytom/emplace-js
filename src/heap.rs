@@ -1069,6 +1069,9 @@ impl<'mem> Heap<'mem> {
 				{
 					record.edges[0] = Id::NONE;
 				}
+				if matches!(record.kind, Kind::Text | Kind::TextAccess) {
+					crate::text::clear_cursor(&mut record);
+				}
 				if record.kind == Kind::ArrayBuffer {
 					crate::buffer::clear_cursor(&mut record);
 				}

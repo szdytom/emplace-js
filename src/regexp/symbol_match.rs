@@ -134,7 +134,7 @@ pub(super) fn step(
 				Some(1)
 			} else if cursor == Id::NONE {
 				state.edges[CURSOR] =
-					text::start_access(heap, text, index as u32)?;
+					text::start_access(heap, input, index as u32)?;
 				None
 			} else {
 				text::access_code_point(heap, cursor)

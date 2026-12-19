@@ -380,6 +380,7 @@ pub(crate) fn prepend_ascii(
 	byte: u8,
 ) -> Result<(), MemoryError> {
 	let mut text = heap.read(id);
+	clear_cursor(&mut text);
 	let head = text.edges[0];
 	let Some(length) = text.word(4).checked_add(1) else {
 		return Err(MemoryError::UnsupportedCapacity);
@@ -792,14 +793,36 @@ pub(crate) fn own_property(
 	}
 }
 
+const CURSOR: usize = 1;
+const CURSOR_INDEX: usize = 8;
+const CURSOR_OFFSET: usize = 12;
+
+// The text cursor and the access frame's back link are optional hints.
+// A restored access can finish from its own remaining count.
+pub(crate) fn clear_cursor(record: &mut Record) {
+	record.edges[CURSOR] = Id::NONE;
+	record.set_word(CURSOR_INDEX, 0);
+	record.data[CURSOR_OFFSET] = 0;
+}
+
 pub(crate) fn start_access(
 	heap: &mut Heap<'_>,
-	string: Record,
+	id: Id,
 	index: u32,
 ) -> Result<Id, MemoryError> {
+	let string = heap.read(id);
 	let mut access = Record::new(Kind::TextAccess);
-	access.edges[0] = string.edges[0];
-	access.set_word(4, index);
+	access.edges[CURSOR] = id;
+	access.set_word(CURSOR_INDEX, index);
+	let cached = string.word(CURSOR_INDEX);
+	if string.edges[CURSOR] != Id::NONE && cached <= index {
+		access.edges[0] = string.edges[CURSOR];
+		access.data[0] = string.data[CURSOR_OFFSET];
+		access.set_word(4, index - cached);
+	} else {
+		access.edges[0] = string.edges[0];
+		access.set_word(4, index);
+	}
 	heap.allocate(access)
 }
 
@@ -842,6 +865,15 @@ fn access_unit(heap: &mut Heap<'_>, id: Id) -> Option<(u16, Id, u8)> {
 	let mut access = heap.read(id);
 	let (unit, next, offset) = read_unit(heap, access.edges[0], access.data[0]);
 	if access.word(4) == 0 {
+		let owner = access.edges[CURSOR];
+		if next != Id::NONE
+			&& let Some(mut string) = heap.get(owner)
+		{
+			string.edges[CURSOR] = next;
+			string.data[CURSOR_OFFSET] = offset;
+			string.set_word(CURSOR_INDEX, access.word(CURSOR_INDEX) + 1);
+			heap.write(owner, string);
+		}
 		return Some((unit, next, offset));
 	}
 	access.edges[0] = next;
@@ -1053,7 +1085,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 	let optional = |id, kind| id == Id::NONE || is(id, kind);
 	match record.kind {
 		Kind::Text => {
-			record.word(0) <= record.word(4)
+			record.edges[CURSOR] == Id::NONE
+				&& record.word(0) <= record.word(4)
 				&& (record.word(4) == 0) == (record.edges[0] == Id::NONE)
 				&& syntax::has_span(heap, record.edges[0], 0, record.word(4))
 		}
@@ -1100,7 +1133,8 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				)
 		}
 		Kind::TextAccess => {
-			record.edges[0] != Id::NONE
+			record.edges[CURSOR] == Id::NONE
+				&& record.edges[0] != Id::NONE
 				&& syntax::valid_cursor(heap, record.edges[0], record.data[0])
 		}
 		_ => unreachable!(),

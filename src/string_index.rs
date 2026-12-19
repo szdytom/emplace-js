@@ -136,7 +136,7 @@ pub(crate) fn advance(
 				}));
 			}
 			state.edges[CURSOR] =
-				text::start_access(heap, source, index as u32)?;
+				text::start_access(heap, state.edges[SOURCE], index as u32)?;
 			state.data[PHASE] = ACCESS;
 			heap.write(id, state);
 			Ok(Step::Pending)

@@ -145,7 +145,7 @@ pub(crate) fn step(heap: &mut Heap<'_>, id: Id) -> Result<Step, MemoryError> {
 				state.data[PHASE] = WRITE_INDEX;
 			} else if temp == Id::NONE {
 				state.edges[TEMP] =
-					text::start_access(heap, source, index as u32)?;
+					text::start_access(heap, input, index as u32)?;
 			} else if let Some(point) = text::access_code_point(heap, temp) {
 				state.set_number(INDEX, index + 1 + u64::from(point > 0xffff));
 				state.edges[TEMP] = Id::NONE;

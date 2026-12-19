@@ -367,13 +367,14 @@ pub(crate) fn unbox_boolean(heap: &Heap<'_>, operand: Record) -> Record {
 		.unwrap_or(operand)
 }
 
+pub(crate) fn boxed_string_id(heap: &Heap<'_>, object: Record) -> Option<Id> {
+	(object.kind == Kind::Object && object.data[BOXED] == BOXED_STRING)
+		.then_some(object.edges[BOXED_TEXT])
+		.filter(|&id| heap.get(id).is_some_and(|text| text.kind == Kind::Text))
+}
+
 pub(crate) fn boxed_string(heap: &Heap<'_>, object: Record) -> Option<Record> {
-	if object.kind == Kind::Object && object.data[BOXED] == BOXED_STRING {
-		heap.get(object.edges[BOXED_TEXT])
-			.filter(|text| text.kind == Kind::Text)
-	} else {
-		None
-	}
+	boxed_string_id(heap, object).map(|id| heap.read(id))
 }
 
 pub(crate) fn ordinary(object: Id) -> Record {

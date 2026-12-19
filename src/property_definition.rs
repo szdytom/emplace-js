@@ -318,11 +318,12 @@ fn read_options(
 		return Ok(Step::Prepared);
 	}
 	let target = state.edges[TARGET];
-	if let Some(string) = object::boxed_string(heap, heap.read(target))
+	if let Some(string_id) = object::boxed_string_id(heap, heap.read(target))
 		&& let Some(name) = key.name()
-		&& let Some(property) = text::own_property(heap, string, name)
+		&& let Some(property) =
+			text::own_property(heap, heap.read(string_id), name)
 	{
-		return check_string_property(heap, state, string, property);
+		return check_string_property(heap, state, string_id, property);
 	}
 	state.edges[CURSOR] = if namespace {
 		let Some(name) = key.name() else {
@@ -496,9 +497,10 @@ fn check_function_prototype(
 fn check_string_property(
 	heap: &mut Heap<'_>,
 	state: &mut Record,
-	string: Record,
+	string_id: Id,
 	property: text::StringProperty,
 ) -> Result<Step, MemoryError> {
+	let string = heap.read(string_id);
 	let attributes = match property {
 		text::StringProperty::Length => 0,
 		text::StringProperty::Index(_) => object::ENUMERABLE,
@@ -523,7 +525,7 @@ fn check_string_property(
 			if value.data[0] == intrinsic::TEXT
 				&& heap.read(value.edges[1]).word(0) == 1 =>
 		{
-			state.edges[CURSOR] = text::start_access(heap, string, index)?;
+			state.edges[CURSOR] = text::start_access(heap, string_id, index)?;
 			state.edges[OWNER] = Id::NONE;
 			state.data[0] = STRING_INDEX;
 			Ok(Step::Pending)

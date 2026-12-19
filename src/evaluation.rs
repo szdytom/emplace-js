@@ -5134,13 +5134,12 @@ fn object_property(
 		job.edges[ACTIVE] = instruction.edges[0];
 		return Ok(());
 	}
-	let string = heap.get(target.edges[1]).and_then(|data| {
-		if target.data[0] == intrinsic::TEXT {
-			Some(data)
-		} else {
-			object::boxed_string(heap, data)
-		}
-	});
+	let string_id = if target.data[0] == intrinsic::TEXT {
+		Some(target.edges[1])
+	} else {
+		heap.get(target.edges[1])
+			.and_then(|data| object::boxed_string_id(heap, data))
+	};
 	if target.data[0] == intrinsic::ARRAY
 		&& read
 		&& key.matches(heap, b"length")
@@ -5151,7 +5150,8 @@ fn object_property(
 		job.edges[ACTIVE] = instruction.edges[0];
 		return Ok(());
 	}
-	if let Some(string) = string
+	if let Some(string_id) = string_id
+		&& let Some(string) = heap.get(string_id)
 		&& let Some(name) = key.name()
 		&& let Some(property) = text::own_property(heap, string, name)
 	{
@@ -5164,7 +5164,7 @@ fn object_property(
 			text::StringProperty::Index(index) => {
 				if frame == Id::NONE {
 					job.edges[NATIVE] =
-						text::start_access(heap, string, index)?;
+						text::start_access(heap, string_id, index)?;
 					return Ok(());
 				}
 				let Some(unit) = text::access(heap, frame) else {
@@ -7576,7 +7576,8 @@ pub(crate) fn has_property(
 					return Ok(Present(empty, object::ENUMERABLE));
 				}
 				if *cursor == Id::NONE {
-					*cursor = text::start_access(heap, string, index)?;
+					*cursor =
+						text::start_access(heap, unboxed.edges[1], index)?;
 					return Ok(Pending);
 				}
 				return if let Some(unit) = text::access(heap, *cursor) {
