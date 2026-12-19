@@ -33,3 +33,31 @@ fn batched_execution_preserves_results_and_work() {
 		}
 	}
 }
+
+#[test]
+fn scalar_loops_match_single_stepping() {
+	for source in [
+		"let x=0; for(let i=0;i<100;i++){x+=i;} throw x;",
+		"let x=0; for(let i=0;i<100;++i) x+=i; throw x;",
+		"let x=3, y=47; while (y-->0){x^=x<<3; x^=x>>>4;} throw x;",
+		"let x=3,y=8; while(y>0){x+= (x=5); y--;} throw x;",
+		"let x=3,y=8; while(y>0){x+=x++; y--;} throw x;",
+		"let x=3,y=true; while(y){y=x>0; x--;} throw x;",
+		"let x=0; for(let i=0;i<40;i++){if(i<15) x+=i; else x-=i;} throw x;",
+		"let x=0; for(let i=0;i<30;i++){if(i>17) break; x+=i;} throw x;",
+		"let x=0; for(let i=0;i<10;i++){x+=i; if(i>5) x='';} throw x.length;",
+		"let f; for(let i=(f=()=>i,0);i<23;i++){} throw f();",
+		"let f; for(let i=0;i<100;i++){if (i===42) f=()=>i;} throw f();",
+		"let x=0; for(let i=0; i<3;i++){for(let j=0;j<9;j++){x+=i*j;}} throw x;",
+		"let x=0; for(let i=0,j=1; i<10;i++,j++) x+=i*j; throw x;",
+	] {
+		let (expected, work) = evaluate(source, 1);
+		for budget in [5, 63, 256, 509, 1024, 10000] {
+			assert_eq!(
+				evaluate(source, budget),
+				(expected, work / budget),
+				"{source} budget {budget}"
+			);
+		}
+	}
+}

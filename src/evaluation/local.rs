@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod trace;
+
 // Match the native `FIND` and `COMPARE` work charges. Large lookups and
 // indirect bindings still use the suspendable native frame.
 fn lookup(
@@ -89,6 +91,13 @@ pub(super) fn run(
 		let instruction = heap.read(job.edges[ACTIVE]);
 		let op = Op::decode(instruction.data[0]).unwrap();
 		let top = job.edges[STACK];
+		if op == Op::Nop
+			&& left >= 256
+			&& let Some(work) = trace::run(heap, job, left)
+		{
+			left -= work;
+			continue;
+		}
 		match op {
 			Op::ResolveName | Op::SetName => {
 				let Some((binding, work)) = lookup(
