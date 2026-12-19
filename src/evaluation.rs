@@ -494,19 +494,30 @@ impl Interpreter<'_> {
 						module::reset_scan(&mut graph);
 						return Ok(1);
 					}
-					// Parsing and compilation cannot switch the active task.
 					loop {
-						let source = job.data[1] == NORMAL
-							&& matches!(job.data[0], LEX | COMPILE);
+						let source = matches!(job.data[0], LEX | COMPILE);
 						let cost = advance(
 							heap, &mut job, &mut task, &mut graph, task_id,
 							&mut host, budget,
 						)?;
-						if !source
-							|| budget <= cost
-							|| !matches!(job.data[0], LEX | COMPILE)
-						{
+						if budget <= cost || job.data[1] != NORMAL {
 							return Ok(cost);
+						}
+						match job.data[0] {
+							LEX | COMPILE if source => {}
+							// A native continuation may inspect its caller through
+							// the heap. Publish progress before resuming it.
+							RUN if job.edges[NATIVE] != Id::NONE
+								&& graph.edges[module::ACTIVE_TASK]
+									== task_id
+								&& task.edges[module::CURRENT] == id
+								&& !blocked(heap, job, &graph) =>
+							{
+								heap.write(id, job);
+								heap.write(task_id, task);
+								heap.write(graph_id, graph);
+							}
+							_ => return Ok(cost),
 						}
 						budget -= cost;
 					}
