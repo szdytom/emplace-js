@@ -1,6 +1,7 @@
 """Compare two release shells on complete module runs, checking stdout against Node."""
 
 import argparse
+import json
 import os
 from pathlib import Path
 import statistics
@@ -22,14 +23,28 @@ def main():
     parser.add_argument("base", type=Path)
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--rounds", type=int, default=5)
+    parser.add_argument(
+        "--npm", action="store_true",
+        help="time all npm scenarios marked as matches in the existing manifest",
+    )
     args = parser.parse_args()
     if args.rounds < 1:
         parser.error("expected at least one round")
     os.environ["TZ"] = "UTC"
     root = Path(__file__).resolve().parent
     packages = root.parent / "npm-smoke" / "scenarios"
-    modules = sorted(root.glob("*.mjs"))
-    modules.extend(packages / f"{name}.mjs" for name in ("markedGfm", "decimalExtra", "immer"))
+    if args.npm:
+        manifest = json.loads((packages.parent / "baseline.json").read_text())
+        modules = [
+            packages / case["scenario"]
+            for case in manifest["cases"]
+            if case["expect"] == "match"
+        ]
+    else:
+        modules = sorted(root.glob("*.mjs"))
+        modules.extend(
+            packages / f"{name}.mjs" for name in ("markedGfm", "decimalExtra", "immer")
+        )
     engines = [args.base.resolve(), args.candidate.resolve()]
     ratios = []
     print("module\tbase_ms\tcandidate_ms\tspeedup\tbase_samples_ms\tcandidate_samples_ms")
