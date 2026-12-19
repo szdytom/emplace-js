@@ -22,6 +22,8 @@ use crate::{async_generator, generator, promise, reaction};
 use crate::{text, thenable, truncated_modulo, weak};
 use core::cmp::Ordering;
 
+mod local;
+
 pub(crate) const JOB: usize = 1;
 pub(crate) const CODE: usize = 0;
 const JSON_SOURCE: usize = 1;
@@ -429,6 +431,18 @@ impl Interpreter<'_> {
 			let mut task = self.heap.read(task_id);
 			let id = task.edges[module::CURRENT];
 			let mut job = self.heap.read(id);
+			if job.data[0] == RUN
+				&& job.data[1] == NORMAL
+				&& job.edges[NATIVE] == Id::NONE
+			{
+				let spent =
+					local::run(&mut self.heap, &mut job, &mut task, budget);
+				if spent != 0 {
+					self.heap.write(id, job);
+					budget -= spent;
+					continue;
+				}
+			}
 			let result = with_recovery(&mut self.heap, job.data[1], |heap| {
 				if blocked(heap, job, &graph) {
 					if job.data[0] == DEPENDENCY_WAIT
