@@ -3,6 +3,7 @@ use crate::{MemoryError, Value, iterator_protocol, linking, object, text};
 
 const HEAD: usize = 0;
 const TAIL: usize = 1;
+pub(crate) const CURSOR: usize = 4;
 pub(crate) const PROPERTIES: usize = 2;
 const PROTOTYPE: usize = 3;
 pub(crate) const ARRAY_INTRINSIC: usize = 4;
@@ -235,6 +236,7 @@ pub(crate) fn insert_at_tail(
 }
 
 fn unlink(heap: &mut Heap<'_>, array: &mut Record, item: Record) {
+	array.edges[CURSOR] = Id::NONE;
 	array.set_number(REVISION, revision(*array).wrapping_add(1));
 	let previous = item.edges[PREVIOUS];
 	let next = item.edges[NEXT];
@@ -298,14 +300,33 @@ pub(crate) fn start_search(
 	index: u32,
 ) -> Result<Id, MemoryError> {
 	let mut search = Record::new(Kind::ArraySearch);
-	let array = heap.read(id);
+	let mut array = heap.read(id);
 	let tail = array.edges[TAIL];
-	search.edges[0] =
-		if heap.get(tail).is_some_and(|item| item.word(INDEX) <= index) {
-			tail
-		} else {
-			array.edges[HEAD]
+	let cursor = array.edges[CURSOR];
+	let mut start = array.edges[HEAD];
+	if heap.get(tail).is_some_and(|item| item.word(INDEX) <= index) {
+		start = tail;
+	} else if let Some(item) = heap.get(cursor) {
+		// Start at or before the requested index, including for holes.
+		let neighbor = match item.word(INDEX).cmp(&index) {
+			core::cmp::Ordering::Less => item.edges[NEXT],
+			core::cmp::Ordering::Greater => item.edges[PREVIOUS],
+			core::cmp::Ordering::Equal => cursor,
 		};
+		if heap
+			.get(neighbor)
+			.is_some_and(|item| item.word(INDEX) <= index)
+		{
+			start = neighbor;
+		} else if item.word(INDEX) < index {
+			start = cursor;
+		}
+	}
+	if start != cursor {
+		array.edges[CURSOR] = start;
+		heap.write(id, array);
+	}
+	search.edges[0] = start;
 	search.set_word(0, index);
 	heap.allocate(search)
 }
@@ -425,6 +446,7 @@ pub(crate) fn valid(heap: &Heap<'_>, record: Record) -> bool {
 				next = item.edges[NEXT];
 			}
 			next == Id::NONE
+				&& record.edges[CURSOR] == Id::NONE
 				&& record.data[ARRAY_INTRINSIC] <= 1
 				&& record.data[LENGTH_READONLY] <= 1
 				&& record.data[JOINING] <= 1
