@@ -192,8 +192,12 @@ impl Value {
 
 fn truncated_modulo(value: f64, bits: u32) -> u32 {
 	let modulus = 1i64 << bits;
-	let reduced = (value % modulus as f64) as i64;
-	reduced.rem_euclid(modulus) as u32
+	let reduced = if value.abs() < i64::MAX as f64 {
+		value as i64
+	} else {
+		(value % modulus as f64) as i64
+	};
+	(reduced & (modulus - 1)) as u32
 }
 
 fn exponentiate(base: f64, exponent: f64) -> f64 {
@@ -1032,5 +1036,21 @@ impl<'mem> Interpreter<'mem> {
 		}
 		heap.pin(root, true);
 		Ok(Self::from_heap(heap, root))
+	}
+}
+
+#[test]
+fn truncated_modulo_matches_floating_point_reduction() {
+	let mut seed = 0x12345678_u64;
+	for _ in 0..20_000 {
+		seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+		let x = f64::from_bits(seed);
+		for bits in [5, 8, 16, 32] {
+			let modulus = 1_i64 << bits;
+			assert_eq!(
+				truncated_modulo(x, bits),
+				((x % modulus as f64) as i64).rem_euclid(modulus) as u32
+			);
+		}
 	}
 }
